@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 440" role="img" aria-label="Close-time snapshot capture and persistence precede idle pause or stop; the next Run starts inference while the sandbox wakes and refreshes once after activation.">
+  <title>Workspace observations across two Runs</title>
+  <desc>Run N captures observations before closing the file client. PostgreSQL retains the result across an idle pause or stop. Run N+1 starts from the snapshot in parallel with warmup. A tool opens the execution and the next model request refreshes context from live files.</desc>
+  <text class="pt ink" x="24" y="35" style="font-size: 21px">A snapshot crosses the idle interval</text>
+  <path class="pf" d="M24 53H696"/>
+  <text class="pt" x="24" y="78" style="font-size: 13px">01 / RUN N CLOSES</text>
+  <text class="pt" x="498" y="78" style="font-size: 13px">02 / LATER, WHILE IDLE</text>
+
+  <rect class="pl" x="24" y="91" width="198" height="92" rx="5"/>
+  <text class="pt ink" x="38" y="119" style="font-size: 16px">Capture live files</text>
+  <text class="pt" x="38" y="144" style="font-size: 13px">Client still open</text>
+  <text class="pt" x="38" y="164" style="font-size: 13px">2 s shielded window</text>
+  <path class="pa thin" d="M222 137H252m-6-5 6 5-6 5"/>
+  <rect class="band" x="262" y="91" width="196" height="92" rx="5"/>
+  <rect class="pa thin" x="262" y="91" width="196" height="92" rx="5"/>
+  <text class="pt acc" x="276" y="119" style="font-size: 16px">Save to PostgreSQL</text>
+  <text class="pt" x="276" y="144" style="font-size: 13px">Instance + working dir</text>
+  <text class="pt" x="276" y="164" style="font-size: 13px">Current Attempt write</text>
+  <path class="pl" d="M458 137H488m-6-5 6 5-6 5"/>
+  <rect class="pl dash" x="498" y="91" width="198" height="92" rx="5"/>
+  <text class="pt ink" x="512" y="119" style="font-size: 16px">Idle pause / stop</text>
+  <text class="pt" x="512" y="144" style="font-size: 13px">Provider lifecycle</text>
+  <text class="pt" x="512" y="164" style="font-size: 13px">Snapshot already saved</text>
+
+  <path class="pl thin" d="M597 183V205H123V215m-5-6 5 6 5-6"/>
+  <text class="pt" x="24" y="238" style="font-size: 13px">03 / RUN N+1 STARTS</text>
+  <text class="pt" x="498" y="238" style="font-size: 13px">04 / NEXT MODEL REQUEST</text>
+  <rect class="band" x="24" y="252" width="198" height="55" rx="5"/>
+  <rect class="pa thin" x="24" y="252" width="198" height="55" rx="5"/>
+  <text class="pt acc" x="38" y="275" style="font-size: 15px">Inference starts</text>
+  <text class="pt" x="38" y="295" style="font-size: 13px">From the snapshot</text>
+  <rect class="pl dash" x="24" y="316" width="198" height="55" rx="5"/>
+  <text class="pt ink" x="38" y="339" style="font-size: 15px">Sandbox wakes</text>
+  <text class="pt" x="38" y="359" style="font-size: 13px">Warmup in parallel</text>
+  <path class="pa thin" d="M222 280H240V311H252m-6-5 6 5-6 5"/>
+  <path class="pl thin" d="M222 344H240V311"/>
+  <rect class="pl" x="262" y="252" width="196" height="119" rx="5"/>
+  <text class="pt ink" x="276" y="284" style="font-size: 16px">Tool opens mount</text>
+  <text class="pt" x="276" y="311" style="font-size: 13px">Shares readiness work</text>
+  <text class="pt" x="276" y="334" style="font-size: 13px">Runs with live access</text>
+  <path class="pa thin" d="M458 311H488m-6-5 6 5-6 5"/>
+  <rect class="band" x="498" y="252" width="198" height="119" rx="5"/>
+  <rect class="pa thin" x="498" y="252" width="198" height="119" rx="5"/>
+  <text class="pt acc" x="512" y="284" style="font-size: 16px">Refresh once</text>
+  <text class="pt" x="512" y="311" style="font-size: 13px">Changed blocks in</text>
+  <text class="pt ink" x="512" y="334" style="font-size: 13px">REQUEST_EPILOGUE</text>
+  <path class="pf dash" d="M597 371V390H12V137H20m-5-4 5 4-5 4"/>
+  <text class="pt" x="360" y="416" text-anchor="middle" style="font-size: 13px">The next Run close can capture again</text>
+</svg>
