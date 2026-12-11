@@ -40,6 +40,24 @@
       ],
       "workspace_scoped": false
     },
+    "access_instance_files": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "files"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/files",
+      "retry": "none",
+      "sdk_method": "access",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "access_mounted_files": {
       "idempotency_key": false,
       "if_match": "none",
