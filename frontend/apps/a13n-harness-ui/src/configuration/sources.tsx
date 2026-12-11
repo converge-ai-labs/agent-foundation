@@ -979,7 +979,6 @@ export function SourceDocument({
         {section === "browser" ? (
           <BrowserConfigurationFields
             source={draft!.content}
-            savedSource={source.data?.content ?? ""}
             onChange={(content) => update({ ...draft!, content })}
           />
         ) : section === "envd" ? (

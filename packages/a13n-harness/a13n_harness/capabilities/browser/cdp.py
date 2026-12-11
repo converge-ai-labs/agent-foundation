@@ -14,10 +14,9 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 import anyio
-import httpx2
 from a13n_logging import get_logger
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.protocol import State
 
 from a13n_harness.capabilities.browser import (
@@ -38,29 +37,18 @@ _LOGGER = get_logger(__name__)
 
 async def websocket_url(cdp_url: str) -> str:
     """Resolve a trusted Host endpoint; never expose it as an Agent tool input."""
-    parsed = urlsplit(cdp_url)
-    if parsed.scheme not in {"http", "https", "ws", "wss"} or not parsed.hostname or parsed.fragment:
-        raise BrowserError("Use an HTTP(S) CDP base URL or a WS(S) debugger URL.")
-    if parsed.scheme in {"ws", "wss"}:
-        return cdp_url
-    try:
-        async with httpx2.AsyncClient(timeout=10, trust_env=False) as client:
-            response = await client.get(parsed._replace(path=parsed.path.rstrip("/") + "/json/version").geturl())
-            response.raise_for_status()
-            endpoint = response.json()["webSocketDebuggerUrl"]
-        result = urlsplit(endpoint)
-        if result.scheme not in {"ws", "wss"} or not result.hostname or result.fragment:
-            raise ValueError("Invalid debugger URL")
-        return endpoint
-    except (httpx2.HTTPError, ValueError, KeyError, TypeError) as exc:
-        raise BrowserError("Cannot discover the browser CDP endpoint.") from exc
+    from .discovery import discover_cdp
+
+    return (await discover_cdp(cdp_url)).url
 
 
-class _DirectWebSocket(connect):
+class DirectBrowserWebSocket(connect):
     """One handshake destination: never forward connection secrets through a redirect."""
 
     def process_redirect(self, exc: Exception) -> Exception | str:
-        return BrowserError("Cannot connect to the browser CDP endpoint.")
+        if isinstance(exc, InvalidStatus) and 300 <= exc.response.status_code < 400:
+            return BrowserError("Browser transport redirects are not allowed.")
+        return exc
 
 
 @dataclass(frozen=True)
@@ -138,12 +126,19 @@ class Chromium:
         timeout: float = 10,
         discover: bool = True,
         use_proxy: bool = True,
+        verify_browser: bool = False,
+        discover_targets: bool = True,
     ) -> Chromium:
         from cdp_use import CDPClient
 
         # cdp-use owns protocol dispatch and events. Its start() logs the full secret URL
         # and follows redirects, so the Host supplies only the bounded handshake adapter.
-        url = await websocket_url(endpoint) if discover else endpoint
+        if discover:
+            from .discovery import discover_cdp
+
+            url = (await discover_cdp(endpoint, headers, timeout=min(timeout, 5))).url
+        else:
+            url = endpoint
         parsed = urlsplit(url)
         if parsed.scheme not in {"ws", "wss"} or not parsed.hostname or parsed.fragment:
             raise BrowserError("Use a direct WS(S) browser CDP endpoint.")
@@ -154,7 +149,7 @@ class Chromium:
         transport_logger.disabled = True
         try:
             async with asyncio.timeout(timeout):
-                client.ws = await _DirectWebSocket(
+                client.ws = await DirectBrowserWebSocket(
                     url,
                     additional_headers=headers,
                     proxy=True if use_proxy else None,
@@ -165,7 +160,12 @@ class Chromium:
                 )
                 client._message_handler_task = asyncio.create_task(client._handle_messages())
                 browser = cls(client)
-                await browser.send("Target.setDiscoverTargets", {"discover": True})
+                if verify_browser:
+                    result = await browser.send("Target.getBrowserContexts")
+                    if not isinstance(result.get("browserContextIds"), list):
+                        raise BrowserError("CDP endpoint does not expose browser-level authority.")
+                if discover_targets:
+                    await browser.send("Target.setDiscoverTargets", {"discover": True})
                 return browser
         except BaseException as error:
             with anyio.CancelScope(shield=True), anyio.move_on_after(5):
@@ -177,6 +177,11 @@ class Chromium:
     async def wait_disconnected(self) -> None:
         """Wait for this connection to close without polling or sending a command."""
         await self.client.ws.wait_closed()
+
+    @property
+    def transport_close_code(self) -> int | None:
+        socket = self.client.ws
+        return socket.close_code if isinstance(socket, ClientConnection) else None
 
     @property
     def connected(self) -> bool:
@@ -528,12 +533,19 @@ class Chromium:
         prepare_bounds: Callable[[int, int], Awaitable[None]] | None = None,
         place: Callable[[int, int], Awaitable[None]] | None = None,
         authorize_write: Callable[[], None] | None = None,
+        verify_window: Callable[[int], Awaitable[None]] | None = None,
     ) -> BrowserSize:
         self.require_document(page)
         identity = (await self.window(page))["windowId"]
-        if authorize_write is not None:
-            authorize_write()
-        await self.window_bounds(identity, {"windowState": "normal"})
+
+        async def write(bounds: dict) -> None:
+            if verify_window is not None:
+                await verify_window(identity)
+            if authorize_write is not None:
+                authorize_write()
+            await self.window_bounds(identity, bounds)
+
+        await write({"windowState": "normal"})
         # Restoring a maximized window may change its native decorations after
         # CDP acknowledges the bounds. Verify the actual content size and adjust
         # against current bounds, without viewport emulation or focus changes.
@@ -547,9 +559,7 @@ class Chromium:
                     if bounds.get("windowState", "normal") != "normal":
                         # A WM reacting to a screen resize can overtake the
                         # initial restore. Reassert it within the same deadline.
-                        if authorize_write is not None:
-                            authorize_write()
-                        await self.window_bounds(identity, {"windowState": "normal"})
+                        await write({"windowState": "normal"})
                         matched, previous, clamped = False, None, 0
                         await asyncio.sleep(0.05)
                         continue
@@ -570,12 +580,7 @@ class Chromium:
                         if prepare_bounds is not None:
                             await prepare_bounds(outer_width, outer_height)
                         if place is None:
-                            if authorize_write is not None:
-                                authorize_write()
-                            await self.window_bounds(
-                                identity,
-                                {"left": 0, "top": 0, "width": outer_width, "height": outer_height},
-                            )
+                            await write({"left": 0, "top": 0, "width": outer_width, "height": outer_height})
                         else:
                             await place(outer_width, outer_height)
                     await asyncio.sleep(0.05)
@@ -592,6 +597,7 @@ class Chromium:
         prepare_bounds: Callable[[int, int], Awaitable[None]] | None = None,
         place: Callable[[int, int], Awaitable[None]] | None = None,
         authorize_write: Callable[[], None] | None = None,
+        verify_window: Callable[[int], Awaitable[None]] | None = None,
     ) -> BrowserResizeResult:
         self.require_document(page)
         identity = (await self.window(page))["windowId"]
@@ -606,6 +612,7 @@ class Chromium:
                 prepare_bounds=prepare_bounds,
                 place=place,
                 authorize_write=authorize_write,
+                verify_window=verify_window,
             )
         finally:
             # Invalidate synchronously before awaiting sibling-window discovery, even on cancellation.

@@ -47,6 +47,7 @@ async def open_capture_settings() -> None:
 class MacDesktop:
     """Launch on the logged-in Mac; no display server or remote input channel."""
 
+    viewer = "jpeg"
     wayland = False
     resize_available = False
     window_manager = True

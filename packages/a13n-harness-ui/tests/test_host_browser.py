@@ -1007,6 +1007,25 @@ async def test_macos_pause_never_grants_remote_input(browsers, monkeypatch):
     item = browsers.bindings["thread-a"]
     item.preview_window = 456
     control = await browsers.control("thread-a", item.identity, human=True)
+    from a13n_harness.capabilities.browser.geometry import BrowserResizeResult
+
+    requested = ViewportSize(width=640, height=480)
+    actual = BrowserSize(width=640, height=480)
+    resize = AsyncMock(return_value=BrowserResizeResult(status="ok", requested=requested, actual=actual))
+    browsers.runtime.resize_viewport = resize
+    geometry = await browsers.change_geometry(
+        "thread-a",
+        BrowserGeometryRequest(
+            session_id=item.identity,
+            control_token=control.control_token,
+            control_episode=control.state.control_episode,
+            runtime_generation=control.state.runtime_generation,
+            mode="viewport",
+            size=requested,
+        ),
+    )
+    assert geometry.result.actual == actual
+    resize.assert_awaited_once()
     access = await browsers.access(
         "thread-a",
         BrowserAccessRequest(
@@ -1396,3 +1415,49 @@ async def test_programming_forwarding_keeps_thread_page_and_live_authorization(b
         else:
             await backend.cdp("DOM.getDocument")
     assert browsers.runtime.send.await_count == before
+
+
+@pytest.mark.parametrize("measurement", ["matched", "unavailable", "restarted"])
+async def test_lost_remote_resize_response_remeasures_exact_attachment(browsers, monkeypatch, measurement):
+    from a13n_harness_ui.browser_drivers import A13nRuntimeDriver, RuntimeDescription
+    from a13n_harness_ui.configuration.models import A13nRuntimeBrowserBackend
+
+    config = A13nRuntimeBrowserBackend(
+        kind="a13n_runtime", base_url="http://localhost:1", authentication={"kind": "api_key", "env": "RUNTIME_KEY"}
+    )
+    driver = browsers.driver = A13nRuntimeDriver(config, None)
+    browsers.desktop = None
+    driver.description = RuntimeDescription.model_validate(
+        {
+            "runtime_id": "original",
+            "owner_epoch": 1,
+            "phase": "ready",
+            "protocol_version": 1,
+            "viewer_generation": "viewer",
+            "display_size": {"width": 1280, "height": 800},
+            "capabilities": {"observer": True, "clipboard": "none", "desktop_resize": True, "viewer_path": "/viewer"},
+        }
+    )
+    driver.size = driver.description.display_size
+    expected = BrowserSize(width=900, height=700)
+    resize = AsyncMock(side_effect=BrowserError("response lost"))
+    monkeypatch.setattr(driver, "owner_request", resize)
+    monkeypatch.setattr(driver, "take_control", AsyncMock())
+    request = await take_geometry(browsers, width=900, height=700)
+    stamp = driver.description.model_copy(
+        update={
+            "display_size": None if measurement == "unavailable" else expected,
+            "runtime_id": "new" if measurement == "restarted" else "original",
+        }
+    )
+    describe = AsyncMock(return_value=stamp)
+    monkeypatch.setattr(driver, "describe", describe)
+    monkeypatch.setattr(driver, "grants", {"control": Mock(seq=1)})
+    with pytest.raises(HarnessUiError, match="could not be verified"):
+        await browsers.change_geometry("thread-a", request)
+    resize.assert_awaited_once_with("geometry", size={"width": 900, "height": 700}, seq=1)
+    describe.assert_awaited_once()
+    assert browsers.display_size() == (expected if measurement == "matched" else None)
+    assert browsers.control_token == request.control_token
+    assert all(binding.page.requires_observation for binding in browsers.bindings.values())
+    browsers.clear_lease()

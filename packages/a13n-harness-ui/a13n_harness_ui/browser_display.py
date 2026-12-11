@@ -208,6 +208,8 @@ FIXED_DESKTOP = (1366, 1024)
 class VncDesktop:
     """One private graphical session; browser processes and access belong to the Host."""
 
+    viewer = "vnc"
+
     def __init__(self, desktop: VncExecutable, size: tuple[int, int] = FIXED_DESKTOP) -> None:
         self.desktop = desktop
         self.resources = AsyncExitStack()

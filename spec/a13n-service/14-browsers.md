@@ -82,6 +82,23 @@ One allocation owns one StatefulSet and one profile claim. The first native crea
 
 Stop waits for the controller to observe scale-down and for the Pod to disappear before reporting `stopped`. A start reuses the exact retained claim. Release fences activation or restart on the native allocation before removing it and confirms disappearance of the Pod, claim and credential before reporting `deleted`. An object with a different native identity is never adopted or deleted in place of a recorded allocation. Kubernetes API credentials belong to Service runtime roles, not Browser Pods.
 
+### Standalone attached runtime
+
+`a13n-browser --access-mode attached --credential-file <path>` runs a standalone browser for an attaching Host. The omitted/default `service` mode preserves Docker and Kubernetes provider behavior, including the private viewer listener (port 6081 by default in the image) and existing control protocol. Attached mode binds its internal WebSocket-to-VNC listener to loopback and exposes one gateway origin. A reverse proxy hosting it under a path prefix strips that prefix before forwarding.
+
+| Route                  | Contract                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `GET /ready`           | Runtime health; returns 503 during unconfirmed owner cleanup.                                                             |
+| `WS /control`          | Bearer authentication; one JSON request and response without a WebSocket subprotocol.                                     |
+| `WS /cdp/{runtime_id}` | Bearer authentication plus `X-A13n-Owner-Id` and `X-A13n-Owner-Epoch`; no WebSocket subprotocol.                          |
+| `WS /viewer`           | Same authenticated owner fence plus `X-A13n-Viewer-Grant`; requires the `binary` WebSocket subprotocol and binary frames. |
+
+`describe` is read-only and returns protocol version `1`, `runtime_id`, `owner_epoch`, `phase` (`detached`, `settling`, `ready`), `viewer_generation`, measured `display_size` when available, and `capabilities` (`observer`, `clipboard: none`, `desktop_resize`, `viewer_path: /viewer`). `attach` takes `runtime_id`, `expected_owner_epoch`, and `owner_id`. The current owner can retry its attach idempotently; a different owner must compare-and-swap the current epoch or receive `owner_conflict`. `detach` takes `runtime_id`, `owner_epoch`, and `owner_id`; it releases only the exact attachment and supports retry of the same completed or settling detach until replaced.
+
+A transition fences old upgrades and relay registration, cancels and drains both sets of relays, and revokes guest tokens and input before confirming desktop settle. The gateway publishes the new owner as `ready` only after settle succeeds. Otherwise it stays `settling` and reports `input_cleanup_unconfirmed`. Mutations and relays using a superseded attachment receive `owner_fenced`. Detaching ends authority, not the Chromium process or profile.
+
+`ensure_viewer` and `revoke_viewer` take the owner fence and a slot (`mode: view` or `control`) with monotonically increasing `seq`; ensure also takes `expires_at`. View is shared and server-enforced view-only; control is exclusive. The slots have independent credentials, deadlines and fencing; retiring grants removes their records without consuming legacy revocation history. `geometry` takes a target `size`. Supply the live control sequence while the control slot is active; omit it for owner automation when the control slot is empty. The runtime returns the measured desktop size if resizing is supported. If a guest operation cannot be reached, the gateway returns `guest_unavailable`; an unconfirmed owner transition returns `input_cleanup_unconfirmed` and stays `settling`. The viewer gateway sends the verified grant to its fixed loopback upstream and forwards neither the Bearer header nor arbitrary upstream addresses. Grant material and internal viewer URLs are excluded from logs.
+
 ## Tab access and ownership
 
 Both access modes share one browser profile, cookies and login state. Thread mode restricts native browser-tool targets, not account identity or the human viewer's visibility.

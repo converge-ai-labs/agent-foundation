@@ -15,6 +15,7 @@ from a13n_harness.capabilities import BrowserUseCapability
 from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.capabilities.browser.actions import Fill, Press, Ref
 from a13n_harness.capabilities.browser.cdp import Chromium
+from a13n_harness.capabilities.browser.geometry import BrowserSize, ViewportSize
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
 
 pytestmark = pytest.mark.anyio
@@ -277,6 +278,35 @@ async def test_empty_scope_reopens_in_its_own_window_and_resizes_content(native_
             await runtime.resize_window(left.page, width, height)
             assert await runtime.evaluate(left.page, "[innerWidth, innerHeight]") == [width, height]
         assert len(await right.tabs("list")) == 1
+    finally:
+        await runtime.close()
+
+
+async def test_target_only_resizes_its_native_window_but_not_a_shared_window(native_browser):
+    endpoint, _ = native_browser
+    runtime = await Chromium.connect(endpoint)
+    try:
+        foreign = await runtime.create(new_window=False)
+        scope = CdpBrowserBackend(runtime, new_window=True, tab_placement="target_only")
+        await scope.tabs("new")
+        assert {tab.target for tab in await scope.tabs("list")} == {scope.page.target}
+        assert (await runtime.window(foreign))["windowId"] != (await runtime.window(scope.page))["windowId"]
+        before = await runtime.viewport(foreign)
+        owned_size = ViewportSize(width=806, height=642)
+        actual = BrowserSize(width=owned_size.width, height=owned_size.height)
+        assert (await scope.resize_selected_viewport(owned_size)).actual == actual
+        assert await runtime.viewport(foreign) == before
+
+        # A human opens a tab in the foreground window without an opener.
+        await runtime.activate(scope.page)
+        sibling = await runtime.create(new_window=False)
+        assert (await runtime.window(sibling))["windowId"] == (await runtime.window(scope.page))["windowId"]
+        refused = await scope.resize_selected_viewport(ViewportSize(width=700, height=510))
+        assert refused.status == "unsupported"
+        assert await runtime.viewport(scope.page) == actual
+        await scope.close()
+        live = {target["targetId"] for target in (await runtime.send("Target.getTargets"))["targetInfos"]}
+        assert {foreign.target, sibling.target} <= live
     finally:
         await runtime.close()
 

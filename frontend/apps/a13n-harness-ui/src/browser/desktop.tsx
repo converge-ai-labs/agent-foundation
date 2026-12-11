@@ -67,6 +67,53 @@ function CaptureStatus({
   );
 }
 
+function connectWithViewerPassword(url: string, signal: AbortSignal) {
+  return new Promise<{ socket: WebSocket; password: string }>(
+    (resolve, reject) => {
+      const socket = new WebSocket(url, ["binary"]);
+      const fail = () => {
+        socket.close();
+        reject(new Error("Connection rejected"));
+      };
+      const events = new AbortController();
+      const cancel = () => {
+        events.abort();
+        fail();
+      };
+      if (signal.aborted) {
+        cancel();
+        return;
+      }
+      signal.addEventListener("abort", cancel, { once: true });
+      socket.addEventListener(
+        "close",
+        () => {
+          events.abort();
+          signal.removeEventListener("abort", cancel);
+          reject(new Error("Disconnected"));
+        },
+        { once: true, signal: events.signal },
+      );
+      socket.addEventListener(
+        "message",
+        (event) => {
+          try {
+            if (typeof event.data !== "string") throw new Error();
+            const data = JSON.parse(event.data);
+            if (typeof data?.password !== "string") throw new Error();
+            events.abort();
+            // Leave the admission abort listener active until the component closes the channel.
+            resolve({ socket, password: data.password });
+          } catch {
+            cancel();
+          }
+        },
+        { once: true, signal: events.signal },
+      );
+    },
+  );
+}
+
 export type BrowserScale = "fit" | "50" | "75" | "100" | "125" | "150" | "200";
 
 export function Desktop({
@@ -174,7 +221,8 @@ export function Desktop({
     },
     [],
   );
-  const nativePreview = session.platform === "macos";
+  const nativePreview = session.features?.viewer === "jpeg";
+  const clipboardAvailable = session.features?.clipboard !== "none";
   const zoom = scale === "fit" ? 1 : Number(scale) / 100;
   const interactive =
     connected &&
@@ -377,9 +425,23 @@ export function Desktop({
         }
         const { default: RFB } = await import("@novnc/novnc");
         if (disposed || failed) return;
-        connection = new RFB(host.current!, url.toString(), {
-          credentials: { password: access.password },
-        });
+        const deferred =
+          access.password === null
+            ? await connectWithViewerPassword(url.toString(), admission.signal)
+            : undefined;
+        if (disposed || failed) {
+          deferred?.socket.close();
+          return;
+        }
+        connection = new RFB(
+          host.current!,
+          deferred?.socket ?? url.toString(),
+          {
+            credentials: {
+              password: deferred?.password ?? access.password ?? "",
+            },
+          },
+        );
         rfb.current = connection;
         connection.viewOnly = true;
         connection.scaleViewport = true;
@@ -422,28 +484,29 @@ export function Desktop({
             if (ticketToken && access.control) {
               const active = () =>
                 inputAllowed.current && rfb.current === connection;
-              input = bindTextInput({
-                root: host.current!,
-                active,
-                connection: connection!,
-                commit: (text) => bridge?.pasteText(text),
-              });
-              textInput.current = input;
               keyboard = bindKeyboard({
                 root: host.current!,
                 active,
                 connection: connection!,
-                targetMac: session.platform === "macos",
               });
-              bridge = bindClipboard({
-                root: host.current!,
-                active,
-                connection: connection!,
-                shortcut: keyboard.shortcut,
-                notice: setClipboardError,
-              });
-              clipboard.current = bridge;
-              if (editing.current) void bridge.suspend();
+              if (clipboardAvailable) {
+                input = bindTextInput({
+                  root: host.current!,
+                  active,
+                  connection: connection!,
+                  commit: (text) => bridge?.pasteText(text),
+                });
+                textInput.current = input;
+                bridge = bindClipboard({
+                  root: host.current!,
+                  active,
+                  connection: connection!,
+                  shortcut: keyboard.shortcut,
+                  notice: setClipboardError,
+                });
+                clipboard.current = bridge;
+                if (editing.current) void bridge.suspend();
+              }
             }
           }
         });
@@ -453,6 +516,7 @@ export function Desktop({
         connection.addEventListener("securityfailure", () =>
           fail("Connection rejected"),
         );
+        deferred?.socket.send("ready");
       } catch (cause) {
         fail(
           cause instanceof Error ? cause.message : String(cause),
@@ -495,7 +559,8 @@ export function Desktop({
     client,
     threadId,
     session.session_id,
-    session.platform,
+    nativePreview,
+    clipboardAvailable,
     session.control,
     ticketToken,
     reconnect,

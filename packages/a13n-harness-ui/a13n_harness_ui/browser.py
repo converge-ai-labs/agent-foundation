@@ -33,14 +33,33 @@ from a13n_harness.capabilities.browser.geometry import (
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
 from pydantic import Field, JsonValue
 
-from a13n_harness_ui.browser_capture import WindowPreview, window_ids
-from a13n_harness_ui.browser_display import FIXED_DESKTOP, VncDesktop, sway_command, sway_windows
+from a13n_harness_ui.browser_capture import window_ids
+from a13n_harness_ui.browser_display import VncDesktop, sway_command, sway_windows
+from a13n_harness_ui.browser_drivers import (
+    A13nRuntimeDriver,
+    BrowserAttachment,
+    BrowserDriver,
+    BrowserFeatures,
+    BrowserPresentation,
+    ExternalCdpDriver,
+    LocalBrowserDriver,
+    LocalLinuxDriver,
+    LocalMacDriver,
+    LocalPresentation,
+    OwnerFenced,
+    ViewerChannel,
+    destination_display,
+)
 from a13n_harness_ui.browser_handback import BrowserHandback
 from a13n_harness_ui.browser_macos import MacDesktop, open_capture_settings
 from a13n_harness_ui.browser_setup import BrowserPlatform, BrowserSetup, host_platform, inspect_browser
-from a13n_harness_ui.browser_vnc import VncConnection
-from a13n_harness_ui.configuration.models import BrowserConfiguration
+from a13n_harness_ui.configuration.models import (
+    A13nRuntimeBrowserBackend,
+    BrowserConfiguration,
+    ExternalCdpBrowserBackend,
+)
 from a13n_harness_ui.errors import HarnessUiError
+from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
 from a13n_harness_ui.surfaces import SurfaceModel
 
 CONTROL_LEASE_SECONDS = 300
@@ -56,6 +75,7 @@ class BrowserState(SurfaceModel):
     control_remaining_seconds: float | None = None
     url: str = ""
     error: str | None = None
+    features: BrowserFeatures = Field(default_factory=BrowserFeatures)
     resize_available: bool = True
     viewport_resize_available: bool = False
     display_size: BrowserSize | None = None
@@ -64,11 +84,44 @@ class BrowserState(SurfaceModel):
     runtime_generation: str = ""
 
 
+class BrowserBackendSummary(SurfaceModel):
+    kind: Literal["local", "external_cdp", "a13n_runtime"] = "local"
+    endpoint_display: str | None = None
+
+
+class BrowserConfigurationSummary(SurfaceModel):
+    mode: Literal["auto", "disabled"] = "auto"
+    backend: BrowserBackendSummary = Field(default_factory=BrowserBackendSummary)
+    executable: str | None = None
+    vnc_executable: str | None = None
+    default_display_size: DisplaySize | None = None
+
+    @classmethod
+    def from_configuration(cls, configuration: BrowserConfiguration) -> BrowserConfigurationSummary:
+        backend = configuration.backend
+        address = (
+            destination_display(backend.endpoint)
+            if isinstance(backend, ExternalCdpBrowserBackend)
+            else destination_display(backend.base_url)
+            if isinstance(backend, A13nRuntimeBrowserBackend)
+            else None
+        )
+        return cls(
+            mode=configuration.mode,
+            backend=BrowserBackendSummary(kind=backend.kind, endpoint_display=address),
+            executable=configuration.executable,
+            vnc_executable=configuration.vnc_executable,
+            default_display_size=configuration.default_display_size,
+        )
+
+
 class BrowserRuntimeState(SurfaceModel):
     platform: BrowserPlatform = Field(default_factory=host_platform)
     status: Literal["disabled", "starting", "ready", "failed"] = "disabled"
-    configuration: BrowserConfiguration = Field(default_factory=BrowserConfiguration)
+    configuration: BrowserConfigurationSummary = Field(default_factory=BrowserConfigurationSummary)
+    features: BrowserFeatures = Field(default_factory=BrowserFeatures)
     available: bool = False
+    restart_required: bool = False
     error: str | None = None
 
 
@@ -100,7 +153,7 @@ class BrowserAccess(SurfaceModel):
     protocol: Literal["vnc", "jpeg"] = "vnc"
     ticket: str
     control: bool
-    password: str = Field(repr=False)
+    password: str | None = Field(repr=False)
 
 
 class BrowserControl(SurfaceModel):
@@ -162,9 +215,15 @@ class HostBrowsers:
         authorize: Callable[[str], Awaitable[None]],
         configuration: BrowserConfiguration | None = None,
         no_sandbox: bool = False,
+        api_keys: ApiKeyStore | None = None,
     ) -> None:
         self.configuration = configuration or BrowserConfiguration()
         self.no_sandbox = no_sandbox
+        self.api_keys = api_keys
+        self.driver = self.external_driver(self.configuration)
+        self.local_driver: LocalBrowserDriver | None = None
+        self.attachment: BrowserAttachment | None = None
+        self.remote_viewport_resize: Literal["native", "unsupported", "unknown"] = "unknown"
         self.root = root / "profile"
         self.available, self.authorize = available, authorize
         self.handback = BrowserHandback()
@@ -191,15 +250,63 @@ class HostBrowsers:
         self.lease_task: asyncio.Task[None] | None = None
         self.control_episode = 0
         self.tickets: dict[str, tuple[str, str, int, bool, float]] = {}
-        self.connections: dict[VncConnection | WindowPreview, str] = {}
-        self.controller: VncConnection | None = None
+        self.connections: dict[ViewerChannel, str] = {}
+        self.controller: ViewerChannel | None = None
         self.generation = 0
+        self.control_generation = 0
         self.runtime_generation = ""
         self.geometry_revision = 0
         self.geometry_changed = asyncio.Event()
         self.measured_viewports: dict[str, BrowserSize] = {}
         self.display_unconfirmed = False
         self.geometry_changing = False
+
+    def external_driver(self, configuration: BrowserConfiguration) -> BrowserDriver | None:
+        match configuration.backend:
+            case ExternalCdpBrowserBackend() as backend:
+                return ExternalCdpDriver(backend, self.api_keys)
+            case A13nRuntimeBrowserBackend() as backend:
+                return A13nRuntimeDriver(backend, self.api_keys)
+            case _:
+                return None
+
+    @property
+    def features(self) -> BrowserFeatures:
+        if self.driver is not None:
+            return self.driver.features.model_copy(update={"viewport_resize": self.remote_viewport_resize})
+        viewer = self.desktop.viewer if self.desktop else {"macos": "jpeg", "linux": "vnc"}.get(host_platform())
+        if viewer == "jpeg":
+            return LocalMacDriver.features
+        if viewer == "vnc":
+            return LocalLinuxDriver.features.model_copy(
+                update={
+                    "desktop_resize": bool(self.desktop and self.desktop.resize_available),
+                    "clipboard": "unicode_text" if self.desktop and self.desktop.wayland else "text",
+                }
+            )
+        return BrowserFeatures()
+
+    @property
+    def presentation(self) -> BrowserPresentation | None:
+        if self.attachment is not None:
+            return self.attachment.presentation
+        if self.desktop is not None:
+            return LocalPresentation(self.desktop, "jpeg" if self.features.viewer == "jpeg" else "vnc")
+        return None
+
+    def make_scope(self, thread_id: str, item: Binding, runtime: Chromium | None = None) -> CdpBrowserBackend:
+        browser = runtime or self.runtime
+        assert browser is not None
+
+        def check_access() -> None:
+            self.checked(thread_id, item.identity)
+
+        return CdpBrowserBackend(
+            browser,
+            new_window=not isinstance(self.driver, ExternalCdpDriver),
+            check_access=check_access,
+            tab_placement="target_only" if self.driver is not None else "thread_window",
+        )
 
     def publish_geometry(self, *, changed: bool = False) -> None:
         if changed:
@@ -208,7 +315,11 @@ class HostBrowsers:
         previous.set()
 
     def display_size(self) -> BrowserSize | None:
-        if not self.runtime_failed and not self.display_unconfirmed and isinstance(self.desktop, VncDesktop):
+        if self.runtime_failed or self.display_unconfirmed:
+            return None
+        if isinstance(self.driver, A13nRuntimeDriver):
+            return self.driver.size
+        if isinstance(self.desktop, VncDesktop):
             return BrowserSize(width=self.desktop.size[0], height=self.desktop.size[1])
         return None
 
@@ -233,7 +344,8 @@ class HostBrowsers:
                 if self.startup_error
                 else "starting"
             ),
-            configuration=self.configuration,
+            configuration=BrowserConfigurationSummary.from_configuration(self.configuration),
+            features=self.features,
             available=self.available,
             error=self.startup_error if enabled else self.unavailable_reason(),
         )
@@ -245,6 +357,7 @@ class HostBrowsers:
                 return BrowserState()
             return BrowserState(
                 status="failed" if self.startup_error else "enabled" if self.runtime_ready else "starting",
+                features=self.features,
                 error=self.startup_error,
                 geometry_revision=self.geometry_revision,
                 runtime_generation=self.runtime_generation,
@@ -260,8 +373,11 @@ class HostBrowsers:
             ),
             url=item.page.url if item.page else "",
             error=item.error,
-            resize_available=bool(self.desktop and self.desktop.resize_available),
-            viewport_resize_available=self.desktop is not None and item.status == "ready" and item.page is not None,
+            features=self.features,
+            resize_available=self.features.desktop_resize,
+            viewport_resize_available=(
+                self.features.viewport_resize != "unsupported" and item.status == "ready" and item.page is not None
+            ),
             display_size=self.display_size(),
             page_viewport=self.measured_viewports.get(item.page.target) if item.page else None,
             geometry_revision=self.geometry_revision,
@@ -308,10 +424,7 @@ class HostBrowsers:
         if item is None or item.status in {"stopped", "failed"}:
             item = self.bindings[thread_id] = Binding(status="ready")
 
-            def check_access() -> None:
-                self.checked(thread_id, item.identity)
-
-            item.scope = CdpBrowserBackend(self.runtime, new_window=True, check_access=check_access)
+            item.scope = self.make_scope(thread_id, item)
         return item.identity
 
     async def open(self, thread_id: str) -> BrowserState:
@@ -339,12 +452,15 @@ class HostBrowsers:
         return item
 
     async def inspect(self, configuration: BrowserConfiguration) -> BrowserSetup:
-        return await inspect_browser(configuration, no_sandbox=self.no_sandbox)
+        if configuration.mode == "disabled":
+            return await inspect_browser(configuration, no_sandbox=self.no_sandbox)
+        driver = self.external_driver(configuration)
+        return await driver.check() if driver else await inspect_browser(configuration, no_sandbox=self.no_sandbox)
 
     def require_macos(self) -> None:
         if not self.available:
             raise failure("Enable WebUI Host computer sharing first.", "disabled")
-        if host_platform() != "macos":
+        if self.features.settings_action != "screen_recording":
             raise failure("Screen Recording settings require a macOS Host.", "unsupported")
 
     async def open_macos_settings(self) -> None:
@@ -362,7 +478,12 @@ class HostBrowsers:
 
     async def enable(self, thread_id: str) -> BrowserState:
         await self.authorize(thread_id)
-        await require_browser(self.configuration, no_sandbox=self.no_sandbox)
+        if self.driver is None:
+            await require_browser(self.configuration, no_sandbox=self.no_sandbox)
+        else:
+            result = await self.driver.check()
+            if not result.ready:
+                raise failure(result.message, "runtime_not_ready")
         self.bindings.setdefault(thread_id, Binding())
         return self.state(thread_id)
 
@@ -383,13 +504,22 @@ class HostBrowsers:
             self.connections.pop(connection, None)
 
     async def revoke(self) -> None:
-        self.generation += 1
+        self.control_generation += 1
         self.control_token = ""
-        self.controller = None
+        controller, self.controller = self.controller, None
         try:
-            await self.settle_viewers()
-            if self.desktop:
-                await self.desktop.settle_input()
+            if isinstance(self.driver, A13nRuntimeDriver):
+                self.tickets = {key: value for key, value in self.tickets.items() if not value[3]}
+                if controller is not None:
+                    controller.close()
+                    self.connections.pop(controller, None)
+                    async with asyncio.timeout(5):
+                        await controller.wait_closed()
+            else:
+                self.generation += 1
+                await self.settle_viewers()
+            if presentation := self.presentation:
+                await presentation.settle_input()
         except Exception:
             self.failed("VNC input authority could not be renewed. Start the browser again.")
             raise
@@ -416,6 +546,13 @@ class HostBrowsers:
     create_linux_desktop = staticmethod(VncDesktop)
 
     async def launch(self) -> None:
+        if self.driver is not None:
+            if self.runtime_failed or self.runtime is None or not self.runtime.connected:
+                await self.close_runtime()
+                self.attachment = await self.driver.attach()
+                self.install_external(self.attachment, new_generation=True)
+                self.monitor = asyncio.create_task(self.watch_external())
+            return
         if (
             not self.runtime_failed
             and self.runtime is not None
@@ -425,70 +562,24 @@ class HostBrowsers:
             return
         await self.close_runtime()
         preparation = await require_browser(self.configuration, no_sandbox=self.no_sandbox)
-        assert preparation.browser is not None
+        driver: LocalBrowserDriver
         if preparation.platform == "macos":
-            self.desktop = MacDesktop()
+            driver = LocalMacDriver(preparation, MacDesktop(), self.root, self.no_sandbox)
         else:
-            assert preparation.vnc is not None
-            size = self.configuration.default_display_size
-            self.desktop = self.create_linux_desktop(
-                preparation.vnc, (size.width, size.height) if size else FIXED_DESKTOP
-            )
+            desktop = LocalLinuxDriver.make_desktop(preparation, self.configuration, self.create_linux_desktop)
+            driver = LocalLinuxDriver(preparation, desktop, self.root, self.no_sandbox)
+        self.local_driver = driver
+        self.desktop = driver.desktop
         try:
-            await self.desktop.start()
+            self.attachment = await driver.attach()
+            self.runtime = self.attachment.chromium
+            self.process = driver.process
+            address = driver.address
+            assert address is not None and self.process is not None
             self.runtime_generation = secrets.token_hex(12)
             self.display_unconfirmed = False
             self.measured_viewports.clear()
             self.publish_geometry()
-        except BaseException:
-            await self.close_runtime()
-            raise
-        await asyncio.to_thread(self.root.mkdir, mode=0o700, parents=True, exist_ok=True)
-        endpoint = self.root / "DevToolsActivePort"
-        endpoint.unlink(missing_ok=True)
-        arguments = [
-            preparation.browser.path,
-            f"--user-data-dir={self.root}",
-            "--remote-debugging-address=127.0.0.1",
-            "--remote-debugging-port=0",
-            *self.desktop.chromium_arguments,
-            "--window-position=0,0",
-            "--mute-audio",
-            # Owned windows must keep rendering for page-targeted CDP input
-            # even when another Thread's native window is in front.
-            "--disable-background-timer-throttling",
-            "--disable-backgrounding-occluded-windows",
-            "--disable-renderer-backgrounding",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "about:blank",
-        ]
-        if preparation.platform == "linux":
-            # The private desktop cannot unlock the Host's login keyring.
-            # Basic storage keeps cookie initialization from waiting on it.
-            arguments.append("--password-store=basic")
-        if self.no_sandbox:
-            arguments.append("--no-sandbox")
-        self.process = await asyncio.create_subprocess_exec(
-            *arguments, env=self.desktop.env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
-        )
-        try:
-            async with asyncio.timeout(20):
-                while True:
-                    if self.process.returncode is not None:
-                        raise RuntimeError(
-                            "Chromium exited during startup; check executable, system libraries and profile ownership"
-                        )
-                    if endpoint.exists():
-                        parts = (await asyncio.to_thread(endpoint.read_text)).splitlines()
-                        if len(parts) == 2 and parts[0].isdecimal() and parts[1].startswith("/devtools/browser/"):
-                            break
-                    await asyncio.sleep(0.05)
-            address = f"ws://127.0.0.1:{parts[0]}{parts[1]}"
-            self.runtime = await Chromium.connect(address)
-            downloads = self.root.parent / "downloads"
-            await asyncio.to_thread(downloads.mkdir, mode=0o700, parents=True, exist_ok=True)
-            await self.runtime.configure_downloads(str(downloads))
             self.runtime.opened = self.opened
             self.runtime.closed = self.page_closed
             initial = (await self.runtime.send("Target.getTargets"))["targetInfos"]
@@ -529,6 +620,84 @@ class HostBrowsers:
             await self.close_runtime()
             raise
 
+    def install_external(self, attachment: BrowserAttachment, *, new_generation: bool) -> None:
+        self.attachment = attachment
+        self.runtime = attachment.chromium
+        self.runtime.closed = self.page_closed
+        self.runtime.opened = self.opened
+        self.runtime_failed = False
+        self.display_unconfirmed = False
+        if new_generation:
+            self.runtime_generation = secrets.token_hex(12)
+            self.remote_viewport_resize = "unknown"
+        self.measured_viewports.clear()
+        self.publish_geometry(changed=True)
+
+    async def watch_external(self) -> None:
+        driver = self.driver
+        assert driver is not None
+        while self.attachment is not None and not self.runtime_failed:
+            previous = self.attachment
+            await previous.chromium.wait_disconnected()
+            if self.attachment is not previous:
+                return
+            self.runtime_ready = False
+            self.generation += 1
+            self.revoke_viewers()
+            self.publish_geometry()
+            async with self.control_lock, self.lifecycle:
+                if self.attachment is not previous or self.runtime_failed:
+                    return
+                if previous.chromium.transport_close_code == 4003 and isinstance(driver, A13nRuntimeDriver):
+                    self.failed(str(driver.mark_fenced()))
+                    return
+                scopes = [
+                    (thread, item, item.scope.targets, item.page.target if item.page else None)
+                    for thread, item in self.bindings.items()
+                    if item.scope is not None and not item.retiring and item.status == "ready"
+                ]
+                for item in self.bindings.values():
+                    if item.scope:
+                        item.scope.retire()
+                try:
+                    await self.settle_viewers()
+                    await previous.chromium.close()
+                    replacement = await driver.attach(previous)
+                    same = previous.incarnation is not None and previous.incarnation == replacement.incarnation
+                    self.install_external(replacement, new_generation=not same)
+                    if same and replacement.presentation is not None:
+                        await replacement.presentation.settle_input()
+                    self.clear_lease()
+                    self.human_thread = self.control_token = ""
+                    self.controller = None
+                    self.released.set()
+                    self.handback.stop()
+                    live = (
+                        {
+                            info["targetId"]
+                            for info in (await replacement.chromium.send("Target.getTargets"))["targetInfos"]
+                        }
+                        if same
+                        else set()
+                    )
+                    for thread, item, targets, selected in scopes:
+                        if not same:
+                            item.retiring = True
+                            item.closed.set()
+                            item = self.bindings[thread] = Binding(status="ready")
+                        scope = self.make_scope(thread, item, replacement.chromium)
+                        await self.restore_scope(scope, targets & live, selected)
+                        item.scope = scope
+                except (BrowserError, OSError, TimeoutError):
+                    self.failed(
+                        "Browser connection could not be restored. Open the browser to retry."
+                        if not (isinstance(driver, A13nRuntimeDriver) and driver.fenced)
+                        else str(OwnerFenced())
+                    )
+                    return
+                self.runtime_ready = True
+                self.publish_geometry()
+
     async def watch_connection(self, address: str) -> None:
         """Reconnect only the transport to this launch's exact browser endpoint."""
         while self.runtime is not None and not self.runtime_failed:
@@ -566,14 +735,7 @@ class HostBrowsers:
             replacements = []
             for item, old, selected in bindings:
                 scope = CdpBrowserBackend(runtime, new_window=old.new_window, check_access=old.check_access)
-                for target in sorted(old.targets & live):
-                    try:
-                        await scope.attach(target, select=target == selected or not scope.targets)
-                    except BrowserError:
-                        # A user can close a tab while the transport is reconnecting.
-                        remaining = (await runtime.send("Target.getTargets"))["targetInfos"]
-                        if any(info["targetId"] == target for info in remaining):
-                            raise
+                await self.restore_scope(scope, old.targets & live, selected)
                 if self.human_thread:
                     await scope.pause()
                 replacements.append((item, scope))
@@ -587,8 +749,20 @@ class HostBrowsers:
             await runtime.close()
             raise
 
+    @staticmethod
+    async def restore_scope(scope: CdpBrowserBackend, targets: frozenset[str], selected: str | None) -> None:
+        # Attach the old selection first. A page can close between discovery and attach.
+        for target in sorted(targets, key=lambda identity: (identity != selected, identity)):
+            try:
+                await scope.attach(target, select=not scope.targets)
+            except BrowserError:
+                await scope.tabs("list")
+                remaining = await scope.browser.send("Target.getTargets")
+                if any(info["targetId"] == target for info in remaining["targetInfos"]):
+                    raise
+
     def preview_windows(self) -> set[int] | None:
-        if not isinstance(self.desktop, MacDesktop) or not self.process:
+        if self.features.viewer != "jpeg" or not self.process:
             return set()
         try:
             return window_ids(self.process.pid)
@@ -597,7 +771,7 @@ class HostBrowsers:
             return None
 
     async def bind_preview(self, item: Binding, before: set[int] | None) -> None:
-        if not isinstance(self.desktop, MacDesktop) or before is None:
+        if self.features.viewer != "jpeg" or before is None:
             return
         # A preview must belong to the exact newly created native window.
         for _ in range(40):
@@ -631,17 +805,22 @@ class HostBrowsers:
         return self.native_windows[identity]
 
     async def focus(self, page: Page) -> None:
+        if self.driver is not None:
+            if self.features.viewer != "none" and self.runtime is not None:
+                await self.runtime.send("Page.bringToFront", page=page)
+            return
         assert self.runtime and self.desktop
         await self.runtime.activate(page)
         if self.desktop.wayland:
             await sway_command(self.desktop.env, await self.native_window(page), "focus")
 
     async def layout(self, page: Page) -> None:
+        if self.driver is not None:
+            await self.measure_viewport(page)
+            return
         assert self.runtime and self.desktop
         identity = (await self.runtime.window(page))["windowId"]
-        if isinstance(self.desktop, MacDesktop):
-            await self.runtime.window_bounds(identity, {"windowState": "maximized"})
-        else:
+        if isinstance(self.desktop, VncDesktop):
             width, height = self.desktop.size
             await self.runtime.window_bounds(identity, {"windowState": "normal"})
             if self.desktop.wayland:
@@ -655,12 +834,18 @@ class HostBrowsers:
                 await self.runtime.window_bounds(identity, {"left": 0, "top": 0, "width": width, "height": height})
             if self.desktop.window_manager:
                 await self.runtime.window_bounds(identity, {"windowState": "maximized"})
+        else:
+            await self.runtime.window_bounds(identity, {"windowState": "maximized"})
         await self.measure_viewport(page)
 
     def opened(self, info: dict) -> None:
         # Harness claims opener-linked popups. The Host records exact targets
         # created during human input and admits them only after revoking input.
-        if info.get("type") == "page" and self.human_thread:
+        if info.get("type") != "page":
+            return
+        if self.driver is not None:
+            self.publish_geometry()
+        elif self.human_thread:
             item = self.bindings.get(self.human_thread)
             if item and item.status == "ready":
                 self.human_tabs[info["targetId"]] = (self.human_thread, item.identity)
@@ -699,18 +884,13 @@ class HostBrowsers:
                 assert self.runtime is not None
                 if item.page is None:
                     before = self.preview_windows()
-                    page = await self.runtime.create(new_window=True)
-
-                    def check_access() -> None:
-                        self.checked(thread_id, item.identity)
-
                     if item.scope is None:
-                        item.scope = CdpBrowserBackend(self.runtime, page, check_access=check_access)
-                    else:
-                        await item.scope.attach(page.target)
-                    await self.layout(page)
-                    await self.focus(page)
-                    await self.bind_preview(item, before)
+                        item.scope = self.make_scope(thread_id, item)
+                    await item.scope.tabs("new")
+                    page = item.scope.page
+                    await self.initialize_first_page(item, page, before)
+                    # This first page has no prior observations or input authority to invalidate.
+                    page.requires_observation = False
                 item.status = "ready"
             except Exception as exc:
                 item.status, item.error = "failed", str(exc)
@@ -718,6 +898,11 @@ class HostBrowsers:
                 raise failure(f"Chromium startup failed: {exc}", "runtime_unavailable") from exc
             self.publish_geometry()
             return self.state(thread_id)
+
+    async def initialize_first_page(self, item: Binding, page: Page, before: set[int] | None) -> None:
+        await self.layout(page)
+        await self.focus(page)
+        await self.bind_preview(item, before)
 
     async def stop(self, thread_id: str, binding: str) -> BrowserState:
         await self.authorize(thread_id)
@@ -746,11 +931,7 @@ class HostBrowsers:
             if item.scope:
                 await item.scope.close()
             if self.runtime is not None and not self.runtime_failed:
-
-                def check_access() -> None:
-                    self.checked(thread_id, binding)
-
-                item.scope = CdpBrowserBackend(self.runtime, new_window=True, check_access=check_access)
+                item.scope = self.make_scope(thread_id, item)
                 item.preview_window = None
             self.publish_geometry()
             return self.state(thread_id)
@@ -785,8 +966,15 @@ class HostBrowsers:
                         with suppress(TimeoutError, OSError, RuntimeError), anyio.fail_after(2):
                             self.desktop.size = await self.desktop.measure()
                             self.display_unconfirmed = False
+                    elif isinstance(self.driver, A13nRuntimeDriver):
+                        self.display_unconfirmed = True
+                        with suppress(BrowserError, TimeoutError, OSError), anyio.fail_after(3):
+                            self.display_unconfirmed = await self.driver.measure() is None
                     await self.measure_viewport(page)
                     self.publish_geometry(changed=True)
+                if isinstance(error, OwnerFenced):
+                    self.failed(str(error))
+                    raise failure(str(error), "owner_fenced") from None
                 if isinstance(error, HarnessUiError):
                     raise
                 if isinstance(error, BrowserError) and error.dispatch != "unknown":
@@ -887,7 +1075,7 @@ class HostBrowsers:
                 raise failure(
                     "Browser control or runtime has changed. Observe the current size first.", "control_conflict"
                 )
-            if item.page is None or self.runtime is None or self.desktop is None:
+            if item.page is None or self.runtime is None or item.scope is None:
                 raise failure("Open a tab before resizing the browser.", "not_ready")
             page, runtime, desktop = item.page, self.runtime, self.desktop
 
@@ -901,8 +1089,41 @@ class HostBrowsers:
                 authorize_write()
                 if request.mode == "viewport":
                     result = await self.settle_geometry(
-                        page, self.resize_page(page, request.size, tight=True, authorize_write=authorize_write)
+                        page,
+                        self.remote_resize_viewport(
+                            item.scope, page, request.size, tight=True, authorize_write=authorize_write
+                        )
+                        if self.driver is not None
+                        else self.resize_page(page, request.size, tight=True, authorize_write=authorize_write),
                     )
+                elif isinstance(self.driver, A13nRuntimeDriver) and self.features.desktop_resize:
+
+                    async def resize_remote() -> BrowserResizeResult:
+                        try:
+                            target = DisplaySize(width=request.size.width, height=request.size.height)
+                        except ValueError:
+                            raise failure(
+                                "Desktop width and height must be even and in range.", "invalid_size"
+                            ) from None
+                        authorize_write()
+                        assert isinstance(self.driver, A13nRuntimeDriver)
+                        display = await self.driver.resize(target, controlling=True)
+                        self.display_unconfirmed = False
+                        runtime.invalidate_display()
+                        self.measured_viewports.clear()
+                        await self.measure_viewport(page)
+                        self.publish_geometry(changed=True)
+                        return BrowserResizeResult(
+                            status="ok"
+                            if display.width == target.width and display.height == target.height
+                            else "clamped",
+                            requested=target,
+                            actual=display,
+                            display=display,
+                            reobserve=True,
+                        )
+
+                    result = await self.settle_geometry(page, resize_remote())
                 elif not isinstance(desktop, VncDesktop) or not desktop.resize_available:
                     result = BrowserResizeResult(
                         status="unsupported", requested=request.size, actual=self.display_size()
@@ -975,9 +1196,74 @@ class HostBrowsers:
                     raise failure("The selected page is no longer available.", "not_ready")
                 page = item.page
                 async with page.lock:
+                    if self.driver is not None and item.scope is not None:
+                        return await self.settle_geometry(page, self.remote_resize_viewport(item.scope, page, size))
                     return await self.settle_geometry(page, self.resize_page(page, size, tight=False))
             finally:
                 self.geometry_changing = False
+
+    async def remote_resize_viewport(
+        self,
+        scope: CdpBrowserBackend,
+        page: Page,
+        size: ViewportSize,
+        *,
+        tight: bool = False,
+        authorize_write: Callable[[], None] | None = None,
+    ) -> BrowserResizeResult:
+        driver = self.driver if isinstance(self.driver, A13nRuntimeDriver) and self.features.desktop_resize else None
+        display_changed = False
+
+        async def resize_display(dimensions: DisplaySize) -> None:
+            assert driver is not None
+            if authorize_write is not None:
+                authorize_write()
+            await driver.resize(dimensions, controlling=tight)
+            self.display_unconfirmed = False
+
+        async def prepare(width: int, height: int) -> None:
+            nonlocal display_changed
+            assert driver is not None
+            current = driver.size or await driver.measure()
+            if current is None:
+                raise BrowserError("Could not verify the remote framebuffer size.", dispatch="unknown")
+            if width >= current.width or height >= current.height:
+                dimensions = self.display_bounds(max(width, current.width - 1), max(height, current.height - 1))
+                if (dimensions.width, dimensions.height) != (current.width, current.height):
+                    await resize_display(dimensions)
+                    display_changed = True
+
+        try:
+            result = await scope.resize_owned_viewport(
+                page, size, prepare_bounds=prepare if driver is not None else None, authorize_write=authorize_write
+            )
+            if result.status != "unsupported":
+                self.remote_viewport_resize = "native"
+                if tight and driver is not None:
+                    runtime = scope.browser
+                    bounds = (await runtime.window(page))["bounds"]
+                    dimensions = self.display_bounds(bounds["width"], bounds["height"])
+                    current = driver.size
+                    if current is None or (current.width, current.height) != (dimensions.width, dimensions.height):
+                        await resize_display(dimensions)
+                        display_changed = True
+                        actual = await runtime.viewport(page)
+                        result = BrowserResizeResult(
+                            status="ok" if (actual.width, actual.height) == (size.width, size.height) else "clamped",
+                            requested=size,
+                            actual=actual,
+                            reobserve=True,
+                        )
+        finally:
+            if display_changed:
+                scope.browser.invalidate_display()
+                self.measured_viewports.clear()
+        if result.actual is not None:
+            self.measured_viewports[page.target] = result.actual
+        self.publish_geometry(changed=True)
+        return result.model_copy(
+            update={"display": self.display_size(), "reobserve": result.reobserve or display_changed}
+        )
 
     async def release_keys(self, thread: str) -> None:
         item = self.bindings.get(thread)
@@ -1054,6 +1340,16 @@ class HostBrowsers:
             self.require_control(thread_id, request.session_id, request.control_token)
             if self.control_deadline is None or time.monotonic() >= self.control_deadline:
                 raise failure("Human control has expired.", "control_conflict")
+            if isinstance(self.driver, A13nRuntimeDriver):
+                try:
+                    await self.driver.take_control(CONTROL_LEASE_SECONDS)
+                except OwnerFenced as error:
+                    self.failed(str(error))
+                    raise failure(str(error), "owner_fenced") from None
+                except BrowserError:
+                    raise failure(
+                        "Remote input was not renewed. Hand back or take control again.", "control_conflict"
+                    ) from None
             self.control_deadline = time.monotonic() + CONTROL_LEASE_SECONDS
             self.publish_geometry()
             return self.state(thread_id)
@@ -1083,7 +1379,7 @@ class HostBrowsers:
                 self.human_tabs.clear()
             if previous:
                 for thread, item in tuple(self.bindings.items()):
-                    if item.status == "ready" and item.scope:
+                    if item.status == "ready" and item.scope and self.features.viewer != "none":
                         await self.sync_selected_tab(thread)
                         await self.release_keys(thread)
                 if isinstance(self.desktop, VncDesktop):
@@ -1113,7 +1409,7 @@ class HostBrowsers:
                 reconnecting = bool(self.human_thread)
                 # Explicit transfer or recovery replaces the previous controller
                 # without briefly releasing the automation barrier.
-                if item.status != "ready":
+                if item.status != "ready" or (self.driver is not None and not self.runtime_ready):
                     raise failure("Start the browser before taking control.", "not_ready")
                 if not reconnecting:
                     self.human_thread = thread_id
@@ -1139,10 +1435,16 @@ class HostBrowsers:
                     await self.revoke()
                     if item.page is not None:
                         await self.focus(item.page)
+                    if isinstance(self.driver, A13nRuntimeDriver):
+                        await self.driver.take_control(CONTROL_LEASE_SECONDS)
                     # Keep the previous Thread as the target owner until its
-                    # native input is settled and the new window is focused.
+                    # native input is settled, the new window is focused, and
+                    # any remote control grant is confirmed.
                     self.human_thread = thread_id
-                    self.control_token = secrets.token_urlsafe(24)
+                    if self.features.human_control == "remote_input" or (
+                        self.features.viewer != "none" and self.features.viewport_resize != "unsupported"
+                    ):
+                        self.control_token = secrets.token_urlsafe(24)
                     self.clear_lease()
                     self.control_deadline = time.monotonic() + CONTROL_LEASE_SECONDS
                     self.lease_task = asyncio.create_task(self.expire_control(self.control_episode))
@@ -1160,6 +1462,12 @@ class HostBrowsers:
                         if not self.runtime_failed:
                             if reconnecting:
                                 await self.revoke()
+                                if self.control_expired():
+                                    await self.release()
+                                elif self.control_deadline is not None and (
+                                    self.lease_task is None or self.lease_task.done()
+                                ):
+                                    self.lease_task = asyncio.create_task(self.expire_control(self.control_episode))
                             else:
                                 await self.release()
                     except BaseException:
@@ -1187,16 +1495,23 @@ class HostBrowsers:
         await self.authorize(thread_id)
         async with self.control_lock:
             item = self.checked(thread_id, request.session_id)
-            if item.status != "ready" or self.desktop is None:
-                raise failure("Start the browser before viewing.", "not_ready")
+            presentation = self.presentation
+            viewer = self.features.viewer
+            if (
+                item.status != "ready"
+                or presentation is None
+                or viewer == "none"
+                or (self.driver is not None and not self.runtime_ready)
+            ):
+                raise failure("This browser has no available live viewer.", "not_ready")
             controlling = (
-                not isinstance(self.desktop, MacDesktop)
+                self.features.human_control == "remote_input"
                 and self.human_thread == thread_id
                 and not self.control_expired()
                 and bool(request.control_token)
                 and secrets.compare_digest(request.control_token, self.control_token)
             )
-            if request.control_token and not controlling and not isinstance(self.desktop, MacDesktop):
+            if request.control_token and not controlling and self.features.human_control == "remote_input":
                 raise failure("Human input authority has been revoked.", "control_conflict")
             if item.page is not None and (not self.human_thread or controlling):
                 await self.focus(item.page)
@@ -1207,37 +1522,43 @@ class HostBrowsers:
             ticket = secrets.token_urlsafe(24)
             self.tickets[ticket] = (thread_id, request.session_id, self.generation, controlling, now + 30)
             return BrowserAccess(
-                protocol="jpeg" if isinstance(self.desktop, MacDesktop) else "vnc",
+                protocol=viewer,
                 ticket=ticket,
                 control=controlling,
-                password=self.desktop.password if controlling else self.desktop.readonly_password,
+                password=presentation.password(controlling=controlling),
             )
 
-    async def connect(self, thread: str, ticket: str) -> VncConnection | WindowPreview:
+    async def connect(self, thread: str, ticket: str) -> ViewerChannel:
         claim = self.tickets.pop(ticket, None)
         if claim is None or claim[0] != thread or claim[4] <= time.monotonic():
             raise failure("Viewer access expired.", "access_expired")
         _, binding, generation, controlling, _ = claim
+        control_generation = self.control_generation
         await self.authorize(thread)
         item = self.checked(thread, binding)
+        presentation = self.presentation
         if (
             generation != self.generation
-            or not self.desktop
+            or presentation is None
             or item.status != "ready"
-            or (controlling and self.control_expired())
+            or (controlling and (self.control_expired() or self.control_generation != control_generation))
         ):
             raise failure("Viewer access was revoked.", "access_expired")
         if len(self.connections) >= 8 or (controlling and self.controller is not None):
             raise failure("Too many viewers or another controller is connected.", "limit")
-        connection: VncConnection | WindowPreview
-        if isinstance(self.desktop, MacDesktop):
-            if controlling or item.preview_window is None or self.process is None:
-                raise failure(
-                    "Window preview unavailable. Reset the browser to bind a new window.", "preview_unavailable"
-                )
-            connection = await WindowPreview.start(self.process.pid, item.preview_window)
-        else:
-            connection = await self.desktop.connect(controlling=controlling)
+        try:
+            connection = await presentation.connect(
+                controlling=controlling,
+                pid=self.process.pid if self.process else None,
+                window=item.preview_window,
+            )
+        except OwnerFenced as error:
+            self.failed(str(error))
+            raise failure(str(error), "owner_fenced") from None
+        except BrowserError as error:
+            raise failure(
+                str(error), "preview_unavailable" if self.features.viewer == "jpeg" else "access_expired"
+            ) from None
         try:
             await self.authorize(thread)
             item = self.checked(thread, binding)
@@ -1246,7 +1567,14 @@ class HostBrowsers:
                 or item.status != "ready"
                 or generation != self.generation
                 or len(self.connections) >= 8
-                or (controlling and (self.controller is not None or self.control_expired()))
+                or (
+                    controlling
+                    and (
+                        self.controller is not None
+                        or self.control_expired()
+                        or self.control_generation != control_generation
+                    )
+                )
             ):
                 raise failure("Viewer access was revoked.", "access_expired")
         except BaseException:
@@ -1254,11 +1582,11 @@ class HostBrowsers:
             await connection.wait_closed()
             raise
         self.connections[connection] = thread
-        if controlling and isinstance(connection, VncConnection):
+        if controlling:
             self.controller = connection
         return connection
 
-    async def disconnect(self, connection: VncConnection | WindowPreview) -> None:
+    async def disconnect(self, connection: ViewerChannel) -> None:
         connection.close()
         if self.controller is connection:
             async with self.control_lock:
@@ -1286,6 +1614,17 @@ class HostBrowsers:
             monitor.cancel()
             await asyncio.gather(monitor, return_exceptions=True)
         runtime, self.runtime = self.runtime, None
+        self.attachment = None
+        if self.driver is not None:
+            if runtime is not None:
+                await runtime.close()
+            await self.driver.detach()
+            for item in self.bindings.values():
+                if item.scope is not None:
+                    item.scope.retire()
+                    item.scope = None
+            self.connections.clear()
+            return
         self.keepalive = None
         process, self.process = self.process, None
         if runtime:
@@ -1305,20 +1644,21 @@ class HostBrowsers:
                     try:
                         await asyncio.wait_for(process.wait(), 8)
                     except TimeoutError:
-                        from a13n_harness_ui.browser_display import terminate
-
-                        await terminate(process)
+                        pass  # The local driver terminates the process below.
+                    else:
+                        if self.local_driver is not None:
+                            self.local_driver.process = None
+                        process = None
                 await runtime.close()
                 for item in self.bindings.values():
                     item.scope = None
-        elif process is not None:
-            from a13n_harness_ui.browser_display import terminate
-
-            await terminate(process)
         self.connections.clear()
-        if self.desktop:
-            desktop, self.desktop = self.desktop, None
-            await desktop.close()
+        desktop, self.desktop = self.desktop, None
+        driver, self.local_driver = self.local_driver, None
+        if driver is not None:
+            await driver.detach()
+        else:
+            await LocalBrowserDriver.stop(process, desktop)
         self.native_windows.clear()
         self.human_tabs.clear()
 
@@ -1353,7 +1693,11 @@ class HostBrowserBackend:
             raise failure("The user controls the browser. Ask for handback.", "human_control")
         if self.browsers.geometry_changing:
             raise BrowserError("The browser geometry is changing. Observe before continuing.")
-        if item.status != "ready" or item.scope is None:
+        if (
+            item.status != "ready"
+            or item.scope is None
+            or (self.browsers.driver is not None and not self.browsers.runtime_ready)
+        ):
             raise failure("Browser is not running.", "not_ready")
         completion = asyncio.get_running_loop().create_future()
         self.browsers.operations.add(completion)
@@ -1459,8 +1803,7 @@ class HostBrowserBackend:
                     if page.target not in scope.targets:
                         raise BrowserError("New tab closed before layout. List tabs before continuing.")
                     async with page.lock:
-                        await self.browsers.layout(page)
-                        await self.browsers.bind_preview(item, before)
+                        await self.browsers.initialize_first_page(item, page, before)
         if action != "list":
             self.browsers.publish_geometry()
         return tabs
@@ -1470,9 +1813,13 @@ class HostBrowserBackend:
             return await scope.dialog(action, text=text)
 
     async def upload(self, target: str, paths: tuple[str, ...], *, revision: str) -> str:
+        if not self.browsers.features.host_files:
+            raise BrowserError("Host browser files are unavailable on external browsers.")
         async with self.operation() as scope:
             return await scope.upload(target, paths, revision=revision)
 
     async def downloads(self) -> str:
+        if not self.browsers.features.host_files:
+            raise BrowserError("Host browser files are unavailable on external browsers.")
         async with self.operation() as scope:
             return await scope.downloads()

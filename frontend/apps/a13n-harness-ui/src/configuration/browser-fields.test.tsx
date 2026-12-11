@@ -290,3 +290,64 @@ it("checks unsaved VNC selections, switches requirements and preserves optional 
     parse(screen.getByTestId("source").textContent!).browser.vnc_executable,
   ).toBe("/custom/invalid");
 });
+
+it("switches to a remote runtime without auto-checking the edited destination", async () => {
+  show(
+    'schema_version: "1"\nprocess: {log_level: DEBUG}\nbrowser: {executable: /opt/chrome, default_display_size: {width: 900, height: 600}}\n',
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Browser backend" }));
+  await user.click(
+    await screen.findByRole("option", { name: "a13n Browser runtime" }),
+  );
+  const url = screen.getByRole("textbox", { name: "Runtime base URL" });
+  fireEvent.change(url, {
+    target: { value: "https://browser.example.test/tenant" },
+  });
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "Environment variable name" }),
+    {
+      target: { value: "RUNTIME_BROWSER_KEY" },
+    },
+  );
+  const draft = parse(screen.getByTestId("source").textContent!);
+  expect(draft.process).toEqual({ log_level: "DEBUG" });
+  expect(draft.browser).toEqual({
+    backend: {
+      kind: "a13n_runtime",
+      base_url: "https://browser.example.test/tenant",
+      authentication: { kind: "api_key", env: "RUNTIME_BROWSER_KEY" },
+    },
+  });
+  expect(
+    screen.getByText(/Destination: https:\/\/browser\.example\.test\/tenant/),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(/Environment variable: RUNTIME_BROWSER_KEY/),
+  ).toBeTruthy();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(
+    post.mock.calls.filter(
+      ([route, args]) => route === "/api/browser/check" && args?.body.backend,
+    ),
+  ).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Check" }));
+  expect(post).toHaveBeenCalledWith("/api/browser/check", {
+    body: { mode: "auto", backend: draft.browser.backend },
+  });
+});
+
+it.each([
+  "kind: external_cdp, endpoint: 'https://cdp.example.test', headers: {Authorization: token}",
+  "kind: a13n_runtime, base_url: 'https://runtime.example.test', authentication: foo",
+])(
+  "reports invalid remote draft fields without making a request",
+  (backend) => {
+    show(`browser: { backend: { ${backend} } }`);
+    expect(
+      screen.getByText(/Fix the browser backend in the YAML source/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check" })).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  },
+);

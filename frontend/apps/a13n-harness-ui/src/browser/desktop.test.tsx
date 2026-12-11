@@ -97,6 +97,7 @@ async function show(
   platform: "linux" | "macos" = "linux",
   onReconnectControl = vi.fn(),
   connectivity?: ConnectivityStore,
+  clipboard: "text" | "none" = "text",
 ) {
   const post = vi.fn(
     async (
@@ -124,6 +125,15 @@ async function show(
           threadId="thread-a"
           session={{
             platform,
+            features:
+              platform === "macos"
+                ? {
+                    viewer: "jpeg",
+                    human_control: "pause",
+                    clipboard: "none",
+                    settings_action: "screen_recording",
+                  }
+                : { viewer: "vnc", human_control: "remote_input", clipboard },
             session_id: "binding-a",
             status: "ready",
             control: token ? "human" : "agent",
@@ -185,6 +195,29 @@ it("requests fresh native control access on takeover and revokes the old connect
   await waitFor(() => expect(connections).toHaveLength(3));
   expect(connections[2].viewOnly).toBe(true);
   expect(connections[1].disconnect).toHaveBeenCalledOnce();
+});
+
+it("keeps controller keyboard shortcuts without binding clipboard or IME", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const view = await show(undefined, "linux", undefined, undefined, "none");
+  view.update("controller-a");
+  await waitFor(() => expect(connections[1]?.viewOnly).toBe(false));
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toBe("You have control"),
+  );
+  expect(
+    screen.queryByRole("textbox", { name: "Remote browser keyboard input" }),
+  ).toBeNull();
+  fireEvent.keyDown(connections[1].canvas, { key: "Meta", code: "MetaLeft" });
+  expect(connections[1].sendKey).toHaveBeenCalledWith(
+    0xffe3,
+    "ControlLeft",
+    true,
+  );
+  fireEvent.paste(connections[1].canvas, {
+    clipboardData: { getData: () => "client text" },
+  });
+  expect(connections[1].clipboardPasteFrom).not.toHaveBeenCalled();
 });
 
 it("focuses the local IME input on takeover and removes it on handback", async () => {

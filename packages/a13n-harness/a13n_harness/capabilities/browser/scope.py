@@ -24,6 +24,10 @@ from .cdp import Chromium, Page
 from .geometry import BrowserResizeResult, ViewportSize
 
 
+class SharedWindow(BrowserError):
+    """The Host cannot safely resize a window containing foreign tabs."""
+
+
 class CdpBrowserBackend:
     """Tab access and owned cleanup on a borrowed Chromium connection.
 
@@ -41,6 +45,7 @@ class CdpBrowserBackend:
         new_window: bool = False,
         tab_access: Literal["owned", "global"] = "owned",
         fallback_selection: bool = True,
+        tab_placement: Literal["thread_window", "target_only"] = "thread_window",
     ) -> None:
         if tab_access not in {"owned", "global"}:
             raise ValueError("tab_access must be 'owned' or 'global'.")
@@ -48,6 +53,7 @@ class CdpBrowserBackend:
         self.tab_access = tab_access
         self.fallback_selection = fallback_selection
         self.new_window = new_window
+        self.tab_placement = tab_placement
         self.check_access = check_access
         self._targets: dict[str, None] = {}
         self._download_targets: set[str] = set()
@@ -266,7 +272,46 @@ class CdpBrowserBackend:
         async with self._operation():
             page = await self._selected_page()
             async with self._page_operation(page):
-                return await self.browser.resize_viewport(page, size, prepare_bounds=prepare_bounds)
+                if self.tab_placement == "thread_window":
+                    return await self.browser.resize_viewport(page, size, prepare_bounds=prepare_bounds)
+                return await self.resize_owned_viewport(page, size, prepare_bounds=prepare_bounds)
+
+    async def resize_owned_viewport(
+        self,
+        page: Page,
+        size: ViewportSize,
+        *,
+        prepare_bounds: Callable[[int, int], Awaitable[None]] | None = None,
+        authorize_write: Callable[[], None] | None = None,
+    ) -> BrowserResizeResult:
+        """Refuse native writes if a page from another scope could share the window."""
+
+        async def verify_window(window: int) -> None:
+            check = self._check if authorize_write is None else authorize_write
+            check()
+            infos = (await self.browser.send("Target.getTargets"))["targetInfos"]
+            for info in infos:
+                if info["type"] == "page" and info["targetId"] not in self._targets:
+                    try:
+                        foreign = await self.browser.send("Browser.getWindowForTarget", {"targetId": info["targetId"]})
+                    except BrowserError:
+                        raise SharedWindow("The browser window's scope could not be verified.") from None
+                    if foreign["windowId"] == window:
+                        raise SharedWindow("The browser window contains unowned tabs.")
+            check()
+
+        try:
+            return await self.browser.resize_viewport(
+                page, size, prepare_bounds=prepare_bounds, verify_window=verify_window, authorize_write=authorize_write
+            )
+        except BrowserError as error:
+            cause = error.__cause__
+            # cdp-use preserves explicit CDP error responses in RuntimeError's payload.
+            if isinstance(error, SharedWindow) or (
+                isinstance(cause, RuntimeError) and cause.args and isinstance(cause.args[0], dict)
+            ):
+                return BrowserResizeResult(status="unsupported", requested=size, reobserve=page.requires_observation)
+            raise
 
     async def observe(self, query: BrowserQuery | None = None) -> BrowserObservation:
         async with self._operation():
@@ -367,7 +412,10 @@ class CdpBrowserBackend:
             if action in {"select", "close"} and target not in {info["targetId"] for info in infos}:
                 raise BrowserError("Tab is not owned or accessible in this browser scope. List tabs again.")
             if action == "new":
-                if self._selected is None or self.browser.owners.get(self._selected) is not self:
+                if self.tab_placement == "target_only":
+                    # Keep a native window when supported, without depending on window grouping to claim a target.
+                    page = await self.browser.create(new_window=self.new_window)
+                elif self._selected is None or self.browser.owners.get(self._selected) is not self:
                     # Do not use a borrowed opener: its popups belong to its owner.
                     # Recreate a lost owned window when this scope had one.
                     page = await self.browser.create(new_window=self.new_window or bool(self._download_targets))

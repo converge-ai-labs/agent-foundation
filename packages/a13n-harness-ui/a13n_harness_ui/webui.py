@@ -84,7 +84,6 @@ from a13n_harness_ui.browser import (
     BrowserRuntimeState,
     BrowserState,
 )
-from a13n_harness_ui.browser_capture import WindowPreview
 from a13n_harness_ui.browser_setup import BrowserScan, BrowserSetup
 from a13n_harness_ui.configuration import ResourceMutationRequest
 from a13n_harness_ui.configuration.mcp_tools import McpToolDescriptor, McpToolSelection, McpToolSettings
@@ -315,6 +314,7 @@ class ListenerFeatures(SurfaceModel):
     host_git: bool = False
     host_terminal: bool = False
     browser: bool = False
+    browser_viewer: Literal["none", "jpeg", "vnc"] = "none"
 
 
 class ListenerStatus(SurfaceModel):
@@ -1047,6 +1047,7 @@ def create_webui(
                 host_git=app().host_git_available,
                 host_terminal=app().host_terminal_available,
                 browser=app().browser_available,
+                browser_viewer=app().browsers().features.viewer if app().browser_available else "none",
             ),
             host=host,
             access="api_key" if api_key is not None else "dangerous_bypass",
@@ -1716,16 +1717,17 @@ def create_webui(
             return
         try:
             await socket.accept(subprotocol="binary" if "binary" in socket.scope.get("subprotocols", []) else None)
+            if connection.initial_password is not None:
+                async with asyncio.timeout(5):
+                    await socket.send_json({"password": connection.initial_password})
+                    if await socket.receive_text() != "ready":
+                        return
             async with create_task_group() as group:
 
                 async def output() -> None:
                     try:
                         while True:
-                            data = (
-                                await connection.receive()
-                                if isinstance(connection, WindowPreview)
-                                else await connection.read(64 * 1024)
-                            )
+                            data = await connection.read(64 * 1024)
                             if not data:
                                 break
                             async with asyncio.timeout(10):
@@ -1737,7 +1739,7 @@ def create_webui(
                     try:
                         while True:
                             message = await socket.receive()
-                            if isinstance(connection, WindowPreview):
+                            if not connection.accepts_input:
                                 # This transport has no input protocol. Any client
                                 # message (including disconnect) ends the viewer.
                                 break

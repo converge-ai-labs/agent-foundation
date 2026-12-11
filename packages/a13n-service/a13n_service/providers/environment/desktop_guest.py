@@ -125,6 +125,7 @@ class Supervisor:
         *,
         randr_path: Path | None = None,
         xrandr_resize: bool = False,
+        attached: bool = False,
     ):
         self.randr = None
         self.xrandr_resize = xrandr_resize
@@ -146,6 +147,10 @@ class Supervisor:
         self.browser_id: str | None = None
         self.browser_closed = False
         self.browser_grants: dict[str, int] = {}
+        self.attached = attached
+        self.owner_epoch = 0
+        self.owner_settled = False
+        self.viewer_slots: dict[str, tuple[int, str | None]] = {"view": (0, None), "control": (0, None)}
         self.lock = asyncio.Lock()
         self.proxy_process: asyncio.subprocess.Process | None = None
         self.stop = asyncio.Event()
@@ -190,6 +195,15 @@ class Supervisor:
                 raise Refused("invalid_display_size")
 
             def authorize_write():
+                if self.attached:
+                    seq, control = self.viewer_slots["control"]
+                    grant = self.grants.get(control) if control is not None else None
+                    if "seq" not in request:
+                        if grant is not None:
+                            raise Refused("controller_exists")
+                    elif seq != request["seq"] or grant is None or grant.state != "active" or grant.remaining() <= 0:
+                        raise Refused("grant_not_active")
+                    return
                 identity = request.get("id")
                 if identity is not None:
                     grant = self.grants.get(identity) if isinstance(identity, str) else None
@@ -294,6 +308,10 @@ class Supervisor:
                 blocked = True
         if blocked:
             raise Refused("input_cleanup_unconfirmed")
+        for mode, (seq, identity) in self.viewer_slots.items():
+            if identity is not None and self.grants[identity].state in {"revoked", "expired", "failed"}:
+                del self.grants[identity]
+                self.viewer_slots[mode] = (seq, None)
         for identity in list(self.browser_grants):
             grant = self.grants[identity]
             if grant.state in {"revoked", "expired", "failed"}:
@@ -302,7 +320,7 @@ class Supervisor:
                 del self.grants[identity]
                 del self.browser_grants[identity]
 
-    def deadline(self, request: dict[str, Any]) -> tuple[float, float]:
+    def deadline(self, request: dict[str, Any], *, max_ttl: int = MAX_TTL) -> tuple[float, float]:
         desired = request.get("expires_at")
         if (
             isinstance(desired, bool)
@@ -312,14 +330,16 @@ class Supervisor:
         ):
             raise Refused("invalid_expiry")
         current = time.time()
-        remaining = min(MAX_TTL, desired - current)
+        remaining = min(max_ttl, desired - current)
         if remaining <= 0:
             raise Refused("grant_expired")
         return time.monotonic() + remaining, current + remaining
 
     def extend(self, grant: Grant, request: dict[str, Any]) -> None:
-        deadline, expires_at = self.deadline(request)
-        if grant.state != "active" or grant.remaining() <= 0:
+        deadline, expires_at = self.deadline(
+            request, max_ttl=300 if self.attached and grant.mode == "control" else MAX_TTL
+        )
+        if grant.state != "active" or grant.remaining() <= 0 or grant.process.returncode is not None:
             raise Refused("grant_not_active")
         # A delayed shorter renewal cannot truncate current authority. The wall
         # deadline also prevents retries from renewing beyond the accepted intent.
@@ -391,8 +411,9 @@ class Supervisor:
             raise Refused("invalid_grant_id")
         if mode not in ("view", "control") or type(epoch) is not int or epoch < 1:
             raise Refused("invalid_grant")
+        max_ttl = 300 if self.attached and mode == "control" else MAX_TTL
         if absolute_expiry is None:
-            self.deadline(request)
+            self.deadline(request, max_ttl=max_ttl)
         if identity in self.revocations:
             raise Refused("grant_not_active")
         if existing := self.grants.get(identity):
@@ -457,7 +478,7 @@ class Supervisor:
         try:
             await self.wait_ready(process, port, rfb=True)
             if absolute_expiry is None:
-                deadline, expires_at = self.deadline(request)
+                deadline, expires_at = self.deadline(request, max_ttl=max_ttl)
             else:
                 expires_at = absolute_expiry
                 deadline = time.monotonic() + (expires_at - time.time())
@@ -521,11 +542,88 @@ class Supervisor:
         finally:
             await self.terminate(process)
 
+    async def attached_operation(self, request: dict[str, Any]) -> dict[str, Any]:
+        operation = request.get("operation")
+        if operation == "describe":
+            return {"generation": self.generation, **(await self.geometry({}) if self.randr is not None else {})}
+        if request.get("generation") != self.generation:
+            raise Refused("stale_generation")
+        epoch = request.get("owner_epoch")
+        if type(epoch) is not int or epoch < 1:
+            raise Refused("owner_fenced")
+        if operation == "settle_owner":
+            if epoch < self.owner_epoch:
+                raise Refused("owner_fenced")
+            if epoch > self.owner_epoch:
+                self.owner_epoch, self.owner_settled = epoch, False
+            if not self.owner_settled:
+                # Fence both slots before awaiting process or X server cleanup.
+                for grant in self.grants.values():
+                    if grant.state == "active":
+                        grant.state = "revoking"
+                self.tokens()
+                for grant in self.grants.values():
+                    await self.revoke(grant)
+                await self.settle()
+                self.grants.clear()
+                self.viewer_slots = {"view": (0, None), "control": (0, None)}
+                self.owner_settled = True
+            return {"input_cleanup_complete": True}
+        if epoch != self.owner_epoch or not self.owner_settled:
+            raise Refused("owner_fenced")
+        await self.reap()
+        if operation == "geometry" and self.randr is not None:
+            return await self.geometry(request)
+        if operation == "verify_viewer":
+            token = request.get("token")
+            if isinstance(token, str):
+                for grant in self.grants.values():
+                    if (
+                        grant.state == "active"
+                        and grant.remaining() > 0
+                        and grant.process.returncode is None
+                        and secrets.compare_digest(grant.token.encode(), token.encode())
+                    ):
+                        return {"active": True}
+            raise Refused("grant_not_active")
+        if operation not in ("ensure_viewer", "revoke_viewer"):
+            raise Refused("unsupported_operation")
+        mode, seq = request.get("mode"), request.get("seq")
+        if mode not in ("view", "control") or type(seq) is not int or not 1 <= seq < 2**63:
+            raise Refused("invalid_grant")
+        previous, identity = self.viewer_slots[mode]
+        if seq < previous:
+            if operation == "revoke_viewer":
+                return {"state": "revoked"}
+            raise Refused("grant_not_active")
+        if operation == "revoke_viewer" or seq > previous:
+            if identity is not None:
+                await self.revoke(self.grants[identity])
+                del self.grants[identity]
+            self.viewer_slots[mode] = (seq, None)
+        if operation == "revoke_viewer":
+            return {"state": "revoked"}
+        if seq == previous:
+            if identity is None:
+                raise Refused("grant_not_active")
+            grant = self.grants[identity]
+            self.extend(grant, request)
+            return grant.public(self.generation, credential=True)
+        identity = "attached_" + secrets.token_hex(12)
+        try:
+            return await self.grant({**request, "id": identity, "epoch": self.epoch + 1})
+        finally:
+            # A failed publication can leave a process record requiring cleanup.
+            if identity in self.grants:
+                self.viewer_slots[mode] = (seq, identity)
+
     async def dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
         async with self.lock:
-            await self.reap()
             if type(request.get("protocol_version")) is not int or request.get("protocol_version") != 2:
                 raise Refused("unsupported_protocol_version")
+            if self.attached:
+                return await self.attached_operation(request)
+            await self.reap()
             operation = request.get("operation")
             if operation == "describe":
                 return {
@@ -636,7 +734,7 @@ class Supervisor:
                 "TokenFile",
                 "--token-source",
                 str(self.root / "tokens"),
-                f"0.0.0.0:{self.port}",
+                f"{'127.0.0.1' if self.attached else '0.0.0.0'}:{self.port}",
             )
             try:
                 # Do not advertise management readiness while Docker can only reach
@@ -754,6 +852,7 @@ def main() -> None:
     parser.add_argument("--proxy", default="websockify")
     parser.add_argument("--xrandr-resize", action="store_true")
     parser.add_argument("--randr-path", type=Path)
+    parser.add_argument("--attached", action="store_true")
     args = parser.parse_args()
     try:
         if args.operation == "serve":
@@ -766,6 +865,7 @@ def main() -> None:
                     args.proxy,
                     randr_path=args.randr_path,
                     xrandr_resize=args.xrandr_resize,
+                    attached=args.attached,
                 ).serve()
             )
         elif args.operation == "release-input":

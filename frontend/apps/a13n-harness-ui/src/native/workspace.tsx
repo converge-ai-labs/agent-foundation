@@ -1715,23 +1715,26 @@ export function NativeWorkspace({
                   {title}
                 </ToolbarTitle>
               </div>
-              {isWorkspace && threadId && status.data?.features?.browser && (
-                <BrowserActivity
-                  key={threadId}
-                  threadId={threadId}
-                  occupied={
-                    tabLayout ||
-                    (!sidebarCollapsed && (pane !== null || view !== "page"))
-                  }
-                  visible={
-                    !sidebarCollapsed &&
-                    pane === "browser" &&
-                    (!singleView || nativeActive)
-                  }
-                  reveal={() => revealTab({ kind: "browser" })}
-                  open={() => show("browser")}
-                />
-              )}
+              {isWorkspace &&
+                threadId &&
+                status.data?.features?.browser &&
+                status.data.features.browser_viewer !== "none" && (
+                  <BrowserActivity
+                    key={threadId}
+                    threadId={threadId}
+                    occupied={
+                      tabLayout ||
+                      (!sidebarCollapsed && (pane !== null || view !== "page"))
+                    }
+                    visible={
+                      !sidebarCollapsed &&
+                      pane === "browser" &&
+                      (!singleView || nativeActive)
+                    }
+                    reveal={() => revealTab({ kind: "browser" })}
+                    open={() => show("browser")}
+                  />
+                )}
               {isWorkspace && threadId && (
                 <>
                   <ShareButton />
