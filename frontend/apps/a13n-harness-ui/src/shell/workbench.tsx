@@ -102,6 +102,12 @@ import { NativeWorkspace } from "../native/workspace";
 import { ResultsProvider } from "../conversations/results";
 import { LiveThreadsProvider } from "../conversations/live-threads";
 import { UnsentProvider } from "../conversations/unsent";
+import { DraftsPage } from "../conversations/drafts-page";
+import {
+  LegacyDraftRecovery,
+  useImportLegacyDraft,
+  useRecoverOfflineDrafts,
+} from "../conversations/new-draft-session";
 
 import { useDebug } from "./debug";
 import { readPreference, writePreference } from "./preferences";
@@ -116,6 +122,8 @@ export function Workbench(props: {
 }) {
   const statusQuery = useStatus();
   const status = statusQuery.data ?? props.status;
+  const legacyRecovery = useImportLegacyDraft();
+  useRecoverOfflineDrafts();
   return (
     <WorkbenchShortcutsContext value={status.app.shortcuts}>
       <ResultsProvider>
@@ -123,7 +131,9 @@ export function Workbench(props: {
           <UnsentProvider>
             <BotComposerProvider>
               <ChatSearchProvider>
-                <WorkbenchContent {...props} status={status} />
+                <LegacyDraftRecovery value={legacyRecovery}>
+                  <WorkbenchContent {...props} status={status} />
+                </LegacyDraftRecovery>
               </ChatSearchProvider>
             </BotComposerProvider>
           </UnsentProvider>
@@ -183,6 +193,7 @@ function WorkbenchContent({
   const settingsMode = /^\/(settings|setup)(\/|$)/.test(location.pathname);
   const lastChat = useRef("/");
   const matchedThreadId = useMatch("/threads/:threadId")?.params.threadId;
+  const matchedDraft = useMatch("/drafts/:draftId");
   const botMode = location.pathname === "/bot";
   const bot = useBot(botMode);
   const selectedThreadId = botMode ? BOT_THREAD_ID : matchedThreadId;
@@ -198,6 +209,7 @@ function WorkbenchContent({
     (location.pathname === "/" ||
       location.pathname === "/new" ||
       location.pathname === "/bot" ||
+      matchedDraft ||
       (selectedThread.data && location.pathname.startsWith("/threads/")))
   ) {
     lastChat.current = `${location.pathname}${location.search}`;
@@ -232,6 +244,13 @@ function WorkbenchContent({
       profile={profile}
       unauthorized={unauthorized}
     />
+  );
+  const newEntry = checkingSetup ? (
+    <p role="status">{t("Checking setup\u2026")}</p>
+  ) : enterSetup ? (
+    <Navigate to="/setup" replace />
+  ) : (
+    <AppHome enabled={eligibleAppHome}>{homeDraft}</AppHome>
   );
   useEffect(() => {
     setMenu(false);
@@ -574,32 +593,10 @@ function WorkbenchContent({
                       />
                     }
                   />
-                  <Route
-                    path="/"
-                    element={
-                      checkingSetup ? (
-                        <p role="status">{t("Checking setup\u2026")}</p>
-                      ) : enterSetup ? (
-                        <Navigate to="/setup" replace />
-                      ) : eligibleAppHome ? (
-                        <AppHome>{homeDraft}</AppHome>
-                      ) : (
-                        homeDraft
-                      )
-                    }
-                  />
-                  <Route
-                    path="/new"
-                    element={
-                      <NewConversationPage
-                        coordinatorByDefault={
-                          status.app?.coordinator_by_default
-                        }
-                        profile={profile}
-                        unauthorized={unauthorized}
-                      />
-                    }
-                  />
+                  <Route path="/" element={newEntry} />
+                  <Route path="/new" element={newEntry} />
+                  <Route path="/drafts/:draftId" element={newEntry} />
+                  <Route path="/drafts" element={<DraftsPage />} />
                   <Route
                     path="/threads/:threadId"
                     element={

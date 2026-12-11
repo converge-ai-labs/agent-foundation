@@ -374,6 +374,47 @@ it("allows correction after rejection without automatically replaying it", () =>
   server.destroy();
 });
 
+it("stops retrying a converted pre-Thread draft but reconnects after handoff", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("window", { location: { origin: "http://localhost" } });
+  const socket = mockWebSocket();
+  const draft = new ThreadDraft();
+  const server = replica();
+  const transport = createTransport("key", () => {});
+  const threadId = `thread_${"a".repeat(32)}`;
+  const preThread = draft.connect(
+    transport,
+    `draft_${"b".repeat(32)}`,
+    () => {},
+  );
+  const initial = socket();
+  initial.open();
+  const conversion = {
+    kind: "draft",
+    ...frame(server),
+    converted_thread_id: threadId,
+    closed: true,
+  };
+  initial.message(conversion);
+  expect(draft.convertedThreadId).toBe(threadId);
+  initial.close();
+  vi.advanceTimersByTime(1000);
+  expect(socket()).toBe(initial);
+  preThread.close();
+
+  const handedOff = draft.connect(transport, threadId, () => {});
+  const thread = socket();
+  expect(draft.convertedThreadId).toBeUndefined();
+  thread.open();
+  thread.message(conversion);
+  expect(draft.convertedThreadId).toBeUndefined();
+  thread.close();
+  vi.advanceTimersByTime(1000);
+  expect(socket()).not.toBe(thread);
+  handedOff.close();
+  server.destroy();
+});
+
 it("resends current edits after disconnect with an update still in flight", () => {
   vi.useFakeTimers();
   vi.stubGlobal("window", { location: { origin: "http://localhost" } });

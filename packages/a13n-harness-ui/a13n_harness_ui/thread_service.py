@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable
-from contextlib import AsyncExitStack
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -62,7 +62,9 @@ from a13n_harness_ui.storage.display import (
     read_display,
     seal_display,
 )
+from a13n_harness_ui.storage.drafts import PromotedDraftHandoff
 from a13n_harness_ui.storage.read_models import project_continuation
+from a13n_harness_ui.storage.repositories import DeletedThreadFamily
 from a13n_harness_ui.surfaces import (
     BranchPoint,
     BranchPoints,
@@ -183,6 +185,8 @@ class ThreadService:
         app_id: str | None = None,
         app_key: str | None = None,
         hidden: bool = False,
+        promoted_draft: PromotedDraftHandoff | None = None,
+        stage_before_commit: Callable[[str], AbstractAsyncContextManager[None]] | None = None,
     ) -> Thread:
         source = await self._required_configuration()
         if app_id is None:
@@ -240,6 +244,8 @@ class ThreadService:
             thread_id=thread_id,
             coordinator_thread_id=coordinator_thread_id,
             coordinator=coordinator,
+            promoted_draft=promoted_draft,
+            stage_before_commit=stage_before_commit,
         )
 
     async def bot_thread(self) -> Thread:
@@ -791,25 +797,29 @@ class ThreadService:
         app_key: str | None = None,
         hidden: bool = False,
         acp_state: AcpSessionState | None = None,
+        promoted_draft: PromotedDraftHandoff | None = None,
+        stage_before_commit: Callable[[str], AbstractAsyncContextManager[None]] | None = None,
     ) -> Thread:
         baseline = HarnessState.new(thread_id=thread_id)
         initial = await self._store.objects.publish_model(
             object_kind=ObjectKind.thread_initial_state,
             value=StoredThreadInitialState(harness_state=baseline, created_at=datetime.now(UTC)),
         )
-        thread = await self._store.threads.create(
-            thread_id=baseline.thread_id,
-            memory_scope=memory_scope,
-            app_id=app_id,
-            app_key=app_key,
-            hidden=hidden,
-            configuration=configuration,
-            initial_state=initial.ref,
-            acp_state_json=acp_state.model_dump_json() if acp_state is not None else None,
-            title=title,
-            coordinator_thread_id=coordinator_thread_id,
-            coordinator=coordinator,
-        )
+        async with stage_before_commit(baseline.thread_id) if stage_before_commit else nullcontext():
+            thread = await self._store.threads.create(
+                thread_id=baseline.thread_id,
+                memory_scope=memory_scope,
+                app_id=app_id,
+                app_key=app_key,
+                hidden=hidden,
+                configuration=configuration,
+                initial_state=initial.ref,
+                acp_state_json=acp_state.model_dump_json() if acp_state is not None else None,
+                title=title,
+                coordinator_thread_id=coordinator_thread_id,
+                coordinator=coordinator,
+                promoted_draft=promoted_draft,
+            )
         if thread.thread_id == baseline.thread_id:
             await self._store.publish_work(thread.thread_id, initial.ref, baseline)
         return thread
@@ -1045,7 +1055,7 @@ class ThreadService:
         delete_workers: bool = False,
         workers_digest: str | None = None,
         fenced_worker_ids: frozenset[str] = frozenset(),
-    ) -> tuple[str, ...]:
+    ) -> DeletedThreadFamily:
         async with AsyncExitStack() as locks:
             for root_id in sorted({thread_id, *fenced_worker_ids}):
                 await locks.enter_async_context(checkpoint_lock(self._store.layout.root, root_id))

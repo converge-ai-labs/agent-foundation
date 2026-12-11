@@ -5,6 +5,7 @@ import type { Schema } from "../transport/client";
 import { SidebarListNotice } from "./sidebar-read-feedback";
 import { useThreads } from "./queries";
 import { ThreadRow } from "./thread-row";
+import { DraftNavigationRows } from "./draft-navigation-rows";
 import { useResultObservations, type ObservationChange } from "./results";
 import type { NavigationRow } from "./navigation-observations";
 import styles from "./coordinator.module.css";
@@ -20,6 +21,7 @@ export function CoordinatorEntry({
   onDisclosureChange,
   pinnedSection = false,
   projectName,
+  newDrafts = [],
 }: {
   row: NavigationRow;
   activeWorkerCount: number;
@@ -31,6 +33,7 @@ export function CoordinatorEntry({
   onDisclosureChange?: (id: string, open: boolean) => void;
   pinnedSection?: boolean;
   projectName?: string;
+  newDrafts?: readonly Schema<"NewDraftSummary">[];
 }) {
   const { t } = useTranslation();
   const [localExpanded, setLocalExpanded] = useState(false);
@@ -44,7 +47,9 @@ export function CoordinatorEntry({
     [onDisclosureChange, owner],
   );
   const hasWorkers =
-    (row.thread.unarchived_worker_count ?? 0) > 0 || hasObservedWorker;
+    (row.thread.unarchived_worker_count ?? 0) > 0 ||
+    hasObservedWorker ||
+    newDrafts.length > 0;
   const open = hasWorkers && expanded;
   useEffect(() => {
     if (!hasWorkers && expanded) setExpanded(false);
@@ -54,7 +59,10 @@ export function CoordinatorEntry({
     row.thread.configuration.project_id ?? undefined,
     false,
     {
-      enabled: enabled && open,
+      enabled:
+        enabled &&
+        open &&
+        ((row.thread.unarchived_worker_count ?? 0) > 0 || hasObservedWorker),
       sidebar: true,
       coordinatorThreadId: owner,
       limit: 5,
@@ -148,10 +156,11 @@ export function CoordinatorEntry({
             title: row.thread.title || t("Coordinator"),
           })}
         >
+          <DraftNavigationRows drafts={newDrafts} />
           {visibleRows.map((item) => (
             <ThreadRow key={item.thread.thread_id} row={item} />
           ))}
-          {workers.isPending && !workers.data && (
+          {workers.isFetching && !workers.data && (
             <small role="status">{t("Loading workers…")}</small>
           )}
           <SidebarListNotice

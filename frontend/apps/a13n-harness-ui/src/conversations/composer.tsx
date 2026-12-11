@@ -13,7 +13,6 @@ import { useTranslation } from "../i18n";
 import { errorMessage } from "../i18n/error-message";
 import { composerMessage, stopMessage } from "./composer-messages";
 import {
-  createContext,
   useContext,
   useEffect,
   useRef,
@@ -44,7 +43,11 @@ import {
   maxComposerFileBytes,
   type ComposerClipboard,
 } from "./composer-clipboard";
-import { attachmentPath } from "./attachment-path";
+import {
+  attachmentCollectionPath,
+  attachmentPath,
+  isNewDraftId,
+} from "./attachment-path";
 import {
   attachmentSelections,
   attachmentToken,
@@ -97,9 +100,8 @@ import { useTrackUnsent } from "./unsent";
 import { previewInput, type LocalInput } from "./local-input";
 import type { OrderedInputPart } from "./inline-attachments";
 import { beginInput, submitDraft } from "./submit-draft";
-export { submitDraft };
-
-export const ComposerDrafts = createContext(new Map<string, ThreadDraft>());
+import { ComposerDrafts } from "./composer-drafts";
+export { ComposerDrafts, submitDraft };
 export function useDraft(threadId: string, historyOnly = false) {
   const drafts = useContext(ComposerDrafts);
   const shareId = useContext(TransportContext)?.shareId;
@@ -113,15 +115,18 @@ export function useDraft(threadId: string, historyOnly = false) {
     draft.subscribe,
     historyOnly ? draft.getHistorySnapshot : draft.getSnapshot,
   );
-  useTrackUnsent(threadId, draft);
+  useTrackUnsent(threadId, draft, !isNewDraftId(threadId));
   return draft;
 }
 
 export function waitForSynchronization(
   draft: ThreadDraft,
   signal: AbortSignal,
+  preThread = false,
 ) {
   signal.throwIfAborted();
+  if (preThread && draft.convertedThreadId)
+    return Promise.reject(new Error("This draft has already been sent."));
   if (draft.synchronized) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     const finish = (error?: Error) => {
@@ -134,7 +139,9 @@ export function waitForSynchronization(
     const abort = () =>
       finish(new Error("Cancelled. Your input is still saved here."));
     const unsubscribe = draft.subscribe(() => {
-      if (draft.synchronized) finish();
+      if (preThread && draft.convertedThreadId)
+        finish(new Error("This draft has already been sent."));
+      else if (draft.synchronized) finish();
       else if (draft.error || draft.replacement)
         finish(
           new Error(
@@ -330,14 +337,17 @@ export function Composer({
   referenceAdded = 0,
   autoFocus = false,
   local = false,
+  preThread = local,
   externalAgent = false,
   worktreeAvailable = false,
   acpCommands,
   skillDefaults,
   skillCoordinator,
+  materializeDraft,
   prepareThread,
   queuedInput,
   coordinator,
+  onCoordinatorChange,
   owner,
   onPreparing,
   onSubmitted,
@@ -377,12 +387,19 @@ export function Composer({
   referenceAdded?: number;
   autoFocus?: boolean;
   local?: boolean;
+  preThread?: boolean;
   externalAgent?: boolean;
   worktreeAvailable?: boolean;
   acpCommands?: Schema<"AcpCommand">[];
   skillDefaults?: Schema<"NewThreadDefaults">;
   skillCoordinator?: { id: string; configurationVersion?: number };
-  prepareThread?: (coordinator: boolean) => Promise<void>;
+  materializeDraft?: () => Promise<void>;
+  prepareThread?: (
+    coordinator: boolean,
+    sourceId: string,
+    signal: AbortSignal,
+  ) => Promise<{ threadId: string; skipSubmit: boolean }>;
+  onCoordinatorChange?: (enabled: boolean) => void;
   queuedInput?: { pending: boolean; locked: boolean; submit: () => void };
   coordinator?: {
     active: boolean;
@@ -393,7 +410,7 @@ export function Composer({
   };
   owner?: ComposerOwner;
   onPreparing?: (preparing: boolean) => void;
-  onSubmitted?: () => void | Promise<void>;
+  onSubmitted?: (threadId?: string) => void | Promise<void>;
   onReviewOutcome?: () => void;
   controls?: () => ReactNode;
   leadingControls?: ReactNode;
@@ -420,6 +437,7 @@ export function Composer({
   const [clearing, setClearing] = useState(false);
   const [contextCleared, setContextCleared] = useState(false);
   const preparation = useRef<AbortController | null>(null);
+  const pendingUploads = useRef(new Map<string, Promise<void>>());
   const composing = useRef(false);
   const composerBusy = useRef(false);
   composerBusy.current = preparing || editingMessage || !!queuedInput?.pending;
@@ -556,7 +574,7 @@ export function Composer({
     !!coordinator?.available;
   const skillContext = JSON.stringify([
     threadId,
-    local,
+    preThread,
     externalAgent,
     skillDefaults,
     skillCoordinator,
@@ -567,7 +585,7 @@ export function Composer({
     queries.fetchQuery({
       queryKey: ["thread", threadId, "skills", skillContext],
       queryFn: ({ signal }) =>
-        local
+        preThread
           ? result(
               transport.client.POST("/api/threads/skills-preview", {
                 ...(skillCoordinator
@@ -625,18 +643,35 @@ export function Composer({
       enabled: (!local || !!queuedInput) && isReadyAttachment(id),
       queryKey: ["thread", threadId, "attachment", id],
       queryFn: ({ signal }: { signal: AbortSignal }) =>
-        result(
-          transport.client.GET(
-            "/api/threads/{thread_id}/attachments/{attachment_id}/metadata",
-            {
-              params: { path: { thread_id: threadId, attachment_id: id! } },
-              signal,
-            },
-          ),
-        ),
+        isNewDraftId(threadId)
+          ? result(
+              transport.client.GET(
+                "/api/new-drafts/{draft_id}/attachments/{attachment_id}/metadata",
+                {
+                  params: { path: { draft_id: threadId, attachment_id: id! } },
+                  signal,
+                },
+              ),
+            )
+          : result(
+              transport.client.GET(
+                "/api/threads/{thread_id}/attachments/{attachment_id}/metadata",
+                {
+                  params: { path: { thread_id: threadId, attachment_id: id! } },
+                  signal,
+                },
+              ),
+            ),
       staleTime: Infinity,
     })),
   });
+  useEffect(() => {
+    if (local) return;
+    for (const { key } of attachmentSelections(draft.doc)) {
+      const item = draft.uploads.get(key);
+      if (item?.status === "staged") void uploadOne(key, item.file);
+    }
+  }, [local, draft, threadId]);
   useEffect(() => {
     if (local) return;
     const current = draft.connect(
@@ -957,6 +992,8 @@ export function Composer({
       setContextCleared(false);
       onPreparing?.(true);
       setError("");
+      const handoff: { result?: { threadId: string; skipSubmit: boolean } } =
+        {};
       const submitted = await submitDraft(
         draft,
         transport,
@@ -969,24 +1006,31 @@ export function Composer({
         controller.signal,
         undefined,
         prepareThread || promote || !draft.synchronized
-          ? async () => {
+          ? async (captureBeforePromotion) => {
               if (prepareThread) {
                 transport.connectivity?.assertCanSubmit();
-                await prepareThread(coordinatorRequested);
+                await materializeDraft?.();
                 controller.signal.throwIfAborted();
                 await Promise.all(
                   attachmentSelections(draft.doc).flatMap(({ key }) => {
-                    const item = draft.uploads.get(key);
-                    return item?.status === "staged"
-                      ? [uploadOne(key, item.file)]
+                    const value = draft.uploads.get(key);
+                    const upload = pendingUploads.current.get(key);
+                    if (upload) return [upload];
+                    return value?.status === "staged"
+                      ? [uploadOne(key, value.file)]
                       : [];
                   }),
                 );
-              }
-              // Explicit Send/Steer waits for the complete shared snapshot while
-              // retaining ownership against other submission entry points.
-              if (!draft.synchronized)
+                await waitForSynchronization(draft, controller.signal, true);
+                captureBeforePromotion();
+                handoff.result = await prepareThread(
+                  coordinatorRequested,
+                  localInput.id,
+                  controller.signal,
+                );
+              } else if (!draft.synchronized) {
                 await waitForSynchronization(draft, controller.signal);
+              }
               controller.signal.throwIfAborted();
               for (const [id, attachment] of attachmentMetadata())
                 metadata.set(id, attachment);
@@ -1013,6 +1057,7 @@ export function Composer({
                   throw error;
                 }
               }
+              return handoff.result;
             }
           : undefined,
         () => appContexts?.capture(threadId) ?? [],
@@ -1027,7 +1072,13 @@ export function Composer({
         !!externalAgent,
       );
       reconcile();
-      if (submitted && !controller.signal.aborted) await onSubmitted?.();
+      if (
+        (submitted ||
+          handoff.result?.skipSubmit ||
+          !!handoff.result?.threadId) &&
+        !controller.signal.aborted
+      )
+        await onSubmitted?.(handoff.result?.threadId);
     } catch (failure) {
       // A failed follow-up observation cannot undo an admission receipt.
       if (localInput.state === "preparing") {
@@ -1054,14 +1105,24 @@ export function Composer({
   };
   const sendInput = () => void submit(busy ? "steer" : "send");
 
-  async function uploadOne(key: string, file: File) {
+  function uploadOne(key: string, file: File) {
+    const previous = pendingUploads.current.get(key);
+    if (previous) return previous;
+    const pending = uploadAttachment(key, file).finally(() =>
+      pendingUploads.current.delete(key),
+    );
+    pendingUploads.current.set(key, pending);
+    return pending;
+  }
+
+  async function uploadAttachment(key: string, file: File) {
     const doc = draft.doc;
     const incarnation = draft.draftId;
     draft.uploads.set(key, { file, status: "pending" });
     doc.getMap("attachments").set(key, "pending");
     try {
       const response = await transport.fetch(
-        `/api/threads/${encodeURIComponent(threadId)}/attachments?name=${encodeURIComponent(file.name)}`,
+        `${attachmentCollectionPath(threadId)}?name=${encodeURIComponent(file.name)}`,
         {
           method: "POST",
           headers: { "Content-Type": file.type || "application/octet-stream" },
@@ -1106,15 +1167,25 @@ export function Composer({
     id: string,
     signal: AbortSignal,
   ) =>
-    result(
-      transport.client.GET(
-        "/api/threads/{thread_id}/attachments/{attachment_id}/metadata",
-        {
-          params: { path: { thread_id: source, attachment_id: id } },
-          signal,
-        },
-      ),
-    );
+    isNewDraftId(source)
+      ? result(
+          transport.client.GET(
+            "/api/new-drafts/{draft_id}/attachments/{attachment_id}/metadata",
+            {
+              params: { path: { draft_id: source, attachment_id: id } },
+              signal,
+            },
+          ),
+        )
+      : result(
+          transport.client.GET(
+            "/api/threads/{thread_id}/attachments/{attachment_id}/metadata",
+            {
+              params: { path: { thread_id: source, attachment_id: id } },
+              signal,
+            },
+          ),
+        );
   const cachedMetadata = (id: string) =>
     queries.getQueryData<Schema<"ThreadAttachment">>([
       "thread",
@@ -1478,8 +1549,11 @@ export function Composer({
     unknown ||
     (!coordinatorRequested && (!canRun || !coordinator?.available));
   const setCoordinatorMode = (enabled: boolean) => {
-    draft.coordinator = enabled;
-    draft.notify();
+    if (onCoordinatorChange) onCoordinatorChange(enabled);
+    else {
+      draft.coordinator = enabled;
+      draft.notify();
+    }
   };
   const canChooseCoordinator = !owner && !coordinatorActive && coordinator;
   const identity =

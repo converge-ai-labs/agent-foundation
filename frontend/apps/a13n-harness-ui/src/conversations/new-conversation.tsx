@@ -18,25 +18,23 @@ import {
   acpThinkingOption,
 } from "./acp-options";
 import {
-  createContext,
   useContext,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useMatch, useNavigate } from "react-router";
 import { useTranslation } from "../i18n";
 import { errorMessage } from "../i18n/error-message";
-import { composerMessage } from "./composer-messages";
 import {
   skipToken,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Folder } from "@phosphor-icons/react";
+import { Folder, NotePencil } from "@phosphor-icons/react";
 import { Button, SearchPicker } from "a13n-ui";
 import {
   useProjects,
@@ -45,21 +43,26 @@ import {
   useSources,
   useTransport,
 } from "../transport/context";
-import {
-  ApiError,
-  result,
-  type Schema,
-  type Transport,
-} from "../transport/client";
+import { ApiError, result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import type { Profile } from "../shell/presence";
+import { Composer, useDraft, type ComposerBlock } from "./composer";
+import { ComposerDrafts, NewConversationDrafts } from "./composer-drafts";
+import { isNewDraftId } from "./attachment-path";
 import {
-  Composer,
-  ComposerDrafts,
-  useDraft,
-  type ComposerBlock,
-} from "./composer";
-import { migrateLegacyModel, NewDraftStore, type NewDraft } from "./new-draft";
+  clearOfflineDraft,
+  newDraftId,
+  offlineDraftForEntry,
+  restoreOfflineDraft,
+} from "./new-draft";
+import {
+  LegacyDraftRecovery,
+  newDraftDetailKey,
+  useDiscardNewDraft,
+  useNewDraftSession,
+} from "./new-draft-session";
+import { useNewDrafts } from "./unsent";
+import { draftPath, draftPreview, draftsPath } from "./drafts-page";
 import {
   coordinatorAvailability,
   previewReadiness,
@@ -76,105 +79,11 @@ import { ConversationTranscript } from "./transcript";
 import { ConversationOpening, useInitialReady } from "./opening";
 import styles from "./new-conversation.module.css";
 
-export const NewConversationDrafts = createContext(new NewDraftStore());
-
 export function newConversationPath(
   projectId: string | null = null,
   coordinatorThreadId?: string,
 ) {
   return `/new?project=${encodeURIComponent(projectId ?? "")}${coordinatorThreadId ? `&coordinator=${encodeURIComponent(coordinatorThreadId)}` : ""}`;
-}
-
-async function checkConversation(
-  transport: Transport,
-  threadId: string,
-  draft: NewDraft,
-  signal?: AbortSignal,
-) {
-  try {
-    signal?.throwIfAborted();
-    await result(
-      transport.client.GET("/api/threads/{thread_id}", {
-        params: { path: { thread_id: threadId } },
-        signal,
-      }),
-    );
-    signal?.throwIfAborted();
-    draft.created = true;
-    return true;
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (!(error instanceof ApiError) || error.code !== "thread_missing")
-      throw error;
-    draft.attempted = false;
-    return false;
-  } finally {
-    draft.save();
-  }
-}
-
-// Creation and admission remain separate. Resolve a lost creation acknowledgement
-// by its retained identity, never by allocating another Thread or replaying Send.
-export async function ensureConversation(
-  transport: Transport,
-  threadId: string,
-  draft: NewDraft,
-  coordinator: boolean,
-) {
-  if (draft.pending) return draft.pending;
-  if (draft.created) return;
-  const create = async () => {
-    transport.connectivity?.assertCanSubmit();
-    if (draft.attempted) {
-      const found = await checkConversation(transport, threadId, draft);
-      throw new Error(
-        found
-          ? "This chat already exists. Open it and check its settings before sending your saved input."
-          : "Chat not found. Your input is saved here. Send again to retry creating the same chat.",
-      );
-    }
-    draft.attempted = true;
-    draft.composer.coordinator = !draft.coordinatorThreadId && coordinator;
-    draft.save();
-    try {
-      const created = await result(
-        transport.client.POST("/api/threads", {
-          body: {
-            thread_id: threadId,
-            defaults: draft.defaults,
-            ...(draft.acp ? { acp_options: draft.acp.selection } : {}),
-            ...(draft.coordinatorThreadId
-              ? { coordinator_thread_id: draft.coordinatorThreadId }
-              : coordinator
-                ? { coordinator: true }
-                : {}),
-          },
-        }),
-      );
-      if (created.thread_id !== threadId)
-        throw new Error(
-          "Couldn't confirm the chat was created. Send again to check.",
-        );
-      draft.created = true;
-    } catch (error) {
-      if (
-        error instanceof ApiError &&
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.status !== 409 &&
-        error.status !== 408
-      )
-        draft.attempted = false;
-      throw error;
-    }
-  };
-  draft.pending = create();
-  try {
-    await draft.pending;
-  } finally {
-    draft.pending = undefined;
-    draft.save();
-  }
 }
 
 export function NewConversationPage(props: {
@@ -183,75 +92,178 @@ export function NewConversationPage(props: {
   coordinatorByDefault?: boolean;
   preserveHomeUrl?: boolean;
 }) {
-  const drafts = useContext(NewConversationDrafts);
-  const composers = useContext(ComposerDrafts);
-  const { key, search } = useLocation();
-  const mode = new URLSearchParams(search).get("coordinatorMode");
-  const coordinatorOverride =
-    mode === "true" ? true : mode === "false" ? false : undefined;
-  const defaultMode = coordinatorOverride ?? props.coordinatorByDefault;
-  const archiveHandoff = useSyncExternalStore(
-    drafts.subscribe,
-    drafts.getArchiveHandoff,
-  );
-  // A new navigation can leave a retired composer behind after a successful
-  // Send whose saved-page read failed; ordinary rerenders must not replace it.
-  const draft = useMemo(
-    () => drafts.get(composers, defaultMode),
-    [drafts, composers, key, defaultMode, archiveHandoff],
-  );
+  const { t } = useTranslation();
+  const setup = useSetup();
+  const scope = setup.data?.draft_scope ?? undefined;
+  const location = useLocation();
+  const routeDraftId = useMatch("/drafts/:draftId")?.params.draftId;
+  const intent = (location.state as { newDraftIntent?: string } | null)
+    ?.newDraftIntent;
+  const localId = useMemo(() => newDraftId(), [location.key]);
+  const entry = useRef<{ key: string; draftId: string }>(undefined);
+  // A recovered setup request must not replace an editor already opened after
+  // the first failed read. The verified scope governs subsequent persistence.
+  const awaitingScope =
+    setup.isPending && !setup.isFetched && setup.fetchStatus !== "idle";
+  const draftId =
+    routeDraftId ??
+    intent ??
+    (entry.current?.key === location.key ? entry.current.draftId : undefined) ??
+    offlineDraftForEntry(scope, location.key) ??
+    localId;
+  useLayoutEffect(() => {
+    if (!awaitingScope) entry.current = { key: location.key, draftId };
+  }, [awaitingScope, location.key, draftId]);
+  const search = new URLSearchParams(location.search);
+  if (!isNewDraftId(draftId)) return <MissingDraft />;
+  if (awaitingScope)
+    return (
+      <section className={styles.page}>
+        <p role="status" className={styles.recoveryStatus}>
+          {t("Preparing your chat…")}
+        </p>
+      </section>
+    );
   return (
     <NewConversation
-      key={draft.threadId}
-      draft={draft}
+      key={draftId}
+      draftId={draftId}
+      opened={!!routeDraftId}
+      scope={scope}
+      requestedProject={search.get("project") || null}
+      requestedOwner={search.get("coordinator") || undefined}
+      coordinatorOverride={
+        search.has("coordinatorMode")
+          ? search.get("coordinatorMode") === "true"
+          : undefined
+      }
       {...props}
-      coordinatorOverride={coordinatorOverride}
     />
   );
 }
 
+function MissingDraft() {
+  const { t } = useTranslation();
+  return (
+    <section className={styles.page}>
+      <p className={styles.recoveryStatus}>
+        {t("This draft is no longer available.")}{" "}
+        <Link to="/new">{t("New chat")}</Link>
+      </p>
+    </section>
+  );
+}
+
 function NewConversation({
-  draft,
+  draftId: threadId,
+  opened,
+  scope,
+  requestedProject,
+  requestedOwner,
   profile,
   unauthorized,
   coordinatorByDefault = false,
   coordinatorOverride,
   preserveHomeUrl = false,
 }: {
-  draft: NewDraft;
+  draftId: string;
+  opened: boolean;
+  scope?: string;
+  requestedProject: string | null;
+  requestedOwner?: string;
   coordinatorOverride?: boolean;
   coordinatorByDefault?: boolean;
   preserveHomeUrl?: boolean;
   profile: Profile;
   unauthorized: () => void;
 }) {
-  const { threadId } = draft;
   const { t } = useTranslation();
-  const active = useRef(true);
-  const reviewController = useRef<AbortController | null>(null);
-  useEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-      reviewController.current?.abort();
-    };
-  }, []);
   const transport = useTransport();
   const queries = useQueryClient();
   const selectors = useSelectors();
   const projects = useProjects();
   const setup = useSetup();
   const navigate = useNavigate();
+  const location = useLocation();
   const drafts = useContext(NewConversationDrafts);
-  const [defaults, setDefaults] = useState(draft.defaults);
-  const [ownerId, setOwnerId] = useState(draft.coordinatorThreadId);
-  useEffect(
-    () =>
-      drafts.subscribe(() => {
-        setOwnerId(draft.coordinatorThreadId);
-      }),
-    [drafts, draft],
+  const composers = useContext(ComposerDrafts);
+  const [offline] = useState(() =>
+    restoreOfflineDraft(scope, threadId, composers),
   );
+  const legacyRecovery = useContext(LegacyDraftRecovery);
+  const composerDraft = useDraft(threadId);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const [preparing, setPreparing] = useState(false);
+  const coordinatorDefault = Boolean(
+    requestedProject &&
+    !requestedOwner &&
+    (coordinatorOverride ?? coordinatorByDefault),
+  );
+  const session = useNewDraftSession({
+    draftId: threadId,
+    composer: composerDraft,
+    store: drafts,
+    entryKey: location.key,
+    opened,
+    offline,
+    scope,
+    initial: offline ?? {
+      defaults: { project_id: requestedProject },
+      coordinatorThreadId: requestedOwner,
+    },
+    coordinatorDefault,
+    onMaterialized: () => {
+      if (active.current) void navigate(draftPath(threadId), { replace: true });
+    },
+  });
+  const {
+    defaults,
+    coordinatorThreadId: ownerId,
+    acpOptions: savedAcp,
+  } = session.settings;
+  const convertedId =
+    composerDraft.convertedThreadId ?? session.detail.data?.converted_thread_id;
+  const discard = useDiscardNewDraft();
+  const availableDrafts = useNewDrafts(!session.materialized);
+  const matchingDrafts =
+    availableDrafts.data?.filter(
+      (row) =>
+        (row.project_id ?? null) === (defaults.project_id ?? null) &&
+        (row.coordinator_thread_id ?? undefined) === ownerId,
+    ) ?? [];
+  const { owns } = useConnectivity();
+  const choicesDisabled =
+    preparing ||
+    (session.materialized && !session.loaded) ||
+    discard.isPending ||
+    !!convertedId;
+  function handoffComposer(targetThreadId: string) {
+    const existing = composers.get(targetThreadId);
+    if (existing) existing.mergeUnacknowledgedFrom(composerDraft);
+    else composers.set(targetThreadId, composerDraft);
+  }
+  function openConversation(targetThreadId?: string | null) {
+    if (!active.current || !targetThreadId) return;
+    handoffComposer(targetThreadId);
+    composers.delete(threadId);
+    drafts.unregister(threadId);
+    clearOfflineDraft(scope, threadId);
+    void queries.invalidateQueries({ queryKey: ["new-drafts"] });
+    void refreshThreadLists(queries);
+    void navigate(`/threads/${encodeURIComponent(targetThreadId)}?compose=1`, {
+      replace: true,
+    });
+  }
+  useEffect(() => {
+    if (convertedId && !preparing) openConversation(convertedId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [convertedId, preparing]);
   const owner = useQuery({
     queryKey: ["thread", ownerId, "detail"],
     enabled: !!ownerId,
@@ -263,8 +275,6 @@ function NewConversation({
         }),
       ),
   });
-  const [preparing, setPreparing] = useState(false);
-  const composerDraft = useDraft(threadId);
   const preview = useQuery({
     queryKey: [
       "new-thread-preview",
@@ -272,6 +282,7 @@ function NewConversation({
       ownerId,
       owner.data?.thread.configuration.version,
     ],
+    enabled: !session.materialized || session.loaded,
     queryFn: ({ signal }) =>
       result(
         transport.client.POST("/api/threads/configuration-preview", {
@@ -281,151 +292,48 @@ function NewConversation({
         }),
       ),
   });
-  const { canSubmit, recoveryEpoch, owns } = useConnectivity();
-  const needsReview = draft.attempted && !draft.created && !draft.pending;
-  useEffect(() => {
-    if (!canSubmit || !needsReview || !recoveryEpoch) return;
-    const controller = new AbortController();
-    void checkConversation(transport, threadId, draft, controller.signal)
-      .then((found) => {
-        composerDraft.notify();
-        if (found) void refreshThreadLists(queries);
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [
-    canSubmit,
-    recoveryEpoch,
-    needsReview,
-    transport,
-    threadId,
-    draft,
-    queries,
-    composerDraft,
-  ]);
-  const create = useMutation({
-    mutationFn: (coordinator: boolean) =>
-      ensureConversation(transport, threadId, draft, coordinator),
-    onSettled: (_data, error) => {
-      if (draft.created) void refreshThreadLists(queries);
-      if (draft.created && error && active.current) openConversation();
-    },
-  });
-  const review = useMutation({
-    mutationFn: async () => {
-      const controller = new AbortController();
-      reviewController.current = controller;
-      // A creation started before navigating away still owns this identity.
-      // Wait for it instead of reading absence while its POST is in flight.
-      if (draft.pending) await draft.pending;
-      controller.signal.throwIfAborted();
-      return (
-        draft.created ||
-        checkConversation(transport, threadId, draft, controller.signal)
-      );
-    },
-    onSuccess: (found) => {
-      if (found) {
-        void refreshThreadLists(queries);
-        openConversation();
-      }
-    },
-  });
-  const unknownSubmission = composerDraft.submission.kind === "unknown";
-  const choicesDisabled =
-    preparing || review.isPending || draft.attempted || unknownSubmission;
-  // A completed handover navigates away on its own. Waiting briefly keeps a
-  // recovery notice from appearing for the frames in between.
-  const showRecovery = useSettled(choicesDisabled && !preparing);
-  const [search, setSearch] = useSearchParams();
-  const requestedProject = search.get("project");
-  const requestedOwner = search.get("coordinator");
-  useEffect(() => {
-    // A ready Home App can still replace this initial draft. Keep the bare
-    // route eligible until the user explicitly selects a Project or leaves it.
-    if (preserveHomeUrl && requestedProject === null && requestedOwner === null)
-      return;
-    // Home resumes the slot; explicit creation links select Project and ownership.
-    if (
-      (requestedProject === null && requestedOwner === null) ||
-      choicesDisabled
-    ) {
-      if (
-        requestedProject !== (draft.defaults.project_id ?? "") ||
-        (requestedOwner || undefined) !== draft.coordinatorThreadId
-      )
-        setSearch(
-          (current) => {
-            const next = new URLSearchParams(current);
-            next.set("project", draft.defaults.project_id ?? "");
-            if (draft.coordinatorThreadId)
-              next.set("coordinator", draft.coordinatorThreadId);
-            else next.delete("coordinator");
-            return next;
-          },
-          { replace: true },
-        );
-      return;
-    }
-    const nextOwner = requestedOwner || undefined;
-    if (draft.coordinatorThreadId !== nextOwner) {
-      draft.coordinatorThreadId = nextOwner;
-      setOwnerId(nextOwner);
-      if (nextOwner) composerDraft.coordinator = false;
-      composerDraft.notify();
-      draft.save();
-    }
-    if ((draft.defaults.project_id ?? null) === (requestedProject || null))
-      return;
-    draft.defaults = {
-      ...draft.defaults,
-      project_id: requestedProject || null,
-    };
-    setDefaults(draft.defaults);
-    draft.save();
-  }, [
-    requestedProject,
-    requestedOwner,
-    preserveHomeUrl,
-    choicesDisabled,
-    draft,
-    composerDraft,
-    setSearch,
-  ]);
+  function replaceBlankScope(
+    projectId: string | null,
+    coordinatorThreadId?: string,
+  ) {
+    if (session.materialized || (preserveHomeUrl && projectId === null)) return;
+    const search = new URLSearchParams(location.search);
+    search.set("project", projectId ?? "");
+    if (coordinatorThreadId) search.set("coordinator", coordinatorThreadId);
+    else search.delete("coordinator");
+    void navigate(
+      { pathname: location.pathname, search: `?${search}` },
+      {
+        replace: true,
+        state: { newDraftIntent: threadId },
+      },
+    );
+  }
   const change = (patch: Schema<"NewThreadDefaults">) => {
     if (choicesDisabled) return;
-    if (
-      "agent_id" in patch ||
-      "default_model_id" in patch ||
-      "model_controls" in patch
-    )
-      draft.legacyModel = undefined;
-    draft.defaults = { ...draft.defaults, ...patch };
-    setDefaults(draft.defaults);
-    draft.save();
+    session.changeSettings({
+      defaults: { ...defaults, ...patch },
+      ...("agent_id" in patch || "project_id" in patch
+        ? { acpOptions: undefined }
+        : {}),
+    });
     if ("project_id" in patch)
-      setSearch(
-        (current) => {
-          const next = new URLSearchParams(current);
-          next.set("project", patch.project_id ?? "");
-          return next;
-        },
-        { replace: true },
-      );
+      replaceBlankScope(patch.project_id ?? null, ownerId);
   };
   const project = projects.data?.find(
     (item) => item.project_id === defaults.project_id,
   );
   const replaceEnvironment = (environment: CreationEnvironment) => {
     if (choicesDisabled) return;
-    const next = { ...draft.defaults };
+    const next = { ...defaults };
     delete next.local_roots;
     delete next.environment_bindings;
     delete next.default_environment;
     delete next.environment_profile_id;
-    draft.defaults = { ...next, ...environment };
-    setDefaults(draft.defaults);
-    draft.save();
+    session.changeSettings({
+      defaults: { ...next, ...environment },
+      acpOptions: undefined,
+    });
   };
   const effective = preview.data?.configuration;
   const ownerConfiguration = owner.data?.thread.configuration;
@@ -481,40 +389,11 @@ function NewConversation({
   const effectiveAgent = selectors.data?.agents.find(
     (item) => item.agent_id === effective?.agent_source.id,
   );
-  useEffect(() => {
-    if (
-      !draft.legacyModel ||
-      choicesDisabled ||
-      !selectors.isSuccess ||
-      !effective
-    )
-      return;
-    const choice = draft.legacyModel;
-    draft.legacyModel = undefined;
-    draft.defaults = {
-      ...draft.defaults,
-      ...migrateLegacyModel(
-        choice,
-        draft.defaults,
-        effectiveAgent,
-        selectors.data.models ?? [],
-      ),
-    };
-    setDefaults(draft.defaults);
-    draft.save();
-  }, [
-    choicesDisabled,
-    draft,
-    effective,
-    effectiveAgent,
-    selectors.data,
-    selectors.isSuccess,
-  ]);
   const acpAgent =
     effective?.agent_source.kind === "acp_agent"
       ? effective.agent_source.id
       : undefined;
-  const acpEnabled = !!acpAgent && !draft.created;
+  const acpEnabled = !!acpAgent && !convertedId;
   const acpProject = effective?.project_id ?? undefined;
   const acpKey = JSON.stringify([
     acpAgent,
@@ -528,15 +407,6 @@ function NewConversation({
     path: { agent_id: acpAgent ?? "" },
     query: { project_id: acpProject, coordinator_thread_id: ownerId },
   };
-  // Legacy unowned drafts keyed options by Agent and Project. The peer
-  // selection still carries the cwd-bound server scope and is revalidated.
-  const legacyAcpKey = !ownerId
-    ? JSON.stringify([acpAgent, acpProject])
-    : undefined;
-  const savedAcp =
-    draft.acp && (draft.acp.key === acpKey || draft.acp.key === legacyAcpKey)
-      ? draft.acp.selection
-      : undefined;
   const override = Object.keys(savedAcp?.values ?? {}).length
     ? savedAcp
     : undefined;
@@ -557,7 +427,7 @@ function NewConversation({
         }),
       ),
   });
-  const acpQueryKey = ["new-acp-options", draft.threadId, acpKey] as const;
+  const acpQueryKey = ["new-acp-options", threadId, acpKey] as const;
   const acpOverride = useQuery<Schema<"AcpOptionsPreview">>({
     queryKey: acpQueryKey,
     enabled: acpEnabled && !!override,
@@ -578,21 +448,19 @@ function NewConversation({
   });
   const overrideError = acpOverride.error;
   const resettingOverride =
-    !draft.attempted &&
     !!override &&
     overrideError instanceof ApiError &&
     overrideError.code === "acp_option_invalid";
   useEffect(() => {
-    if (resettingOverride && draft.acp?.selection === override) {
-      draft.acp = undefined;
-      draft.save();
-      composerDraft.notify();
+    if (resettingOverride) {
+      session.changeSettings({ acpOptions: undefined });
       void queries.invalidateQueries({
         queryKey: ["acp-agent-options", acpKey],
         exact: true,
       });
     }
-  }, [acpKey, composerDraft, draft, override, resettingOverride, queries]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [acpKey, resettingOverride, queries]);
   const acp = override ? acpOverride : acpBase;
   const acpModel = acpModelOption(acp.data?.options);
   const acpModelId = acpBoundModelId(acp.data?.options);
@@ -638,12 +506,11 @@ function NewConversation({
       };
       if (Object.keys(updated.selections ?? {}).length) {
         queries.setQueryData(queryKey, updated);
-        draft.acp = { key, selection };
+        session.changeSettings({ acpOptions: selection });
       } else {
-        draft.acp = undefined;
+        session.changeSettings({ acpOptions: undefined });
         void queries.invalidateQueries({ queryKey: baseKey, exact: true });
       }
-      draft.save();
     },
     onError: (error, vars) => {
       if (error instanceof ApiError && error.code === "acp_option_invalid") {
@@ -661,7 +528,7 @@ function NewConversation({
   const resetAcpChange = acpChange.reset;
   useEffect(() => {
     resetAcpChange();
-  }, [acpKey, draft.created, resetAcpChange]);
+  }, [acpKey, convertedId, resetAcpChange]);
   const acpChangeMatches = acpChange.variables?.key === acpKey;
   const acpUpdating = acpEnabled && acpChange.isPending && acpChangeMatches;
   const acpUpdateError =
@@ -709,19 +576,12 @@ function NewConversation({
       !!project);
   const clearOwner = () => {
     if (choicesDisabled) return;
-    draft.coordinatorThreadId = undefined;
-    setOwnerId(undefined);
-    composerDraft.coordinator = false;
-    composerDraft.notify();
-    draft.save();
-    setSearch(
-      (current) => {
-        const next = new URLSearchParams(current);
-        next.delete("coordinator");
-        return next;
-      },
-      { replace: true },
-    );
+    session.changeSettings({
+      coordinatorThreadId: undefined,
+      coordinator: false,
+      acpOptions: undefined,
+    });
+    replaceBlankScope(defaults.project_id ?? null);
   };
   const acpBlock = acpEnabled
     ? acpRunBlock({
@@ -755,12 +615,8 @@ function NewConversation({
     kind: "loading",
     message: t("Waiting for the connection…"),
   };
-  const runBlock: ComposerBlock | null = review.isPending
-    ? {
-        kind: "loading",
-        message: t("Checking the previous creation attempt…"),
-      }
-    : ownerId && (owner.isPending || projects.isPending)
+  const runBlock: ComposerBlock | null =
+    ownerId && (owner.isPending || projects.isPending)
       ? {
           kind: "loading",
           message: t("Checking coordinator status…"),
@@ -781,9 +637,10 @@ function NewConversation({
                   void projects.refetch();
                 },
               },
-              secondaryAction: !draft.created
-                ? { label: t("Remove assignment"), onClick: clearOwner }
-                : undefined,
+              secondaryAction: {
+                label: t("Remove assignment"),
+                onClick: clearOwner,
+              },
             }
         : readiness === "pending"
           ? {
@@ -798,40 +655,31 @@ function NewConversation({
                   message: t("Review chat settings before sending."),
                   showWhenEmpty: false,
                 }
-            : draft.legacyModel && selectors.isSuccess && !choicesDisabled
-              ? { kind: "loading", message: t("Loading model settings…") }
-              : acpBlock
-                ? acpBlock
-                : !selectors.isSuccess
-                  ? selectors.isError
-                    ? owns(selectors.error)
-                      ? waitingForConnection
-                      : {
-                          kind: "error",
-                          message: t("Could not load model settings."),
-                          detail: errorMessage(selectors.error, t),
-                          showWhenEmpty: true,
-                          action: {
-                            label: t("Retry"),
-                            onClick: () => void selectors.refetch(),
-                          },
-                        }
+            : acpBlock
+              ? acpBlock
+              : !selectors.isSuccess
+                ? selectors.isError
+                  ? owns(selectors.error)
+                    ? waitingForConnection
                     : {
-                        kind: "loading",
-                        message: t("Loading model settings…"),
+                        kind: "error",
+                        message: t("Could not load model settings."),
+                        detail: errorMessage(selectors.error, t),
+                        showWhenEmpty: true,
+                        action: {
+                          label: t("Retry"),
+                          onClick: () => void selectors.refetch(),
+                        },
                       }
-                  : null;
+                  : {
+                      kind: "loading",
+                      message: t("Loading model settings…"),
+                    }
+                : null;
   const [showAvailable, setShowAvailable] = useState(false);
-  const projectAligned =
-    requestedProject === null ||
-    draft.attempted ||
-    (requestedProject || null) === (defaults.project_id ?? null);
   const pageReady = useInitialReady(
     showAvailable ||
-      (projectAligned &&
-        !selectors.isPending &&
-        !projects.isPending &&
-        !preview.isPending),
+      (!selectors.isPending && !projects.isPending && !preview.isPending),
   );
   // A home page that is handing its first message over to the chat shows that
   // message where the greeting and Project choice were, so the composer barely
@@ -839,15 +687,59 @@ function NewConversation({
   const handingOver = composerDraft.localInputs.some(
     (input) => input.state !== "rejected" && input.state !== "unknown",
   );
-  const openConversation = () => {
-    // Admission and page observation are independent. Open the retained identity
-    // immediately. Confirmed local input keeps the destination readable while
-    // detail, history, focused output and the shared editor initialize.
-    if (!active.current) return;
-    navigate(`/threads/${encodeURIComponent(threadId)}?compose=1`, {
-      replace: true,
-    });
-  };
+  async function promote(
+    coordinator: boolean,
+    sourceId: string,
+    signal: AbortSignal,
+  ) {
+    const params = { path: { draft_id: threadId } };
+    if (
+      (savedAcp && (!acpAgent || savedAcp.scope !== acp.data?.scope)) ||
+      coordinator !== (session.settings.coordinator ?? coordinatorDefault)
+    ) {
+      session.changeSettings({
+        coordinator,
+        acpOptions:
+          acpAgent && savedAcp?.scope === acp.data?.scope
+            ? savedAcp
+            : undefined,
+      });
+    }
+    try {
+      const version = await session.saveSettings();
+      signal.throwIfAborted();
+      const promoted = await result(
+        transport.client.POST("/api/new-drafts/{draft_id}/promote", {
+          params,
+          body: { expected_version: version, source_id: sourceId },
+        }),
+      );
+      handoffComposer(promoted.thread.thread_id);
+      return {
+        threadId: promoted.thread.thread_id,
+        skipSubmit: !promoted.created_now,
+      };
+    } catch (error) {
+      await session.reconcileConflict(error);
+      // Read the draft marker after an uncertain promotion; never replay Send.
+      void queries.invalidateQueries({ queryKey: newDraftDetailKey(threadId) });
+      throw error;
+    }
+  }
+  if (
+    session.detail.error instanceof ApiError &&
+    session.detail.error.code === "draft_missing" &&
+    !composerDraft.hasUnsentInput
+  )
+    return <MissingDraft />;
+  const conflict =
+    session.error instanceof ApiError &&
+    session.error.code === "draft_config_conflict";
+  const showStrip =
+    !session.materialized &&
+    !composerDraft.doc.getText("text").length &&
+    matchingDrafts.length > 0;
+  const latest = matchingDrafts[0];
   return (
     <ConversationOpening
       ready={pageReady}
@@ -903,51 +795,103 @@ function NewConversation({
                 ]}
               />
             </div>
+            {session.materialized && !convertedId && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={choicesDisabled}
+                onClick={() =>
+                  discard.mutate(threadId, {
+                    onSuccess: () => {
+                      if (!active.current) return;
+                      void navigate(newConversationPath(defaults.project_id), {
+                        replace: true,
+                      });
+                    },
+                    onError: (failure) => {
+                      void session.reconcileConflict(failure);
+                    },
+                  })
+                }
+              >
+                {t("Discard draft")}
+              </Button>
+            )}
           </fieldset>
-          {showRecovery && (
-            <div className={styles.projectNotice}>
-              <div role="status">
-                <strong>{t("Project changes are paused")}</strong>
-                <p>
-                  {unknownSubmission
-                    ? t(
-                        "Open the chat to check delivery before changing projects.",
-                      )
-                    : draft.created
-                      ? t(
-                          "This draft belongs to an existing chat. Open it to continue.",
-                        )
-                      : t(
-                          "Couldn't confirm the chat was created. Check its status before changing projects. Your input is saved here.",
-                        )}
-                </p>
-              </div>
-              {draft.created || unknownSubmission ? (
-                <Link to={`/threads/${encodeURIComponent(threadId)}?compose=1`}>
-                  {t("Open saved draft")}
-                </Link>
-              ) : (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={review.isPending}
-                  onClick={() => review.mutate()}
-                >
-                  {review.isPending
-                    ? t("Checking chat…")
-                    : t("Check chat status")}
-                </Button>
-              )}
-              <ErrorNotice error={review.error} />
+          {!session.materialized && legacyRecovery && (
+            <div className={styles.draftStrip}>
+              <span role="status">
+                {t(
+                  "Check the previous chat before sending its recovered draft.",
+                )}
+              </span>
+              <Link
+                to={`/threads/${encodeURIComponent(legacyRecovery.threadId)}?compose=1`}
+              >
+                {t("Open chat")}
+              </Link>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={legacyRecovery.dismiss}
+              >
+                {t("Dismiss")}
+              </Button>
             </div>
           )}
-          {!choicesDisabled && review.isSuccess && !review.data && (
+          {showStrip && latest && (
+            <div className={styles.draftStrip}>
+              <NotePencil
+                aria-hidden="true"
+                className={styles.draftStripIcon}
+              />
+              {matchingDrafts.length > 1 && (
+                <span className={styles.draftStripCount}>
+                  {t("{{count, number}} drafts", {
+                    count: matchingDrafts.length,
+                  })}
+                </span>
+              )}
+              <span
+                className={styles.draftPreview}
+                title={draftPreview(latest, t)}
+              >
+                {draftPreview(latest, t)}
+              </span>
+              <span className={styles.draftStripActions}>
+                <Link to={draftPath(latest.draft_id)}>{t("Continue")}</Link>
+                {matchingDrafts.length === 1 ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={
+                      discard.isPending && discard.variables === latest.draft_id
+                    }
+                    onClick={() => discard.mutate(latest.draft_id)}
+                  >
+                    {t("Discard")}
+                  </Button>
+                ) : (
+                  <Link to={draftsPath(defaults.project_id)}>
+                    {t("View all")}
+                  </Link>
+                )}
+              </span>
+            </div>
+          )}
+          {conflict && (
             <p className={styles.recoveryStatus} role="status">
               {t(
-                "No chat found. You can change projects now. Your input is saved here.",
+                "Draft settings changed elsewhere. Review them before sending.",
               )}
             </p>
           )}
+          <ErrorNotice
+            inline
+            error={conflict ? undefined : session.error}
+            retry={session.retry}
+          />
+          <ErrorNotice inline error={discard.error ?? session.detail.error} />
           <Composer
             dictation={
               selectors.data?.dictation
@@ -969,7 +913,7 @@ function NewConversation({
                     title: owner.data
                       ? conversationTitle(owner.data.thread)
                       : ownerId,
-                    onRemove: !draft.created ? clearOwner : undefined,
+                    onRemove: clearOwner,
                     locked: choicesDisabled,
                   }
                 : undefined
@@ -978,15 +922,13 @@ function NewConversation({
               ownerId
                 ? undefined
                 : {
-                    active: draft.created && composerDraft.coordinator === true,
+                    active: false,
                     ...coordinatorAvailability(
                       effective?.project_id,
                       Boolean(preview.error),
-                      coordinatorOverride ??
-                        draft.retainedCoordinatorDefault ??
-                        coordinatorByDefault,
+                      session.settings.coordinator ?? coordinatorDefault,
                     ),
-                    locked: draft.attempted,
+                    locked: choicesDisabled,
                   }
             }
             runBlock={runBlock}
@@ -995,7 +937,14 @@ function NewConversation({
             reconcile={() => {
               void refreshThreadLists(queries);
             }}
-            local={!draft.created}
+            local={
+              !session.materialized ||
+              !!session.detail.data?.converted_thread_id
+            }
+            preThread
+            onCoordinatorChange={(coordinator) =>
+              session.changeSettings({ coordinator })
+            }
             acpCommands={acpAgent ? acp.data?.commands : undefined}
             externalAgent={!!acpAgent}
             skillDefaults={defaults}
@@ -1008,19 +957,13 @@ function NewConversation({
                   }
                 : undefined
             }
-            prepareThread={(coordinator) => {
-              if (
-                !draft.created &&
-                !draft.attempted &&
-                (!acpAgent || savedAcp?.scope !== acp.data?.scope)
-              ) {
-                draft.acp = undefined;
-              }
-              return create.mutateAsync(coordinator);
+            materializeDraft={async () => {
+              await session.ensureMaterialized();
             }}
+            prepareThread={promote}
             onPreparing={setPreparing}
             onSubmitted={openConversation}
-            onReviewOutcome={openConversation}
+            onReviewOutcome={() => openConversation(convertedId)}
             leadingControls={
               <RunEnvironments
                 catalog={selectors.data}
@@ -1066,7 +1009,7 @@ function NewConversation({
                   }}
                   onExternalOptionsOpen={() => {
                     if (
-                      !draft.created &&
+                      !convertedId &&
                       !acpUpdating &&
                       (acp.isError || !hasSelectableAcpModel(acp.data?.options))
                     )
@@ -1134,9 +1077,6 @@ function NewConversation({
               );
             }}
           />
-          {drafts.error && (
-            <p role="alert">{composerMessage(drafts.error, t)}</p>
-          )}
           {attachmentSelections(composerDraft.doc).some(
             ({ key, id }) =>
               !isReadyAttachment(id) && !composerDraft.uploads.has(key),
@@ -1170,19 +1110,4 @@ function NewConversation({
       </section>
     </ConversationOpening>
   );
-}
-
-/** Reports true once `active` has held for `delay`, so a state that resolves on
- *  its own never shows anything before it does. */
-function useSettled(active: boolean, delay = 300) {
-  const [settled, setSettled] = useState(false);
-  useEffect(() => {
-    if (!active) {
-      setSettled(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setSettled(true), delay);
-    return () => window.clearTimeout(timer);
-  }, [active, delay]);
-  return active && settled;
 }

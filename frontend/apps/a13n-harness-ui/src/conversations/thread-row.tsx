@@ -46,10 +46,10 @@ import { refreshActivity } from "./activity-updates";
 import { applyThreadMutation } from "./thread-updates";
 import { ComposerDrafts } from "./composer";
 import { conversationTitle } from "./local-input";
-import { NewConversationDrafts, newConversationPath } from "./new-conversation";
+import { newConversationPath } from "./new-conversation";
 import styles from "./conversation.module.css";
 import { useResultTracker, useThreadReadState } from "./results";
-import { useHasUnsent, useUnsentStore } from "./unsent";
+import { useHasUnsent } from "./unsent";
 import { CoordinatorIcon } from "./coordinator-icon";
 import { canDeleteThread, DeleteThread } from "./delete-thread";
 import {
@@ -142,9 +142,7 @@ function ThreadRowView({
   const location = useLocation();
   const transport = useTransport();
   const queries = useQueryClient();
-  const newDrafts = useContext(NewConversationDrafts);
   const composers = useContext(ComposerDrafts);
-  const unsentStore = useUnsentStore();
   const titleId = useId();
   const title = conversationTitle(
     row.thread,
@@ -309,8 +307,6 @@ function ThreadRowView({
   });
   const archive = useThreadArchive(row.thread, (archived) => {
     if (!archived) return;
-    if (newDrafts.detachArchived(row.thread.thread_id, composers))
-      unsentStore?.forget(row.thread.thread_id);
     if (
       location.pathname ===
       `/threads/${encodeURIComponent(row.thread.thread_id)}`

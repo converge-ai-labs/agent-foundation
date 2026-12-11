@@ -2054,6 +2054,90 @@ dl.detailGrid > .detailLongRow dd {
   border-top: 1px solid var(--a13n-border);
 }
 
+.draftRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  margin-bottom: 2px;
+  border-radius: 8px;
+  transition: background-color 120ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .draftRow {
+    transition: none;
+  }
+}
+.draftRow:has(.draftLink[aria-current="page"]) {
+  background: var(--a13n-selected);
+}
+.draftRow:is(:hover, :focus-within):not(:has(.draftLink[aria-current="page"])) {
+  background: var(--a13n-hover);
+}
+.draftLink {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding-inline-end: 4px;
+}
+.draftLink:hover {
+  background: transparent;
+}
+.draftLink > svg {
+  color: var(--a13n-secondary);
+}
+.draftLink > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draftTrailing {
+  display: grid;
+  place-items: center end;
+  flex-shrink: 0;
+  margin-inline-end: 4px;
+}
+.draftMark,
+.draftDiscard {
+  grid-area: 1 / 1;
+}
+.draftMark {
+  display: none;
+  pointer-events: none;
+  padding-inline: 4px;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-sm);
+}
+.draftDiscard {
+  color: var(--a13n-secondary);
+}
+.draftDiscard:hover {
+  background: transparent;
+  color: var(--a13n-text);
+}
+@media (hover: hover) and (pointer: fine) {
+  .draftMark {
+    display: inline;
+  }
+  .draftDiscard {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .draftRow:is(:hover, :has(.draftDiscard:focus-visible)) .draftDiscard {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .draftRow:is(:hover, :has(.draftDiscard:focus-visible)) .draftMark {
+    opacity: 0;
+  }
+}
+@media (pointer: coarse) {
+  .draftDiscard {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
 .showMore {
   margin-block-start: 4px;
   margin-inline-start: calc(var(--thread-label-inset) - 8px);

@@ -1058,6 +1058,111 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/new-drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List New Drafts */
+        get: operations["list_new_drafts_api_new_drafts_get"];
+        put?: never;
+        /** Create New Draft */
+        post: operations["create_new_draft_api_new_drafts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/new-drafts/{draft_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get New Draft */
+        get: operations["get_new_draft_api_new_drafts__draft_id__get"];
+        put?: never;
+        post?: never;
+        /** Discard New Draft */
+        delete: operations["discard_new_draft_api_new_drafts__draft_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update New Draft */
+        patch: operations["update_new_draft_api_new_drafts__draft_id__patch"];
+        trace?: never;
+    };
+    "/api/new-drafts/{draft_id}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload New Draft Attachment */
+        post: operations["upload_new_draft_attachment_api_new_drafts__draft_id__attachments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/new-drafts/{draft_id}/attachments/{attachment_id}/metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** New Draft Attachment Metadata */
+        get: operations["new_draft_attachment_metadata_api_new_drafts__draft_id__attachments__attachment_id__metadata_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/new-drafts/{draft_id}/attachments/{attachment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download New Draft Attachment */
+        get: operations["download_new_draft_attachment_api_new_drafts__draft_id__attachments__attachment_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/new-drafts/{draft_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Promote New Draft */
+        post: operations["promote_new_draft_api_new_drafts__draft_id__promote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser": {
         parameters: {
             query?: never;
@@ -4136,6 +4241,23 @@ export interface components {
              * @default []
              */
             choices?: components["schemas"]["AcpOptionValue"][];
+        };
+        /** AcpOptionSelection */
+        AcpOptionSelection: {
+            /** Scope */
+            scope: string;
+            /** Values */
+            values?: {
+                [key: string]: string | boolean;
+            };
+            /** Labels */
+            labels?: {
+                [key: string]: string;
+            };
+            /** Roles */
+            roles?: {
+                [key: string]: string;
+            };
         };
         /** AcpOptionValue */
         AcpOptionValue: {
@@ -8470,6 +8592,122 @@ export interface components {
             /** Truncated */
             truncated: boolean;
         };
+        /** NewDraftDetail */
+        NewDraftDetail: {
+            /** Draft Id */
+            draft_id: string;
+            defaults?: components["schemas"]["NewThreadDefaults"];
+            /** Config Version */
+            config_version: number;
+            /**
+             * Coordinator
+             * @default false
+             */
+            coordinator?: boolean;
+            /** Coordinator Thread Id */
+            coordinator_thread_id?: string | null;
+            acp_options?: components["schemas"]["AcpOptionSelection"] | null;
+            /**
+             * Preview Text
+             * @default
+             */
+            preview_text?: string;
+            /**
+             * Attachment Count
+             * @default 0
+             */
+            attachment_count?: number;
+            /** Unsent Since */
+            unsent_since?: string | null;
+            /** Converted Thread Id */
+            converted_thread_id?: string | null;
+            /** Conversion Source Id */
+            conversion_source_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** NewDraftPromoted */
+        NewDraftPromoted: {
+            /** Draft Id */
+            draft_id: string;
+            thread: components["schemas"]["ThreadSummary"];
+            /** Created Now */
+            created_now: boolean;
+            /** Conversion Source Id */
+            conversion_source_id?: string | null;
+        };
+        /** NewDraftSummary */
+        NewDraftSummary: {
+            /** Draft Id */
+            draft_id: string;
+            /** Project Id */
+            project_id?: string | null;
+            /**
+             * Coordinator
+             * @default false
+             */
+            coordinator?: boolean;
+            /** Coordinator Thread Id */
+            coordinator_thread_id?: string | null;
+            /** Config Version */
+            config_version: number;
+            /**
+             * Preview Text
+             * @default
+             */
+            preview_text?: string;
+            /**
+             * Attachment Count
+             * @default 0
+             */
+            attachment_count?: number;
+            /**
+             * Unsent Since
+             * Format: date-time
+             */
+            unsent_since: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** NewThreadDefaults */
+        NewThreadDefaults: {
+            /** Project Id */
+            project_id?: string | null;
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Default Model Id */
+            default_model_id?: string | null;
+            model_controls?: components["schemas"]["ModelControlSelection"];
+            local_roots?: components["schemas"]["LocalRoots"] | null;
+            /** Environment Profile Id */
+            environment_profile_id?: string | null;
+            /** Environment Bindings */
+            environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][] | null;
+            /** Default Environment */
+            default_environment?: string | null;
+            /** Harness Plugin Ids */
+            harness_plugin_ids?: string[] | null;
+            /** Environment Run Extension Ids */
+            environment_run_extension_ids?: string[] | null;
+            /** Mcp Server Ids */
+            mcp_server_ids?: string[] | null;
+        };
         /** NotePage */
         NotePage: {
             /** Continuation Id */
@@ -12287,6 +12525,11 @@ export interface components {
              */
             thread_id?: string | null;
             /**
+             * Draft Id
+             * @default null
+             */
+            draft_id?: string | null;
+            /**
              * Execution Id
              * @default null
              */
@@ -12541,6 +12784,11 @@ export interface components {
              * @default false
              */
             closed?: boolean;
+            /**
+             * Converted Thread Id
+             * @default null
+             */
+            converted_thread_id?: string | null;
         };
         /** PresenceReport */
         PresenceReport: {
@@ -12835,6 +13083,42 @@ export interface components {
         AppDecision: {
             /** Approve */
             approve: boolean;
+        };
+        /** NewDraftCreate */
+        NewDraftCreate: {
+            /** Draft Id */
+            draft_id?: string | null;
+            defaults?: components["schemas"]["NewThreadDefaults"];
+            /**
+             * Coordinator
+             * @default false
+             */
+            coordinator?: boolean;
+            /** Coordinator Thread Id */
+            coordinator_thread_id?: string | null;
+            acp_options?: components["schemas"]["AcpOptionSelection"] | null;
+            /** Update Base64 */
+            update_base64?: string | null;
+            /** Options Update Base64 */
+            options_update_base64?: string | null;
+        };
+        /** NewDraftPatch */
+        NewDraftPatch: {
+            /** Expected Version */
+            expected_version: number;
+            defaults?: components["schemas"]["NewThreadDefaults"] | null;
+            /** Coordinator */
+            coordinator?: boolean | null;
+            /** Coordinator Thread Id */
+            coordinator_thread_id?: string | null;
+            acp_options?: components["schemas"]["AcpOptionSelection"] | null;
+        };
+        /** NewDraftPromoteRequest */
+        NewDraftPromoteRequest: {
+            /** Expected Version */
+            expected_version?: number | null;
+            /** Source Id */
+            source_id?: string | null;
         };
         /** BrowserCommand */
         BrowserCommand: {
@@ -13241,46 +13525,6 @@ export interface components {
             id: string;
             /** Value */
             value: string | boolean;
-        };
-        /** AcpOptionSelection */
-        AcpOptionSelection: {
-            /** Scope */
-            scope: string;
-            /** Values */
-            values?: {
-                [key: string]: string | boolean;
-            };
-            /** Labels */
-            labels?: {
-                [key: string]: string;
-            };
-            /** Roles */
-            roles?: {
-                [key: string]: string;
-            };
-        };
-        /** NewThreadDefaults */
-        NewThreadDefaults: {
-            /** Project Id */
-            project_id?: string | null;
-            /** Agent Id */
-            agent_id?: string | null;
-            /** Default Model Id */
-            default_model_id?: string | null;
-            model_controls?: components["schemas"]["ModelControlSelection"];
-            local_roots?: components["schemas"]["LocalRoots"] | null;
-            /** Environment Profile Id */
-            environment_profile_id?: string | null;
-            /** Environment Bindings */
-            environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][] | null;
-            /** Default Environment */
-            default_environment?: string | null;
-            /** Harness Plugin Ids */
-            harness_plugin_ids?: string[] | null;
-            /** Environment Run Extension Ids */
-            environment_run_extension_ids?: string[] | null;
-            /** Mcp Server Ids */
-            mcp_server_ids?: string[] | null;
         };
         /** AcpOptionPreviewChange */
         AcpOptionPreviewChange: {
@@ -15594,6 +15838,281 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftSummary"][];
+                };
+            };
+        };
+    };
+    list_new_drafts_api_new_drafts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewDraftSummary"][];
+                };
+            };
+        };
+    };
+    create_new_draft_api_new_drafts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDraftCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewDraftDetail"];
+                };
+            };
+        };
+    };
+    get_new_draft_api_new_drafts__draft_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewDraftDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    discard_new_draft_api_new_drafts__draft_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_new_draft_api_new_drafts__draft_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDraftPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewDraftDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_new_draft_attachment_api_new_drafts__draft_id__attachments_post: {
+        parameters: {
+            query: {
+                name: string;
+            };
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadAttachment"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    new_draft_attachment_metadata_api_new_drafts__draft_id__attachments__attachment_id__metadata_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadAttachment"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_new_draft_attachment_api_new_drafts__draft_id__attachments__attachment_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    promote_new_draft_api_new_drafts__draft_id__promote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDraftPromoteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewDraftPromoted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

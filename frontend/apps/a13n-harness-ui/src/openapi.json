@@ -2687,6 +2687,374 @@
         }
       }
     },
+    "/api/new-drafts": {
+      "get": {
+        "summary": "List New Drafts",
+        "operationId": "list_new_drafts_api_new_drafts_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NewDraftSummary"
+                  },
+                  "type": "array",
+                  "title": "Response List New Drafts Api New Drafts Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create New Draft",
+        "operationId": "create_new_draft_api_new_drafts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDraftCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewDraftDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/new-drafts/{draft_id}": {
+      "get": {
+        "summary": "Get New Draft",
+        "operationId": "get_new_draft_api_new_drafts__draft_id__get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewDraftDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update New Draft",
+        "operationId": "update_new_draft_api_new_drafts__draft_id__patch",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewDraftDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDraftPatch"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Discard New Draft",
+        "operationId": "discard_new_draft_api_new_drafts__draft_id__delete",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/new-drafts/{draft_id}/attachments": {
+      "post": {
+        "summary": "Upload New Draft Attachment",
+        "operationId": "upload_new_draft_attachment_api_new_drafts__draft_id__attachments_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadAttachment"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/new-drafts/{draft_id}/attachments/{attachment_id}/metadata": {
+      "get": {
+        "summary": "New Draft Attachment Metadata",
+        "operationId": "new_draft_attachment_metadata_api_new_drafts__draft_id__attachments__attachment_id__metadata_get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "attachment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attachment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadAttachment"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/new-drafts/{draft_id}/attachments/{attachment_id}": {
+      "get": {
+        "summary": "Download New Draft Attachment",
+        "operationId": "download_new_draft_attachment_api_new_drafts__draft_id__attachments__attachment_id__get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "attachment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attachment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/new-drafts/{draft_id}/promote": {
+      "post": {
+        "summary": "Promote New Draft",
+        "operationId": "promote_new_draft_api_new_drafts__draft_id__promote_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewDraftPromoted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDraftPromoteRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/browser": {
       "get": {
         "summary": "Browser Runtime",
@@ -12434,6 +12802,56 @@
           "value"
         ],
         "title": "AcpOption"
+      },
+      "AcpOptionSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "maxProperties": 64,
+            "title": "Values",
+            "type": "object"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "title": "Labels",
+            "type": "object"
+          },
+          "roles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "enum": [
+                "model",
+                "thinking"
+              ]
+            },
+            "title": "Roles",
+            "type": "object"
+          }
+        },
+        "required": [
+          "scope"
+        ],
+        "title": "AcpOptionSelection",
+        "type": "object"
       },
       "AcpOptionValue": {
         "properties": {
@@ -24836,6 +25254,364 @@
         ],
         "title": "NetworkMetrics"
       },
+      "NewDraftDetail": {
+        "properties": {
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/NewThreadDefaults"
+          },
+          "config_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Config Version"
+          },
+          "coordinator": {
+            "type": "boolean",
+            "title": "Coordinator",
+            "default": false
+          },
+          "coordinator_thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coordinator Thread Id"
+          },
+          "acp_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcpOptionSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preview_text": {
+            "type": "string",
+            "title": "Preview Text",
+            "default": ""
+          },
+          "attachment_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Attachment Count",
+            "default": 0
+          },
+          "unsent_since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsent Since"
+          },
+          "converted_thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Converted Thread Id"
+          },
+          "conversion_source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversion Source Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "draft_id",
+          "config_version",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "NewDraftDetail"
+      },
+      "NewDraftPromoted": {
+        "properties": {
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id"
+          },
+          "thread": {
+            "$ref": "#/components/schemas/ThreadSummary"
+          },
+          "created_now": {
+            "type": "boolean",
+            "title": "Created Now"
+          },
+          "conversion_source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversion Source Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "draft_id",
+          "thread",
+          "created_now"
+        ],
+        "title": "NewDraftPromoted"
+      },
+      "NewDraftSummary": {
+        "properties": {
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "coordinator": {
+            "type": "boolean",
+            "title": "Coordinator",
+            "default": false
+          },
+          "coordinator_thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coordinator Thread Id"
+          },
+          "config_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Config Version"
+          },
+          "preview_text": {
+            "type": "string",
+            "title": "Preview Text",
+            "default": ""
+          },
+          "attachment_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Attachment Count",
+            "default": 0
+          },
+          "unsent_since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Unsent Since"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "draft_id",
+          "config_version",
+          "unsent_since",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "NewDraftSummary"
+      },
+      "NewThreadDefaults": {
+        "additionalProperties": false,
+        "properties": {
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "default_model_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model Id"
+          },
+          "model_controls": {
+            "$ref": "#/components/schemas/ModelControlSelection"
+          },
+          "local_roots": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalRoots"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "environment_profile_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Profile Id"
+          },
+          "environment_bindings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EnvironmentBindingSelection"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Bindings"
+          },
+          "default_environment": {
+            "anyOf": [
+              {
+                "maxLength": 63,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Environment"
+          },
+          "harness_plugin_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Harness Plugin Ids"
+          },
+          "environment_run_extension_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Run Extension Ids"
+          },
+          "mcp_server_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcp Server Ids"
+          }
+        },
+        "title": "NewThreadDefaults",
+        "type": "object"
+      },
       "NotePage": {
         "properties": {
           "continuation_id": {
@@ -35027,6 +35803,20 @@
             "default": null,
             "title": "Thread Id"
           },
+          "draft_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Draft Id"
+          },
           "execution_id": {
             "anyOf": [
               {
@@ -35632,6 +36422,18 @@
             "default": false,
             "title": "Closed",
             "type": "boolean"
+          },
+          "converted_thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Converted Thread Id"
           }
         },
         "required": [
@@ -36361,6 +37163,170 @@
           "approve"
         ],
         "title": "AppDecision",
+        "type": "object"
+      },
+      "NewDraftCreate": {
+        "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^draft_[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Id"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/NewThreadDefaults"
+          },
+          "coordinator": {
+            "type": "boolean",
+            "title": "Coordinator",
+            "default": false
+          },
+          "coordinator_thread_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coordinator Thread Id"
+          },
+          "acp_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcpOptionSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "update_base64": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 700000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Update Base64"
+          },
+          "options_update_base64": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 700000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options Update Base64"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NewDraftCreate"
+      },
+      "NewDraftPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_version": {
+            "minimum": 1,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "defaults": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NewThreadDefaults"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "coordinator": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coordinator"
+          },
+          "coordinator_thread_id": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coordinator Thread Id"
+          },
+          "acp_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcpOptionSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "expected_version"
+        ],
+        "title": "NewDraftPatch",
+        "type": "object"
+      },
+      "NewDraftPromoteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Version"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "pattern": "^input[-_][0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          }
+        },
+        "title": "NewDraftPromoteRequest",
         "type": "object"
       },
       "BrowserCommand": {
@@ -37575,198 +38541,6 @@
           "value"
         ],
         "title": "AcpOptionChange",
-        "type": "object"
-      },
-      "AcpOptionSelection": {
-        "additionalProperties": false,
-        "properties": {
-          "scope": {
-            "title": "Scope",
-            "type": "string"
-          },
-          "values": {
-            "additionalProperties": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "boolean"
-                }
-              ]
-            },
-            "maxProperties": 64,
-            "title": "Values",
-            "type": "object"
-          },
-          "labels": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "maxProperties": 64,
-            "title": "Labels",
-            "type": "object"
-          },
-          "roles": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "propertyNames": {
-              "enum": [
-                "model",
-                "thinking"
-              ]
-            },
-            "title": "Roles",
-            "type": "object"
-          }
-        },
-        "required": [
-          "scope"
-        ],
-        "title": "AcpOptionSelection",
-        "type": "object"
-      },
-      "NewThreadDefaults": {
-        "additionalProperties": false,
-        "properties": {
-          "project_id": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Project Id"
-          },
-          "agent_id": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agent Id"
-          },
-          "default_model_id": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Default Model Id"
-          },
-          "model_controls": {
-            "$ref": "#/components/schemas/ModelControlSelection"
-          },
-          "local_roots": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LocalRoots"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "environment_profile_id": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Environment Profile Id"
-          },
-          "environment_bindings": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/EnvironmentBindingSelection"
-                },
-                "maxItems": 64,
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Environment Bindings"
-          },
-          "default_environment": {
-            "anyOf": [
-              {
-                "maxLength": 63,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Default Environment"
-          },
-          "harness_plugin_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Harness Plugin Ids"
-          },
-          "environment_run_extension_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Environment Run Extension Ids"
-          },
-          "mcp_server_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Mcp Server Ids"
-          }
-        },
-        "title": "NewThreadDefaults",
         "type": "object"
       },
       "AcpOptionPreviewChange": {
@@ -39072,6 +39846,18 @@
     },
     "draft": {
       "path": "/api/threads/{thread_id}/draft/connect",
+      "input": {
+        "$ref": "#/components/schemas/DraftCommand"
+      },
+      "output": {
+        "$ref": "#/components/schemas/DraftFrame"
+      },
+      "error": {
+        "$ref": "#/components/schemas/ErrorEnvelope"
+      }
+    },
+    "new_draft": {
+      "path": "/api/new-drafts/{draft_id}/connect",
       "input": {
         "$ref": "#/components/schemas/DraftCommand"
       },

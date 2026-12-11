@@ -25,7 +25,7 @@ from .connectors import ConnectorRepository
 from .continuations import read_continuation
 from .contracts import ChildExecutionHead, Continuation, StoredChildCheckpoint, StoredThreadInitialState
 from .database import Database, open_database, short_session, transaction
-from .drafts import DraftRepository
+from .drafts import DraftRepository, NewDraftRepository
 from .envd_sessions import EnvdSessionRepository
 from .inbox import InboxRepository
 from .inspection import InspectionRepository
@@ -74,6 +74,7 @@ class LocalStore:
         self.project_models = ProjectModelPreferenceRepository(database.sessions)
         self.threads = ThreadRepository(database.sessions)
         self.drafts = DraftRepository(database.sessions)
+        self.new_drafts = NewDraftRepository(database.sessions)
         self.inspections = InspectionRepository(database.sessions)
         self.work = WorkRepository(database.sessions)
         self.usage = ThreadUsageRepository(database.sessions)

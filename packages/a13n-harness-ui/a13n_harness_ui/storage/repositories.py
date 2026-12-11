@@ -32,7 +32,7 @@ from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.conversation import ConversationExcerpt
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
-from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError
+from a13n_harness_ui.errors import StoreConflictError, StoreError, StoreIntegrityError
 from a13n_harness_ui.external_context import ExternalContext
 from a13n_harness_ui.link_status import legacy_github_reference
 from a13n_harness_ui.model_controls import ModelControlSelection
@@ -61,6 +61,7 @@ from .contracts import (
     WorkingDirectoryMode,
 )
 from .database import DatabaseSessions, short_session, transaction
+from .drafts import PromotedDraftHandoff
 from .models import (
     AcceptedConfigurationRecord,
     ChildExecutionRecord,
@@ -80,6 +81,8 @@ from .models import (
     ThreadRecord,
     ThreadRunRecord,
     ToolExecutionHeadRecord,
+    WebuiDraftRecord,
+    WebuiNewDraftRecord,
 )
 from .objects import ObjectKind, ObjectRef
 
@@ -313,6 +316,12 @@ class DeletionPreviewState:
     workers_digest: str
 
 
+@dataclass(frozen=True, slots=True)
+class DeletedThreadFamily:
+    thread_ids: tuple[str, ...]
+    detached_draft_ids: tuple[str, ...]
+
+
 class ThreadRepository:
     def __init__(self, sessions: DatabaseSessions) -> None:
         self._sessions = sessions
@@ -449,6 +458,7 @@ class ThreadRepository:
         app_id: str | None = None,
         app_key: str | None = None,
         hidden: bool = False,
+        promoted_draft: PromotedDraftHandoff | None = None,
     ) -> Thread:
         if coordinator and (
             configuration.project_id is None or parent_thread_id is not None or coordinator_thread_id is not None
@@ -470,6 +480,20 @@ class ThreadRepository:
         _require_kind(initial_state, ObjectKind.thread_initial_state)
         now = _utc(created_at)
         async with transaction(self._sessions) as session:
+            draft_row: WebuiNewDraftRecord | None = None
+            if promoted_draft is not None:
+                draft_row = await session.get(WebuiNewDraftRecord, promoted_draft.draft_id)
+                if draft_row is None or draft_row.discarded_at is not None:
+                    raise StoreError("Draft not found.", code="draft_missing")
+                if draft_row.converted_thread_id is not None:
+                    raise StoreConflictError("This draft has already been sent.", code="draft_already_promoted")
+                if promoted_draft.expected_version is not None and (
+                    draft_row.config_version != promoted_draft.expected_version
+                ):
+                    raise StoreConflictError(
+                        "Draft settings changed elsewhere. Review before sending.",
+                        code="draft_config_conflict",
+                    )
             if coordinator_thread_id is not None:
                 binding = await session.scalar(
                     select(CoordinatorRecord).where(CoordinatorRecord.thread_id == coordinator_thread_id)
@@ -537,6 +561,22 @@ class ThreadRepository:
                 session.add(
                     CoordinatorWorkerRecord(worker_thread_id=thread_id, coordinator_thread_id=coordinator_thread_id)
                 )
+            if promoted_draft is not None and draft_row is not None:
+                session.add(
+                    WebuiDraftRecord(
+                        thread_id=thread_id,
+                        draft_id=promoted_draft.draft_id,
+                        document_update=promoted_draft.document_update,
+                        options_update=promoted_draft.options_update,
+                        unsent_since=promoted_draft.unsent_since,
+                        updated_at=now,
+                    )
+                )
+                draft_row.converted_thread_id = thread_id
+                draft_row.converted_at = now
+                draft_row.conversion_source_id = promoted_draft.source_id
+                draft_row.unsent_since = None
+                draft_row.updated_at = now
             await session.flush()
             return _thread_value(record, configuration)
 
@@ -1308,7 +1348,7 @@ class ThreadRepository:
         delete_workers: bool = False,
         workers_digest: str | None = None,
         fenced_worker_ids: frozenset[str] = frozenset(),
-    ) -> tuple[str, ...]:
+    ) -> DeletedThreadFamily:
         """Remove one root family (and confirmed Coordinator workers) atomically."""
         async with transaction(self._sessions) as session:
             root = await session.get(ThreadRecord, thread_id)
@@ -1389,8 +1429,26 @@ class ThreadRepository:
                 await session.execute(
                     delete(ChildExecutionRecord).where(ChildExecutionRecord.execution_id == execution.execution_id)
                 )
+            detached_drafts: list[str] = []
+            now = datetime.now(UTC)
             for offset in range(0, len(thread_ids), 500):
                 chunk = thread_ids[offset : offset + 500]
+                detached_drafts.extend(
+                    await session.scalars(
+                        update(WebuiNewDraftRecord)
+                        .where(
+                            WebuiNewDraftRecord.coordinator_thread_id.in_(chunk),
+                            WebuiNewDraftRecord.converted_thread_id.is_(None),
+                            WebuiNewDraftRecord.discarded_at.is_(None),
+                        )
+                        .values(
+                            coordinator_thread_id=None,
+                            config_version=WebuiNewDraftRecord.config_version + 1,
+                            updated_at=now,
+                        )
+                        .returning(WebuiNewDraftRecord.draft_id)
+                    )
+                )
                 await session.execute(delete(CompactionRecord).where(CompactionRecord.thread_id.in_(chunk)))
                 await session.execute(
                     delete(ToolExecutionHeadRecord).where(ToolExecutionHeadRecord.thread_id.in_(chunk))
@@ -1412,7 +1470,7 @@ class ThreadRepository:
                 await session.execute(
                     delete(ThreadRecord).where(ThreadRecord.thread_id.in_(root_ids[offset : offset + 500]))
                 )
-            return thread_ids
+            return DeletedThreadFamily(thread_ids, tuple(detached_drafts))
 
     async def memory_thread(self, scope: str) -> Thread | None:
         async with short_session(self._sessions) as session:

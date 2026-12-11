@@ -11,6 +11,7 @@ import { useAppearance } from "../appearance/react";
 import { useTranslation } from "../i18n";
 import { useProjects, useTransport } from "../transport/context";
 import { subscribeSummaryEvents } from "../transport/events";
+import { useNewDraftDetail } from "../conversations/new-draft-session";
 import {
   HostActionsContext,
   HostEventsContext,
@@ -53,11 +54,14 @@ export function WorkbenchAppScope({
   const { i18n } = useTranslation();
   const { dark } = useAppearance();
   const projectPath = useMatch("/projects/:projectId")?.params.projectId;
+  const draftId = useMatch("/drafts/:draftId")?.params.draftId;
+  const draft = useNewDraftDetail(draftId);
   const location = useLocation();
-  const projectId =
-    activeThread?.configuration.project_id ??
-    projectPath ??
-    new URLSearchParams(location.search).get("project");
+  const projectId = draftId
+    ? draft.data?.defaults?.project_id
+    : (activeThread?.configuration.project_id ??
+      projectPath ??
+      new URLSearchParams(location.search).get("project"));
   const navigate = useNavigate();
   const toast = useToast();
   const native = useRef<NativeAppActions | null>(null);

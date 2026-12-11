@@ -563,6 +563,35 @@ class WebuiDraftRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False, index=True)
 
 
+class WebuiNewDraftRecord(Base):
+    """Pre-Thread shared WebUI draft decoupled from Thread listings and execution."""
+
+    __tablename__ = "webui_new_draft"
+    __table_args__ = (
+        CheckConstraint("length(document_update) + length(options_update) <= 524288", name="document_size"),
+        CheckConstraint("config_version >= 1", name="config_version"),
+        CheckConstraint("attachment_count >= 0", name="attachment_count"),
+    )
+
+    draft_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    document_update: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    options_update: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    defaults_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    config_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    coordinator: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    coordinator_thread_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    acp_options_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    preview_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    attachment_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    unsent_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    converted_thread_id: Mapped[str | None] = mapped_column(String(80), nullable=True, unique=True)
+    converted_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    discarded_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    conversion_source_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False, index=True)
+
+
 class ThreadConfigurationRecord(Base):
     __tablename__ = "thread_configuration"
     __table_args__ = (

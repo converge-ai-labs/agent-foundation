@@ -199,7 +199,13 @@ export function AppOverlays({
     document.body,
   );
 }
-export function AppHome({ children }: { children: ReactNode }) {
+export function AppHome({
+  children,
+  enabled = true,
+}: {
+  children: ReactNode;
+  enabled?: boolean;
+}) {
   const { apps, inventory } = useAppRegistry();
   const app = apps.find(
     ({ entry }) =>
@@ -207,7 +213,7 @@ export function AppHome({ children }: { children: ReactNode }) {
       entry.surfaces?.includes("home"),
   );
   const Home = app?.contribution.home;
-  if (!app || !Home) return children;
+  if (!enabled || !app || !Home) return children;
   return (
     <AppSlot app={app} slot="home" fallback={children}>
       <Home />

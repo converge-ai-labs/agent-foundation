@@ -381,7 +381,23 @@ from a13n_harness_ui.setup import (
     SetupStatus,
     preflight_environment,
 )
-from a13n_harness_ui.shared_drafts import CachedInputPrediction, DraftCapture, DraftCommand, DraftSummary, SharedDraft
+from a13n_harness_ui.shared_drafts import (
+    CachedInputPrediction,
+    DraftCapture,
+    DraftCommand,
+    DraftSummary,
+    NewDraftCreate,
+    NewDraftDetail,
+    NewDraftPatch,
+    NewDraftPromoted,
+    NewDraftPromoteRequest,
+    NewDraftSummary,
+    SharedDraft,
+    composer_document,
+    composer_preview,
+    composer_ready_attachment_ids,
+    initial_new_draft_documents,
+)
 from a13n_harness_ui.sharing import Sharing
 from a13n_harness_ui.side import SideEvent, SideFrame, SideSessionManager
 from a13n_harness_ui.skill_input import prepare_skill_input
@@ -627,6 +643,7 @@ class HarnessUiApp:
         acp_sessions: AcpSessions,
         tool_executions: ToolExecutions,
         thread_files: ThreadFiles,
+        draft_files: ThreadFiles | None = None,
         subagent_operator: HarnessUiSubagentOperator,
         live_hub: HarnessUiLiveHub,
         summary_hub: HarnessUiSummaryHub,
@@ -710,12 +727,23 @@ class HarnessUiApp:
         self._terminal_projections = terminal_projections
         self._work = work
         self._thread_files = thread_files
+        self._draft_files = draft_files or ThreadFiles(
+            store.layout.root,
+            namespace="drafts",
+            locks_namespace="draft-file-locks",
+            retention_seconds=30 * 86400,
+        )
         self._host_files = HostFiles(enabled=share_computer)
         self._host_git = host_git
         self._thread_links = thread_links
         self._host_terminal = HostTerminal(enabled=share_computer)
         self._shared_drafts: dict[str, SharedDraft] = {}
+        self._new_shared_drafts: dict[str, SharedDraft] = {}
+        self._new_draft_locks: dict[str, Lock] = {}
+        self._new_draft_summary_state: dict[str, tuple[str, int, bool]] = {}
         self._shared_drafts_lock = Lock()
+        self._background_tasks: TaskGroup | None = None
+        self._empty_draft_grace_seconds = 3.0
         self._page_presence = PagePresence()
         self._root_runs = root_runs
         self._root_executor = root_executor
@@ -2874,7 +2902,6 @@ class HarnessUiApp:
                 "Worker digest applies only when deleting a Coordinator's worker chats.",
                 code="thread_workers_conflict",
             )
-        deleted: tuple[str, ...] | None = None
         async with self._operation():
             worker_ids = await self._store.threads.coordinator_worker_ids(thread_id) if delete_workers else ()
             if stop_active:
@@ -2928,7 +2955,9 @@ class HarnessUiApp:
                             workers_digest=workers_digest,
                             fenced_worker_ids=frozenset(worker_ids),
                         )
-                    for removed in deleted:
+                    for updated_draft_id in deleted.detached_draft_ids:
+                        await self._summary_hub.publish(kind="draft", draft_id=updated_draft_id)
+                    for removed in deleted.thread_ids:
                         self._root_executor.forget_side_prefix(removed)
                         await self._sides.close(removed)
                         await self._acp_sessions.retire(removed)
@@ -2948,8 +2977,7 @@ class HarnessUiApp:
                         await self._summary_hub.publish(kind="thread", thread_id=root_id)
                     if owner is not None:
                         await self._summary_hub.publish(kind="thread", thread_id=owner)
-                assert deleted is not None
-                return deleted
+                return deleted.thread_ids
 
     async def update_thread_metadata(
         self,
@@ -3060,6 +3088,415 @@ class HarnessUiApp:
                 DraftSummary(thread_id=thread_id, draft_id=draft_id, unsent_since=since)
                 for thread_id, draft_id, since in await self._store.drafts.unsent()
             )
+
+    def _new_draft_lock(self, draft_id: str) -> Lock:
+        lock = self._new_draft_locks.get(draft_id)
+        if lock is None:
+            lock = Lock()
+            self._new_draft_locks[draft_id] = lock
+        return lock
+
+    @staticmethod
+    def _new_draft_detail(row: Any) -> NewDraftDetail:
+        from a13n_harness_ui.acp_sessions import AcpOptionSelection
+
+        defaults = (
+            NewThreadDefaults.model_validate_json(row.defaults_json) if row.defaults_json else NewThreadDefaults()
+        )
+        acp_options = AcpOptionSelection.model_validate_json(row.acp_options_json) if row.acp_options_json else None
+        return NewDraftDetail(
+            draft_id=row.draft_id,
+            defaults=defaults,
+            config_version=row.config_version,
+            coordinator=row.coordinator,
+            coordinator_thread_id=row.coordinator_thread_id,
+            acp_options=acp_options,
+            preview_text=row.preview_text,
+            attachment_count=row.attachment_count,
+            unsent_since=row.unsent_since,
+            converted_thread_id=row.converted_thread_id,
+            conversion_source_id=row.conversion_source_id,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+    async def list_new_drafts(self) -> tuple[NewDraftSummary, ...]:
+        """List active unconverted nonempty pre-Thread drafts without loading full CRDT payloads."""
+        async with self._operation():
+            return tuple(
+                NewDraftSummary(
+                    draft_id=row.draft_id,
+                    project_id=row.project_id,
+                    coordinator=row.coordinator,
+                    coordinator_thread_id=row.coordinator_thread_id,
+                    config_version=row.config_version,
+                    preview_text=row.preview_text,
+                    attachment_count=row.attachment_count,
+                    unsent_since=row.unsent_since,
+                    created_at=row.created_at,
+                    updated_at=row.updated_at,
+                )
+                for row in await self._store.new_drafts.list_active()
+            )
+
+    async def create_new_draft(self, command: NewDraftCreate) -> tuple[NewDraftDetail, bool]:
+        """Materialize a pre-Thread draft idempotently by draft_id."""
+        from a13n_harness_ui.storage.drafts import StoredNewDraft
+
+        async with self._operation():
+            draft_id = command.draft_id or f"draft_{uuid4().hex}"
+            async with self._new_draft_lock(draft_id):
+                doc_bytes, options_bytes, preview_text, attachment_count, nonempty = initial_new_draft_documents(
+                    command.update_base64, command.options_update_base64
+                )
+                now = datetime.now(UTC)
+                coordinator = False if command.coordinator_thread_id is not None else command.coordinator
+                row, created = await self._store.new_drafts.create(
+                    StoredNewDraft(
+                        draft_id=draft_id,
+                        document_update=doc_bytes,
+                        options_update=options_bytes,
+                        defaults_json=command.defaults.model_dump_json(exclude_unset=True),
+                        config_version=1,
+                        coordinator=coordinator,
+                        coordinator_thread_id=command.coordinator_thread_id,
+                        acp_options_json=(
+                            command.acp_options.model_dump_json() if command.acp_options is not None else None
+                        ),
+                        preview_text=preview_text,
+                        attachment_count=attachment_count,
+                        unsent_since=now if nonempty else None,
+                        converted_thread_id=None,
+                        converted_at=None,
+                        discarded_at=None,
+                        conversion_source_id=None,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                if row.discarded_at is not None:
+                    raise AppStateError("This draft was discarded.", code="draft_discarded")
+                if created and nonempty:
+                    await self._summary_hub.publish(kind="draft", draft_id=draft_id)
+                return self._new_draft_detail(row), created
+
+    async def get_new_draft(self, draft_id: str) -> NewDraftDetail:
+        from a13n_harness_ui.storage.drafts import DRAFT_RETENTION
+
+        async with self._operation():
+            row = await self._store.new_drafts.get(draft_id)
+            if row is None or row.discarded_at is not None:
+                raise AppStateError("Draft not found.", code="draft_missing")
+            if (
+                row.converted_thread_id is None
+                and draft_id not in self._new_shared_drafts
+                and row.updated_at < datetime.now(UTC) - DRAFT_RETENTION
+            ):
+                raise AppStateError("Draft not found.", code="draft_missing")
+            return self._new_draft_detail(row)
+
+    async def update_new_draft(self, draft_id: str, patch: NewDraftPatch) -> NewDraftDetail:
+        async with self._operation(), self._new_draft_lock(draft_id):
+            fields = patch.model_fields_set
+            kwargs: dict[str, Any] = {}
+            if "defaults" in fields:
+                if patch.defaults is None:
+                    raise ValueError("Draft defaults cannot be null.")
+                kwargs["defaults_json"] = patch.defaults.model_dump_json(exclude_unset=True)
+            if "coordinator_thread_id" in fields:
+                kwargs["coordinator_thread_id"] = patch.coordinator_thread_id
+                if patch.coordinator_thread_id is not None:
+                    kwargs["coordinator"] = False
+            if "coordinator" in fields and "coordinator" not in kwargs:
+                if patch.coordinator is None:
+                    raise ValueError("Coordinator choice cannot be null.")
+                kwargs["coordinator"] = patch.coordinator
+            if "acp_options" in fields:
+                kwargs["acp_options_json"] = (
+                    patch.acp_options.model_dump_json() if patch.acp_options is not None else None
+                )
+            row = await self._store.new_drafts.update_config(
+                draft_id,
+                expected_version=patch.expected_version,
+                updated_at=datetime.now(UTC),
+                **kwargs,
+            )
+            await self._summary_hub.publish(kind="draft", draft_id=draft_id)
+            return self._new_draft_detail(row)
+
+    async def discard_new_draft(self, draft_id: str) -> None:
+        async with self._operation(), self._new_draft_lock(draft_id):
+            async with self._shared_drafts_lock, AsyncExitStack() as locks:
+                draft = self._new_shared_drafts.get(draft_id)
+                if draft is not None:
+                    await locks.enter_async_context(draft._lock)
+                outcome = await self._store.new_drafts.delete_unconverted(draft_id)
+                if outcome == "promoted":
+                    raise AppStateError("This draft has already been sent.", code="draft_already_promoted")
+                if draft is not None:
+                    draft.close()
+                    self._new_shared_drafts.pop(draft_id, None)
+                self._new_draft_summary_state.pop(draft_id, None)
+            await self._draft_files.remove(draft_id)
+            if outcome == "deleted":
+                await self._summary_hub.publish(kind="draft", draft_id=draft_id)
+
+    async def stage_new_draft_attachment(self, draft_id: str, upload: AttachmentUpload) -> ThreadAttachment:
+        async with self._operation(), self._new_draft_lock(draft_id):
+            row = await self._store.new_drafts.get(draft_id)
+            if row is None or row.discarded_at is not None:
+                raise AppStateError("Draft not found.", code="draft_missing")
+            if row.converted_thread_id is not None:
+                raise AppStateError("This draft has already been sent.", code="draft_already_promoted")
+            return await self._draft_files.stage(draft_id, upload)
+
+    async def read_new_draft_attachment(self, draft_id: str, attachment_id: str) -> tuple[ThreadAttachment, bytes]:
+        async with self._operation():
+            row = await self._store.new_drafts.get(draft_id)
+            if row is None or row.discarded_at is not None:
+                raise AppStateError("Draft not found.", code="draft_missing")
+            if row.converted_thread_id is not None:
+                try:
+                    return await self._thread_files.read(row.converted_thread_id, attachment_id)
+                except ValueError:
+                    pass
+            return await self._draft_files.read(draft_id, attachment_id)
+
+    @asynccontextmanager
+    async def new_draft_editor(self, draft_id: str) -> AsyncGenerator[tuple[SharedDraft, str]]:
+        draft: SharedDraft | None = None
+        participant: str | None = None
+        ephemeral = False
+        try:
+            async with self._operation(), self._new_draft_lock(draft_id), self._shared_drafts_lock:
+                draft, ephemeral = await self._load_new_shared_draft(draft_id)
+                async with draft._lock:
+                    participant = draft.attach()
+            yield draft, participant
+        finally:
+            if draft is not None and participant is not None:
+                draft.detach(participant)
+                if (
+                    not ephemeral
+                    and not draft.closed
+                    and not draft.participants
+                    and draft.unsent_since is None
+                    and self._background_tasks is not None
+                ):
+                    self._background_tasks.start_soon(self._cleanup_empty_new_draft, draft_id)
+
+    async def _load_new_shared_draft(self, draft_id: str) -> tuple[SharedDraft, bool]:
+        from a13n_harness_ui.storage.drafts import DRAFT_RETENTION, StoredDraft
+
+        row = await self._store.new_drafts.get(draft_id)
+        if row is None or row.discarded_at is not None:
+            raise AppStateError("Draft not found.", code="draft_missing")
+        if row.converted_thread_id is not None:
+            redirect = SharedDraft(
+                thread_id=draft_id,
+                stored=StoredDraft(
+                    thread_id=draft_id,
+                    draft_id=draft_id,
+                    document_update=row.document_update,
+                    options_update=row.options_update,
+                    unsent_since=None,
+                    updated_at=row.updated_at,
+                ),
+            )
+            redirect.close(converted_thread_id=row.converted_thread_id)
+            return redirect, True
+        if draft_id not in self._new_shared_drafts:
+            if row.updated_at < datetime.now(UTC) - DRAFT_RETENTION:
+                raise AppStateError("Draft not found.", code="draft_missing")
+            await self._draft_files.touch(draft_id)
+            stored = StoredDraft(
+                thread_id=draft_id,
+                draft_id=draft_id,
+                document_update=row.document_update,
+                options_update=row.options_update,
+                unsent_since=row.unsent_since,
+                updated_at=row.updated_at,
+            )
+
+            async def persist_new(value: StoredDraft) -> None:
+                doc = composer_document()
+                doc.apply_update(value.document_update)
+                preview_text, attachment_count = composer_preview(doc)
+                await self._store.new_drafts.save_content(
+                    draft_id,
+                    document_update=value.document_update,
+                    options_update=value.options_update,
+                    preview_text=preview_text,
+                    attachment_count=attachment_count,
+                    unsent_since=value.unsent_since,
+                    updated_at=value.updated_at,
+                )
+                self._new_draft_summary_state[draft_id] = (
+                    preview_text,
+                    attachment_count,
+                    value.unsent_since is not None,
+                )
+
+            try:
+                draft = SharedDraft(thread_id=draft_id, stored=stored, persist=persist_new)
+            except ValueError as exc:
+                raise StoreIntegrityError(
+                    "Couldn't restore this saved draft. Its stored input was preserved.",
+                    code="draft_restore_failed",
+                ) from exc
+            self._new_shared_drafts[draft_id] = draft
+            self._new_draft_summary_state[draft_id] = (
+                row.preview_text,
+                row.attachment_count,
+                row.unsent_since is not None,
+            )
+        return self._new_shared_drafts[draft_id], False
+
+    async def edit_new_draft(self, draft_id: str, participant: str, command: DraftCommand) -> None:
+        async with self._operation():
+            draft = self._new_shared_drafts.get(draft_id)
+            if draft is None:
+                raise AppStateError("The shared draft instance changed.", code="draft_instance_conflict")
+            before_summary = self._new_draft_summary_state.get(draft_id)
+
+            async def validate(attachments: tuple[str, ...]) -> None:
+                await self._draft_files.validate_attachments(draft_id, attachments)
+
+            membership_changed = await draft.command(participant, command, validate, edit_options=True)
+            after_summary = self._new_draft_summary_state.get(draft_id)
+            if membership_changed or before_summary != after_summary:
+                await self._summary_hub.publish(kind="draft", draft_id=draft_id)
+
+    async def _cleanup_empty_new_draft(self, draft_id: str) -> None:
+        await sleep(self._empty_draft_grace_seconds)
+        try:
+            async with self._operation(), self._new_draft_lock(draft_id):
+                async with self._shared_drafts_lock, AsyncExitStack() as locks:
+                    live = self._new_shared_drafts.get(draft_id)
+                    if live is not None:
+                        await locks.enter_async_context(live._lock)
+                        if live.participants or live.unsent_since is not None or live.closed:
+                            return
+                    if not await self._store.new_drafts.delete_if_empty(draft_id):
+                        return
+                    if live is not None:
+                        live.close()
+                        self._new_shared_drafts.pop(draft_id, None)
+                    self._new_draft_summary_state.pop(draft_id, None)
+                await self._draft_files.remove(draft_id)
+                await self._summary_hub.publish(kind="draft", draft_id=draft_id)
+        except Exception:
+            get_logger(__name__).debug("Skipped empty new-draft cleanup", extra={"draft_id": draft_id}, exc_info=True)
+
+    async def promote_new_draft(self, draft_id: str, request: NewDraftPromoteRequest | None = None) -> NewDraftPromoted:
+        """Atomically promote a pre-Thread draft into one Thread with its exact CRDT room and attachments."""
+        from a13n_harness_ui.acp_sessions import AcpOptionSelection
+        from a13n_harness_ui.storage.drafts import PromotedDraftHandoff
+
+        command = request or NewDraftPromoteRequest()
+        async with self._operation(), self._new_draft_lock(draft_id):
+            row = await self._store.new_drafts.get(draft_id)
+            if row is None or row.discarded_at is not None:
+                raise AppStateError("Draft not found.", code="draft_missing")
+            if row.converted_thread_id is not None:
+                return await self._promoted_new_draft(draft_id, row.converted_thread_id, row.conversion_source_id)
+            if command.expected_version is not None and row.config_version != command.expected_version:
+                raise StoreConflictError(
+                    "Draft settings changed elsewhere. Review before sending.",
+                    code="draft_config_conflict",
+                )
+            defaults = (
+                NewThreadDefaults.model_validate_json(row.defaults_json) if row.defaults_json else NewThreadDefaults()
+            )
+            selected = RootThreadDefaults(**{name: getattr(defaults, name) for name in defaults.model_fields_set})
+            acp_options = AcpOptionSelection.model_validate_json(row.acp_options_json) if row.acp_options_json else None
+            async with self._shared_drafts_lock:
+                live = self._new_shared_drafts.get(draft_id)
+
+            async def commit_with_snapshot(
+                doc_bytes: bytes, options_bytes: bytes, unsent_since: datetime | None
+            ) -> Thread:
+                doc = composer_document()
+                doc.apply_update(doc_bytes)
+                ready_ids = composer_ready_attachment_ids(doc)
+
+                @asynccontextmanager
+                async def stage_attachments(target_thread_id: str) -> AsyncGenerator[None]:
+                    try:
+                        await self._thread_files.copy_attachments_from(
+                            self._draft_files, draft_id, target_thread_id, ready_ids
+                        )
+                        yield
+                    except BaseException:
+                        with CancelScope(shield=True):
+                            # A cancelled observer can lose the acknowledgement of a committed write.
+                            if await self._store.threads.get(target_thread_id) is None:
+                                await self._thread_files.remove(target_thread_id)
+                        raise
+
+                handoff = PromotedDraftHandoff(
+                    draft_id=draft_id,
+                    document_update=doc_bytes,
+                    options_update=options_bytes,
+                    unsent_since=unsent_since,
+                    expected_version=row.config_version,
+                    source_id=command.source_id,
+                )
+                return await self._threads.create(
+                    defaults=selected,
+                    acp_options=acp_options,
+                    coordinator_thread_id=row.coordinator_thread_id,
+                    coordinator=row.coordinator,
+                    promoted_draft=handoff,
+                    stage_before_commit=stage_attachments if ready_ids else None,
+                )
+
+            try:
+                if live is not None:
+                    async with live._lock:
+                        thread = await commit_with_snapshot(live._update, live._options_update, live.unsent_since)
+                        live.close(converted_thread_id=thread.thread_id)
+                else:
+                    thread = await commit_with_snapshot(row.document_update, row.options_update, row.unsent_since)
+            except StoreConflictError as exc:
+                if exc.code != "draft_already_promoted":
+                    raise
+                latest = await self._store.new_drafts.get(draft_id)
+                if latest is None or latest.converted_thread_id is None:
+                    raise
+                async with self._shared_drafts_lock:
+                    if live is not None:
+                        async with live._lock:
+                            live.close(converted_thread_id=latest.converted_thread_id)
+                    self._new_shared_drafts.pop(draft_id, None)
+                    self._new_draft_summary_state.pop(draft_id, None)
+                return await self._promoted_new_draft(draft_id, latest.converted_thread_id, latest.conversion_source_id)
+
+            async with self._shared_drafts_lock:
+                self._new_shared_drafts.pop(draft_id, None)
+                self._new_draft_summary_state.pop(draft_id, None)
+            await self._draft_files.remove(draft_id)
+            await self._summary_hub.publish(kind="thread", thread_id=thread.thread_id)
+            if row.coordinator_thread_id is not None:
+                await self._summary_hub.publish(kind="thread", thread_id=row.coordinator_thread_id)
+            await self._summary_hub.publish(kind="draft", draft_id=draft_id)
+            return NewDraftPromoted(
+                draft_id=draft_id,
+                thread=await self._projections.get_thread(thread.thread_id),
+                created_now=True,
+                conversion_source_id=command.source_id,
+            )
+
+    async def _promoted_new_draft(self, draft_id: str, thread_id: str, source_id: str | None) -> NewDraftPromoted:
+        try:
+            thread = await self._projections.get_thread(thread_id)
+        except ThreadError as exc:
+            if exc.code == "thread_missing":
+                raise AppStateError(
+                    "The chat created from this draft was deleted.", code="draft_promoted_thread_deleted"
+                ) from exc
+            raise
+        return NewDraftPromoted(draft_id=draft_id, thread=thread, created_now=False, conversion_source_id=source_id)
 
     async def shared_draft(self, thread_id: str) -> SharedDraft:
         async with self._operation(), self._shared_drafts_lock:
@@ -3414,7 +3851,12 @@ class HarnessUiApp:
             for thread_id, draft in self._shared_drafts.items()
             if draft.participants and draft.unsent_since is not None
         )
-        return await self._thread_files.prune(retained=retained)
+        removed = await self._thread_files.prune(retained=retained)
+        retained_drafts = frozenset(await self._store.new_drafts.active_ids()) | frozenset(
+            draft_id for draft_id, draft in self._new_shared_drafts.items() if draft.participants
+        )
+        await self._draft_files.prune(retained=retained_drafts)
+        return removed
 
     async def _prune_drafts(self) -> None:
         async with self._shared_drafts_lock:
@@ -3423,6 +3865,15 @@ class HarnessUiApp:
                 if (draft := self._shared_drafts.pop(thread_id, None)) is not None:
                     draft.close()
                 await self._summary_hub.publish(kind="draft", thread_id=thread_id)
+            active_new = tuple(draft_id for draft_id, draft in self._new_shared_drafts.items() if draft.participants)
+            removed_new = await self._store.new_drafts.prune(active=active_new)
+            for draft_id in removed_new:
+                if (draft := self._new_shared_drafts.pop(draft_id, None)) is not None:
+                    draft.close()
+                self._new_draft_summary_state.pop(draft_id, None)
+        for draft_id in removed_new:
+            await self._draft_files.remove(draft_id)
+            await self._summary_hub.publish(kind="draft", draft_id=draft_id)
 
     async def _maintain_read_models(self) -> None:
         try:
@@ -5314,6 +5765,10 @@ class HarnessUiApp:
         for draft in self._shared_drafts.values():
             draft.close()
         self._shared_drafts.clear()
+        for draft in self._new_shared_drafts.values():
+            draft.close()
+        self._new_shared_drafts.clear()
+        self._new_draft_summary_state.clear()
         try:
             try:
                 self.shutdown.enter("closing native terminal sessions")
@@ -5504,6 +5959,13 @@ async def open_harness_ui_app(
             )
             thread_files = ThreadFiles(store.layout.root, retention_seconds=settings.storage.scratch_retention_seconds)
             resources.push_async_callback(thread_files.close)
+            draft_files = ThreadFiles(
+                store.layout.root,
+                namespace="drafts",
+                locks_namespace="draft-file-locks",
+                retention_seconds=30 * 86400,
+            )
+            resources.push_async_callback(draft_files.close)
             devices = DeviceConnections(api_keys=ApiKeyStore(store.layout.root / "auth.json"))
             resources.push_async_callback(devices.close)
             device_configuration = await configurations.current()
@@ -5880,6 +6342,7 @@ async def open_harness_ui_app(
                 acp_sessions=root_executor.acp_sessions,
                 tool_executions=tool_executions,
                 thread_files=thread_files,
+                draft_files=draft_files,
                 subagent_operator=operator,
                 live_hub=live_hub,
                 summary_hub=summary_hub,
@@ -6019,6 +6482,7 @@ async def open_harness_ui_app(
                 await root_runs.start()
                 app._state = AppState.ready
                 async with create_task_group() as background:
+                    app._background_tasks = background
                     app._dictation_lookups = background
                     app._thread_links.start(background)
                     background.start_soon(browsers.prepare)

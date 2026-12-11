@@ -946,6 +946,7 @@ class SummaryInvalidation(_StreamModel):
     kind: SummaryKind
     root_thread_id: str | None = Field(default=None, min_length=1, max_length=80)
     thread_id: str | None = Field(default=None, min_length=1, max_length=80)
+    draft_id: str | None = Field(default=None, min_length=1, max_length=100)
     execution_id: str | None = Field(default=None, min_length=1, max_length=80)
     notice: RootOperationNotice | None = None
     inbox: InboxNotice | None = None
@@ -1029,6 +1030,7 @@ class HarnessUiSummaryHub:
         kind: SummaryKind,
         root_thread_id: str | None = None,
         thread_id: str | None = None,
+        draft_id: str | None = None,
         execution_id: str | None = None,
         notice: RootOperationNotice | None = None,
         inbox: InboxNotice | None = None,
@@ -1040,6 +1042,7 @@ class HarnessUiSummaryHub:
             kind=kind,
             root_thread_id=root_thread_id,
             thread_id=thread_id,
+            draft_id=draft_id,
             execution_id=execution_id,
             notice=notice,
             inbox=inbox,
@@ -1054,6 +1057,7 @@ class HarnessUiSummaryHub:
         kind: SummaryKind,
         root_thread_id: str | None = None,
         thread_id: str | None = None,
+        draft_id: str | None = None,
         execution_id: str | None = None,
         notice: RootOperationNotice | None = None,
         inbox: InboxNotice | None = None,
@@ -1070,6 +1074,7 @@ class HarnessUiSummaryHub:
             kind=kind,
             root_thread_id=root_thread_id,
             thread_id=thread_id,
+            draft_id=draft_id,
             execution_id=execution_id,
             notice=notice,
             inbox=inbox,
