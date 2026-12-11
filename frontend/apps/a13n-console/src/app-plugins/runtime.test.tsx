@@ -128,7 +128,7 @@ it("localizes App bridge failures in the selected Console language", async () =>
   app.frontend!.bridge = 2;
   const loaded = await loadApp(app, []);
   expect(loaded.error?.message).toBe(
-    "此 App 所需的 Console 桥接版本尚不受支持。",
+    "此应用所需的 Console 桥接版本暂不受支持。",
   );
 });
 

@@ -5244,5 +5244,9 @@
   "Choose a tool or enter a valid tool ID or namespace prefix.": "कोई टूल चुनें या मान्य टूल ID / नेमस्पेस प्रीफ़िक्स दर्ज करें।",
   "Tool group": "टूल समूह",
   "Tool Search groups": "टूल खोज समूह",
-  "{{group}} · All tools in group": "{{group}} · समूह के सभी टूल"
+  "{{group}} · All tools in group": "{{group}} · समूह के सभी टूल",
+  "Dismiss_question": "छोड़ें",
+  "Attempts_count": "प्रयास",
+  "Key_map": "कुंजी",
+  "Active_storage": "सक्रिय"
 }

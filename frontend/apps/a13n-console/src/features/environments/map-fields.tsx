@@ -69,7 +69,7 @@ export function MapFields({
           <div key={row.id} className={styles.pair}>
             <Input
               aria-label={`${label} ${keyLabel ?? t("key")} ${index + 1}`}
-              placeholder={keyLabel ?? t("Key")}
+              placeholder={keyLabel ?? t("Key", { context: "map" })}
               value={row.name}
               required
               ref={(input) =>

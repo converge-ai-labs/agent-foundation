@@ -188,7 +188,7 @@ function QuestionCard({
           disabled={pending}
           onClick={() => submit()}
         >
-          {t("Dismiss")}
+          {t("Dismiss", { context: "question" })}
         </Button>
         <Button
           type="button"
