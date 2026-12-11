@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
@@ -44,6 +44,16 @@ function setup({
   existing = false,
   hasToken = true,
   redeemRevoked = false,
+  pauseLogin,
+  pauseRedeem,
+}: {
+  signedIn?: boolean;
+  passwordEnabled?: boolean;
+  existing?: boolean;
+  hasToken?: boolean;
+  redeemRevoked?: boolean;
+  pauseLogin?: Promise<void>;
+  pauseRedeem?: Promise<void>;
 } = {}) {
   const user = { id: "usr_person", name: "Example Person" };
   const writes: { path: string; body: unknown; csrf: string | null }[] = [];
@@ -64,10 +74,12 @@ function setup({
         );
       }
       if (path.endsWith("/register") || path === "/api/v1/auth/login") {
+        if (path === "/api/v1/auth/login") await pauseLogin;
         signedIn = true;
         return Response.json({ principal_id: user.id, csrf_token: csrf });
       }
       if (path.endsWith("/redeem")) {
+        await pauseRedeem;
         if (body.token !== token) {
           return Response.json(
             { error: { code: "not_found" } },
@@ -121,6 +133,8 @@ function setup({
                 <JoinPage />
                 <Link to="#token=invalid">Open invalid fragment</Link>
                 <Link to={`#token=${token}`}>Open valid fragment</Link>
+                <Link to="/join/inl_other#token=other">Open other invite</Link>
+                <Link to="/">Leave invite</Link>
               </>
             }
           />
@@ -135,6 +149,7 @@ function setup({
     </MemoryRouter>,
   );
   return {
+    fetch,
     writes,
     user: userEvent.setup(),
     signIn: () => {
@@ -220,6 +235,74 @@ it("keeps redemption errors visible after password sign-in without caching crede
     csrf,
   });
   expect(cache.getMutationCache().getAll()).toEqual([]);
+});
+
+function deferredRequest() {
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  return { pending, resume };
+}
+
+it.each([
+  ["Open invalid fragment", `${invitePath}#token=invalid`],
+  ["Open other invite", "/join/inl_other#token=other"],
+  ["Leave invite", "/"],
+])(
+  "does not redeem after a pending login if the user selects %s",
+  async (link, destination) => {
+    const login = deferredRequest();
+    const { writes, user } = setup({ pauseLogin: login.pending });
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Already have an account? Sign in to join",
+      }),
+    );
+    await user.type(screen.getByLabelText("Email address"), email);
+    await user.type(screen.getByLabelText("Password"), password);
+    await user.click(screen.getByRole("button", { name: "Sign in and join" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+
+    await user.click(screen.getByRole("link", { name: link }));
+    await act(async () => login.resume());
+
+    expect(writes).toEqual([
+      { path: "/api/v1/auth/login", body: { email, password }, csrf: null },
+    ]);
+    expect(screen.getByLabelText("Location").textContent).toBe(destination);
+    expect(
+      screen.queryByRole("heading", { name: "Joined workspace" }),
+    ).toBeNull();
+  },
+);
+
+it("aborts a pending redemption when the fragment changes and ignores a late success", async () => {
+  const redeem = deferredRequest();
+  const { fetch, writes, user } = setup({
+    signedIn: true,
+    pauseRedeem: redeem.pending,
+  });
+  await user.click(await screen.findByRole("button", { name: "Join" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  const [request] = fetch.mock.calls.find(
+    ([request]) => request.method === "POST",
+  )!;
+
+  await user.click(screen.getByRole("link", { name: "Open invalid fragment" }));
+  expect(request.signal.aborted).toBe(true);
+  expect(
+    (screen.getByRole("button", { name: "Join" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false);
+  await act(async () => redeem.resume());
+
+  expect(screen.getByLabelText("Location").textContent).toBe(
+    `${invitePath}#token=invalid`,
+  );
+  expect(
+    screen.queryByRole("heading", { name: "Joined workspace" }),
+  ).toBeNull();
 });
 
 it("refuses a missing token without offering an action", async () => {

@@ -1,6 +1,6 @@
 import { Button, FormField, Input } from "a13n-ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router";
 
@@ -33,15 +33,22 @@ function Join({ id }: { id: string }) {
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const activeInvite = useRef<AbortSignal | null>(null);
 
-  useEffect(() => {
+  // Cancel at commit so a late login cannot redeem for a page we just left.
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    activeInvite.current = controller.signal;
+    setPending(false);
     setError(null);
-  }, [token]);
+    return () => controller.abort();
+  }, [id, token]);
 
   // Keep credentials in this page's lifetime, outside the global mutation cache.
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!token || pending) return;
+    const signal = activeInvite.current;
+    if (!token || pending || !signal || signal.aborted) return;
     setPending(true);
     setError(null);
     setPassword("");
@@ -51,6 +58,7 @@ function Join({ id }: { id: string }) {
         const result = data(
           await client.http.POST("/api/v1/invite-links/{link_id}/register", {
             params,
+            signal,
             body: {
               token,
               email: email.trim(),
@@ -59,6 +67,7 @@ function Join({ id }: { id: string }) {
             },
           }),
         );
+        if (signal.aborted) return;
         auth.authenticated(result.csrf_token);
         navigate("/", { replace: true });
         return;
@@ -66,26 +75,32 @@ function Join({ id }: { id: string }) {
       if (auth.anonymous) {
         const result = data(
           await client.http.POST("/api/v1/auth/login", {
+            signal,
             body: { email: email.trim(), password },
           }),
         );
+        if (signal.aborted) return;
         auth.authenticated(result.csrf_token);
       }
       const joined = data(
         await client.http.POST("/api/v1/invite-links/{link_id}/redeem", {
           params,
+          signal,
           body: { token },
         }),
       );
+      if (signal.aborted) return;
       await Promise.all([
         auth.refresh(),
         cache.invalidateQueries({ queryKey: ["workspaces"] }),
       ]);
+      if (signal.aborted) return;
       navigate(
         joined.workspace_id ? `/workspace/${joined.workspace_id}` : "/",
         { replace: true },
       );
     } catch (failure) {
+      if (signal.aborted) return;
       if (
         failure instanceof ApiError &&
         failure.details.reason === "email_registered"
@@ -96,7 +111,7 @@ function Join({ id }: { id: string }) {
         setError(failure);
       }
     } finally {
-      setPending(false);
+      if (!signal.aborted) setPending(false);
     }
   }
 
