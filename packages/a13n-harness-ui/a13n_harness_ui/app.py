@@ -540,6 +540,34 @@ class ThreadWatch:
     root_stream: RootStreamReplay | None = None
 
 
+def _create_missing_project_roots(project: ProjectResource) -> None:
+    """Create absent local roots from the App process so they inherit its ownership.
+
+    The Add folder flow accepts a path that does not exist yet. Creating it here, inside
+    the process that owns the Project, keeps the directory owned by the account running
+    Harness UI instead of leaving it to a later Run or to an operator-owned parent such as
+    a mounted volume root. Existing roots are left untouched.
+    """
+    for root in project.roots:
+        try:
+            Path(root.path).mkdir(exist_ok=True)
+        except FileNotFoundError as exc:
+            raise AppStateError(
+                f"Project root {root.path} does not exist and its parent directory is missing.",
+                code="project_root_unavailable",
+            ) from exc
+        except FileExistsError as exc:
+            raise AppStateError(
+                f"Project root {root.path} exists and is not a directory.",
+                code="project_root_unavailable",
+            ) from exc
+        except OSError as exc:
+            raise AppStateError(
+                f"Project root {root.path} cannot be created: {exc.strerror or exc}.",
+                code="project_root_unavailable",
+            ) from exc
+
+
 def _cwd_project_ids(source: LoadedHarnessUiConfiguration, directory: str) -> tuple[str, ...]:
     return tuple(
         sorted(
@@ -1552,6 +1580,7 @@ class HarnessUiApp:
                 raise AppStateError(
                     "Project already exists; inspect it before making changes.", code="project_conflict"
                 )
+            await to_thread.run_sync(_create_missing_project_roots, project)
             result = await mutate_configuration_source(
                 path,
                 destination,
