@@ -93,7 +93,7 @@ async def test_models_are_created_with_their_configuration_and_the_catalog_model
     account = await provider(service)
     body = {
         **manual(account["id"], "gpt-5-5", model_name="gpt-5.5", characteristics={"context_window_tokens": 1050000}),
-        "pricing": price("gpt-5.5"),
+        "pricing": {**price("gpt-5.5"), "context_window_tokens": 1_050_000},
         "catalog_ref": {"provider": "openai", "model": "gpt-5.5"},
     }
     created = await post(service, "/models", body)
@@ -101,6 +101,8 @@ async def test_models_are_created_with_their_configuration_and_the_catalog_model
     assert created["config"]["model_name"] == "gpt-5.5"
     assert created["config"]["characteristics"]["context_window_tokens"] == 1050000
     assert created["pricing"]["model"] == "gpt-5.5"
+    assert created["pricing"]["context_window_tokens"] == 1_050_000
+    assert "context_window" not in created["pricing"]
     assert created["catalog_ref"] == {"provider": "openai", "model": "gpt-5.5"}
 
     # The reference is provenance, checked for shape only: the catalog may list the model no more, or never have.
@@ -118,7 +120,7 @@ async def test_models_are_created_with_their_configuration_and_the_catalog_model
     unsupported = await post(
         service, "/models", manual(account["id"], "messages", model_api="anthropic.messages"), status=400
     )
-    assert unsupported["error"]["details"]["field"] == "config.model_api"
+    assert unsupported["error"]["details"]["fields"][0]["field"] == "config.model_api"
 
     listed = (await service.client.get(f"{service.api}/models")).json()
     assert [item["key"] for item in listed["items"]] == ["custom", "gateway", "gpt-5-5"]
@@ -299,7 +301,7 @@ async def test_model_updates_validate_the_api_and_replace_pricing_and_catalog_re
     item = f"{model_http.api}/models/gpt"
     config = {**model["config"], "model_api": "anthropic.messages"}
     refused = await model_http.client.patch(item, json={"config": config}, headers={"if-match": etag(model)})
-    assert refused.status_code == 400 and refused.json()["error"]["details"]["field"] == "config.model_api"
+    assert refused.status_code == 400 and refused.json()["error"]["details"]["fields"][0]["field"] == "config.model_api"
 
     config["model_api"] = "openai.chat_completions"
     updated = await model_http.client.patch(
@@ -600,7 +602,7 @@ async def test_agents_reference_models_through_model_resolution(model_http) -> N
     elsewhere = await add_workspace(service)
     await post(service, "/models", manual((await provider(service, elsewhere))["id"], "other"), workspace_id=elsewhere)
     hidden = await service.client.post(agents, json={"name": "Hidden", "config": {"model": "other"}})
-    assert hidden.status_code == 400 and hidden.json()["error"]["details"]["field"] == "model", hidden.text
+    assert hidden.status_code == 400 and hidden.json()["error"]["details"]["fields"][0]["field"] == "model", hidden.text
     assert hidden.json()["error"]["details"]["kind"] == "model"
 
     await service.client.patch(f"{service.api}/models/gpt", json={"enabled": False}, headers={"if-match": etag(model)})
@@ -811,7 +813,7 @@ async def test_realtime_catalog_preview_accepts_matching_apis_without_claiming_a
         assert actual.status_code == 200 and actual.json() == missing, actual.text
     mismatch = await client.get(preview_url, params={"model_name": model_name, "model_api": "google.realtime"})
     assert mismatch.status_code == 400, mismatch.text
-    assert mismatch.json()["error"]["details"]["field"] == "config.model_api"
+    assert mismatch.json()["error"]["details"]["fields"][0]["field"] == "config.model_api"
 
     saved = await post(
         model_http, "/models", manual(account["id"], "live", model_name=model_name, model_api="openai.realtime")
@@ -821,3 +823,47 @@ async def test_realtime_catalog_preview_accepts_matching_apis_without_claiming_a
     assert detail.status_code == 200 and detail.json() == missing, detail.text
     page = await client.get(f"{base}/models", params={"include_pricing_status": True})
     assert page.status_code == 200 and page.json()["pricing_status_by_key"] == {"live": "missing"}, page.text
+
+
+async def test_model_patch_distinguishes_omission_and_null(model_http) -> None:
+    account = await provider(model_http)
+    body = {**manual(account["id"], "patch-model"), "description": "Keep this until cleared"}
+    created = await post(model_http, "/models", body)
+    item = f"{model_http.api}/models/{created['key']}"
+    preserved = await model_http.client.patch(item, json={}, headers={"If-Match": etag(created)})
+    assert preserved.status_code == 200 and preserved.json()["description"] == body["description"]
+    refused = await model_http.client.patch(
+        item, json={"enabled": None}, headers={"If-Match": preserved.headers["etag"]}
+    )
+    assert refused.status_code == 400
+    assert refused.json()["error"]["code"] == "invalid_argument"
+    assert [issue["field"] for issue in refused.json()["error"]["details"]["fields"]] == ["body.enabled"]
+    cleared = await model_http.client.patch(
+        item, json={"description": None}, headers={"If-Match": preserved.headers["etag"]}
+    )
+    assert cleared.status_code == 200 and cleared.json()["description"] == ""
+
+
+async def test_model_pricing_rejects_the_storage_field_on_public_writes(model_http) -> None:
+    account = await provider(model_http)
+    body = manual(account["id"], "pricing-wire")
+    legacy = {**price("upstream"), "context_window": 200_000}
+    rejected = await post(model_http, "/models", {**body, "pricing": legacy}, status=400)
+    assert {"field": "body.pricing.context_window", "reason": "extra_forbidden"} in rejected["error"]["details"][
+        "fields"
+    ]
+    created = await post(
+        model_http, "/models", {**body, "pricing": {**price("upstream"), "context_window_tokens": 200_000}}
+    )
+    path = f"{model_http.api}/models/{created['key']}"
+    refused = await model_http.client.patch(path, json={"pricing": legacy}, headers={"If-Match": etag(created)})
+    assert refused.status_code == 400, refused.text
+    assert {"field": "body.pricing.context_window", "reason": "extra_forbidden"} in refused.json()["error"]["details"][
+        "fields"
+    ]
+    async with short_session(model_http.runtime.storage) as session:
+        stored = (await session.scalars(select(ModelRow).where(ModelRow.key == created["key"]))).one()
+        assert stored.pricing is not None and stored.pricing["context_window"] == 200_000
+        assert "context_window_tokens" not in stored.pricing
+    read = await model_http.client.get(path)
+    assert read.status_code == 200 and read.json()["pricing"]["context_window_tokens"] == 200_000

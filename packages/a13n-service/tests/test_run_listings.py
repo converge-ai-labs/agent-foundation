@@ -55,8 +55,9 @@ async def test_run_summary_bounds_explicit_and_defaulted_windows(service, explic
         assert error["code"] == "invalid_argument"
         if not explicit:
             assert error["details"] == {
-                "field": "sealed_after",
-                "reason": "the window must end after it starts and span at most 31 days",
+                "fields": [
+                    {"field": "sealed_after", "reason": "the window must end after it starts and span at most 31 days"}
+                ],
             }
 
 

@@ -1,4 +1,7 @@
 {
+  "Strong entity tag for the resource version.": "资源版本的强实体标签。",
+  "A native device credential, sent as `Bearer <token>` over HTTPS.": "原生设备凭证，通过 HTTPS 以 `Bearer <token>` 格式发送。",
+  "Service pricing declaration; the HTTP field names the unit explicitly.": "Service 定价声明。HTTP 字段名称明确标示单位。",
   "Get Browser Bindings": "获取浏览器绑定列表",
   "List desired browser bindings in default-first order.": "按顺序列出期望的浏览器绑定，默认浏览器排在首位。",
   "Replace Browser Bindings": "替换浏览器绑定列表",
@@ -288,7 +291,7 @@
   "Update Finding": "更新发现",
   "List Agents": "列出 agent",
   "Create Agent": "创建 agent",
-  "No content when creating a revision of the configuration would accept it, else the same `invalid_argument`\nerror with the field's path relative to `config`; nothing is stored.": "配置可以创建修订版本时返回空内容，否则返回相同的 `invalid_argument` 错误，字段路径相对于 `config`；不保存任何内容。",
+  "Check whether a revision would accept this configuration without storing it.\n\nField errors report paths relative to `config`. A selection above the deployment limit returns `invalid_skill_policy`.": "校验此配置是否可以创建修订版本，不保存配置。\n\n字段错误的路径相对于 `config`。所选技能数量超过部署上限时，返回 `invalid_skill_policy`。",
   "Validate Agent": "校验 agent 配置",
   "Get Agent": "获取 agent",
   "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model": "资源 ETag：当前视图的 `\"{id}:{version}\"`，模型为 `\"{key}:{version}\"`",

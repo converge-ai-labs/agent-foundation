@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue, TypeAdapter
+from pydantic.experimental.missing_sentinel import MISSING
 from referencing.exceptions import Unresolvable
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -269,9 +270,9 @@ async def update(
         require_match(if_match, row.id, row.version)
         if row.state == "retired" or row.operation_id is not None:
             raise conflict(row.KIND, row.id, "subscription_not_editable")
-        if body.target is not None:
+        if body.target is not MISSING:
             row.target = await target_snapshot(session, runtime, actor, scope, body.target)
-        if body.name is not None:
+        if body.name is not MISSING:
             row.name = body.name
         row.updated_by_id = actor.id
         audit_row(session, actor, row, "update")

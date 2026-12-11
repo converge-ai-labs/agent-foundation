@@ -10,8 +10,15 @@ from fastapi.responses import StreamingResponse
 
 from a13n_service.infra import reads
 from a13n_service.infra.errors import ServiceError, invalid
-from a13n_service.infra.http import IdempotencyKey, IfMatch, PageLimit, tagged
-from a13n_service.infra.platform import platform_operation
+from a13n_service.infra.http import (
+    NO_SAFE_READ_RETRY,
+    IdempotencyKey,
+    IfMatch,
+    PageLimit,
+    etag_responses,
+    mcp_operation,
+    tagged,
+)
 from a13n_service.resources.agents import read_views as agent_reads
 from a13n_service.runs import (
     archive,
@@ -90,7 +97,7 @@ def _created(response: Response, result: tuple[Submitted, bool]) -> Submitted:
 @router.get(
     "/sessions",
     response_model=SessionPage | read_views.SessionSummaryPage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def list_sessions(
     runtime: CurrentRuntime,
@@ -101,21 +108,26 @@ async def list_sessions(
     return await sessions.list_sessions(runtime.storage, actor, workspace_id, query)
 
 
-@router.post("/sessions", response_model=SessionView, status_code=201)
+@router.post("/sessions", response_model=SessionView, status_code=201, responses=etag_responses(201))
 async def create_session(
     runtime: CurrentRuntime, response: Response, workspace_id: WorkspaceId, body: SessionCreate, actor: Actor
 ) -> SessionView:
     return tagged(response, await sessions.create_session(runtime.storage, actor, workspace_id, body))
 
 
-@router.get("/sessions/{session_id}", response_model=SessionView, openapi_extra=platform_operation("execution", "read"))
+@router.get(
+    "/sessions/{session_id}",
+    response_model=SessionView,
+    openapi_extra=mcp_operation("read"),
+    responses=etag_responses(),
+)
 async def get_session(
     runtime: CurrentRuntime, response: Response, workspace_id: WorkspaceId, session_id: str, actor: Actor
 ) -> SessionView:
     return tagged(response, await sessions.get_session(runtime.storage, actor, workspace_id, session_id))
 
 
-@router.patch("/sessions/{session_id}", response_model=SessionView)
+@router.patch("/sessions/{session_id}", response_model=SessionView, responses=etag_responses())
 async def update_session(
     runtime: CurrentRuntime,
     response: Response,
@@ -133,6 +145,7 @@ async def update_session(
     "/sessions/{session_id}/stream",
     response_class=StreamingResponse,
     responses={200: {"content": {"text/event-stream": {}}}},
+    openapi_extra=NO_SAFE_READ_RETRY,
 )
 async def session_stream(
     request: Request,
@@ -154,7 +167,7 @@ async def session_stream(
 @router.get(
     "/sessions/{session_id}/message-authors",
     response_model=MessageAuthors,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_message_authors(
     runtime: CurrentRuntime,
@@ -175,7 +188,7 @@ async def get_message_authors(
 # Threads
 
 
-@router.get("/sessions/{session_id}/threads", openapi_extra=platform_operation("execution", "read"))
+@router.get("/sessions/{session_id}/threads", openapi_extra=mcp_operation("read"))
 async def list_session_threads(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
@@ -202,7 +215,7 @@ async def list_session_threads(
 @router.get(
     "/threads",
     response_model=ThreadPage | read_views.ThreadSummaryPage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def list_threads(
     runtime: CurrentRuntime,
@@ -244,7 +257,9 @@ async def list_threads(
     "/threads",
     response_model=Submitted,
     status_code=201,
-    responses={200: {"model": Submitted, "description": "The replayed submission in its current state"}},
+    responses=etag_responses(
+        201, responses={200: {"model": Submitted, "description": "The replayed submission in its current state"}}
+    ),
 )
 async def create_thread(
     runtime: CurrentRuntime,
@@ -258,14 +273,16 @@ async def create_thread(
     return _created(response, await submit.create_thread(runtime, actor, workspace_id, body, request_key=key))
 
 
-@router.get("/threads/{thread_id}", response_model=ThreadDetail, openapi_extra=platform_operation("execution", "read"))
+@router.get(
+    "/threads/{thread_id}", response_model=ThreadDetail, openapi_extra=mcp_operation("read"), responses=etag_responses()
+)
 async def get_thread(
     runtime: CurrentRuntime, response: Response, workspace_id: WorkspaceId, thread_id: str, actor: Actor
 ) -> ThreadDetail:
     return tagged(response, await threads.get(runtime.storage, actor, workspace_id, thread_id))
 
 
-@router.patch("/threads/{thread_id}", response_model=ThreadView)
+@router.patch("/threads/{thread_id}", response_model=ThreadView, responses=etag_responses())
 async def update_thread(
     runtime: CurrentRuntime,
     response: Response,
@@ -279,7 +296,7 @@ async def update_thread(
     return tagged(response, result)
 
 
-@router.post("/threads/{thread_id}/archive", response_model=ThreadView)
+@router.post("/threads/{thread_id}/archive", response_model=ThreadView, responses=etag_responses())
 async def archive_thread(
     runtime: CurrentRuntime,
     response: Response,
@@ -295,7 +312,7 @@ async def archive_thread(
 @router.get(
     "/threads/{thread_id}/runs",
     response_model=ThreadRunPage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def list_thread_runs(
     runtime: CurrentRuntime,
@@ -326,6 +343,7 @@ async def list_thread_runs(
     "/threads/{thread_id}/stream",
     response_class=StreamingResponse,
     responses={200: {"content": {"text/event-stream": {}}}},
+    openapi_extra=NO_SAFE_READ_RETRY,
 )
 async def thread_stream(
     request: Request,
@@ -359,7 +377,7 @@ async def thread_stream(
 @router.get(
     "/threads/{thread_id}/inbox",
     response_model=EntryPage | read_views.EntrySummaryPage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def list_inbox(
     runtime: CurrentRuntime,
@@ -391,7 +409,9 @@ async def list_inbox(
     "/threads/{thread_id}/inbox",
     response_model=Submitted,
     status_code=201,
-    responses={200: {"model": Submitted, "description": "The replayed submission in its current state"}},
+    responses=etag_responses(
+        201, responses={200: {"model": Submitted, "description": "The replayed submission in its current state"}}
+    ),
 )
 async def submit_message(
     runtime: CurrentRuntime,
@@ -412,7 +432,7 @@ async def submit_message(
 @router.get(
     "/threads/{thread_id}/inbox/{entry_id}",
     response_model=EntryView | read_views.EntrySummary | reads.TextRead,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_inbox_entry(
     runtime: CurrentRuntime,
@@ -443,7 +463,7 @@ async def get_inbox_entry(
     return read_views.entry_summary(value) if view == "compact" else value
 
 
-@router.patch("/threads/{thread_id}/inbox/{entry_id}", response_model=Submitted)
+@router.patch("/threads/{thread_id}/inbox/{entry_id}", response_model=Submitted, responses=etag_responses())
 async def edit_entry(
     runtime: CurrentRuntime,
     response: Response,
@@ -459,7 +479,7 @@ async def edit_entry(
     return result
 
 
-@router.delete("/threads/{thread_id}/inbox/{entry_id}", response_model=Submitted)
+@router.delete("/threads/{thread_id}/inbox/{entry_id}", response_model=Submitted, responses=etag_responses())
 async def withdraw_entry(
     runtime: CurrentRuntime,
     response: Response,
@@ -475,7 +495,7 @@ async def withdraw_entry(
     return result
 
 
-@router.put("/threads/{thread_id}/inbox/order", response_model=ThreadView)
+@router.put("/threads/{thread_id}/inbox/order", response_model=ThreadView, responses=etag_responses())
 async def reorder_inbox(
     runtime: CurrentRuntime,
     response: Response,
@@ -492,14 +512,14 @@ async def reorder_inbox(
 # Runs
 
 
-@router.get("/runs", response_model=RunPage, openapi_extra=platform_operation("execution", "read"))
+@router.get("/runs", response_model=RunPage, openapi_extra=mcp_operation("read"))
 async def list_runs(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, query: Annotated[RunQuery, Query()]
 ) -> RunPage:
     return await listings.list_runs(runtime.storage, actor, workspace_id, query)
 
 
-@router.get("/runs/summary", response_model=RunSummary, openapi_extra=platform_operation("execution", "read"))
+@router.get("/runs/summary", response_model=RunSummary, openapi_extra=mcp_operation("read"))
 async def summarize_runs(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
@@ -512,8 +532,9 @@ async def summarize_runs(
 
 @router.get(
     "/runs/{run_id}",
-    response_model=RunView | read_views.RunSummary | reads.TextRead,
-    openapi_extra=platform_operation("execution", "read"),
+    response_model=RunView | read_views.RunCompact | reads.TextRead,
+    openapi_extra=mcp_operation("read"),
+    responses=etag_responses(),
 )
 async def get_run(
     runtime: CurrentRuntime,
@@ -541,7 +562,7 @@ async def get_run(
     limit: reads.TextLimit = 4000,
     version: reads.Version = None,
     query: reads.Search = None,
-) -> RunView | read_views.RunSummary | reads.TextRead:
+) -> RunView | read_views.RunCompact | reads.TextRead:
     value = context_response(tagged(response, await runs.get(runtime.storage, actor, workspace_id, run_id)))
     if section is not None:
         return reads.read_value(
@@ -557,7 +578,7 @@ async def get_run(
     return await runs.compact_view(runtime.storage, value) if view == "compact" else value
 
 
-@router.patch("/runs/{run_id}", response_model=RunView)
+@router.patch("/runs/{run_id}", response_model=RunView, responses=etag_responses())
 async def update_run(
     runtime: CurrentRuntime,
     response: Response,
@@ -572,7 +593,7 @@ async def update_run(
     return tagged(response, result)
 
 
-@router.post("/runs/{run_id}/cancel", response_model=RunView)
+@router.post("/runs/{run_id}/cancel", response_model=RunView, responses=etag_responses())
 async def cancel_run(
     runtime: CurrentRuntime, response: Response, workspace_id: WorkspaceId, run_id: str, actor: Actor
 ) -> RunView:
@@ -583,7 +604,9 @@ async def cancel_run(
     "/runs/{run_id}/fork",
     response_model=Submitted,
     status_code=201,
-    responses={200: {"model": Submitted, "description": "The replayed submission in its current state"}},
+    responses=etag_responses(
+        201, responses={200: {"model": Submitted, "description": "The replayed submission in its current state"}}
+    ),
 )
 async def fork_run(
     runtime: CurrentRuntime,
@@ -602,7 +625,9 @@ async def fork_run(
     "/runs/{run_id}/resume",
     response_model=RunView,
     status_code=201,
-    responses={200: {"model": RunView, "description": "The existing successor run in its current state"}},
+    responses=etag_responses(
+        201, responses={200: {"model": RunView, "description": "The existing successor run in its current state"}}
+    ),
 )
 async def resume_run(
     runtime: CurrentRuntime,
@@ -650,7 +675,7 @@ async def respond_to_mcp_input(
 @router.get(
     "/runs/{run_id}/items",
     response_model=RunItems | item_reads.ItemPage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def list_run_items(
     runtime: CurrentRuntime,
@@ -696,7 +721,7 @@ async def list_run_items(
 @router.get(
     "/runs/{run_id}/agent",
     response_model=RunAgent | agent_reads.RunAgentSummary | reads.TextRead,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_run_agent(
     runtime: CurrentRuntime,
@@ -740,7 +765,7 @@ async def get_run_agent(
 @router.get(
     "/runs/{run_id}/lineage",
     response_model=RunPage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_run_lineage(
     runtime: CurrentRuntime,
@@ -757,7 +782,7 @@ async def get_run_lineage(
 @router.get(
     "/runs/{run_id}/contents/{content_id}",
     response_model=RunContent | read_views.ContentSummary | reads.TextRead,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_run_content(
     runtime: CurrentRuntime,
@@ -790,7 +815,7 @@ async def get_run_content(
     return read_views.content_summary(value) if view == "compact" else value
 
 
-@router.get("/runs/{run_id}/attempts", response_model=Attempts, openapi_extra=platform_operation("execution", "read"))
+@router.get("/runs/{run_id}/attempts", response_model=Attempts, openapi_extra=mcp_operation("read"))
 async def list_run_attempts(runtime: CurrentRuntime, workspace_id: WorkspaceId, run_id: str, actor: Actor) -> Attempts:
     return await runs.list_attempts(runtime.storage, actor, workspace_id, run_id)
 
@@ -820,7 +845,7 @@ async def run_image(
 @router.get(
     "/runs/{run_id}/attempts/{attempt_id}",
     response_model=AttemptView,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_run_attempt(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, run_id: str, attempt_id: str
@@ -831,7 +856,7 @@ async def get_run_attempt(
 @router.get(
     "/runs/{run_id}/items/{item_id}/content",
     response_model=reads.TextRead,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def read_run_item_content(
     runtime: CurrentRuntime,

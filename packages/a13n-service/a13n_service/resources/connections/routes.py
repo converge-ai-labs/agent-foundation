@@ -9,8 +9,15 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from a13n_service.infra import reads
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
-from a13n_service.infra.platform import platform_operation
+from a13n_service.infra.http import (
+    LOGIN_SESSION_ONLY,
+    NO_SAFE_READ_RETRY,
+    IfMatch,
+    PageLimit,
+    etag_responses,
+    mcp_operation,
+    tagged,
+)
 from a13n_service.providers.tools import mcp_catalog
 from a13n_service.resources import catalog_reads
 from a13n_service.resources.connections import authorization, direct, discovery, grants, service
@@ -43,9 +50,7 @@ async def get_redirect_uri(actor: Actor, runtime: CurrentRuntime) -> OAuthRedire
     return OAuthRedirect(redirect_uri=callback_url(runtime.settings))
 
 
-@router.get(
-    "/mcp-servers", response_model=mcp_catalog.McpServerPage, openapi_extra=platform_operation("connections", "read")
-)
+@router.get("/mcp-servers", response_model=mcp_catalog.McpServerPage, openapi_extra=mcp_operation("read"))
 async def list_mcp_servers(
     actor: Actor,
     runtime: CurrentRuntime,
@@ -59,6 +64,7 @@ async def list_mcp_servers(
 
 @router.get(
     CALLBACK_PATH.removeprefix("/api/v1"),
+    openapi_extra=NO_SAFE_READ_RETRY,
     response_model=CallbackOutcome,
     responses={303: {"description": "Back to the return URL the authorization named"}},
 )
@@ -107,7 +113,11 @@ async def complete_authorization(
 
 
 @router.post(
-    COLLECTION, response_model=Connection, status_code=201, openapi_extra=platform_operation("connections", "write")
+    COLLECTION,
+    responses=etag_responses(201),
+    response_model=Connection,
+    status_code=201,
+    openapi_extra=mcp_operation("write"),
 )
 async def create_connection(
     response: Response, workspace_id: WorkspaceId, body: ConnectionCreate, actor: Actor, runtime: CurrentRuntime
@@ -124,7 +134,7 @@ async def create_connection(
     return tagged(response, result)
 
 
-@router.get(COLLECTION, response_model=ConnectionPage, openapi_extra=platform_operation("connections", "read"))
+@router.get(COLLECTION, response_model=ConnectionPage, openapi_extra=mcp_operation("read"))
 async def list_connections(
     workspace_id: WorkspaceId,
     actor: Actor,
@@ -138,14 +148,14 @@ async def list_connections(
     )
 
 
-@router.get(ITEM, response_model=Connection, openapi_extra=platform_operation("connections", "read"))
+@router.get(ITEM, responses=etag_responses(), response_model=Connection, openapi_extra=mcp_operation("read"))
 async def get_connection(
     response: Response, workspace_id: WorkspaceId, connection_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Connection:
     return tagged(response, await service.get_connection(runtime.storage, actor, workspace_id, connection_id))
 
 
-@router.patch(ITEM, response_model=Connection, openapi_extra=platform_operation("connections", "write"))
+@router.patch(ITEM, responses=etag_responses(), response_model=Connection, openapi_extra=mcp_operation("write"))
 async def update_connection(
     response: Response,
     workspace_id: WorkspaceId,
@@ -169,7 +179,7 @@ async def update_connection(
     return tagged(response, result)
 
 
-@router.post(ITEM + "/test", response_model=ConnectionTest, openapi_extra=platform_operation("connections", "write"))
+@router.post(ITEM + "/test", response_model=ConnectionTest, openapi_extra=mcp_operation("write"))
 async def test_connection(
     workspace_id: WorkspaceId, connection_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> ConnectionTest:
@@ -186,7 +196,7 @@ async def test_connection(
     )
 
 
-@router.get(ITEM + "/tools", response_model=ToolPage, openapi_extra=platform_operation("connections", "read"))
+@router.get(ITEM + "/tools", response_model=ToolPage, openapi_extra=mcp_operation("read"))
 async def list_connection_tools(
     workspace_id: WorkspaceId, connection_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> ToolPage:
@@ -243,7 +253,7 @@ async def authorize_connection(
 
 
 @router.post(
-    ITEM + "/revoke", response_model=RevokedConnection, openapi_extra=platform_operation("connections", "write")
+    ITEM + "/revoke", responses=etag_responses(), response_model=RevokedConnection, openapi_extra=mcp_operation("write")
 )
 async def revoke_connection(
     response: Response,
@@ -270,7 +280,7 @@ async def revoke_connection(
 @router.get(
     "/connections/{connection_id}/tools/index",
     response_model=catalog_reads.CatalogIndex,
-    openapi_extra=platform_operation("connections", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def index_connection_tools(
     workspace_id: WorkspaceId,
@@ -291,7 +301,7 @@ async def index_connection_tools(
 @router.get(
     "/connections/{connection_id}/tools/definitions",
     response_model=reads.Definitions | reads.TextRead,
-    openapi_extra=platform_operation("connections", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def define_connection_tools(
     workspace_id: WorkspaceId,
@@ -349,7 +359,9 @@ async def list_service_account_connections(
     )
 
 
-@router.put(ACCOUNT_CONNECTIONS + "/{connection_id}", response_model=grants.ConnectionAccess)
+@router.put(
+    ACCOUNT_CONNECTIONS + "/{connection_id}", openapi_extra=LOGIN_SESSION_ONLY, response_model=grants.ConnectionAccess
+)
 async def set_service_account_connection_access(
     workspace_id: str,
     account_id: str,

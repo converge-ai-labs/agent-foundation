@@ -411,7 +411,7 @@ async def test_device_credential_cannot_enroll_and_enrollment_is_not_an_mcp_tool
         )
     assert rejected.status_code == 401, rejected.text
     operation = service.app.openapi()["paths"]["/api/v1/client-environments/connect"]["post"]
-    assert operation["x-a13n-mcp"] is False
+    assert "x-a13n-mcp" not in operation
 
 
 async def test_agent_default_uses_offline_client_and_preserves_explicit_thread_mount(service, scripted_model, runs_kit):

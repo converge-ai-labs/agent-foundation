@@ -5,9 +5,8 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Response
 
 from a13n_service.infra import images, reads
-from a13n_service.infra.http import IfMatch, PageLimit, download_headers, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, download_headers, etag_responses, mcp_operation, tagged
 from a13n_service.infra.ids import ObjectId
-from a13n_service.infra.platform import platform_operation
 from a13n_service.resources import catalog_reads
 from a13n_service.resources.agents import composer, read_views, service
 from a13n_service.resources.agents.plugins import PluginCatalog
@@ -36,7 +35,13 @@ from a13n_service.tenancy.requests import Actor, ImageBody, WorkspaceId
 router = APIRouter(prefix="/api/v1", tags=["agents"])
 
 
-@router.post("/agents", response_model=Agent, status_code=201, openapi_extra=platform_operation("agents", "write"))
+@router.post(
+    "/agents",
+    responses=etag_responses(201),
+    response_model=Agent,
+    status_code=201,
+    openapi_extra=mcp_operation("write"),
+)
 async def create_agent(
     response: Response, workspace_id: WorkspaceId, body: AgentCreate, actor: Actor, runtime: CurrentRuntime
 ) -> Agent:
@@ -52,10 +57,12 @@ async def create_agent(
     return tagged(response, created)
 
 
-@router.post("/agents/validate", status_code=204, openapi_extra=platform_operation("agents", "read"))
+@router.post("/agents/validate", status_code=204, openapi_extra=mcp_operation("read"))
 async def validate_agent(workspace_id: WorkspaceId, body: AgentValidate, actor: Actor, runtime: CurrentRuntime) -> None:
-    """No content when creating a revision of the configuration would accept it, else the same `invalid_argument`
-    error with the field's path relative to `config`; nothing is stored."""
+    """Check whether a revision would accept this configuration without storing it.
+
+    Field errors report paths relative to `config`. A selection above the deployment limit returns `invalid_skill_policy`.
+    """
     await service.validate_revision(
         runtime.storage,
         actor,
@@ -67,7 +74,7 @@ async def validate_agent(workspace_id: WorkspaceId, body: AgentValidate, actor: 
     )
 
 
-@router.post("/agent-composer", response_model=Agent, openapi_extra={"x-a13n-mcp": True})
+@router.post("/agent-composer", responses=etag_responses(), response_model=Agent, openapi_extra=mcp_operation("write"))
 async def prepare_composer(
     response: Response, workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime
 ) -> Agent:
@@ -87,7 +94,7 @@ async def prepare_composer(
     return tagged(response, prepared)
 
 
-@router.get("/agents", response_model=AgentPage, openapi_extra=platform_operation("agents", "read"))
+@router.get("/agents", response_model=AgentPage, openapi_extra=mcp_operation("read"))
 async def list_agents(
     workspace_id: WorkspaceId,
     actor: Actor,
@@ -121,14 +128,16 @@ async def list_agents(
     )
 
 
-@router.get("/agents/{agent_id}", response_model=Agent, openapi_extra=platform_operation("agents", "read"))
+@router.get("/agents/{agent_id}", responses=etag_responses(), response_model=Agent, openapi_extra=mcp_operation("read"))
 async def get_agent(
     response: Response, workspace_id: WorkspaceId, agent_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Agent:
     return tagged(response, await service.get_agent(runtime.storage, actor, workspace_id, agent_id))
 
 
-@router.patch("/agents/{agent_id}", response_model=Agent, openapi_extra=platform_operation("agents", "write"))
+@router.patch(
+    "/agents/{agent_id}", responses=etag_responses(), response_model=Agent, openapi_extra=mcp_operation("write")
+)
 async def update_agent(
     response: Response,
     workspace_id: WorkspaceId,
@@ -142,7 +151,7 @@ async def update_agent(
     return tagged(response, updated)
 
 
-@router.put("/agents/{agent_id}/avatar", response_model=Agent, openapi_extra=images.UPLOAD)
+@router.put("/agents/{agent_id}/avatar", responses=etag_responses(), response_model=Agent, openapi_extra=images.UPLOAD)
 async def put_agent_avatar(
     response: Response,
     workspace_id: WorkspaceId,
@@ -158,7 +167,9 @@ async def put_agent_avatar(
     return tagged(response, changed)
 
 
-@router.delete("/agents/{agent_id}/avatar", response_model=Agent, openapi_extra={"x-a13n-mcp": True})
+@router.delete(
+    "/agents/{agent_id}/avatar", responses=etag_responses(), response_model=Agent, openapi_extra=mcp_operation("write")
+)
 async def delete_agent_avatar(
     response: Response,
     workspace_id: WorkspaceId,
@@ -179,7 +190,9 @@ async def get_agent_avatar(workspace_id: WorkspaceId, agent_id: str, actor: Acto
     return await images.serve(runtime.objects, agent_id, image)
 
 
-@router.post("/agents/{agent_id}/archive", response_model=Agent, openapi_extra=platform_operation("agents", "write"))
+@router.post(
+    "/agents/{agent_id}/archive", responses=etag_responses(), response_model=Agent, openapi_extra=mcp_operation("write")
+)
 async def archive_agent(
     response: Response,
     workspace_id: WorkspaceId,
@@ -194,7 +207,12 @@ async def archive_agent(
     return tagged(response, archived)
 
 
-@router.post("/agents/{agent_id}/unarchive", response_model=Agent, openapi_extra=platform_operation("agents", "write"))
+@router.post(
+    "/agents/{agent_id}/unarchive",
+    responses=etag_responses(),
+    response_model=Agent,
+    openapi_extra=mcp_operation("write"),
+)
 async def unarchive_agent(
     response: Response,
     workspace_id: WorkspaceId,
@@ -211,9 +229,10 @@ async def unarchive_agent(
 
 @router.post(
     "/agents/{agent_id}/duplicate",
+    responses=etag_responses(201),
     response_model=Agent,
     status_code=201,
-    openapi_extra=platform_operation("agents", "write"),
+    openapi_extra=mcp_operation("write"),
 )
 async def duplicate_agent(
     response: Response,
@@ -240,7 +259,7 @@ async def duplicate_agent(
     "/agents/{agent_id}/revisions",
     response_model=AgentRevision,
     status_code=201,
-    openapi_extra=platform_operation("agents", "write"),
+    openapi_extra=mcp_operation("write"),
 )
 async def create_agent_revision(
     workspace_id: WorkspaceId,
@@ -267,7 +286,7 @@ async def create_agent_revision(
 @router.get(
     "/agents/{agent_id}/revisions",
     response_model=AgentRevisionPage | read_views.RevisionSummaryPage,
-    openapi_extra=platform_operation("agents", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def list_agent_revisions(
     workspace_id: WorkspaceId,
@@ -290,7 +309,7 @@ async def list_agent_revisions(
 @router.get(
     "/agents/{agent_id}/revisions/{revision_id}",
     response_model=AgentRevision | read_views.RevisionSummary | reads.TextRead,
-    openapi_extra=platform_operation("agents", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_agent_revision(
     workspace_id: WorkspaceId,
@@ -327,8 +346,9 @@ async def get_agent_revision(
 
 @router.post(
     "/agents/{agent_id}/revisions/{revision_id}/set-default",
+    responses=etag_responses(),
     response_model=Agent,
-    openapi_extra=platform_operation("agents", "write"),
+    openapi_extra=mcp_operation("write"),
 )
 async def set_default_agent_revision(
     response: Response,
@@ -353,7 +373,7 @@ async def set_default_agent_revision(
     return tagged(response, updated)
 
 
-@router.get("/toolsets", response_model=ToolsetCatalog, openapi_extra=platform_operation("agents", "read"))
+@router.get("/toolsets", response_model=ToolsetCatalog, openapi_extra=mcp_operation("read"))
 async def list_toolsets(
     workspace_id: WorkspaceId,
     actor: Actor,
@@ -365,19 +385,19 @@ async def list_toolsets(
     )
 
 
-@router.get("/plugins", response_model=PluginCatalog, openapi_extra={"x-a13n-mcp": True})
+@router.get("/plugins", response_model=PluginCatalog, openapi_extra=mcp_operation("read"))
 async def list_plugins(workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime) -> PluginCatalog:
     """The plugins loaded by this Control process, without constructing or executing instances."""
     return await service.plugin_catalog(runtime.storage, actor, workspace_id, plugins=runtime.plugins)
 
 
-@router.get("/builtin-skills", response_model=BuiltinSkillCatalog, openapi_extra={"x-a13n-mcp": True})
+@router.get("/builtin-skills", response_model=BuiltinSkillCatalog, openapi_extra=mcp_operation("read"))
 async def list_builtin_skills(workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime) -> BuiltinSkillCatalog:
     """The skills bundled with this Service release, separately from workspace skill resources."""
     return await service.builtin_skill_catalog(runtime.storage, actor, workspace_id, skills=runtime.builtin_skills)
 
 
-@router.get("/builtin-skills/{name}", response_model=BuiltinSkillDetail, openapi_extra={"x-a13n-mcp": True})
+@router.get("/builtin-skills/{name}", response_model=BuiltinSkillDetail, openapi_extra=mcp_operation("read"))
 async def get_builtin_skill(
     workspace_id: WorkspaceId, name: str, actor: Actor, runtime: CurrentRuntime
 ) -> BuiltinSkillDetail:
@@ -414,9 +434,7 @@ async def read_builtin_skill_archive(
     return Response(content, media_type="application/zip", headers=download_headers(f"{name}.zip"))
 
 
-@router.get(
-    "/toolsets/index", response_model=catalog_reads.CatalogIndex, openapi_extra=platform_operation("agents", "read")
-)
+@router.get("/toolsets/index", response_model=catalog_reads.CatalogIndex, openapi_extra=mcp_operation("read"))
 async def index_toolsets(
     workspace_id: WorkspaceId,
     actor: Actor,
@@ -433,7 +451,7 @@ async def index_toolsets(
 @router.get(
     "/toolsets/definitions",
     response_model=reads.Definitions | reads.TextRead,
-    openapi_extra=platform_operation("agents", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def define_toolsets(
     workspace_id: WorkspaceId,
@@ -461,7 +479,7 @@ async def define_toolsets(
 @router.get(
     "/agents/{agent_id}/revisions/{revision_id}/compare",
     response_model=reads.TextRead,
-    openapi_extra=platform_operation("agents", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def compare_agent_revisions(
     workspace_id: WorkspaceId,

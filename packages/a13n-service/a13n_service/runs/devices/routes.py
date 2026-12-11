@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Response
 
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, etag_responses, tagged
 from a13n_service.providers.metrics import QueryResult
 from a13n_service.runs.devices import service
 from a13n_service.runs.devices.query import query_device
@@ -15,14 +15,14 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = APIRouter(prefix="/api/v1/devices", tags=["monitoring-devices"])
 
 
-@router.get("", response_model=DevicePage, openapi_extra={"x-a13n-mcp": False})
+@router.get("", response_model=DevicePage)
 async def list_devices(
     workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime, limit: PageLimit = 50, cursor: str | None = None
 ) -> DevicePage:
     return await service.list_devices(runtime, actor, workspace_id, limit=limit, cursor=cursor)
 
 
-@router.post("", response_model=DeviceCredential, status_code=201, openapi_extra={"x-a13n-mcp": False})
+@router.post("", response_model=DeviceCredential, status_code=201, responses=etag_responses(201))
 async def create_device(
     response: Response, workspace_id: WorkspaceId, body: DeviceCreate, actor: Actor, runtime: CurrentRuntime
 ) -> DeviceCredential:
@@ -32,14 +32,14 @@ async def create_device(
     return result
 
 
-@router.get("/{device_id}", response_model=Device, openapi_extra={"x-a13n-mcp": False})
+@router.get("/{device_id}", response_model=Device, responses=etag_responses())
 async def get_device(
     response: Response, workspace_id: WorkspaceId, device_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Device:
     return tagged(response, await service.get_device(runtime, actor, workspace_id, device_id))
 
 
-@router.patch("/{device_id}", response_model=Device, openapi_extra={"x-a13n-mcp": False})
+@router.patch("/{device_id}", response_model=Device, responses=etag_responses())
 async def update_device(
     response: Response,
     workspace_id: WorkspaceId,
@@ -54,7 +54,7 @@ async def update_device(
     )
 
 
-@router.post("/{device_id}/rotate-credential", response_model=DeviceCredential, openapi_extra={"x-a13n-mcp": False})
+@router.post("/{device_id}/rotate-credential", response_model=DeviceCredential, responses=etag_responses())
 async def rotate_device_credential(
     response: Response,
     workspace_id: WorkspaceId,
@@ -69,7 +69,7 @@ async def rotate_device_credential(
     return result
 
 
-@router.delete("/{device_id}", status_code=204, openapi_extra={"x-a13n-mcp": False})
+@router.delete("/{device_id}", status_code=204)
 async def delete_device(
     workspace_id: WorkspaceId, device_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> Response:
@@ -77,9 +77,7 @@ async def delete_device(
     return Response(status_code=204)
 
 
-@router.post(
-    "/{device_id}/metrics/query", response_model=QueryResult | LocalResult, openapi_extra={"x-a13n-mcp": False}
-)
+@router.post("/{device_id}/metrics/query", response_model=QueryResult | LocalResult)
 async def query_device_metrics(
     workspace_id: WorkspaceId, device_id: str, body: EnvironmentQuery, actor: Actor, runtime: CurrentRuntime
 ) -> QueryResult | LocalResult:

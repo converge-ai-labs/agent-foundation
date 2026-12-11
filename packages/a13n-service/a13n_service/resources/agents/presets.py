@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.db import Storage, transaction
-from a13n_service.infra.errors import ServiceError, conflict
+from a13n_service.infra.errors import ServiceError, conflict, field_issue
 from a13n_service.providers.registry import Registry
 from a13n_service.resources import revisions
 from a13n_service.resources.agents import preset_edits, stored
@@ -130,7 +130,8 @@ async def prepare_in_session(
             )
         except ServiceError as error:
             # A stale workspace default can postpone an official update. Users must still be able to run without it.
-            if kind == "composer" and error.details.get("field") in {
+            field = field_issue(error).get("field", error.details.get("field"))
+            if kind == "composer" and field in {
                 "default_environment_id",
                 "default_environment_template_id",
             }:

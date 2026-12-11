@@ -77,7 +77,7 @@ async def test_subscription_configuration_is_admin_only(service) -> None:  # typ
     assert (await service.client.post(base, json={**body, "kinds": ["run.started"]})).status_code == 400
     # URL fragments are not part of an HTTP destination.
     invalid = await service.client.post(base, json={**body, "url": "http://127.0.0.1:9/hook#fragment"})
-    assert invalid.status_code == 400 and invalid.json()["error"]["details"]["field"] == "url"
+    assert invalid.status_code == 400 and invalid.json()["error"]["details"]["fields"][0]["field"] == "url"
 
     change = {"kinds": ["run.failed", "run_attempt.failed"], "enabled": False}
     assert (await service.client.patch(item, json=change)).status_code == 428

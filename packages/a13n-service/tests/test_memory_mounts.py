@@ -177,7 +177,7 @@ async def test_agent_default_mounts_are_validated_when_authored(service, scripte
         )
         assert response.status_code == 400, (memory_mounts, response.text)
         if field is not None:
-            assert response.json()["error"]["details"]["field"] == field, response.text
+            assert response.json()["error"]["details"]["fields"][0]["field"] == field, response.text
 
 
 async def test_a_fork_copies_its_origins_mounts_and_adds_its_own(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]

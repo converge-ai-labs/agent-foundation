@@ -2,8 +2,7 @@
 
 from fastapi import APIRouter, Response
 
-from a13n_service.infra.http import IdempotencyKey, IfMatch, PageLimit, tagged
-from a13n_service.infra.platform import platform_operation
+from a13n_service.infra.http import IdempotencyKey, IfMatch, PageLimit, etag_responses, mcp_operation, tagged
 from a13n_service.resources.agents import presets
 from a13n_service.resources.agents.schemas import Agent
 from a13n_service.runs.findings import analysis, automation, preset, recurrences, service
@@ -30,7 +29,7 @@ from a13n_service.tenancy.requests import Actor, OriginRun, WorkspaceId
 router = APIRouter(prefix="/api/v1", tags=["findings"])
 
 
-@router.post("/finding-agent", response_model=Agent)
+@router.post("/finding-agent", response_model=Agent, responses=etag_responses())
 async def prepare_finding_agent(
     response: Response, runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor
 ) -> Agent:
@@ -64,16 +63,14 @@ async def start_analysis(
     return result
 
 
-@router.get("/finding-analyses", response_model=AnalysisPage, openapi_extra=platform_operation("execution", "read"))
+@router.get("/finding-analyses", response_model=AnalysisPage, openapi_extra=mcp_operation("read"))
 async def list_finding_analyses(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, limit: PageLimit = 20, cursor: str | None = None
 ) -> AnalysisPage:
     return await analysis.list_analyses(runtime, actor, workspace_id, limit=limit, cursor=cursor)
 
 
-@router.get(
-    "/finding-analyses/{analysis_id}", response_model=Analysis, openapi_extra=platform_operation("execution", "read")
-)
+@router.get("/finding-analyses/{analysis_id}", response_model=Analysis, openapi_extra=mcp_operation("read"))
 async def get_finding_analysis(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
@@ -85,7 +82,10 @@ async def get_finding_analysis(
 
 
 @router.get(
-    "/finding-automation", response_model=AutomationConfig, openapi_extra=platform_operation("execution", "read")
+    "/finding-automation",
+    response_model=AutomationConfig,
+    openapi_extra=mcp_operation("read"),
+    responses=etag_responses(),
 )
 async def get_finding_automation(
     response: Response, runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor
@@ -94,7 +94,7 @@ async def get_finding_automation(
     return tagged(response, await automation.get_config(runtime, actor, workspace_id))
 
 
-@router.put("/finding-automation", response_model=AutomationConfig)
+@router.put("/finding-automation", response_model=AutomationConfig, responses=etag_responses())
 async def configure_finding_automation(
     response: Response,
     runtime: CurrentRuntime,
@@ -107,9 +107,7 @@ async def configure_finding_automation(
     return tagged(response, await automation.configure(runtime, actor, workspace_id, body, if_match=if_match))
 
 
-@router.get(
-    "/finding-automation/status", response_model=AutomationStatus, openapi_extra=platform_operation("execution", "read")
-)
+@router.get("/finding-automation/status", response_model=AutomationStatus, openapi_extra=mcp_operation("read"))
 async def get_finding_automation_status(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor
 ) -> AutomationStatus:
@@ -129,7 +127,11 @@ async def run_finding_automation(
 
 
 @router.post(
-    "/findings", response_model=Finding, status_code=201, openapi_extra=platform_operation("execution", "write")
+    "/findings",
+    response_model=Finding,
+    status_code=201,
+    openapi_extra=mcp_operation("write"),
+    responses=etag_responses(201),
 )
 async def create_finding(
     response: Response,
@@ -144,7 +146,7 @@ async def create_finding(
     return tagged(response, await service.create_finding(runtime, actor, workspace_id, body, source_run_id=origin))
 
 
-@router.get("/findings", response_model=FindingPage, openapi_extra=platform_operation("execution", "read"))
+@router.get("/findings", response_model=FindingPage, openapi_extra=mcp_operation("read"))
 async def list_findings(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
@@ -171,14 +173,16 @@ async def list_findings(
     )
 
 
-@router.get("/findings/{finding_id}", response_model=Finding, openapi_extra=platform_operation("execution", "read"))
+@router.get(
+    "/findings/{finding_id}", response_model=Finding, openapi_extra=mcp_operation("read"), responses=etag_responses()
+)
 async def get_finding(
     response: Response, runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, finding_id: str
 ) -> Finding:
     return tagged(response, await service.get_finding(runtime.storage, actor, workspace_id, finding_id))
 
 
-@router.patch("/findings/{finding_id}", response_model=Finding)
+@router.patch("/findings/{finding_id}", response_model=Finding, responses=etag_responses())
 async def update_finding(
     response: Response,
     runtime: CurrentRuntime,
@@ -197,7 +201,7 @@ async def update_finding(
 @router.get(
     "/findings/{finding_id}/recurrences",
     response_model=RecurrencePage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def list_finding_recurrences(
     runtime: CurrentRuntime,

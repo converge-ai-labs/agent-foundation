@@ -2,7 +2,7 @@ import { ApiError } from "../../../service-client";
 import { Badge } from "a13n-ui";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { Schema } from "../../../shared/api";
+import { fieldIssues, type Schema } from "../../../shared/api";
 import { ExecutionFields, SwitchField } from "../../../shared/forms";
 import { ErrorToast } from "../../../shared/feedback";
 import {
@@ -340,8 +340,9 @@ export function AgentEditor({
               validation={
                 subagentValidation ??
                 (error instanceof ApiError &&
-                typeof error.details.field === "string" &&
-                /^subagents(?:\.|$)/.test(error.details.field)
+                fieldIssues(error).some(({ field }) =>
+                  /^(?:body\.config\.)?subagents(?:\.|$)/.test(field),
+                )
                   ? error
                   : undefined)
               }

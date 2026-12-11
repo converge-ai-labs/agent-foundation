@@ -529,9 +529,9 @@ class AgentCreate(BaseModel):
 
 class AgentUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: AgentName | None = None
-    description: AgentDescription | None = None
-    labels: Labels | None = None
+    name: AgentName | MISSING = MISSING
+    description: AgentDescription | MISSING | None = MISSING
+    labels: Labels | MISSING = MISSING
 
 
 class AgentDuplicate(BaseModel):

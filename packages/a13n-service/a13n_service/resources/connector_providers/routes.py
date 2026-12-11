@@ -5,8 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 
 from a13n_service.infra import reads
-from a13n_service.infra.http import PageLimit
-from a13n_service.infra.platform import platform_operation
+from a13n_service.infra.http import PageLimit, mcp_operation
 from a13n_service.resources import catalog_reads
 from a13n_service.resources.connector_providers import catalog
 from a13n_service.resources.connector_providers.schemas import ConnectorActionPage, ConnectorApp, ConnectorAppPage
@@ -16,7 +15,7 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = APIRouter(prefix="/api/v1/connector-providers/{provider_id}", tags=["connections"])
 
 
-@router.get("/apps", response_model=ConnectorAppPage, openapi_extra=platform_operation("connections", "read"))
+@router.get("/apps", response_model=ConnectorAppPage, openapi_extra=mcp_operation("read"))
 async def list_connector_apps(
     workspace_id: WorkspaceId,
     provider_id: str,
@@ -44,7 +43,7 @@ async def list_connector_apps(
     )
 
 
-@router.get("/apps/{app}", response_model=ConnectorApp, openapi_extra=platform_operation("connections", "read"))
+@router.get("/apps/{app}", response_model=ConnectorApp, openapi_extra=mcp_operation("read"))
 async def get_connector_app(
     workspace_id: WorkspaceId, provider_id: str, app: str, actor: Actor, runtime: CurrentRuntime
 ) -> ConnectorApp:
@@ -61,9 +60,7 @@ async def get_connector_app(
     )
 
 
-@router.get(
-    "/apps/{app}/actions", response_model=ConnectorActionPage, openapi_extra=platform_operation("connections", "read")
-)
+@router.get("/apps/{app}/actions", response_model=ConnectorActionPage, openapi_extra=mcp_operation("read"))
 async def list_connector_actions(
     workspace_id: WorkspaceId, provider_id: str, app: str, actor: Actor, runtime: CurrentRuntime
 ) -> ConnectorActionPage:
@@ -84,7 +81,7 @@ async def list_connector_actions(
 @router.get(
     "/apps/{app}/actions/index",
     response_model=catalog_reads.CatalogIndex,
-    openapi_extra=platform_operation("connections", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def index_connector_actions(
     workspace_id: WorkspaceId,
@@ -104,7 +101,7 @@ async def index_connector_actions(
 @router.get(
     "/apps/{app}/actions/definitions",
     response_model=reads.Definitions | reads.TextRead,
-    openapi_extra=platform_operation("connections", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def define_connector_actions(
     workspace_id: WorkspaceId,

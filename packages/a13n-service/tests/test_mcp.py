@@ -11,6 +11,7 @@ from a13n_service.app import build_app
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session
+from a13n_service.infra.http import MCP_EFFECT, mcp_operation
 from a13n_service.resources.agents.routes import router as agents_router
 from a13n_service.runs.claim import claim
 from a13n_service.runs.findings.schemas import Category
@@ -105,7 +106,13 @@ async def test_management_fidelity_and_audit(service: SimpleNamespace) -> None:
         )
         assert deleted["status"] == 204 and deleted["body"] is None
     async with short_session(service.runtime.storage) as session:
-        events = (await session.scalars(select(AuditEventRow).where(AuditEventRow.target_id == memory_id))).all()
+        events = (
+            await session.scalars(
+                select(AuditEventRow)
+                .where(AuditEventRow.target_id == memory_id)
+                .order_by(AuditEventRow.occurred_at, AuditEventRow.id)
+            )
+        ).all()
     assert [event.action for event in events] == ["memory.create", "memory.update", "memory.delete"]
     assert all(event.actor_id == service.tenant.principal_id for event in events)
 
@@ -200,8 +207,16 @@ async def test_distribution_authentication_and_explicit_operation_admission(
 ) -> None:
     router = APIRouter(prefix="/api/v1/extension")
 
-    @router.get("/selected", operation_id="extension_selected", openapi_extra={"x-a13n-mcp": True})
+    @router.get("/selected", operation_id="extension_selected", openapi_extra=mcp_operation("read"))
     async def selected(actor: Actor) -> dict[str, str]:
+        return {"principal": actor.id}
+
+    @router.get("/legacy-read", operation_id="extension_legacy_read", openapi_extra={"x-a13n-mcp": True})
+    async def legacy_read(actor: Actor) -> dict[str, str]:
+        return {"principal": actor.id}
+
+    @router.post("/legacy-write", operation_id="extension_legacy_write", openapi_extra={"x-a13n-mcp": True})
+    async def legacy_write(actor: Actor) -> dict[str, str]:
         return {"principal": actor.id}
 
     @router.get("/unselected", operation_id="extension_unselected")
@@ -209,17 +224,27 @@ async def test_distribution_authentication_and_explicit_operation_admission(
         return {"principal": actor.id}
 
     auth = ExtensionAuthenticator()
-    async with serve(
-        distribution=OSS.extend(Distribution(name="extension", routers=(router,), authenticator=auth))
-    ) as service:
+    distribution = OSS.extend(Distribution(name="extension", routers=(router,), authenticator=auth))
+    # Native pairing has its own credential even when a Distribution owns normal authentication.
+    contract = build_app(distribution, role="control", settings=Settings(), apps=()).openapi()
+    assert set(contract["components"]["securitySchemes"]) == {"deviceCredential"}
+    claim_operation = contract["paths"]["/api/v1/client-environments/pairings/{pairing_id}/claim"]["post"]
+    assert claim_operation["security"] == [{"deviceCredential": []}]
+    assert "security" not in contract["paths"]["/api/v1/realtime/sessions"]["post"]
+    async with serve(distribution=distribution) as service:
         credential = await key(service)
         async with client(service, credential) as http:
             assert (await rpc(http, "tools/list")).status_code == 200
             http.headers["authorization"] = "Bearer extension-key"
             http.headers["cookie"] = "session=must-not-reach-authenticator"
             tools = (await rpc(http, "tools/list")).json()["result"]["tools"]
-            assert "extension_selected" in {tool["name"] for tool in tools}
-            assert "extension_unselected" not in {tool["name"] for tool in tools}
+            by_name = {tool["name"]: tool for tool in tools}
+            assert "extension_selected" in by_name
+            assert "extension_unselected" not in by_name
+            for name, read_only in (("extension_legacy_read", True), ("extension_legacy_write", False)):
+                annotations = by_name[name]["annotations"]
+                assert annotations["readOnlyHint"] is read_only
+                assert annotations["destructiveHint"] is not read_only
             result = await call(http, service, "GET", "/extension/selected")
             assert result["body"] == {"principal": service.tenant.principal_id}
             assert auth.cookies and not any(auth.cookies)
@@ -340,10 +365,10 @@ def test_worker_has_no_mcp_and_unmarked_routes_are_absent() -> None:
         "/api/v1/traces/{trace_id}/spans/{span_id}/content",
     }
     browser_geometry = "/api/v1/browsers/{browser_id}/geometry"
-    assert schema["paths"][browser_geometry]["post"]["x-a13n-mcp"] is False
+    assert schema["paths"][browser_geometry]["post"].get("x-a13n-mcp") is None
     assert (browser_geometry, "post") not in selected
     update_notices = "/api/v1/organizations/{organization_id}/update-notices"
-    assert schema["paths"][update_notices]["get"].get("x-a13n-mcp") is False
+    assert schema["paths"][update_notices]["get"].get("x-a13n-mcp") is None
     assert not any(path.endswith("/authorize") for path, _ in selected)
     monitoring = {
         (path, method)
@@ -354,14 +379,27 @@ def test_worker_has_no_mcp_and_unmarked_routes_are_absent() -> None:
     }
     assert monitoring
     assert monitoring.isdisjoint(selected)
-    assert all(schema["paths"][path][method].get("x-a13n-mcp") is False for path, method in monitoring)
+    assert all(schema["paths"][path][method].get("x-a13n-mcp") is None for path, method in monitoring)
     tools = api_tools(
         app, schema, settings.server.public_origin, [route for router in OSS.routers for route in router.routes]
     )
     assert len(tools) == len(selected) == len({tool.name for tool in tools})
+    assert all(schema["paths"][path][method].get(MCP_EFFECT) in {"read", "write"} for path, method in selected)
     assert all(len(tool.name) <= 64 for tool in tools)
     assert all("X-Workspace-ID" not in tool.parameters["properties"] for tool in tools)
     by_name = {tool.name: tool for tool in tools}
+    for name in (
+        "search_records",
+        "vercel_provider_options",
+        "validate_agent",
+        "validate_skill",
+        "preview_schedule",
+        "check_computer",
+    ):
+        annotations = by_name[name].annotations
+        assert annotations is not None and annotations.read_only_hint is True and annotations.destructive_hint is False
+    annotations = by_name["create_finding"].annotations
+    assert annotations is not None and annotations.read_only_hint is False and annotations.destructive_hint is True
     for collection in ("sessions", "environments", "browsers", "memory-spaces", "schedules", "egress-credentials"):
         operation = schema["paths"][f"/api/v1/{collection}"]["get"]
         assert operation["x-a13n-mcp"] is True

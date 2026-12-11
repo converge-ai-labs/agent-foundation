@@ -24,7 +24,7 @@ from a13n_service.providers.browser.definition import (
     ResizableBrowserProvider,
 )
 from a13n_service.runs.browsers import control, lifecycle
-from a13n_service.runs.browsers.schemas import Browser, GeometryChange, GeometryResult, Viewer
+from a13n_service.runs.browsers.schemas import Browser, BrowserViewer, GeometryChange, GeometryResult
 from a13n_service.runs.browsers.tables import BrowserRow, BrowserSelectionRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.tenancy.access import workspace_scope
@@ -147,7 +147,7 @@ async def human_geometry(
             raise conflict("browser", browser_id, "browser_control_changed")
         if row.claim_id is not None:
             raise conflict("browser", browser_id, "browser_operation_pending")
-        viewer = Viewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer))
+        viewer = BrowserViewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer))
         deadline = min(row.control_expires_at, viewer.expires_at, row.expires_at or viewer.expires_at)
         seconds = min(runtime.settings.providers.operation_seconds, (deadline - current).total_seconds())
         if seconds < 1:

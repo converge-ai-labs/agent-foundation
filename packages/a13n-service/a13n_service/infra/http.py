@@ -3,7 +3,7 @@ and the headers stored content is served with."""
 
 import asyncio
 import time
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Literal, Protocol
 from urllib.parse import quote
 
 from a13n_logging import exception_details, get_logger, log_context
@@ -26,6 +26,30 @@ logger = get_logger(__name__)
 
 REQUEST_ID_HEADER = "X-Request-Id"
 RETRY_AFTER_HEADER = "Retry-After"
+
+LOGIN_SESSION_ONLY_KEY = "x-a13n-login-session-only"
+LOGIN_SESSION_ONLY = {LOGIN_SESSION_ONLY_KEY: True}
+DEVICE_CREDENTIAL_HEADER = "X-A13n-Device-Credential"
+DEVICE_CREDENTIAL_SECURITY = {"security": [{"deviceCredential": []}]}
+NO_SAFE_READ_RETRY = {"x-a13n-retry": "none"}
+MCP_EFFECT = "x-a13n-mcp-effect"
+
+
+def mcp_operation(effect: Literal["read", "write"]) -> dict[str, Any]:
+    """Admit an operation to external MCP and declare its effect."""
+    return {"x-a13n-mcp": True, MCP_EFFECT: effect}
+
+
+def etag_responses(status: int = 200, *, responses: dict[int | str, dict[str, Any]] | None = None) -> dict:
+    """Document version headers without replacing existing success bodies or alternate responses."""
+    result = dict(responses or {})
+    result.setdefault(status, {})
+    header = {"description": "Strong entity tag for the resource version.", "schema": {"type": "string"}}
+    return {
+        code: {**value, "headers": {**value.get("headers", {}), "ETag": header}} if str(code).startswith("2") else value
+        for code, value in result.items()
+    }
+
 
 REQUEST_DURATION = meter.create_histogram(
     "http.server.request.duration",
@@ -238,10 +262,22 @@ async def validation_error_response(request: Request, error: Exception) -> JSONR
     if not isinstance(error, RequestValidationError):
         raise error
     # Pydantic input and custom messages can contain secrets; expose only locations and codes.
-    fields: list[JsonValue] = [
-        {"field": ".".join(str(part) for part in item["loc"]), "reason": str(item["type"])}
-        for item in error.errors()[:20]
-    ]
+    # A PATCH's MISSING branch adds a diagnostic and a synthetic union label, neither names an input field.
+    issues = error.errors()
+    optional_paths = {tuple(item["loc"][:-1]) for item in issues if item["type"] == "missing_sentinel_error"}
+    fields: list[JsonValue] = []
+    seen: set[tuple[str, str]] = set()
+    for item in issues:
+        if item["type"] == "missing_sentinel_error":
+            continue
+        location = tuple(item["loc"])
+        field = ".".join(str(part) for index, part in enumerate(location) if location[:index] not in optional_paths)
+        issue = (field, str(item["type"]))
+        if issue not in seen:
+            seen.add(issue)
+            fields.append({"field": issue[0], "reason": issue[1]})
+        if len(fields) == 20:
+            break
     failure = ServiceError("invalid_argument", "Request validation failed", {"fields": fields})
     return error_response(failure, request_id(request.scope))
 
@@ -377,6 +413,7 @@ _RATE_LIMITED = {
     "query_environment_metrics",
     "query_metrics_data_source",
     "receive_connector_webhook",
+    "register_with_invite_link",
     "request_password_reset",
     "resume_run",
     "submit_message",
@@ -387,6 +424,9 @@ _RATE_LIMITED = {
 # Non-keyed POSTs whose unchanged repeat is a query or targets the same durable effect.
 _SAFE_REPEAT_POSTS = {
     "create_asset",  # One asset per upload; a different name conflicts.
+    "create_finding",  # One submission per workspace, producer and source key.
+    "cancel_tool_execution",  # One stop intent on an immutable execution ID.
+    "respond_to_tool_execution",  # Replays the same settlement for the same response key.
     "cancel_run",  # One stop intent on an immutable Run ID.
     "preview_schedule",
     "query_device_metrics",

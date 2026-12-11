@@ -64,7 +64,7 @@ async def test_ticket_rejects_duration_over_worker_ceiling(service, runs_kit):
         },
     )
     assert response.status_code == 400
-    assert response.json()["error"]["details"]["field"] == "max_duration_seconds"
+    assert response.json()["error"]["details"]["fields"][0]["field"] == "max_duration_seconds"
 
 
 async def test_duration_warns_once_then_seals_with_checkpoint(executing, runs_kit, monkeypatch):

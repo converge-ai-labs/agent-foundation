@@ -10,7 +10,7 @@ from a13n_service.infra.errors import conflict
 from a13n_service.infra.ids import new_object_id
 from a13n_service.providers.environment import desktop_access as wire
 from a13n_service.runs.environments.desktop import access, control, identity
-from a13n_service.runs.environments.desktop.schemas import OpenViewer, Viewer, viewer_url
+from a13n_service.runs.environments.desktop.schemas import DesktopViewer, OpenViewer, viewer_url
 from a13n_service.runs.environments.desktop.tables import DesktopViewerRow
 from a13n_service.runs.environments.tables import EnvironmentRow
 from a13n_service.runs.runtime import Runtime
@@ -19,7 +19,7 @@ from a13n_service.tenancy.authorize import Principal
 
 async def open_viewer(
     runtime: Runtime, actor: Principal, workspace_id: str, environment_id: str, body: OpenViewer
-) -> Viewer:
+) -> DesktopViewer:
     async with transaction(runtime.storage) as session:
         environment, row, selected = await control.find(session, runtime, actor, workspace_id, environment_id)
         current = await now(session)
@@ -108,7 +108,7 @@ async def open_viewer(
             reader = await lock(session, DesktopViewerRow, viewer_id)
             assert reader is not None
             reader.guest_generation = description.generation
-        return Viewer(
+        return DesktopViewer(
             viewer_id=viewer_id,
             mode="view",
             websocket_url=route + "?token=" + quote(granted.token.get_secret_value(), safe=""),

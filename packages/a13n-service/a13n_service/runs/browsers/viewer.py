@@ -18,18 +18,18 @@ from websockets.typing import Subprotocol
 from a13n_service.infra.db import now, short_session
 from a13n_service.infra.errors import ServiceError
 from a13n_service.runs.browsers import control, lifecycle
-from a13n_service.runs.browsers.schemas import Viewer
+from a13n_service.runs.browsers.schemas import BrowserViewer
 from a13n_service.runs.browsers.tables import BrowserRow
 from a13n_service.runs.runtime import Runtime
 
 PROTOCOL = "a13n.browser."
 
 
-def token_of(grant: Viewer) -> str:
+def token_of(grant: BrowserViewer) -> str:
     return parse_qs(urlsplit(grant.url).query).get("token", [""])[0]
 
 
-def public_viewer(request: Request, browser_id: str, grant: Viewer) -> Viewer:
+def public_viewer(request: Request, browser_id: str, grant: BrowserViewer) -> BrowserViewer:
     if grant.protocol == "vnc":
         # Keep bearer credentials out of URLs, access logs and browser history.
         grant.token = token_of(grant)
@@ -37,7 +37,7 @@ def public_viewer(request: Request, browser_id: str, grant: Viewer) -> Viewer:
     return grant
 
 
-async def authorize(runtime: Runtime, browser_id: str, token: str) -> Viewer:
+async def authorize(runtime: Runtime, browser_id: str, token: str) -> BrowserViewer:
     async with short_session(runtime.storage) as session:
         row = await session.get(BrowserRow, browser_id)
         current = await now(session)
@@ -51,7 +51,7 @@ async def authorize(runtime: Runtime, browser_id: str, token: str) -> Viewer:
             or (row.expires_at is not None and row.expires_at <= current)
         ):
             raise ServiceError("forbidden", "Browser viewer is unavailable")
-        grant = Viewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer))
+        grant = BrowserViewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer))
         if (
             grant.protocol != "vnc"
             or grant.episode != row.episode

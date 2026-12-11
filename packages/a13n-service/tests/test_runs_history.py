@@ -44,8 +44,7 @@ async def test_a_resume_replays_its_key_and_answers_a_wait_once(service, scripte
     stray = {"approvals": {}, "calls": {"call_other": {"status": "returned", "value": {"value": 1}}}}
     refused = await service.client.post(resume, json=stray, headers={"idempotency-key": "resume-0"})
     assert refused.status_code == 400 and refused.json()["error"]["details"] == {
-        "field": "calls",
-        "reason": "pending_coverage_mismatch",
+        "fields": [{"field": "calls", "reason": "pending_coverage_mismatch"}],
         "missing": ["call_lookup"],
         "unexpected": ["call_other"],
     }, refused.text
@@ -298,7 +297,7 @@ async def test_run_items_page_by_ordinal_across_pages_and_the_tail(
     assert await window(after=10, limit=20) == list(range(11, 31))
     assert await window(after=count) == []
     both = await service.client.get(f"{service.api}/runs/{run_id}/items", params={"before": 5, "after": 1})
-    assert both.status_code == 400 and both.json()["error"]["details"]["field"] == "before"
+    assert both.status_code == 400 and both.json()["error"]["details"]["fields"][0]["field"] == "before"
 
 
 async def test_invalid_question_results_leave_the_wait_unchanged(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
@@ -318,8 +317,7 @@ async def test_invalid_question_results_leave_the_wait_unchanged(service, script
         )
         assert refused.status_code == 400, (result, refused.text)
         assert refused.json()["error"]["details"] == {
-            "field": "calls",
-            "reason": "invalid_question_response",
+            "fields": [{"field": "calls", "reason": "invalid_question_response"}],
             "id": "call_ask",
         }, result
         thread = await runs_kit.get_thread(service, waiting["thread_id"])

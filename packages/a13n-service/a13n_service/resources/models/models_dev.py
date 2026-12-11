@@ -10,10 +10,10 @@ from collections.abc import Mapping
 from datetime import date
 
 from a13n_harness import ModelCapability
-from a13n_harness.pricing import ModelPriceRule, ModelPricingEntry, PriceComponent, PriceTier
+from a13n_harness.pricing import ModelPriceRule, PriceComponent, PriceTier
 from a13n_harness.spec import HarnessModelCharacteristics
 
-from a13n_service.resources.models.schemas import CatalogModel, CatalogRef
+from a13n_service.resources.models.schemas import CatalogModel, CatalogRef, ModelPricingEntry
 
 RELEASED_SINCE = date(2026, 4, 23)
 MAX_PROVIDERS = 1000

@@ -185,7 +185,10 @@ async def update_agent(
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
         head = await revisions.open_head(session, AgentRow, scope.workspace_id, agent_id, if_match)
-        await revisions.update_head(session, actor, head, given(body, "name", "description", "labels"))
+        values = given(body, "name", "description", "labels")
+        if "description" in values and values["description"] is None:
+            values["description"] = ""
+        await revisions.update_head(session, actor, head, values)
         return agent_view(head)
 
 

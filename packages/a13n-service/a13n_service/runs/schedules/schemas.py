@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.app_provenance import AppIdFilter
 from a13n_service.infra.http import PageLimit
@@ -124,19 +125,13 @@ class ScheduleDuplicate(_Model):
 
 
 class ScheduleUpdate(_Model):
-    target: ScheduleTarget | None = None
-    name: str | None = Field(default=None, min_length=1, max_length=128)
-    description: str | None = Field(default=None, max_length=2048)
-    labels: Labels | None = None
-    schedule: ScheduleRule | None = None
-    max_lateness_seconds: int | None = Field(default=None, ge=60, le=86400)
-    invocation: ScheduleInvocation | None = None
-
-    @model_validator(mode="after")
-    def explicit_null(self) -> Self:
-        if any(getattr(self, name) is None for name in self.model_fields_set - {"description"}):
-            raise ValueError("Only description can be cleared with null")
-        return self
+    target: ScheduleTarget | MISSING = MISSING
+    name: str | MISSING = Field(default=MISSING, min_length=1, max_length=128)
+    description: str | MISSING | None = Field(default=MISSING, max_length=2048)
+    labels: Labels | MISSING = MISSING
+    schedule: ScheduleRule | MISSING = MISSING
+    max_lateness_seconds: int | MISSING = Field(default=MISSING, ge=60, le=86400)
+    invocation: ScheduleInvocation | MISSING = MISSING
 
 
 class Schedule(ScheduleConfig):

@@ -7,6 +7,7 @@ or disabling one is offboarding, allowed in an archived workspace too; every oth
 from collections.abc import Sequence
 
 from pydantic import JsonValue
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -130,7 +131,7 @@ async def update_service_account(
     async with administering_workspace(
         storage, access, actor, workspace_id, action="service_account.update", require_active=not _only_disables(body)
     ) as (session, scope):
-        if body.role is not None:
+        if body.role is not MISSING:
             access.check_role(body.role)
         row = await _lock_account(session, scope, account_id, if_match)
         grant = await session.scalar(
@@ -139,18 +140,18 @@ async def update_service_account(
             .with_for_update()
         )
         changed: list[JsonValue] = []
-        if body.name is not None and body.name != row.name:
+        if body.name is not MISSING and body.name != row.name:
             row.name = body.name
             changed.append("name")
-        if body.description is not None and body.description != row.description:
-            row.description = body.description
+        if body.description is not MISSING and (body.description or "") != row.description:
+            row.description = body.description or ""
             changed.append("description")
-        if body.status is not None and body.status != row.status:
-            if body.status == "active" and grant is None and body.role is None:
+        if body.status is not MISSING and body.status != row.status:
+            if body.status == "active" and grant is None and body.role is MISSING:
                 raise conflict("service_account", row.id, "no_grant")
             row.status = body.status
             changed.append("status")
-        if body.role is not None and (grant is None or grant.role != body.role):
+        if body.role is not MISSING and (grant is None or grant.role != body.role):
             grant = (
                 await add_grant(session, row, scope, body.role, actor_id=actor.id)
                 if grant is None
@@ -189,7 +190,7 @@ async def delete_service_account(
 
 
 def _only_disables(body: ServiceAccountUpdate) -> bool:
-    return body.model_dump(exclude_none=True) == {"status": "disabled"}
+    return body.model_dump() == {"status": "disabled"}
 
 
 async def lock_service_account(session: AsyncSession, scope: WorkspaceScope, account_id: str) -> PrincipalRow:

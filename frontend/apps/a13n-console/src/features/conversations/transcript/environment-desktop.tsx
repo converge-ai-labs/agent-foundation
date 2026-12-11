@@ -95,8 +95,7 @@ function DesktopMounts({ threadId }: { threadId: string }) {
 }
 
 type Control = Schema["Control"];
-type Viewer =
-  Schema["a13n_service__runs__environments__desktop__schemas__Viewer"];
+type Viewer = Schema["DesktopViewer"];
 
 export function permitsViewer(
   control: Control,

@@ -13,7 +13,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.errors import ServiceError, invalid
 
 # The key ID of the one key an `encryption.key_file` holds.
 FILE_KEY_ID = "key_file"
@@ -80,10 +80,8 @@ class KeyRing:
 
     def protect(self, plaintext: bytes, location: SecretLocation) -> Envelope:
         if len(plaintext) > 65536:
-            raise ServiceError(
-                "invalid_argument",
-                "Credential exceeds its byte limit",
-                {"field": location.column, "reason": "too_long", "limit": 65536},
+            raise invalid(
+                location.column, "too_long", message="Credential exceeds its byte limit", details={"limit": 65536}
             )
         if self.active_key_id is None:
             raise ServiceError("unavailable", "Credential encryption is not configured", {"dependency": "encryption"})

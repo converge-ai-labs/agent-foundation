@@ -1,6 +1,12 @@
 import { expect, it, vi } from "vitest";
-import { data, representation, matchesSearch, matchingPage } from "./api";
-import { data as clientData, ProtocolError } from "../service-client";
+import {
+  data,
+  fieldIssues,
+  representation,
+  matchesSearch,
+  matchingPage,
+} from "./api";
+import { ApiError, data as clientData, ProtocolError } from "../service-client";
 
 const pages: Record<string, { items: string[]; next_cursor: string | null }> = {
   first: { items: ["Alpha", "Beta"], next_cursor: "second" },
@@ -66,4 +72,28 @@ it("preserves the missing-representation error", () => {
   expect(() => data({ response: new Response() })).toThrow(
     "The Service returned no representation.",
   );
+});
+
+it("reads canonical field issues without treating conflict details as validation", () => {
+  const issue = { field: "body.config.name", reason: "string_type" };
+  const details = { fields: [null, { field: "malformed" }, issue] };
+  expect(
+    fieldIssues(
+      new ApiError(400, "invalid_argument", "Invalid", details, null),
+    ),
+  ).toEqual([issue]);
+  expect(
+    fieldIssues(
+      new ApiError(
+        409,
+        "conflict",
+        "Conflict",
+        { ...details, reason: "in_use" },
+        null,
+      ),
+    ),
+  ).toEqual([]);
+  expect(
+    fieldIssues(new ApiError(400, "invalid_argument", "Old", issue, null)),
+  ).toEqual([]);
 });

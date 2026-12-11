@@ -574,7 +574,7 @@ def validate_realtime_image(asset: Asset, supported_types: tuple[str, ...], *, f
         raise invalid(field, "Each image must be at most 4 MiB")
 
 
-router = APIRouter()
+router = APIRouter(tags=["realtime"])
 
 
 def _unavailable_reason(runtime: Runtime) -> str | None:

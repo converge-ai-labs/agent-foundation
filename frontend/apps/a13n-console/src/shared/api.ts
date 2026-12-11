@@ -1,6 +1,7 @@
 import {
   ApiError,
   data as responseData,
+  isRecord,
   ProtocolError,
   type Client,
   type components,
@@ -40,6 +41,24 @@ function requireDetailed<T>(value: T): Detailed<T> {
       value.items.forEach(requireDetailed);
   }
   return value as Detailed<T>;
+}
+
+/** Field-level issues from the Service's invalid_argument response. */
+export function fieldIssues(
+  error: unknown,
+): { field: string; reason: string }[] {
+  if (!(error instanceof ApiError) || error.code !== "invalid_argument")
+    return [];
+  const fields = error.details.fields;
+  return Array.isArray(fields)
+    ? fields.flatMap((item: unknown) =>
+        isRecord(item) &&
+        typeof item.field === "string" &&
+        typeof item.reason === "string"
+          ? [{ field: item.field, reason: item.reason }]
+          : [],
+      )
+    : [];
 }
 
 export function isUnauthorized(error: unknown) {

@@ -48,7 +48,10 @@ async def test_profile_images(service, settings: Settings) -> None:  # type: ign
     # Only a raster signature counts, whatever the request claims: SVG and HTML are refused.
     for content in (b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', b"<html></html>"):
         refused = await client.put(AVATAR, content=content, headers=changing(profile))
-        assert refused.status_code == 400 and refused.json()["error"]["details"]["reason"] == "unsupported_type"
+        assert (
+            refused.status_code == 400
+            and refused.json()["error"]["details"]["fields"][0]["reason"] == "unsupported_type"
+        )
     stored = await client.put(AVATAR, content=PNG, headers=changing(profile))
     assert stored.status_code == 200, stored.text
     digest = hashlib.sha256(PNG).hexdigest()

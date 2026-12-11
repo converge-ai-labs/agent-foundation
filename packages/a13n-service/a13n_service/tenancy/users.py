@@ -10,6 +10,7 @@ from typing import Literal
 
 from a13n_logging import get_logger
 from pydantic import JsonValue, SecretStr
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -87,13 +88,14 @@ async def update_profile(
 ) -> Profile:
     """Rename directly; a new email address takes effect only when its one-use link is confirmed."""
     require_login_session(actor)
-    stored = await _verify_current(storage, actor, body.current_password) if body.email is not None else None
-    if body.email is not None and settings.auth.mail.smtp_host is None:
+    password = None if body.current_password is MISSING else body.current_password
+    stored = await _verify_current(storage, actor, password) if body.email is not MISSING else None
+    if body.email is not MISSING and settings.auth.mail.smtp_host is None:
         raise ServiceError("unavailable", "Email delivery is not configured", {"dependency": "mail"})
     async with transaction(storage) as session:
         row = await _current_profile(session, actor.id, if_match)
         changed = assign(row, body.model_dump(include={"name"}, exclude_none=True))
-        if body.email is not None and body.email != row.email:
+        if body.email is not MISSING and body.email != row.email:
             await _check_password_unchanged(session, actor.id, stored)
             # Whether the address is taken is decided only at confirmation, so this reveals nothing about it.
             secret = await issue_link(

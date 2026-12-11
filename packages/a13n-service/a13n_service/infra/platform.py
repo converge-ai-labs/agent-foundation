@@ -1,4 +1,4 @@
-"""Explicit admission and operation effects shared by HTTP, MCP and internal agents."""
+"""Explicit operation groups and effects for internal platform tools."""
 
 from dataclasses import dataclass
 from importlib.resources import files
@@ -66,8 +66,3 @@ class PlatformTool(PlatformOperation):
 PLATFORM_TOOLS = TypeAdapter(tuple[PlatformTool, ...]).validate_json(
     files("a13n_service.infra").joinpath("platform_tools.json").read_bytes()
 )
-
-
-def platform_operation(group: PlatformGroup, effect: Literal["read", "write"]) -> dict:
-    """Admission is explicit at each owning route, including the effects of read-only POSTs."""
-    return {"x-a13n-mcp": True, PLATFORM_METADATA: PlatformOperation(group=group, effect=effect).model_dump()}

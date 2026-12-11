@@ -53,7 +53,7 @@ class WorkspaceKey:
 
 
 class RunToolScope(Middleware):
-    """Discovery and invocation enforce the same route metadata as direct HTTP."""
+    """Discovery and invocation enforce each internal platform tool's group."""
 
     def __init__(self, tools: Sequence[Tool]):
         self.operations = {
@@ -94,7 +94,6 @@ def build_mcp(app: FastAPI, settings: Settings, routes: Sequence[APIRoute]) -> S
         "the HTTP API, not MCP. API tools return {status, headers, body}; retain ETags for writes. "
         "Never retry a write automatically after an unknown outcome.",
         tools=tools,
-        middleware=[RunToolScope(tools)],
         on_duplicate="error",
         tasks=False,
         mask_error_details=True,

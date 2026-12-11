@@ -1,6 +1,7 @@
 """The assembled control process serves authenticated requests over the template schema."""
 
 import pytest
+from a13n_service.infra.errors import ServiceError, at_field, invalid
 from a13n_service.settings import Settings
 
 pytestmark = pytest.mark.anyio
@@ -52,7 +53,7 @@ def test_contract_describes_failures_and_credentials_as_sent(contract: dict) -> 
     assert login["responses"]["400"] == error and "security" not in login
     profile = contract["paths"]["/api/v1/users/me"]
     assert profile["get"]["security"] == [{"apiKey": []}, {"loginSession": []}]
-    assert profile["patch"]["security"] == [{"apiKey": []}, {"loginSession": [], "csrf": []}]
+    assert profile["patch"]["security"] == [{"loginSession": [], "csrf": []}]
     schemes = contract["components"]["securitySchemes"]
     assert (schemes["loginSession"]["name"], schemes["csrf"]["name"]) == ("__Host-a13n_session", "X-CSRF-Token")
 
@@ -86,3 +87,96 @@ def test_contract_describes_idempotent_creation_and_replay(contract: dict) -> No
             }
         key = next(parameter for parameter in operation["parameters"] if parameter["name"] == "Idempotency-Key")
         assert key["in"] == "header" and key["required"] is True
+
+
+def test_contract_authentication_and_tags_match_route_admission(contract: dict) -> None:
+    paths = contract["paths"]
+    login = {"loginSession": []}
+    csrf = {**login, "csrf": []}
+    bearer = {"apiKey": []}
+    assert paths["/api/v1/auth/session"]["get"]["security"] == [login]
+    assert paths["/api/v1/users/me/keys"]["post"]["security"] == [csrf]
+    assert paths["/api/v1/users/me/keys/{key_id}"]["delete"]["security"] == [bearer, csrf]
+    assert paths["/api/v1/connections/{connection_id}/authorize"]["post"]["security"] == [bearer, csrf]
+    realtime = paths["/api/v1/realtime"]["get"]
+    ticket = paths["/api/v1/realtime/sessions"]["post"]
+    assert realtime["security"] == [bearer, login] and realtime["tags"] == ["realtime"]
+    assert ticket["security"] == [bearer, csrf] and ticket["tags"] == ["realtime"]
+    pairing = "/api/v1/client-environments/pairings/{pairing_id}"
+    assert paths[pairing]["get"]["security"] == [login]
+    assert paths[pairing + "/approve"]["post"]["security"] == [csrf]
+    for name in ("claim", "recognize"):
+        assert paths[f"{pairing}/{name}"]["post"]["security"] == [{"deviceCredential": []}]
+    scheme = contract["components"]["securitySchemes"]["deviceCredential"]
+    assert (scheme["type"], scheme["in"], scheme["name"]) == ("apiKey", "header", "X-A13n-Device-Credential")
+    assert "Bearer <token>" in scheme["description"]
+    assert paths["/api/v1/users/me"]["patch"]["tags"] == ["tenancy"]
+    for operations in paths.values():
+        for operation in operations.values():
+            assert "x-a13n-login-session-only" not in operation
+            assert "x-a13n-platform" not in operation
+            assert all(tag == tag.lower() and " " not in tag for tag in operation.get("tags", ()))
+    schemas = contract["components"]["schemas"]
+    assert {
+        "BrowserTakeover",
+        "BrowserViewer",
+        "DesktopTakeover",
+        "DesktopViewer",
+        "RunCompact",
+        "RunSummary",
+    } <= schemas.keys()
+    assert not any(name.startswith("a13n_service__") for name in schemas)
+
+
+def test_contract_declares_returned_etags(contract: dict) -> None:
+    paths = contract["paths"]
+    cases = (
+        ("/api/v1/models/{key}", "get", ("200",)),
+        ("/api/v1/threads", "post", ("200", "201")),
+        ("/api/v1/runs/{run_id}/resume", "post", ("200", "201")),
+    )
+    for path, method, statuses in cases:
+        for status in statuses:
+            reply = paths[path][method]["responses"][status]
+            assert reply["headers"]["ETag"]["schema"]["type"] == "string"
+            assert "application/json" in reply["content"]
+    mount_removal = next(
+        op["delete"]["responses"]["204"]
+        for op in paths.values()
+        if op.get("delete", {}).get("operationId") == "remove_environment_mount"
+    )
+    assert "ETag" in mount_removal["headers"] and "content" not in mount_removal
+    revision = paths["/api/v1/agents/{agent_id}/revisions"]["post"]["responses"]["201"]
+    assert "ETag" not in revision.get("headers", {})
+
+
+def test_route_field_errors_preserve_structured_details_without_copying_prose() -> None:
+    with pytest.raises(ServiceError) as raised, at_field("config.model"):
+        raise ServiceError("not_found", "Unexpected provider diagnostic", {"kind": "model", "id": "model_example"})
+    assert raised.value.code == "invalid_argument"
+    assert raised.value.details == {
+        "fields": [{"field": "config.model", "reason": "not_found"}],
+        "kind": "model",
+        "id": "model_example",
+    }
+    with pytest.raises(ServiceError) as nested, at_field("revision.config.name"):
+        raise invalid("name", "already_used", message="Another diagnostic")
+    assert nested.value.details == {"fields": [{"field": "revision.config.name", "reason": "already_used"}]}
+
+
+def test_patch_schema_documents_omission_and_clearability(contract: dict) -> None:
+    schema = contract["components"]["schemas"]["ModelUpdate"]
+    assert not schema.get("required")
+    fields = schema["properties"]
+    assert fields["enabled"]["type"] == "boolean" and "default" not in fields["enabled"]
+    assert {item["type"] for item in fields["description"]["anyOf"]} == {"string", "null"}
+
+
+def test_retry_metadata_distinguishes_reads_streams_and_replay(contract: dict) -> None:
+    operations = {
+        operation["operationId"]: operation for methods in contract["paths"].values() for operation in methods.values()
+    }
+    for name in ("complete_authorization", "session_stream", "thread_stream"):
+        assert operations[name]["x-a13n-retry"] == "none"
+    for name in ("create_finding", "cancel_tool_execution", "respond_to_tool_execution"):
+        assert operations[name]["x-a13n-safe-repeat"] is True

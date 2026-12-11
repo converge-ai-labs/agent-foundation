@@ -217,8 +217,8 @@ def test_output_schemas_inline_their_references() -> None:
     for schema, reason in ((recursive, "the schema is recursive"), ({"$ref": "missing"}, "unresolvable reference")):
         with pytest.raises(ServiceError) as refused:
             definition.output_type(OutputSpec.model_validate({"schema": schema}))
-        assert refused.value.details["field"] == "output_spec"
-        assert str(refused.value.details["reason"]).startswith(reason)
+        assert refused.value.details["fields"][0]["field"] == "output_spec"
+        assert str(refused.value.details["fields"][0]["reason"]).startswith(reason)
 
 
 def test_overrides_replace_or_merge_the_revision_fields() -> None:
@@ -577,7 +577,7 @@ async def test_summarize_revision_roundtrip_and_client_tool_collision(service):
         )
         assert response.status_code == (400 if enabled else 201), response.text
         if enabled:
-            assert response.json()["error"]["details"]["field"] == "client_tools.0.name"
+            assert response.json()["error"]["details"]["fields"][0]["field"] == "client_tools.0.name"
 
 
 @pytest.mark.parametrize("mode", ["allow", "ask", "deny", "inherit"])
@@ -714,7 +714,9 @@ async def test_an_agents_skills_declare_distinct_names(service) -> None:  # type
     refused = await service.client.post(
         f"{service.api}/agents", json={"name": "Both", "config": {"model": model, "skills": both}}
     )
-    assert refused.status_code == 400 and refused.json()["error"]["details"]["field"] == "skills.1", refused.text
+    assert refused.status_code == 400 and refused.json()["error"]["details"]["fields"][0]["field"] == "skills.1", (
+        refused.text
+    )
     assert (await create_agent(service, "second", model, skills=both[1:]))["name"] == "Second"
 
 
@@ -763,7 +765,7 @@ async def test_references_are_checked_at_their_field_path(service) -> None:  # t
             f"{service.api}/agents", json={"name": "Invalid", "config": {"model": model, **changes}}
         )
         assert response.status_code == 400, (field, response.text)
-        assert response.json()["error"]["details"]["field"] == field, response.text
+        assert response.json()["error"]["details"]["fields"][0]["field"] == field, response.text
 
     # A provider whose type does not serve the operation is refused here, never at run time.
     response = await service.client.post(
@@ -771,8 +773,7 @@ async def test_references_are_checked_at_their_field_path(service) -> None:  # t
     )
     assert response.status_code == 400, response.text
     assert response.json()["error"]["details"] == {
-        "field": "toolsets.web.tools.scrape.config.backends.0",
-        "reason": "brave does not support scrape",
+        "fields": [{"field": "toolsets.web.tools.scrape.config.backends.0", "reason": "brave does not support scrape"}],
     }
 
 
@@ -814,7 +815,7 @@ async def test_external_requests_are_an_explicit_agent_revision_opt_in(service) 
         json={"config": {"model": model, "async_user_questions": True, "client_tools": [declaration]}},
     )
     assert response.status_code == 400, response.text
-    assert response.json()["error"]["details"]["field"] == "client_tools.0.name"
+    assert response.json()["error"]["details"]["fields"][0]["field"] == "client_tools.0.name"
 
     declaration.update(name="submit_job", mode="async")
     async_config = {"model": model, "async_user_questions": True, "client_tools": [declaration]}
@@ -864,8 +865,7 @@ async def test_revisions_pin_skills_and_subagents(service) -> None:  # type: ign
     cycle = await service.client.post(revisions, json={"config": back}, headers={"if-match": etag(child)})
     assert cycle.status_code == 400, cycle.text
     assert cycle.json()["error"]["details"] == {
-        "field": "subagents.named.back",
-        "reason": "the subagents lead back to this agent",
+        "fields": [{"field": "subagents.named.back", "reason": "the subagents lead back to this agent"}],
     }
     delegated = await service.client.post(
         revisions,
@@ -881,8 +881,9 @@ async def test_revisions_pin_skills_and_subagents(service) -> None:  # type: ign
     refused = await service.client.post(revisions, json={"config": async_config}, headers=current)
     assert refused.status_code == 400, refused.text
     assert refused.json()["error"]["details"] == {
-        "field": "subagents.named.back.usage_limits",
-        "reason": "an async child run takes only request_limit",
+        "fields": [
+            {"field": "subagents.named.back.usage_limits", "reason": "an async child run takes only request_limit"}
+        ],
     }
     requests_only = {"back": {"agent_id": parent["id"], "usage_limits": {"request_limit": 3}}}
     bounded = await service.client.post(
@@ -922,7 +923,7 @@ async def test_configurations_validate_as_revision_creation_would_without_storin
     ):
         refused = await service.client.post(validate, json={"config": {"model": model, **changes}})
         assert refused.status_code == 400, refused.text
-        assert refused.json()["error"]["details"]["field"] == field
+        assert refused.json()["error"]["details"]["fields"][0]["field"] == field
 
     # Naming the agent applies the rule that its inline subagents may not lead back to it, as its revisions do.
     back = {"model": model, "subagents": {"mode": "inline", "named": {"back": {"agent_id": parent["id"]}}}}
@@ -936,8 +937,7 @@ async def test_configurations_validate_as_revision_creation_would_without_storin
         cycle.json()["error"]["details"]
         == revision.json()["error"]["details"]
         == {
-            "field": "subagents.named.back",
-            "reason": "the subagents lead back to this agent",
+            "fields": [{"field": "subagents.named.back", "reason": "the subagents lead back to this agent"}],
         }
     )
     unknown = await service.client.post(validate, json={"config": back, "agent_id": new_object_id("ap")})
@@ -1050,7 +1050,7 @@ async def test_agent_avatars(service, settings: Settings) -> None:  # type: igno
     svg = await service.client.put(
         avatar, content=b"<svg xmlns='http://www.w3.org/2000/svg'/>", headers=changing(agent)
     )
-    assert svg.status_code == 400 and svg.json()["error"]["details"]["reason"] == "unsupported_type"
+    assert svg.status_code == 400 and svg.json()["error"]["details"]["fields"][0]["reason"] == "unsupported_type"
     stored = await service.client.put(avatar, content=PNG, headers=changing(agent))
     assert stored.status_code == 200, stored.text
     digest = hashlib.sha256(PNG).hexdigest()
@@ -1202,7 +1202,7 @@ async def test_overrides_are_validated_and_pinned_as_the_run_freezes_them(servic
     for override, field in ((AgentOverride(model="missing-model"), "model"),):
         with pytest.raises(ServiceError) as refused:
             await validate(override)
-        assert refused.value.code == "invalid_argument" and refused.value.details["field"] == field
+        assert refused.value.code == "invalid_argument" and refused.value.details["fields"][0]["field"] == field
 
     # A run keeps the pins its revision holds, as a plain run does, even once their skill or agent is archived;
     # only a pin the override adds must name an unarchived one.
@@ -1228,7 +1228,13 @@ async def test_overrides_are_validated_and_pinned_as_the_run_freezes_them(servic
     ):
         with pytest.raises(ServiceError) as archived_pin:
             await validate(override)
-        assert (archived_pin.value.details["field"], archived_pin.value.details["reason"]) == (field, "archived")
+        assert (
+            archived_pin.value.details["fields"][0]["field"],
+            archived_pin.value.details["fields"][0]["reason"],
+        ) == (
+            field,
+            "archived",
+        )
 
 
 async def test_publishing_the_default_configuration_again_changes_nothing(service) -> None:  # type: ignore[no-untyped-def]
@@ -1279,7 +1285,9 @@ async def test_workspace_media_defaults_fill_what_an_agent_leaves_unselected(ser
 
     assert (await service.client.put(defaults, json={"image": reader})).status_code == 428
     refused = await service.client.put(defaults, json={"image": plain}, headers={"if-match": defaults_etag})
-    assert refused.status_code == 400 and refused.json()["error"]["details"]["field"] == "image", refused.text
+    assert refused.status_code == 400 and refused.json()["error"]["details"]["fields"][0]["field"] == "image", (
+        refused.text
+    )
     replaced = await service.client.put(defaults, json={"image": reader}, headers={"if-match": defaults_etag})
     assert replaced.status_code == 200 and replaced.json()["image"] == reader, replaced.text
     # Replacing the defaults with themselves changes nothing and records nothing.
@@ -1354,13 +1362,17 @@ async def test_auxiliary_models_are_revalidated_when_their_api_changes(executing
         refused = await service.client.post(
             f"{service.api}/agents/validate", json={"config": {"model": primary, **selection}}
         )
-        assert refused.status_code == 400 and refused.json()["error"]["details"]["field"] == field, refused.text
+        assert refused.status_code == 400 and refused.json()["error"]["details"]["fields"][0]["field"] == field, (
+            refused.text
+        )
         submitted = await runs_kit.start_thread(service, authored, "Start")
         failed = await runs_kit.sealed(service, submitted["run"]["id"])
         assert failed["status"] == "failed" and failed["failure"]["code"] == "invalid_argument", failed
         assert field in failed["failure"]["message"] and "non-realtime" in failed["failure"]["message"]
     refused = await service.client.put(defaults, json={"audio": auxiliary}, headers={"if-match": saved.headers["etag"]})
-    assert refused.status_code == 400 and refused.json()["error"]["details"]["field"] == "audio", refused.text
+    assert refused.status_code == 400 and refused.json()["error"]["details"]["fields"][0]["field"] == "audio", (
+        refused.text
+    )
     scripted_model.say("Done")
     submitted = await runs_kit.start_thread(service, inherited, "Start")
     completed = await runs_kit.sealed(service, submitted["run"]["id"])

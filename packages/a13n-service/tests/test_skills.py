@@ -671,12 +671,15 @@ async def test_pins_and_the_agents_pinning_a_skill(service) -> None:  # type: ig
             await pins.require_pins(
                 session, workspace_id, {"skills.1": SkillPin(skill_id=new_object_id("sk"), revision_id=revision_id)}
             )
-    assert (foreign.value.details["field"], foreign.value.details["kind"]) == ("skills.1", "skill_revision")
+    assert (foreign.value.details["fields"][0]["field"], foreign.value.details["kind"]) == (
+        "skills.1",
+        "skill_revision",
+    )
     await service.client.post(f"{service.api}/skills/{skill['id']}/archive", headers={"if-match": etag(skill)})
     async with short_session(storage) as session:
         with pytest.raises(ServiceError) as archived:
             await pins.require_pins(session, workspace_id, {"skills.0": pin})
-    assert archived.value.details["reason"] == "archived"
+    assert archived.value.details["fields"][0]["reason"] == "archived"
     held = SkillSelection(skill_id=skill["id"], revision_id=revision_id)
     edited = SkillSelection(skill_id=skill["id"], revision_id=revision_id, expose_in_instructions=False)
     async with short_session(storage) as session:
@@ -704,7 +707,7 @@ async def test_pinning_validates_appended_triggers_against_the_revision(service)
         assert accepted[0].revision_id == skill["default_revision_id"]
         with pytest.raises(ServiceError) as exc:
             await _pin_skills(session, workspace, [selection("sample.extra")], [], builtin_names=[])
-        assert exc.value.details["field"] == "skills.0.trigger_override"
+        assert exc.value.details["fields"][0]["field"] == "skills.0.trigger_override"
         assert f"merged limit of {MAX_SKILL_TRIGGERS}" in exc.value.message
 
 

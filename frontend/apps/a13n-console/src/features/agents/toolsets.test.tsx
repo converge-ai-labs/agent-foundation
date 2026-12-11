@@ -260,6 +260,25 @@ it("keeps disabled child settings, edits permissions, and validates the candidat
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("links to model settings for a structured model refusal", async () => {
+  http.GET.mockResolvedValue({ data: { items: [web], next_cursor: null } });
+  http.POST.mockRejectedValue(
+    new ApiError(
+      400,
+      "invalid_argument",
+      "Unknown model",
+      {
+        fields: [{ field: "body.config.model", reason: "not_found" }],
+      },
+      null,
+    ),
+  );
+  renderDraft(initial);
+  expect(
+    await screen.findByRole("link", { name: "Manage models" }),
+  ).toBeTruthy();
+});
+
 it("places a draft refusal under the affected Web operation", async () => {
   http.GET.mockImplementation(async (path: string) => ({
     data: path.endsWith("/toolsets")
@@ -272,7 +291,12 @@ it("places a draft refusal under the affected Web operation", async () => {
       400,
       "invalid_argument",
       `${field}: web_provider wp_missing not found`,
-      { field, reason: "web_provider wp_missing not found" },
+      {
+        fields: [
+          { field: "name", reason: "string_type" },
+          { field, reason: "web_provider wp_missing not found" },
+        ],
+      },
       null,
     ),
   );
@@ -815,7 +839,7 @@ it.each(["search", "scrape"] as const)(
           400,
           "invalid_argument",
           `${field}: ${reason}`,
-          { field, reason },
+          { fields: [{ field, reason }] },
           null,
         );
       }
@@ -962,7 +986,7 @@ it.each(["request", "field"])(
               400,
               "invalid_argument",
               "Outdated refusal",
-              { field },
+              { fields: [{ field, reason: "disabled" }] },
               null,
             )
           : new Error("Outdated network error"),
@@ -979,7 +1003,7 @@ function webRefusal(field: string, reason: string) {
     400,
     "invalid_argument",
     `${field}: ${reason}`,
-    { field, reason },
+    { fields: [{ field, reason }] },
     null,
   );
 }

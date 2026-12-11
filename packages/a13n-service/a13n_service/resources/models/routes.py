@@ -6,8 +6,7 @@ from fastapi import APIRouter, Query, Request, Response
 
 from a13n_service.infra import reads
 from a13n_service.infra.errors import invalid
-from a13n_service.infra.http import IfMatch, PageLimit, key_tagged, tagged
-from a13n_service.infra.platform import platform_operation
+from a13n_service.infra.http import IfMatch, PageLimit, etag_responses, key_tagged, mcp_operation, tagged
 from a13n_service.resources.models import media, read_views, service
 from a13n_service.resources.models.catalog import ModelsDevCatalog
 from a13n_service.resources.models.schemas import (
@@ -27,7 +26,13 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = APIRouter(prefix="/api/v1", tags=["models"])
 
 
-@router.post("/models", response_model=Model, status_code=201, openapi_extra=platform_operation("models", "write"))
+@router.post(
+    "/models",
+    responses=etag_responses(201),
+    response_model=Model,
+    status_code=201,
+    openapi_extra=mcp_operation("write"),
+)
 async def create_model(
     response: Response, workspace_id: WorkspaceId, body: ModelCreate, actor: Actor, runtime: CurrentRuntime
 ) -> Model:
@@ -36,7 +41,7 @@ async def create_model(
     return key_tagged(response, result)
 
 
-@router.get("/models", response_model=ModelPage, openapi_extra=platform_operation("models", "read"))
+@router.get("/models", response_model=ModelPage, openapi_extra=mcp_operation("read"))
 async def list_models(
     workspace_id: WorkspaceId,
     actor: Actor,
@@ -50,14 +55,14 @@ async def list_models(
     )
 
 
-@router.get("/models/{key}", response_model=Model, openapi_extra=platform_operation("models", "read"))
+@router.get("/models/{key}", responses=etag_responses(), response_model=Model, openapi_extra=mcp_operation("read"))
 async def get_model(
     response: Response, workspace_id: WorkspaceId, key: str, actor: Actor, runtime: CurrentRuntime
 ) -> Model:
     return key_tagged(response, await service.get_model(runtime.storage, actor, workspace_id, key))
 
 
-@router.get("/models/{key}/pricing", response_model=ModelPricing, openapi_extra=platform_operation("models", "read"))
+@router.get("/models/{key}/pricing", response_model=ModelPricing, openapi_extra=mcp_operation("read"))
 async def get_model_pricing(workspace_id: WorkspaceId, key: str, actor: Actor, runtime: CurrentRuntime) -> ModelPricing:
     """Read the current pricing policy and price entry for a configured model."""
     return await service.get_model_pricing(runtime.storage, actor, workspace_id, key)
@@ -66,7 +71,7 @@ async def get_model_pricing(workspace_id: WorkspaceId, key: str, actor: Actor, r
 @router.get(
     "/model-providers/{provider_id}/catalog-pricing",
     response_model=ModelPricing,
-    openapi_extra=platform_operation("models", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def preview_model_catalog_pricing(
     workspace_id: WorkspaceId,
@@ -84,9 +89,10 @@ async def preview_model_catalog_pricing(
 
 @router.post(
     "/models/{key}/duplicate",
+    responses=etag_responses(201),
     response_model=Model,
     status_code=201,
-    openapi_extra=platform_operation("models", "write"),
+    openapi_extra=mcp_operation("write"),
 )
 async def duplicate_model(
     response: Response, workspace_id: WorkspaceId, key: str, body: ModelDuplicate, actor: Actor, runtime: CurrentRuntime
@@ -95,7 +101,7 @@ async def duplicate_model(
     return key_tagged(response, result)
 
 
-@router.patch("/models/{key}", response_model=Model, openapi_extra=platform_operation("models", "write"))
+@router.patch("/models/{key}", responses=etag_responses(), response_model=Model, openapi_extra=mcp_operation("write"))
 async def update_model(
     response: Response,
     workspace_id: WorkspaceId,
@@ -115,7 +121,7 @@ async def update_model(
 @router.get(
     "/model-catalog",
     response_model=ModelCatalog | read_views.ModelCatalogPage | reads.TextRead,
-    openapi_extra=platform_operation("models", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_model_catalog(
     request: Request,
@@ -165,7 +171,10 @@ async def get_model_catalog(
 
 
 @router.get(
-    "/media-understanding-defaults", response_model=MediaDefaults, openapi_extra=platform_operation("models", "read")
+    "/media-understanding-defaults",
+    responses=etag_responses(),
+    response_model=MediaDefaults,
+    openapi_extra=mcp_operation("read"),
 )
 async def get_media_defaults(
     response: Response, workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime
@@ -173,7 +182,12 @@ async def get_media_defaults(
     return tagged(response, await media.get_media_defaults(runtime.storage, actor, workspace_id))
 
 
-@router.put("/media-understanding-defaults", response_model=MediaDefaults, openapi_extra={"x-a13n-mcp": True})
+@router.put(
+    "/media-understanding-defaults",
+    responses=etag_responses(),
+    response_model=MediaDefaults,
+    openapi_extra=mcp_operation("write"),
+)
 async def replace_media_defaults(
     response: Response,
     workspace_id: WorkspaceId,

@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from a13n_harness.pricing import ModelPricingEntry
+from a13n_harness.pricing import ModelPricingEntry as HarnessModelPricingEntry
 from pydantic import Field
 from pydantic.experimental.missing_sentinel import MISSING
 
@@ -25,6 +25,7 @@ from a13n_service.resources.models.schemas import (
     ModelDuplicate,
     ModelPage,
     ModelPricing,
+    ModelPricingEntry,
     ModelUpdate,
     PricingMode,
 )
@@ -39,7 +40,7 @@ class ModelCreation(ModelConfig):
     name: Annotated[str, Field(min_length=1, max_length=128)]
     description: Annotated[str, Field(max_length=2048)] = ""
     pricing_mode: PricingMode | MISSING = MISSING
-    pricing: ModelPricingEntry | None = None
+    pricing: HarnessModelPricingEntry | None = None
     catalog_ref: CatalogRef | None = None
     enabled: bool = True
 
@@ -48,7 +49,7 @@ class ModelEdit(ModelConfigurationChanges):
     name: Annotated[str | MISSING, Field(min_length=1, max_length=128)] = MISSING
     description: Annotated[str | MISSING, Field(max_length=2048)] = MISSING
     pricing_mode: PricingMode | MISSING = MISSING
-    pricing: ModelPricingEntry | None = None
+    pricing: HarnessModelPricingEntry | None = None
     catalog_ref: CatalogRef | None = None
     enabled: bool | MISSING = MISSING
 
@@ -63,6 +64,8 @@ async def duplicate_model(ctx: ToolContext, *, source_key: str, body: ModelDupli
 async def create_model(ctx: ToolContext, *, body: ModelCreation) -> Model:
     """Create a model with direct settings and complete typed advanced configuration."""
     metadata = body.model_dump(include=set(ModelCreate.model_fields) - {"config"}, exclude_unset=True)
+    if "pricing" in metadata:
+        metadata["pricing"] = ModelPricingEntry.from_pricing(body.pricing)
     config = ModelConfig.model_validate(body.model_dump(include=set(ModelConfig.model_fields)))
     return await service.create_model(
         ctx.runtime.storage,
@@ -123,6 +126,8 @@ async def update_model(ctx: ToolContext, *, key: str, expected_version: str, bod
     replace those sections whole. Provider/API validation remains authoritative.
     """
     values = body.model_dump(exclude_unset=True)
+    if "pricing" in values:
+        values["pricing"] = ModelPricingEntry.from_pricing(body.pricing)
     config_changes = ModelConfigurationChanges.model_validate(
         {name: value for name, value in values.items() if name in ModelConfig.model_fields}
     )

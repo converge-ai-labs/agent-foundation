@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from a13n_harness.providers.connector.events import EventType
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic.experimental.missing_sentinel import MISSING
 
 
 class StoreOnly(BaseModel):
@@ -52,8 +53,8 @@ class TriggerCreate(BaseModel):
 
 class TriggerUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    name: str | None = Field(default=None, min_length=1, max_length=128)
-    target: Target | None = None
+    name: str | MISSING = Field(default=MISSING, min_length=1, max_length=128)
+    target: Target | MISSING = MISSING
 
 
 class ConnectorTrigger(BaseModel):

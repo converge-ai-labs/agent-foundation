@@ -490,8 +490,7 @@ async def test_inline_kubernetes_reservations_require_reclamation(service, nativ
     refused = await service.client.post(url, json=body | {"idle_policy": {"stop_after_seconds": None}})
     assert refused.status_code == 400, refused.text
     assert refused.json()["error"]["details"] == {
-        "field": "idle_policy",
-        "reason": "Kubernetes environments use reclamation",
+        "fields": [{"field": "idle_policy", "reason": "Kubernetes environments use reclamation"}],
     }
 
     accepted = await service.client.post(url, json=body)

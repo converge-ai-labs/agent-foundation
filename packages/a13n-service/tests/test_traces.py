@@ -749,7 +749,10 @@ async def test_attribute_selectors_never_name_correlation_or_credentials(
     query_through(api, backend.logfire())
     for case, selectors in refused.items():
         response = await api.client.get(f"{api.api}/traces", params={"attribute": selectors})
-        assert (response.status_code, response.json()["error"]["details"]["field"]) == (400, "attribute"), case
+        assert (response.status_code, response.json()["error"]["details"]["fields"][0]["field"]) == (
+            400,
+            "attribute",
+        ), case
     assert backend.requests == []
 
 

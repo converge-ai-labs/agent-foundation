@@ -26,7 +26,7 @@ import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import { ApiError } from "../../service-client";
-import { allPages, data, type Schema } from "../../shared/api";
+import { allPages, data, fieldIssues, type Schema } from "../../shared/api";
 import { ErrorNotice } from "../../shared/feedback";
 import { Section } from "../../shared/page";
 import { webProviderApi } from "../web/api";
@@ -153,15 +153,15 @@ export function AgentToolsets({
     validationError.code === "invalid_argument"
       ? validationError
       : undefined;
-  const refusedField =
-    typeof refusal?.details.field === "string" ? refusal.details.field : "";
-  const webTarget = webValidationTarget(refusedField);
-  const webError =
-    webTarget && refusal
-      ? typeof refusal.details.reason === "string"
-        ? refusal.details.reason
-        : refusal.message
-      : undefined;
+  const issues = fieldIssues(refusal);
+  const webIssue = issues
+    .map(({ field, reason }) => ({
+      target: webValidationTarget(field.replace(/^body\.config\./, "")),
+      reason,
+    }))
+    .find(({ target }) => target !== undefined);
+  const webTarget = webIssue?.target;
+  const webError = webIssue?.reason;
   const providerError = webProviders.error ?? webProviderTypes.error;
   const providersPending = webProviders.isPending || webProviderTypes.isPending;
   function updateGroup(group: Definition, enabled: boolean) {
@@ -553,7 +553,11 @@ export function AgentToolsets({
       {refusal && !webError && (
         <p role="alert" className="text-sm text-destructive">
           {refusal.message}
-          {/^(model|reviewer|media_understanding)\b/.test(refusedField) && (
+          {issues.some(({ field }) =>
+            /^(?:body\.config\.)?(model|reviewer|media_understanding)\b/.test(
+              field,
+            ),
+          ) && (
             <>
               {" "}
               ·{" "}

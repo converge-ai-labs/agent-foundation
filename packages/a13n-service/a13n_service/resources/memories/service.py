@@ -13,6 +13,7 @@ from collections.abc import Sequence
 
 from a13n_harness.capabilities import DEFAULT_RECORD_GUIDE
 from a13n_harness.providers.memory import MemoryStoreError, validate_path
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -275,15 +276,13 @@ async def update_memory(
         values = given(body, "name", "labels")
         if "description" in body.model_fields_set:
             values["description"] = body.description
-        if "guide" in body.model_fields_set:
+        if body.guide is not MISSING:
             require_kind(row, "record")
             values["guide"] = _guide(body.guide, settings)
-        if "guidance" in body.model_fields_set:
+        if body.guidance is not MISSING:
             require_kind(row, "file")
-            if body.guidance is None:
-                raise invalid("guidance", "use a guidance object")
             values["guidance"] = validate_guidance(body.guidance, max_bytes=settings.guide_bytes)
-        if body.always_load is not None:
+        if body.always_load is not MISSING:
             values["always_load"] = _always_load(row.kind, body.always_load, settings)
         if record_update(session, actor, row, assign(row, values)):
             await session.flush()

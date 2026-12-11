@@ -1,7 +1,7 @@
 import Ajv from "ajv/dist/2020";
 import addFormats from "ajv-formats";
-import { ApiError, isRecord } from "../../service-client";
-import type { Schema } from "../../shared/api";
+import { isRecord } from "../../service-client";
+import { fieldIssues, type Schema } from "../../shared/api";
 import type { ToolSearchDraft } from "./tool-search";
 
 export type Plugin = Schema["PluginSelection"];
@@ -77,12 +77,11 @@ export function hasPluginForm(schema: PluginType["config_schema"]): boolean {
 }
 
 export function pluginValidationIndex(error: unknown): number | undefined {
-  if (!(error instanceof ApiError) || error.code !== "invalid_argument")
-    return undefined;
-  const field = error.details.field;
-  const match =
-    typeof field === "string" && /^plugins\.(\d+)(?:\.|$)/.exec(field);
-  return match ? Number(match[1]) : undefined;
+  for (const { field } of fieldIssues(error)) {
+    const match = /^(?:body\.config\.)?plugins\.(\d+)(?:\.|$)/.exec(field);
+    if (match) return Number(match[1]);
+  }
+  return undefined;
 }
 
 /** Packages may reuse schema IDs; never register their schemas in the Console's shared validator. */

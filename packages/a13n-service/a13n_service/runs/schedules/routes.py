@@ -4,8 +4,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Response
 
-from a13n_service.infra.http import IdempotencyKey, IfMatch, tagged
-from a13n_service.infra.platform import platform_operation
+from a13n_service.infra.http import IdempotencyKey, IfMatch, etag_responses, mcp_operation, tagged
 from a13n_service.runs.requests import CurrentRuntime
 from a13n_service.runs.schedules import dispatch, queries, service
 from a13n_service.runs.schedules.schemas import (
@@ -29,7 +28,9 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = APIRouter(prefix="/api/v1/schedules", tags=["schedules"])
 
 
-@router.post("", response_model=Schedule, status_code=201, openapi_extra=platform_operation("schedules", "write"))
+@router.post(
+    "", response_model=Schedule, status_code=201, openapi_extra=mcp_operation("write"), responses=etag_responses(201)
+)
 async def create_schedule(
     response: Response,
     workspace_id: WorkspaceId,
@@ -47,21 +48,21 @@ async def create_schedule(
     return context_response(tagged(response, result))
 
 
-@router.get("", response_model=SchedulePage, openapi_extra=platform_operation("schedules", "read"))
+@router.get("", response_model=SchedulePage, openapi_extra=mcp_operation("read"))
 async def list_schedules(
     workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime, filters: Annotated[ScheduleQuery, Query()]
 ) -> SchedulePage:
     return context_response(await queries.list_schedules(runtime.storage, actor, workspace_id, filters))
 
 
-@router.post("/preview", response_model=SchedulePreview, openapi_extra=platform_operation("schedules", "read"))
+@router.post("/preview", response_model=SchedulePreview, openapi_extra=mcp_operation("read"))
 async def preview_schedule(
     workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime, body: SchedulePreviewRequest
 ) -> SchedulePreview:
     return await service.preview(runtime, actor, workspace_id, body)
 
 
-@router.get("/{schedule_id}", response_model=Schedule, openapi_extra=platform_operation("schedules", "read"))
+@router.get("/{schedule_id}", response_model=Schedule, openapi_extra=mcp_operation("read"), responses=etag_responses())
 async def get_schedule(
     response: Response, workspace_id: WorkspaceId, schedule_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Schedule:
@@ -72,7 +73,8 @@ async def get_schedule(
     "/{schedule_id}/duplicate",
     response_model=Schedule,
     status_code=201,
-    openapi_extra=platform_operation("schedules", "write"),
+    openapi_extra=mcp_operation("write"),
+    responses=etag_responses(201),
 )
 async def duplicate_schedule(
     response: Response,
@@ -86,7 +88,9 @@ async def duplicate_schedule(
     return context_response(tagged(response, result))
 
 
-@router.patch("/{schedule_id}", response_model=Schedule, openapi_extra=platform_operation("schedules", "write"))
+@router.patch(
+    "/{schedule_id}", response_model=Schedule, openapi_extra=mcp_operation("write"), responses=etag_responses()
+)
 async def update_schedule(
     response: Response,
     workspace_id: WorkspaceId,
@@ -101,7 +105,9 @@ async def update_schedule(
     )
 
 
-@router.post("/{schedule_id}/enable", response_model=Schedule, openapi_extra=platform_operation("schedules", "write"))
+@router.post(
+    "/{schedule_id}/enable", response_model=Schedule, openapi_extra=mcp_operation("write"), responses=etag_responses()
+)
 async def enable_schedule(
     response: Response,
     workspace_id: WorkspaceId,
@@ -118,7 +124,9 @@ async def enable_schedule(
     )
 
 
-@router.post("/{schedule_id}/pause", response_model=Schedule, openapi_extra=platform_operation("schedules", "write"))
+@router.post(
+    "/{schedule_id}/pause", response_model=Schedule, openapi_extra=mcp_operation("write"), responses=etag_responses()
+)
 async def pause_schedule(
     response: Response,
     workspace_id: WorkspaceId,
@@ -135,7 +143,7 @@ async def pause_schedule(
     )
 
 
-@router.delete("/{schedule_id}", status_code=204, openapi_extra=platform_operation("schedules", "write"))
+@router.delete("/{schedule_id}", status_code=204, openapi_extra=mcp_operation("write"))
 async def archive_schedule(
     workspace_id: WorkspaceId, schedule_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> Response:
@@ -143,18 +151,14 @@ async def archive_schedule(
     return Response(status_code=204)
 
 
-@router.get(
-    "/{schedule_id}/status", response_model=ScheduleStatus, openapi_extra=platform_operation("schedules", "read")
-)
+@router.get("/{schedule_id}/status", response_model=ScheduleStatus, openapi_extra=mcp_operation("read"))
 async def get_schedule_status(
     workspace_id: WorkspaceId, schedule_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> ScheduleStatus:
     return await queries.status(runtime.storage, actor, workspace_id, schedule_id)
 
 
-@router.get(
-    "/{schedule_id}/occurrences", response_model=OccurrencePage, openapi_extra=platform_operation("schedules", "read")
-)
+@router.get("/{schedule_id}/occurrences", response_model=OccurrencePage, openapi_extra=mcp_operation("read"))
 async def list_schedule_occurrences(
     workspace_id: WorkspaceId,
     schedule_id: str,
@@ -168,7 +172,7 @@ async def list_schedule_occurrences(
 @router.get(
     "/{schedule_id}/occurrences/{occurrence_id}",
     response_model=Occurrence,
-    openapi_extra=platform_operation("schedules", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_schedule_occurrence(
     workspace_id: WorkspaceId,
@@ -189,7 +193,7 @@ async def get_schedule_occurrence(
     "/{schedule_id}/dispatch",
     response_model=Occurrence,
     status_code=202,
-    openapi_extra=platform_operation("schedules", "write"),
+    openapi_extra=mcp_operation("write"),
 )
 async def dispatch_schedule(
     response: Response,

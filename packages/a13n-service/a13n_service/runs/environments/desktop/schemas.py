@@ -20,7 +20,7 @@ class Control(BaseModel):
     failure: str | None
 
 
-class Takeover(BaseModel):
+class DesktopTakeover(BaseModel):
     model_config = ConfigDict(extra="forbid")
     thread_id: str
     lease_seconds: int | None = Field(default=None, ge=1, strict=True)
@@ -41,7 +41,7 @@ class OpenViewer(BaseModel):
     viewer_id: str | None = Field(default=None, max_length=72)
 
 
-class Viewer(BaseModel):
+class DesktopViewer(BaseModel):
     viewer_id: str | None = None
     mode: Literal["view", "control"]
     websocket_url: str = Field(repr=False)

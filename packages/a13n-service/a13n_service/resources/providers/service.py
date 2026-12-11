@@ -21,6 +21,7 @@ from a13n_harness.providers.model.oauth.google_ai_plan import SCHEME as GOOGLE_S
 from a13n_harness.providers.model.types import ProviderConfiguration
 from a13n_harness.providers.web.definition import WebProviderDefinition
 from pydantic import JsonValue, ValidationError
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import ColumnElement, SQLColumnExpression, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -217,11 +218,12 @@ async def update_provider[R: ProviderRow](
     policy: EndpointPolicy | None = None,
     settings: Providers | None = None,
 ) -> Provider:
-    replaces_credential = "credential" in body.model_fields_set
+    replaces_credential = body.credential is not MISSING
+    supplied_credential = None if body.credential is MISSING else body.credential
     verified_version = None
     provider = None
     binding = None
-    if row_type is ConnectorProviderRow and (replaces_credential or body.config is not None):
+    if row_type is ConnectorProviderRow and (replaces_credential or body.config is not MISSING):
         async with short_session(storage) as session:
             scope = await workspace_scope(session, actor, workspace_id, "write")
             row = await find_row(session, actor, row_type, scope, provider_id, "write")
@@ -235,8 +237,8 @@ async def update_provider[R: ProviderRow](
                 verified_version = row.version
         if verified_version is not None:
             assert policy is not None and settings is not None and provider is not None
-            config = provider.config if body.config is None else body.config
-            credential = provider.reveal_credential(keys) if not replaces_credential else (body.credential)
+            config = provider.config if body.config is MISSING else body.config
+            credential = provider.reveal_credential(keys) if not replaces_credential else supplied_credential
             try:
                 with anyio.fail_after(settings.tool_call_seconds):
                     async with open_connector(
@@ -263,34 +265,35 @@ async def update_provider[R: ProviderRow](
         if (
             isinstance(row, ConnectorProviderRow)
             and row.event_webhook_id is not None
-            and (replaces_credential or body.config is not None)
+            and (replaces_credential or body.config is not MISSING)
             and verified_version is None
         ):
             raise conflict(row.KIND, row.id, "provider_changed")
+        updates = {} if body.extra_headers is MISSING else body.extra_headers
         managed = None
         if isinstance(row, EnvironmentProviderRow) and row.type == "cloudflare":
             managed = await session.scalar(select(DeploymentRow.operation).where(DeploymentRow.provider_id == row.id))
-            if body.config is not None or replaces_credential or body.extra_headers:
+            if body.config is not MISSING or replaces_credential or updates:
                 raise conflict(row.KIND, row.id, "cloudflare_connection_is_read_only")
             if body.enabled is True:
                 _require_managed_cloudflare(row, managed_deployment=managed is not None)
                 if managed == "retire":
                     raise conflict(row.KIND, row.id, "managed_cloudflare_provider")
-        headers = _updated_headers(keys, row, body.extra_headers)
-        config = row.config if body.config is None else body.config
-        if body.config is not None or replaces_credential or body.extra_headers:
+        headers = _updated_headers(keys, row, updates)
+        config = row.config if body.config is MISSING else body.config
+        if body.config is not MISSING or replaces_credential or updates:
             config = _validated_config(
                 registry.get(row_type.PROVIDER_KIND, row.type),
                 config,
-                body.credential,
+                supplied_credential,
                 stored_credential=not replaces_credential and row.credential is not None,
                 header_names=headers.keys(),
             )
         # Only a configuration the body sets is compared: the stored one stays as it was normalized.
-        changed = [] if body.config is None else assign(row, {"config": config})
+        changed = [] if body.config is MISSING else assign(row, {"config": config})
         config_changed = bool(changed)
-        if replaces_credential and (body.credential is not None or row.credential is not None):
-            row.credential = None if body.credential is None else _protect(keys, row, body.credential)
+        if replaces_credential and (supplied_credential is not None or row.credential is not None):
+            row.credential = None if supplied_credential is None else _protect(keys, row, supplied_credential)
             changed.append("credential")
         if isinstance(row, ModelProviderRow):
             oauth = registry.get("model", row.type).oauth

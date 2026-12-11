@@ -36,7 +36,7 @@ def error(response: Any) -> dict[str, Any]:
 def refused_field(response: Any) -> str:
     """The field a 400 names, whether the Service or request validation refused it."""
     details = error(response)["details"]
-    return details["field"] if "field" in details else details["fields"][0]["field"].removeprefix("body.")
+    return details["fields"][0]["field"].removeprefix("body.")
 
 
 async def purges(service: SimpleNamespace) -> list[OutboxRow]:
@@ -239,7 +239,11 @@ async def test_backend_refusals_map_to_service_errors(service) -> None:  # type:
         await records.add_record(
             limited, actor, service.tenant.workspace_id, memory["id"], MemoryRecordText(text="x" * 11)
         )
-    assert (long.value.code, long.value.details["field"], BACKEND.calls) == ("invalid_argument", "text", [])
+    assert (long.value.code, long.value.details["fields"][0]["field"], BACKEND.calls) == (
+        "invalid_argument",
+        "text",
+        [],
+    )
 
     # File routes refuse a record memory, and record routes a file memory.
     file_memory = (await service.client.post(f"{service.api}/memories", json={"name": "N"})).json()

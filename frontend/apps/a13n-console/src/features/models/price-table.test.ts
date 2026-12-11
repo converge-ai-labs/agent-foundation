@@ -5,7 +5,7 @@ import { priceTable, priceEntry, type PriceTable } from "./price-table";
 const catalogPrice: Schema["ModelPricingEntry-Output"] = {
   provider: "anthropic",
   model: "claude-opus-5",
-  context_window: 1000000,
+  context_window_tokens: 1000000,
   source: "genai_prices",
   source_revision: "2026-09-01",
   source_url: "https://example.com/pricing",
@@ -47,7 +47,7 @@ it("saves an edited table under the entry it was read from without dropping pric
   ).toEqual({
     provider: "anthropic",
     model: "claude-opus-5",
-    context_window: 1000000,
+    context_window_tokens: 1000000,
     source: "console",
     source_revision: "manual",
     rules: [

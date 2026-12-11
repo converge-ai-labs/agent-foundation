@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from a13n_harness.capabilities import MAX_SKILL_TRIGGERS, SkillTrigger
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import ObjectId
 from a13n_service.infra.labels import Labels
@@ -115,9 +116,9 @@ class SkillDuplicate(BaseModel):
 
 class SkillUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: SkillName | None = None
-    description: Description | None = None
-    labels: Labels | None = None
+    name: SkillName | MISSING = MISSING
+    description: Description | MISSING | None = MISSING
+    labels: Labels | MISSING = MISSING
 
 
 class SkillRevisionCreate(BaseModel):

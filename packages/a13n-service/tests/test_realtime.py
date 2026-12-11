@@ -131,7 +131,7 @@ async def test_realtime_subagent_model_selection(service, runs_kit, realtime_age
             json={"name": "Parent", "config": {"model": "voice", "subagents": {"mode": "async", **policy}}},
         )
         assert response.status_code == 400, response.text
-        assert response.json()["error"]["details"]["field"] == field
+        assert response.json()["error"]["details"]["fields"][0]["field"] == field
     await runs_kit.add_agent(
         service,
         "Parent",
@@ -147,7 +147,7 @@ async def test_http_submission_requires_a_realtime_connection(service, runs_kit,
         headers=runs_kit.fresh_key(),
     )
     assert response.status_code == 400, response.text
-    assert response.json()["error"]["details"]["reason"] == "This model requires a realtime conversation"
+    assert response.json()["error"]["details"]["fields"][0]["reason"] == "This model requires a realtime conversation"
     assert (await service.client.get(f"{service.api}/threads")).json()["items"] == []
 
 
@@ -508,7 +508,7 @@ async def test_app_opens_realtime_over_http_and_websocket(
                         json={"agent_id": agent_view["id"], "transport": "webrtc"},
                     )
                     assert unsupported.status_code == 400
-                    assert unsupported.json()["error"]["details"]["field"] == "transport"
+                    assert unsupported.json()["error"]["details"]["fields"][0]["field"] == "transport"
                 if transport == "webrtc":
                     assert checks["transports"] == ["websocket", "webrtc"]
                 response = await service.client.post(
@@ -707,7 +707,7 @@ async def test_realtime_image_assets_use_the_worker_and_keep_rejected_calls_open
             assert invalid.status_code == 400 and invalid.json()["error"]["code"] == "invalid_argument"
     else:
         assert with_image.status_code == 400, with_image.text
-        assert with_image.json()["error"]["details"]["field"] == "draft_asset_ids"
+        assert with_image.json()["error"]["details"]["fields"][0]["field"] == "draft_asset_ids"
         response = await client.post(f"{api}/realtime/sessions", json=request)
         assert response.status_code == 201, response.text
         ticket = response.json()
@@ -1817,7 +1817,7 @@ async def test_voice_fork_redeems_into_a_new_thread_at_the_selected_checkpoint(e
             f"{api}/realtime", params={"agent_id": agent_view["id"], "fork_run_id": root["id"], "model": "other"}
         )
         assert invalid_selection.status_code == 400
-        assert invalid_selection.json()["error"]["details"]["field"] == "model"
+        assert invalid_selection.json()["error"]["details"]["fields"][0]["field"] == "model"
         newer, _ = await talk("Later source message", thread_id=root["thread_id"])
         branch, inherited = await talk("New branch message", fork_run_id=root["id"])
         assert branch["session_id"] == root["session_id"] and branch["thread_id"] != root["thread_id"]

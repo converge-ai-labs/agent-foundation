@@ -11,6 +11,7 @@ from datetime import timedelta
 import anyio
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.models import COMPUTER_ACTIONS, EnvironmentError
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import delete, select
 
 from a13n_service.infra import cursors
@@ -201,12 +202,12 @@ async def update_environment(
 ) -> EnvironmentView:
     """Change instance metadata or idle settings, or verify and replace external connection details."""
     policy_fields = {"idle_policy", "reclamation"} & body.model_fields_set
-    if body.token is not None:
+    if body.token is not MISSING:
         if policy_fields:
             raise invalid(sorted(policy_fields)[0], "Only a managed instance has lifecycle settings")
         token = body.token.get_secret_value()
         return await _reconnect(runtime, actor, workspace_id, environment_id, body, token, if_match=if_match)
-    if body.endpoint is not None:
+    if body.endpoint is not MISSING:
         raise invalid("token", "a new endpoint needs its token")
     async with transaction(runtime.storage) as session:
         environment = await writable(session, actor, workspace_id, environment_id, if_match)
@@ -216,7 +217,7 @@ async def update_environment(
                 raise conflict("environment", environment.id, "connect_only")
             if environment.status in {"deleting", "deleted"}:
                 raise conflict("environment", environment.id, f"environment_{environment.status}")
-            if "idle_policy" in policy_fields:
+            if body.idle_policy is not MISSING:
                 if environment.reclamation is not None:
                     raise invalid("idle_policy", "This instance uses reclamation")
                 if body.idle_policy is None and environment.template_id is None:
@@ -224,15 +225,15 @@ async def update_environment(
                 changes["idle_policy"] = (
                     body.idle_policy.model_dump(mode="json") if body.idle_policy is not None else None
                 )
-            if "reclamation" in policy_fields:
-                if environment.reclamation is None or body.reclamation is None:
+            if body.reclamation is not MISSING:
+                if environment.reclamation is None:
                     raise invalid(
                         "reclamation", "This update requires an existing reclamation policy and a replacement value"
                     )
                 if environment.status in {"creating", "starting"}:
                     raise conflict("environment", environment.id, f"environment_{environment.status}")
                 changes["reclamation"] = body.reclamation.model_dump(mode="json")
-        if body.name is not None:
+        if body.name is not MISSING:
             changes["name"] = body.name
         if assign(environment, changes):
             await session.flush()
@@ -255,20 +256,21 @@ async def _reconnect(
     The device is verified outside any transaction; the precondition then holds for both the verification and the
     write.
     """
-    field = "endpoint" if body.endpoint is not None else "token"
+    field = "endpoint" if body.endpoint is not MISSING else "token"
     async with short_session(runtime.storage) as session:
         environment = await writable(session, actor, workspace_id, environment_id, if_match, lock=False)
         if environment.endpoint is None or environment.device_id is None:
             raise invalid(field, "only an external target has an endpoint and token")
         if environment.status == "deleted":
             raise conflict("environment", environment.id, "environment_deleted")
-        endpoint, device_id = body.endpoint or environment.endpoint, environment.device_id
+        endpoint = environment.endpoint if body.endpoint is MISSING else body.endpoint
+        device_id = environment.device_id
     await external.verify(runtime, environment_id, endpoint, token, device_id=device_id)
     async with transaction(runtime.storage) as session:
         environment = await writable(session, actor, workspace_id, environment_id, if_match)
         environment.endpoint = endpoint
         environment.token = external.seal(runtime.keys, environment, token)
-        if body.name is not None:
+        if body.name is not MISSING:
             environment.name = body.name
         await session.flush()
         audit(session, actor, environment, "update")

@@ -24,8 +24,7 @@ from mcp.types import ToolAnnotations
 from starlette.routing import Match
 from starlette.types import ASGIApp, Scope
 
-from a13n_service.infra.http import MCP_ENTITY_TAG, ErrorEnvelope
-from a13n_service.infra.platform import PLATFORM_METADATA, PlatformOperation
+from a13n_service.infra.http import MCP_EFFECT, MCP_ENTITY_TAG, ErrorEnvelope
 from a13n_service.infra.reads import tool_response
 
 CONTEXT_HEADERS = frozenset({"authorization", "cookie", "x-workspace-id"})
@@ -205,8 +204,12 @@ class ApiTool(Tool):
         error_schema: dict[str, Any],
     ):
         parameters, mappings, entity_tags, empty_body = _input_schema(route)
-        metadata = (target.openapi_extra or {}).get(PLATFORM_METADATA)
-        operation = PlatformOperation.model_validate(metadata) if metadata is not None else None
+        effect = (target.openapi_extra or {}).get(MCP_EFFECT)
+        if effect is None:
+            # Legacy Distribution routes opted in before operation effects were required.
+            effect = "read" if route.method == "GET" else "write"
+        elif effect not in ("read", "write"):
+            raise ValueError(f"MCP operation {name!r} must declare a read or write effect")
         super().__init__(
             name=name,
             description=f"{route.method} {route.path}\n{route.description or route.summary or ''}\n"
@@ -215,12 +218,11 @@ class ApiTool(Tool):
             parameters=parameters,
             output_schema=_output_schema(route, error_schema),
             annotations=ToolAnnotations(
-                read_only_hint=operation.effect == "read" if operation else route.method == "GET",
-                destructive_hint=operation.effect == "write" if operation else route.method != "GET",
+                read_only_hint=effect == "read",
+                destructive_hint=effect == "write",
                 idempotent_hint=False,
                 open_world_hint=True,
             ),
-            meta={PLATFORM_METADATA: metadata} if metadata else None,
         )
         self._app = app
         self._routes = routes

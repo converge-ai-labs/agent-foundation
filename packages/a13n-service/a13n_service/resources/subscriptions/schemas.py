@@ -14,6 +14,7 @@ from pydantic import (
     StringConstraints,
     field_validator,
 )
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.crypto import Envelope
 from a13n_service.infra.ids import ObjectId
@@ -119,22 +120,22 @@ class SubscriptionChanges(BaseModel):
     """Nonsecret changes shared by HTTP and reviewed platform operations."""
 
     model_config = ConfigDict(extra="forbid")
-    name: Name | None = None
-    url: Url | None = None
-    kinds: Kinds | None = None
-    filter: SubscriptionFilter | None = None
-    enabled: bool | None = None
+    name: Name | MISSING = MISSING
+    url: Url | MISSING = MISSING
+    kinds: Kinds | MISSING = MISSING
+    filter: SubscriptionFilter | MISSING = MISSING
+    enabled: bool | MISSING = MISSING
 
     @field_validator("kinds")
     @classmethod
-    def unique_kinds(cls, value: list[LifecycleKind] | None) -> list[LifecycleKind] | None:
-        return None if value is None else list(dict.fromkeys(value))
+    def unique_kinds(cls, value: list[LifecycleKind]) -> list[LifecycleKind]:
+        return list(dict.fromkeys(value))
 
 
 class SubscriptionUpdate(SubscriptionChanges):
     """Secret replacement applies only to newly queued deliveries."""
 
-    signing_secret: SigningSecret | None = None
+    signing_secret: SigningSecret | MISSING = MISSING
 
 
 class Subscription(BaseModel):

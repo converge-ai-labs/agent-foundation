@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from a13n_harness.mount_names import MOUNT_NAME_PATTERN
 from a13n_harness.providers.memory import MemoryAccess
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import Key, ObjectId
 from a13n_service.infra.labels import Labels
@@ -141,13 +142,13 @@ class MemorySpaceCreate(BaseModel):
 
 class MemorySpaceUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: MemoryName | None = None
-    description: Description | None = None
-    labels: Labels | None = None
-    enabled: bool | None = None
-    organization: OrganizationPolicy | None = None
-    guidance: FileMemoryGuidance | None = None
-    always_load: AlwaysLoad | None = None
+    name: MemoryName | MISSING = MISSING
+    description: Description | MISSING | None = MISSING
+    labels: Labels | MISSING = MISSING
+    enabled: bool | MISSING = MISSING
+    organization: OrganizationPolicy | MISSING = MISSING
+    guidance: FileMemoryGuidance | MISSING = MISSING
+    always_load: AlwaysLoad | MISSING = MISSING
 
 
 class MemorySpace(BaseModel):
@@ -200,12 +201,12 @@ class MemoryUpdate(BaseModel):
     """Fields left out stay unchanged; `description: null` clears it and `guide: null` inherits the default."""
 
     model_config = ConfigDict(extra="forbid")
-    name: MemoryName | None = None
-    description: Description | None = None
-    labels: Labels | None = None
-    guide: Guide | None = None
-    guidance: FileMemoryGuidance | None = None
-    always_load: AlwaysLoad | None = None
+    name: MemoryName | MISSING = MISSING
+    description: Description | MISSING | None = MISSING
+    labels: Labels | MISSING = MISSING
+    guide: Guide | MISSING | None = MISSING
+    guidance: FileMemoryGuidance | MISSING = MISSING
+    always_load: AlwaysLoad | MISSING = MISSING
 
 
 class Memory(BaseModel):

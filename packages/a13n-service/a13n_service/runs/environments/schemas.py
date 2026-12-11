@@ -23,6 +23,7 @@ from pydantic import (
     SecretStr,
     StringConstraints,
 )
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.crypto import Envelope
 from a13n_service.infra.ids import ObjectId
@@ -240,11 +241,11 @@ class EnvironmentUpdate(BaseModel):
     requires its token."""
 
     model_config = ConfigDict(extra="forbid")
-    name: EnvironmentName | None = None
-    endpoint: EnvdEndpoint | None = None
-    token: EnvdToken | None = None
-    idle_policy: IdlePolicy | None = None
-    reclamation: Reclamation | None = None
+    name: EnvironmentName | MISSING = MISSING
+    endpoint: EnvdEndpoint | MISSING = MISSING
+    token: EnvdToken | MISSING = MISSING
+    idle_policy: IdlePolicy | MISSING | None = MISSING
+    reclamation: Reclamation | MISSING = MISSING
 
 
 class SessionBindingUpdate(BaseModel):

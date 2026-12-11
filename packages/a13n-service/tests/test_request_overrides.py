@@ -95,7 +95,7 @@ def test_raw_body_cannot_replace_host_owned_fields(api: str) -> None:
     assert not (host_owned - blocked), host_owned - blocked
     with pytest.raises(ServiceError) as refused:
         check_settings(schema, {"extra_body": {"model": None}}, field="model_settings")
-    assert refused.value.details["field"] == "model_settings.extra_body"
+    assert refused.value.details["fields"][0]["field"] == "model_settings.extra_body"
 
 
 @pytest.mark.parametrize(
@@ -158,7 +158,7 @@ def test_provider_owned_headers_remain_reserved_and_defaults_replace_whole() -> 
             model_settings(
                 model.config, provider, {"extra_headers": {name: "secret-value"}}, registry=registry, field="settings"
             )
-        assert refused.value.details["field"] == "settings.extra_headers"
+        assert refused.value.details["fields"][0]["field"] == "settings.extra_headers"
         assert "secret-value" not in str(refused.value)
 
 
@@ -523,7 +523,7 @@ async def test_authoring_and_run_override_reject_provider_header_collisions(
             json={"config": {"model": model["key"], "model_settings": settings}},
         )
         assert response.status_code == 400, response.text
-        assert response.json()["error"]["details"]["field"] == "model_settings.extra_headers"
+        assert response.json()["error"]["details"]["fields"][0]["field"] == "model_settings.extra_headers"
         assert "do-not-echo" not in response.text
         response = await service.client.post(
             f"{service.api}/threads",

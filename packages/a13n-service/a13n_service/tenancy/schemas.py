@@ -14,6 +14,7 @@ from pydantic import (
     SecretStr,
     StringConstraints,
 )
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import ObjectId
 from a13n_service.settings import OIDCBrand
@@ -60,7 +61,7 @@ class Organization(_View):
 
 
 class OrganizationUpdate(_Input):
-    name: Name | None = None
+    name: Name | MISSING = MISSING
 
 
 class OrganizationPage(BaseModel):
@@ -87,7 +88,7 @@ class WorkspaceCreate(_Input):
 
 
 class WorkspaceUpdate(_Input):
-    name: Name | None = None
+    name: Name | MISSING = MISSING
 
 
 class WorkspacePage(BaseModel):
@@ -229,11 +230,11 @@ class ServiceAccountCreate(_Input):
 
 
 class ServiceAccountUpdate(_Input):
-    name: Name | None = None
-    description: Description | None = None
+    name: Name | MISSING = MISSING
+    description: Description | MISSING | None = MISSING
     # Replaces the home-workspace grant, or restores one after the account was retired.
-    role: RoleName | None = None
-    status: Literal["active", "disabled"] | None = None
+    role: RoleName | MISSING = MISSING
+    status: Literal["active", "disabled"] | MISSING = MISSING
 
 
 class ServiceAccountPage(BaseModel):
@@ -289,10 +290,10 @@ class Profile(_View):
 
 
 class ProfileUpdate(_Input):
-    name: Name | None = None
+    name: Name | MISSING = MISSING
     # A new address is confirmed through a one-use link sent to it; changing it requires the current password.
-    email: Email | None = None
-    current_password: Password | None = None
+    email: Email | MISSING = MISSING
+    current_password: Password | MISSING = MISSING
 
 
 class PasswordChange(_Input):

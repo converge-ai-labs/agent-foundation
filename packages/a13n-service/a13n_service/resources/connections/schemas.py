@@ -16,6 +16,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import ObjectId
 from a13n_service.providers.tools import MAX_TOOLS, ToolInfo, unique
@@ -94,17 +95,21 @@ class ConnectionCreate(BaseModel):
 class ConnectionUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = Field(default=None, min_length=1, max_length=128)
+    name: str | MISSING = Field(default=MISSING, min_length=1, max_length=128)
     # Replaces the whole configuration; changing the server, app, setup or client drops the credential.
-    config: ConnectionConfig | None = None
-    auth: ConnectionAuth | None = None
+    config: ConnectionConfig | MISSING = MISSING
+    auth: ConnectionAuth | MISSING = MISSING
     # Replaced whole when present; `null` removes it.
-    credential: EnteredCredential | None = Field(default=None, repr=False, json_schema_extra={"writeOnly": True})
+    credential: EnteredCredential | MISSING | None = Field(
+        default=MISSING, repr=False, json_schema_extra={"writeOnly": True}
+    )
     # Replaced when present, which also drops the tokens obtained with the old one; `null` removes it.
-    client_secret: ClientSecret | None = Field(default=None, repr=False, json_schema_extra={"writeOnly": True})
+    client_secret: ClientSecret | MISSING | None = Field(
+        default=MISSING, repr=False, json_schema_extra={"writeOnly": True}
+    )
     # A disabled connection is listed and refuses new use.
-    enabled: bool | None = None
-    archived: bool | None = None
+    enabled: bool | MISSING = MISSING
+    archived: bool | MISSING = MISSING
 
 
 class ConnectionFailure(BaseModel):

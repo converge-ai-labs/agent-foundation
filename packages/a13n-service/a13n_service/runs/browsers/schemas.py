@@ -102,7 +102,7 @@ class BrowserPage(BaseModel):
     next_cursor: str | None = None
 
 
-class Takeover(BaseModel):
+class BrowserTakeover(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     thread_id: ObjectId | None = None
     lease_seconds: int | None = Field(default=None, ge=1, strict=True)
@@ -115,7 +115,7 @@ class RenewControl(BaseModel):
     lease_seconds: int | None = Field(default=None, ge=1, strict=True)
 
 
-class Viewer(BaseModel):
+class BrowserViewer(BaseModel):
     """Sensitive, authorized control response; excluded from ordinary Browser reads."""
 
     url: str = Field(repr=False)

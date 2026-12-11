@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Request, Response
 
 from a13n_service.infra import images
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, etag_responses, tagged
 from a13n_service.tenancy import organizations, workspaces
 from a13n_service.tenancy.access import OrganizationPath, WorkspacePath
 from a13n_service.tenancy.audit import list_audit_events
@@ -30,14 +30,14 @@ async def list_organizations(
     return await organizations.list_organizations(runtime.storage, actor, limit=limit, cursor=cursor)
 
 
-@router.get("/organizations/{organization_id}", response_model=Organization)
+@router.get("/organizations/{organization_id}", response_model=Organization, responses=etag_responses())
 async def get_organization(
     response: Response, organization_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Organization:
     return tagged(response, await organizations.get_organization(runtime.storage, actor, organization_id))
 
 
-@router.get("/organizations/{organization_id}/update-notices", openapi_extra={"x-a13n-mcp": False})
+@router.get("/organizations/{organization_id}/update-notices")
 async def get_update_notices(
     request: Request, organization_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> UpdateNotices:
@@ -46,7 +46,7 @@ async def get_update_notices(
     return await checker.read(runtime, actor, organization_id)
 
 
-@router.patch("/organizations/{organization_id}", response_model=Organization)
+@router.patch("/organizations/{organization_id}", response_model=Organization, responses=etag_responses())
 async def update_organization(
     response: Response,
     organization_id: str,
@@ -63,7 +63,12 @@ async def update_organization(
     )
 
 
-@router.put("/organizations/{organization_id}/icon", response_model=Organization, openapi_extra=images.UPLOAD)
+@router.put(
+    "/organizations/{organization_id}/icon",
+    response_model=Organization,
+    openapi_extra=images.UPLOAD,
+    responses=etag_responses(),
+)
 async def put_organization_icon(
     response: Response,
     organization_id: str,
@@ -80,7 +85,7 @@ async def put_organization_icon(
     )
 
 
-@router.delete("/organizations/{organization_id}/icon", response_model=Organization)
+@router.delete("/organizations/{organization_id}/icon", response_model=Organization, responses=etag_responses())
 async def delete_organization_icon(
     response: Response, organization_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> Organization:
@@ -107,7 +112,12 @@ async def list_organization_workspaces(
     )
 
 
-@router.post("/organizations/{organization_id}/workspaces", response_model=Workspace, status_code=201)
+@router.post(
+    "/organizations/{organization_id}/workspaces",
+    response_model=Workspace,
+    status_code=201,
+    responses=etag_responses(201),
+)
 async def create_workspace(
     response: Response, organization_id: str, body: WorkspaceCreate, actor: Actor, runtime: CurrentRuntime
 ) -> Workspace:
@@ -134,12 +144,12 @@ async def list_workspaces(
     return await workspaces.list_workspaces(runtime.storage, actor, limit=limit, cursor=cursor)
 
 
-@router.get("/workspaces/{workspace_id}", response_model=Workspace)
+@router.get("/workspaces/{workspace_id}", response_model=Workspace, responses=etag_responses())
 async def get_workspace(response: Response, workspace_id: str, actor: Actor, runtime: CurrentRuntime) -> Workspace:
     return tagged(response, await workspaces.get_workspace(runtime.storage, actor, workspace_id))
 
 
-@router.patch("/workspaces/{workspace_id}", response_model=Workspace)
+@router.patch("/workspaces/{workspace_id}", response_model=Workspace, responses=etag_responses())
 async def update_workspace(
     response: Response,
     workspace_id: str,
@@ -156,7 +166,9 @@ async def update_workspace(
     )
 
 
-@router.put("/workspaces/{workspace_id}/icon", response_model=Workspace, openapi_extra=images.UPLOAD)
+@router.put(
+    "/workspaces/{workspace_id}/icon", response_model=Workspace, openapi_extra=images.UPLOAD, responses=etag_responses()
+)
 async def put_workspace_icon(
     response: Response,
     workspace_id: str,
@@ -173,7 +185,7 @@ async def put_workspace_icon(
     )
 
 
-@router.delete("/workspaces/{workspace_id}/icon", response_model=Workspace)
+@router.delete("/workspaces/{workspace_id}/icon", response_model=Workspace, responses=etag_responses())
 async def delete_workspace_icon(
     response: Response, workspace_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> Workspace:
@@ -191,7 +203,7 @@ async def get_workspace_icon(workspace_id: str, actor: Actor, runtime: CurrentRu
     return await images.serve(runtime.objects, workspace_id, image)
 
 
-@router.post("/workspaces/{workspace_id}/archive", response_model=Workspace)
+@router.post("/workspaces/{workspace_id}/archive", response_model=Workspace, responses=etag_responses())
 async def archive_workspace(
     response: Response, workspace_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> Workspace:

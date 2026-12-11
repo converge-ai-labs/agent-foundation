@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import ValidationError
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -336,7 +337,7 @@ async def update(
             "max_lateness_seconds": config.max_lateness_seconds,
             "invocation": config.invocation.model_dump(mode="json"),
         }
-        if body.target is not None:
+        if body.target is not MISSING:
             if row.app_id is not None:
                 raise conflict("schedule", row.id, "app_managed_schedule_target")
             session_id, thread_id = await resolve_target(

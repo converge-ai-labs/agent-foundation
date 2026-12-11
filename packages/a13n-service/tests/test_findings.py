@@ -198,14 +198,8 @@ async def test_presets_coexist_and_finder_writes_only_findings(service, scripted
     assert selected == dict.fromkeys(preset.TOOLS, "allow")
     others = ("files", "shell", "memory", *(group for group in PLATFORM_GROUPS if group != "execution"))
     assert not any(config["toolsets"][key]["enabled"] for key in others)
-    # Submitting a finding is the one write of the execution group.
-    writes = [
-        (method, path)
-        for path, operations in service.app.openapi()["paths"].items()
-        for method, item in operations.items()
-        if isinstance(item, dict) and item.get("x-a13n-platform") == {"group": "execution", "effect": "write"}
-    ]
-    assert writes == [("post", "/api/v1/findings")]
+    writes = {tool.key for tool in PLATFORM_TOOLS if tool.key in selected and tool.effect == "write"}
+    assert writes == {"create_finding", "record_finding_recurrence"}
     again = await service.client.post("/api/v1/finding-agent")
     assert again.json()["default_revision_id"] == finder.json()["default_revision_id"]
 
@@ -564,7 +558,7 @@ async def test_analysis_metadata_rejects_invalid_selectors_even_without_candidat
             headers={"Idempotency-Key": "invalid-metadata"},
         )
         assert result.status_code == 400, result.text
-        assert result.json()["error"]["details"]["field"] == "attribute"
+        assert result.json()["error"]["details"]["fields"][0]["field"] == "attribute"
     too_many = await service.client.post(
         "/api/v1/finding-analyses",
         json={"attribute": [f"key{index}:value" for index in range(9)]},

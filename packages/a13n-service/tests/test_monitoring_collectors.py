@@ -286,6 +286,8 @@ async def test_reconcile_fences_changed_targets_and_removes_disabled_sources(ser
         assert "test-observation-token" in content
         status = await collector_status(service.runtime, owner, service.tenant.workspace_id, identity)
         assert status.state == "reload_requested"  # No assertion of asynchronous collector application.
+        assert status.checked_at is not None
+        assert status.model_dump(mode="json")["checked_at"] == status.checked_at.isoformat().replace("+00:00", "Z")
         with pytest.raises(ServiceError) as forbidden:
             await collector_status(service.runtime, other, service.tenant.workspace_id, identity)
         assert forbidden.value.code == "forbidden"

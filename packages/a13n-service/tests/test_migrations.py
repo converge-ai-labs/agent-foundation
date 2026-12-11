@@ -4,8 +4,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from a13n_harness.pricing import ModelPricingEntry as HarnessModelPricingEntry
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.migrations.runner import check, heads, migration_connection, upgrade
+from a13n_service.resources.models.schemas import ModelPricingEntry
 from a13n_service.settings import Database
 from alembic import command
 from sqlalchemy import MetaData, create_engine, text
@@ -371,7 +373,10 @@ async def test_catalog_pricing_revision_backfills_existing_models_and_validates_
                 ("local", "none"),
                 ("metered", "catalog"),
             ]
-            assert connection.scalar(text("SELECT pricing FROM models WHERE key = 'fixed'")) == custom["pricing"]
+            stored = connection.scalar(text("SELECT pricing FROM models WHERE key = 'fixed'"))
+            assert "context_window" in stored and "context_window_tokens" not in stored
+            public = ModelPricingEntry.from_pricing(HarnessModelPricingEntry.model_validate(stored))
+            assert public is not None and public.model_dump(mode="json") == custom["pricing"]
             assert connection.scalar(
                 text("SELECT convalidated FROM pg_constraint WHERE conname = 'ck_models_pricing_mode'")
             )

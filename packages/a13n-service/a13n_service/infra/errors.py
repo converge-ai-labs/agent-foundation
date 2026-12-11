@@ -50,8 +50,22 @@ def disabled(kind: str, resource_id: str) -> ServiceError:
     return ServiceError("disabled", f"{kind} {resource_id} is disabled", {"kind": kind, "id": resource_id})
 
 
-def invalid(field: str, reason: str) -> ServiceError:
-    return ServiceError("invalid_argument", f"{field}: {reason}", {"field": field, "reason": reason})
+def invalid(
+    field: str, reason: str, *, message: str | None = None, details: Mapping[str, JsonValue] | None = None
+) -> ServiceError:
+    return ServiceError(
+        "invalid_argument",
+        message or f"{field}: {reason}",
+        {**(details or {}), "fields": [{"field": field, "reason": reason}]},
+    )
+
+
+def field_issue(error: ServiceError) -> dict[str, JsonValue]:
+    """The first field error, for callers that recover a specific invalid reference."""
+    fields = error.details.get("fields")
+    if isinstance(fields, list) and fields and isinstance(fields[0], dict):
+        return fields[0]
+    return {}
 
 
 # The `rate_limited` detail HTTP also sends as `Retry-After`.
@@ -75,7 +89,6 @@ def at_field(path: str) -> Iterator[None]:
     except ServiceError as error:
         if error.code == "forbidden":
             raise ServiceError(error.code, error.message, {**error.details, "field": path}) from None
-        reason = str(error.details.get("reason") or error.message)
-        raise ServiceError(
-            "invalid_argument", f"{path}: {reason}", {**error.details, "field": path, "reason": reason}
-        ) from None
+        reason = field_issue(error).get("reason") or error.details.get("reason")
+        details = {key: value for key, value in error.details.items() if key not in {"field", "fields", "reason"}}
+        raise invalid(path, reason if isinstance(reason, str) else error.code, details=details) from None

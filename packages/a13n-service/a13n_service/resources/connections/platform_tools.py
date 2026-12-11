@@ -5,7 +5,7 @@ from typing import Annotated
 from pydantic import Field
 
 from a13n_service.infra import reads
-from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.errors import ServiceError, field_issue
 from a13n_service.infra.http import PageLimit
 from a13n_service.platform_tools import ToolContext as PlatformContext
 from a13n_service.platform_tools import definition
@@ -53,7 +53,7 @@ async def create_connection(ctx: ToolContext, *, body: ConnectionCreation) -> Sa
             policy=ctx.runtime.endpoint_policy,
         )
     except ServiceError as error:
-        if error.code != "invalid_argument" or error.details.get("field") != "config.setup":
+        if error.code != "invalid_argument" or field_issue(error).get("field") != "config.setup":
             raise
         # The authorized create transaction rolled back. Report required trusted
         # setup explicitly; never ask the model to invent or collect setup secrets.

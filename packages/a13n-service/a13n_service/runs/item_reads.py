@@ -32,7 +32,7 @@ class ItemSummary(BaseModel):
 
 class ItemPage(BaseModel):
     view: Literal["compact", "detailed"]
-    run: read_views.RunSummary
+    run: read_views.RunCompact
     items: list[ItemSummary | Item]
     complete: bool
     # Continue the same filters and direction; empty filtered windows can still have a continuation.

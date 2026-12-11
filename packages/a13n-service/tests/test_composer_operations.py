@@ -4,6 +4,7 @@ import json
 
 import pytest
 from a13n_service.infra.db import transaction
+from a13n_service.infra.errors import ServiceError, at_field
 from a13n_service.platform_catalog import catalog
 from a13n_service.resources.agents.configuration_tools import EgressConfiguration, WebhookConfiguration
 from a13n_service.runs.claim import claim
@@ -160,3 +161,29 @@ async def test_existing_composer_offers_new_operations_without_changing_its_defa
     assert len(candidate["config"]["client_tools"]) == 3
     await service.client.post("/api/v1/agent-composer")
     assert len((await service.client.get(f"/api/v1/agents/{after['id']}/revisions")).json()["items"]) == 2
+
+
+@pytest.mark.parametrize("code", ["not_found", "forbidden"])
+async def test_composer_keeps_its_default_when_an_environment_reference_is_unavailable(
+    service, scripted_model, runs_kit, monkeypatch, code
+):
+    from a13n_service.resources.agents import composer, presets
+
+    await runs_kit.create_model(service, scripted_model)
+    url = "/api/v1/agent-composer"
+    initial = await service.client.post(url)
+    assert initial.status_code == 200, initial.text
+    configuration = composer.configuration
+    monkeypatch.setattr(
+        composer, "configuration", lambda model: configuration(model).model_copy(update={"summarize": True})
+    )
+
+    async def reject_reference(*args, **kwargs):
+        with at_field("default_environment_template_id"):
+            raise ServiceError(code, "Environment template unavailable")
+
+    monkeypatch.setattr(presets, "validate_config", reject_reference)
+    refreshed = await service.client.post(url)
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["default_revision_id"] == initial.json()["default_revision_id"]
+    assert refreshed.headers["etag"] == initial.headers["etag"]

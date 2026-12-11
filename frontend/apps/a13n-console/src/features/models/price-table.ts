@@ -94,7 +94,7 @@ export function priceEntry(
   return {
     provider: base?.provider ?? identity.provider,
     model: base?.model ?? identity.model,
-    context_window: base?.context_window,
+    context_window_tokens: base?.context_window_tokens,
     source: "console",
     source_revision: "manual",
     rules:

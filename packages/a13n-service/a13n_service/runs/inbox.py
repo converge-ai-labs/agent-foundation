@@ -304,14 +304,14 @@ async def editable_entry(session: AsyncSession, thread: ThreadRow, entry_id: str
 
 def edited(entry: InboxEntryRow, change: EntryUpdate) -> Message:
     """The message a pending entry becomes with `change` applied; an explicit null revision unpins it."""
-    set_revision = "agent_revision_id" in change.model_fields_set
     return Message.model_validate(
         {
-            "delivery": change.delivery or entry.delivery,
-            "input": change.input or entry.input,
+            "delivery": entry.delivery,
+            "input": entry.input,
             "agent_id": entry.agent_id,
-            "agent_revision_id": change.agent_revision_id if set_revision else entry.agent_revision_id,
-            "options": change.options or entry.options,
+            "agent_revision_id": entry.agent_revision_id,
+            "options": entry.options,
+            **change.model_dump(),
         }
     )
 

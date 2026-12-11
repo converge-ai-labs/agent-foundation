@@ -43,7 +43,9 @@ async def test_hosted_accounts_restrict_their_endpoints(service) -> None:  # typ
     for config in ({"domain": "https://sandboxes.example"}, {"api_url": "https://10.0.0.1"}):
         body = {"type": "e2b", "name": "E2B", "config": config, "credential": {"api_key": "k"}}
         refused = await service.client.post(collection, json=body)
-        assert refused.status_code == 400 and refused.json()["error"]["details"]["field"] == "config", refused.text
+        assert refused.status_code == 400 and refused.json()["error"]["details"]["fields"][0]["field"] == "config", (
+            refused.text
+        )
 
 
 async def test_hosted_accounts_seal_their_credential_and_check_their_recipes(service) -> None:  # type: ignore[no-untyped-def]
@@ -52,7 +54,9 @@ async def test_hosted_accounts_seal_their_credential_and_check_their_recipes(ser
     for type_, (config, credential, broken) in ACCOUNTS.items():
         body = {"type": type_, "name": type_, "config": config}
         missing = await service.client.post(collection, json=body)
-        assert missing.status_code == 400 and missing.json()["error"]["details"]["field"] == "credential", type_
+        assert (
+            missing.status_code == 400 and missing.json()["error"]["details"]["fields"][0]["field"] == "credential"
+        ), type_
         created = await service.client.post(collection, json={**body, "credential": credential})
         assert created.status_code == 201, created.text
         provider = created.json()
@@ -79,7 +83,9 @@ async def test_hosted_accounts_seal_their_credential_and_check_their_recipes(ser
         )
         assert accepted.status_code == 201, accepted.text
         rejected = await service.client.post(templates, json={**template, "config": {"recipe": broken}})
-        assert rejected.status_code == 400 and rejected.json()["error"]["details"]["field"] == "config.recipe", type_
+        assert (
+            rejected.status_code == 400 and rejected.json()["error"]["details"]["fields"][0]["field"] == "config.recipe"
+        ), type_
 
 
 async def test_e2b_compatible_service_account_and_domain_changes(service) -> None:  # type: ignore[no-untyped-def]

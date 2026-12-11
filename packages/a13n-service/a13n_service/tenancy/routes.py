@@ -8,7 +8,7 @@ from starlette.responses import RedirectResponse
 from a13n_service.infra import images
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
-from a13n_service.infra.http import IfMatch, PageLimit, answer_headers, tagged
+from a13n_service.infra.http import LOGIN_SESSION_ONLY, IfMatch, PageLimit, answer_headers, etag_responses, tagged
 from a13n_service.settings import Settings
 from a13n_service.tenancy import api_keys, invite_links, oidc, users
 from a13n_service.tenancy.access import Authenticated, login_session_required, organization_count
@@ -59,7 +59,7 @@ from a13n_service.tenancy.schemas import (
     UserKeyCreate,
 )
 
-router = APIRouter(prefix="/api/v1", tags=["auth"])
+router = APIRouter(prefix="/api/v1")
 
 
 def _require_passwords(settings: Settings) -> None:
@@ -82,7 +82,7 @@ def _signed_in(response: Response, result: Login, settings: Settings) -> LoginOu
     return LoginOutput(principal_id=result.principal.id, csrf_token=result.csrf_token)
 
 
-@router.post("/auth/login", response_model=LoginOutput)
+@router.post("/auth/login", response_model=LoginOutput, tags=["auth"])
 async def password_login(
     request: Request, response: Response, body: LoginInput, runtime: CurrentRuntime
 ) -> LoginOutput:
@@ -99,7 +99,7 @@ async def password_login(
     return _signed_in(response, result, runtime.settings)
 
 
-@router.post("/auth/bootstrap", response_model=LoginOutput)
+@router.post("/auth/bootstrap", response_model=LoginOutput, tags=["auth"])
 async def bootstrap_administrator(
     request: Request, response: Response, body: BootstrapInput, runtime: CurrentRuntime
 ) -> LoginOutput:
@@ -131,7 +131,13 @@ async def bootstrap_administrator(
     return _signed_in(response, result, runtime.settings)
 
 
-@router.post("/auth/logout", response_model=LogoutRedirect, responses={204: {"description": "Local logout"}})
+@router.post(
+    "/auth/logout",
+    response_model=LogoutRedirect,
+    responses={204: {"description": "Local logout"}},
+    tags=["auth"],
+    openapi_extra=LOGIN_SESSION_ONLY,
+)
 async def logout(
     request: Request, response: Response, credential: Credential, runtime: CurrentRuntime
 ) -> LogoutRedirect | Response:
@@ -148,7 +154,7 @@ async def logout(
     return response
 
 
-@router.get("/auth/session", response_model=SessionProfile)
+@router.get("/auth/session", response_model=SessionProfile, tags=["auth"], openapi_extra=LOGIN_SESSION_ONLY)
 async def session_profile(request: Request, credential: Credential, runtime: CurrentRuntime) -> SessionProfile:
     """Restores a browser session; the CSRF token is stable for the session's lifetime."""
     secret = request.cookies.get(session_cookie(runtime.settings))
@@ -158,7 +164,7 @@ async def session_profile(request: Request, credential: Credential, runtime: Cur
     return SessionProfile(user=user, csrf_token=session_csrf(secret))
 
 
-@router.get("/auth/configuration", response_model=AuthConfiguration)
+@router.get("/auth/configuration", response_model=AuthConfiguration, tags=["auth"])
 async def auth_configuration(response: Response, runtime: CurrentRuntime) -> AuthConfiguration:
     auth = runtime.settings.auth
     response.headers["Cache-Control"] = "no-store"
@@ -192,7 +198,7 @@ def _oidc_cookie_name(settings: Settings, provider_id: str) -> str:
     return f"{'__Host-' if settings.server.https else ''}a13n_oidc_{provider_id}"
 
 
-@router.get("/auth/oidc/{provider_id}/start", response_class=RedirectResponse, status_code=303)
+@router.get("/auth/oidc/{provider_id}/start", response_class=RedirectResponse, status_code=303, tags=["auth"])
 async def start_oidc_sign_in(request: Request, provider_id: str, runtime: CurrentRuntime) -> RedirectResponse:
     """Start sign-in at the configured identity provider in the top-level browser window."""
     settings = runtime.settings
@@ -228,7 +234,7 @@ async def start_oidc_sign_in(request: Request, provider_id: str, runtime: Curren
     return response
 
 
-@router.get("/auth/oidc/{provider_id}/callback", response_class=RedirectResponse, status_code=303)
+@router.get("/auth/oidc/{provider_id}/callback", response_class=RedirectResponse, status_code=303, tags=["auth"])
 async def finish_oidc_sign_in(request: Request, provider_id: str, runtime: CurrentRuntime) -> RedirectResponse:
     """Consume a browser-bound OIDC callback and establish an ordinary Service browser session."""
     settings = runtime.settings
@@ -295,6 +301,7 @@ async def finish_oidc_sign_in(request: Request, provider_id: str, runtime: Curre
             },
         }
     },
+    tags=["auth"],
 )
 async def oidc_backchannel_logout(request: Request, provider_id: str, runtime: CurrentRuntime) -> Response:
     """Revoke OIDC login sessions on receipt of a signed Logout Token from their provider."""
@@ -321,7 +328,7 @@ async def oidc_backchannel_logout(request: Request, provider_id: str, runtime: C
     return Response(status_code=200, headers=headers)
 
 
-@router.post("/auth/password-reset", status_code=204)
+@router.post("/auth/password-reset", status_code=204, tags=["auth"])
 async def request_password_reset(request: Request, body: PasswordReset, runtime: CurrentRuntime) -> None:
     _require_passwords(runtime.settings)
     check_origin(request, runtime.settings)
@@ -329,7 +336,7 @@ async def request_password_reset(request: Request, body: PasswordReset, runtime:
     await users.request_password_reset(runtime.storage, runtime.keys, runtime.settings, body.email)
 
 
-@router.post("/auth/password-reset/confirm", status_code=204)
+@router.post("/auth/password-reset/confirm", status_code=204, tags=["auth"])
 async def confirm_password_reset(request: Request, body: PasswordResetConfirm, runtime: CurrentRuntime) -> None:
     _require_passwords(runtime.settings)
     check_origin(request, runtime.settings)
@@ -337,7 +344,7 @@ async def confirm_password_reset(request: Request, body: PasswordResetConfirm, r
     await users.confirm_password_reset(runtime.storage, body)
 
 
-@router.post("/auth/email-change/confirm", status_code=204)
+@router.post("/auth/email-change/confirm", status_code=204, tags=["auth"])
 async def confirm_email_change(request: Request, body: EmailChangeConfirm, runtime: CurrentRuntime) -> None:
     _require_passwords(runtime.settings)
     check_origin(request, runtime.settings)
@@ -345,7 +352,7 @@ async def confirm_email_change(request: Request, body: EmailChangeConfirm, runti
     await users.confirm_email_change(runtime.storage, body.token)
 
 
-@router.post("/invitations/{invitation_id}/accept", response_model=LoginOutput)
+@router.post("/invitations/{invitation_id}/accept", response_model=LoginOutput, tags=["auth"])
 async def accept(
     request: Request, response: Response, invitation_id: str, body: InvitationAccept, runtime: CurrentRuntime
 ) -> LoginOutput:
@@ -357,7 +364,7 @@ async def accept(
     return _signed_in(response, result, runtime.settings)
 
 
-@router.post("/invite-links/{link_id}/register", response_model=LoginOutput)
+@router.post("/invite-links/{link_id}/register", response_model=LoginOutput, tags=["auth"])
 async def register_with_invite_link(
     request: Request, response: Response, link_id: str, body: InviteLinkRegister, runtime: CurrentRuntime
 ) -> LoginOutput:
@@ -369,19 +376,26 @@ async def register_with_invite_link(
     return _signed_in(response, result, runtime.settings)
 
 
-@router.post("/invite-links/{link_id}/redeem", response_model=InviteLinkRedeemResult)
+@router.post(
+    "/invite-links/{link_id}/redeem",
+    response_model=InviteLinkRedeemResult,
+    tags=["tenancy"],
+    openapi_extra=LOGIN_SESSION_ONLY,
+)
 async def redeem_invite_link(
     link_id: str, body: InviteLinkRedeem, actor: Actor, runtime: CurrentRuntime
 ) -> InviteLinkRedeemResult:
     return await invite_links.redeem(runtime.storage, runtime.access, actor, link_id, body.token)
 
 
-@router.get("/users/me", response_model=Profile, tags=["tenancy"])
+@router.get("/users/me", response_model=Profile, tags=["tenancy"], responses=etag_responses())
 async def get_profile(response: Response, actor: Actor, runtime: CurrentRuntime) -> Profile:
     return tagged(response, await users.get_profile(runtime.storage, actor))
 
 
-@router.patch("/users/me", response_model=Profile, tags=["tenancy"])
+@router.patch(
+    "/users/me", response_model=Profile, tags=["tenancy"], openapi_extra=LOGIN_SESSION_ONLY, responses=etag_responses()
+)
 async def update_profile(
     request: Request,
     response: Response,
@@ -390,7 +404,7 @@ async def update_profile(
     runtime: CurrentRuntime,
     if_match: IfMatch = None,
 ) -> Profile:
-    if body.email is not None:
+    if "email" in body.model_fields_set:
         _require_passwords(runtime.settings)
         await _limit_password_check(request, actor.id)
     return tagged(
@@ -399,14 +413,26 @@ async def update_profile(
     )
 
 
-@router.put("/users/me/avatar", response_model=Profile, tags=["tenancy"], openapi_extra=images.UPLOAD)
+@router.put(
+    "/users/me/avatar",
+    response_model=Profile,
+    tags=["tenancy"],
+    openapi_extra={**images.UPLOAD, **LOGIN_SESSION_ONLY},
+    responses=etag_responses(),
+)
 async def put_user_avatar(
     response: Response, data: ImageBody, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> Profile:
     return tagged(response, await users.change_avatar(runtime.storage, runtime.objects, actor, data, if_match=if_match))
 
 
-@router.delete("/users/me/avatar", response_model=Profile, tags=["tenancy"])
+@router.delete(
+    "/users/me/avatar",
+    response_model=Profile,
+    tags=["tenancy"],
+    openapi_extra=LOGIN_SESSION_ONLY,
+    responses=etag_responses(),
+)
 async def delete_user_avatar(
     response: Response, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> Profile:
@@ -418,7 +444,7 @@ async def get_user_avatar(user_id: str, actor: Actor, runtime: CurrentRuntime) -
     return await images.serve(runtime.objects, user_id, await users.get_avatar(runtime.storage, actor, user_id))
 
 
-@router.get("/users/me/audit-events", response_model=AuditPage, tags=["tenancy"])
+@router.get("/users/me/audit-events", response_model=AuditPage, tags=["tenancy"], openapi_extra=LOGIN_SESSION_ONLY)
 async def list_account_audit_events(
     actor: Actor, runtime: CurrentRuntime, limit: PageLimit = 50, cursor: str | None = None
 ) -> AuditPage:
@@ -426,7 +452,7 @@ async def list_account_audit_events(
     return await list_account_events(runtime.storage, actor, limit=limit, cursor=cursor)
 
 
-@router.post("/users/me/password", status_code=204, tags=["tenancy"])
+@router.post("/users/me/password", status_code=204, tags=["tenancy"], openapi_extra=LOGIN_SESSION_ONLY)
 async def change_password(
     request: Request, body: PasswordChange, credential: Credential, runtime: CurrentRuntime
 ) -> None:
@@ -435,7 +461,7 @@ async def change_password(
     await users.change_password(runtime.storage, credential.principal, body, current_session_id=_session_id(credential))
 
 
-@router.post("/users/me/disable", status_code=204, tags=["tenancy"])
+@router.post("/users/me/disable", status_code=204, tags=["tenancy"], openapi_extra=LOGIN_SESSION_ONLY)
 async def disable_account(
     request: Request, body: AccountDisable, credential: Credential, runtime: CurrentRuntime
 ) -> None:
@@ -446,7 +472,9 @@ async def disable_account(
         clear_session_cookie(answer_headers(request), runtime.settings)
 
 
-@router.get("/users/me/login-sessions", response_model=LoginSessionPage, tags=["tenancy"])
+@router.get(
+    "/users/me/login-sessions", response_model=LoginSessionPage, tags=["tenancy"], openapi_extra=LOGIN_SESSION_ONLY
+)
 async def list_login_sessions(
     credential: Credential, runtime: CurrentRuntime, limit: PageLimit = 50, cursor: str | None = None
 ) -> LoginSessionPage:
@@ -459,7 +487,9 @@ async def list_login_sessions(
     )
 
 
-@router.delete("/users/me/login-sessions/{session_id}", status_code=204, tags=["tenancy"])
+@router.delete(
+    "/users/me/login-sessions/{session_id}", status_code=204, tags=["tenancy"], openapi_extra=LOGIN_SESSION_ONLY
+)
 async def revoke_login_session(
     request: Request, session_id: str, credential: Credential, runtime: CurrentRuntime
 ) -> None:
@@ -479,13 +509,15 @@ async def list_user_keys(
     return await api_keys.list_user_keys(runtime.storage, actor, workspace_id=workspace_id, limit=limit, cursor=cursor)
 
 
-@router.post("/users/me/keys", response_model=IssuedKey, status_code=201, tags=["tenancy"])
+@router.post(
+    "/users/me/keys", response_model=IssuedKey, status_code=201, tags=["tenancy"], openapi_extra=LOGIN_SESSION_ONLY
+)
 async def create_user_key(body: UserKeyCreate, actor: Actor, runtime: CurrentRuntime) -> IssuedKey:
     """Needs a login session: an API key never issues keys, so a leaked key cannot outlive its revocation."""
     return await api_keys.create_user_key(runtime.storage, runtime.access, actor, body)
 
 
-@router.delete("/users/me/keys/{key_id}", response_model=ApiKey, tags=["tenancy"])
+@router.delete("/users/me/keys/{key_id}", response_model=ApiKey, tags=["tenancy"], responses=etag_responses())
 async def revoke_user_key(
     response: Response, key_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> ApiKey:

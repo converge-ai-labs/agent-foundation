@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Response
 
 from a13n_service.app_provenance import AppIdFilter
-from a13n_service.infra.http import IfMatch, PageLimit, etag, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, etag, etag_responses, mcp_operation, tagged
 from a13n_service.providers.environment.kubernetes import LogQuery, Logs
 from a13n_service.providers.metrics import QueryResult
 from a13n_service.runs.environments import (
@@ -48,7 +48,7 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = APIRouter(prefix="/api/v1", tags=["environments"])
 
 
-@router.get("/environments", response_model=EnvironmentPage, openapi_extra={"x-a13n-mcp": True})
+@router.get("/environments", response_model=EnvironmentPage, openapi_extra=mcp_operation("read"))
 async def list_environments(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
@@ -63,7 +63,13 @@ async def list_environments(
     )
 
 
-@router.post("/environments", response_model=EnvironmentView, status_code=201, openapi_extra={"x-a13n-mcp": True})
+@router.post(
+    "/environments",
+    responses=etag_responses(201),
+    response_model=EnvironmentView,
+    status_code=201,
+    openapi_extra=mcp_operation("write"),
+)
 async def create_environment(
     runtime: CurrentRuntime,
     response: Response,
@@ -80,7 +86,12 @@ async def create_environment(
     return tagged(response, result)
 
 
-@router.get("/environments/{environment_id}", response_model=EnvironmentView, openapi_extra={"x-a13n-mcp": True})
+@router.get(
+    "/environments/{environment_id}",
+    responses=etag_responses(),
+    response_model=EnvironmentView,
+    openapi_extra=mcp_operation("read"),
+)
 async def get_environment(
     runtime: CurrentRuntime, response: Response, workspace_id: WorkspaceId, environment_id: str, actor: Actor
 ) -> EnvironmentView:
@@ -93,7 +104,7 @@ async def get_environment(
 @router.get(
     "/environments/{environment_id}/kubernetes/diagnostics",
     response_model=kubernetes.InstanceDiagnostics,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("read"),
 )
 async def get_kubernetes_environment_diagnostics(
     runtime: CurrentRuntime,
@@ -107,7 +118,7 @@ async def get_kubernetes_environment_diagnostics(
 @router.get(
     "/environments/{environment_id}/kubernetes/logs",
     response_model=Logs,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("read"),
 )
 async def get_kubernetes_environment_logs(
     runtime: CurrentRuntime,
@@ -119,7 +130,12 @@ async def get_kubernetes_environment_logs(
     return await kubernetes.logs(runtime, actor, workspace_id, environment_id, query)
 
 
-@router.patch("/environments/{environment_id}", response_model=EnvironmentView, openapi_extra={"x-a13n-mcp": True})
+@router.patch(
+    "/environments/{environment_id}",
+    responses=etag_responses(),
+    response_model=EnvironmentView,
+    openapi_extra=mcp_operation("write"),
+)
 async def update_environment(
     runtime: CurrentRuntime,
     response: Response,
@@ -136,7 +152,6 @@ async def update_environment(
 @router.post(
     "/environments/{environment_id}/metrics/query",
     response_model=QueryResult | LocalResult,
-    openapi_extra={"x-a13n-mcp": False},
 )
 async def query_environment_metrics(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, environment_id: str, body: EnvironmentQuery, actor: Actor
@@ -147,7 +162,6 @@ async def query_environment_metrics(
 @router.get(
     "/environments/{environment_id}/metrics/collector",
     response_model=CollectorStatus,
-    openapi_extra={"x-a13n-mcp": False},
 )
 async def get_collector_status(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, environment_id: str, actor: Actor
@@ -157,8 +171,8 @@ async def get_collector_status(
 
 @router.put(
     "/environments/{environment_id}/metrics-binding",
+    responses=etag_responses(),
     response_model=EnvironmentView,
-    openapi_extra={"x-a13n-mcp": False},
 )
 async def select_metrics_source(
     runtime: CurrentRuntime,
@@ -184,8 +198,9 @@ async def select_metrics_source(
 
 @router.put(
     "/environments/{environment_id}/debug-hold",
+    responses=etag_responses(),
     response_model=EnvironmentView,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("write"),
 )
 async def set_environment_debug_hold(
     runtime: CurrentRuntime,
@@ -211,9 +226,10 @@ async def set_environment_debug_hold(
 
 @router.post(
     "/environments/{environment_id}/stop",
+    responses=etag_responses(202),
     response_model=EnvironmentView,
     status_code=202,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("write"),
 )
 async def stop_environment(
     runtime: CurrentRuntime,
@@ -229,9 +245,10 @@ async def stop_environment(
 
 @router.post(
     "/environments/{environment_id}/start",
+    responses=etag_responses(202),
     response_model=EnvironmentView,
     status_code=202,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("write"),
 )
 async def start_environment(
     runtime: CurrentRuntime,
@@ -247,9 +264,10 @@ async def start_environment(
 
 @router.delete(
     "/environments/{environment_id}",
+    responses=etag_responses(202),
     response_model=EnvironmentView,
     status_code=202,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("write"),
 )
 async def delete_environment(
     runtime: CurrentRuntime,
@@ -263,7 +281,12 @@ async def delete_environment(
     return tagged(response, result)
 
 
-@router.get("/threads/{thread_id}/environments", response_model=MountPage, openapi_extra={"x-a13n-mcp": True})
+@router.get(
+    "/threads/{thread_id}/environments",
+    responses=etag_responses(),
+    response_model=MountPage,
+    openapi_extra=mcp_operation("read"),
+)
 async def list_environment_mounts(
     runtime: CurrentRuntime, response: Response, workspace_id: WorkspaceId, thread_id: str, actor: Actor
 ) -> MountPage:
@@ -273,7 +296,11 @@ async def list_environment_mounts(
 
 
 @router.post(
-    "/threads/{thread_id}/environments", response_model=MountView, status_code=201, openapi_extra={"x-a13n-mcp": True}
+    "/threads/{thread_id}/environments",
+    responses=etag_responses(201),
+    response_model=MountView,
+    status_code=201,
+    openapi_extra=mcp_operation("write"),
 )
 async def add_environment_mount(
     runtime: CurrentRuntime,
@@ -289,7 +316,12 @@ async def add_environment_mount(
     return mount
 
 
-@router.delete("/threads/{thread_id}/environments/{name}", status_code=204, openapi_extra={"x-a13n-mcp": True})
+@router.delete(
+    "/threads/{thread_id}/environments/{name}",
+    responses=etag_responses(204),
+    status_code=204,
+    openapi_extra=mcp_operation("write"),
+)
 async def remove_environment_mount(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
@@ -302,7 +334,12 @@ async def remove_environment_mount(
     return Response(status_code=204, headers={"ETag": etag(thread_id, version)})
 
 
-@router.patch("/threads/{thread_id}/environments/{name}", response_model=MountView, openapi_extra={"x-a13n-mcp": True})
+@router.patch(
+    "/threads/{thread_id}/environments/{name}",
+    responses=etag_responses(),
+    response_model=MountView,
+    openapi_extra=mcp_operation("write"),
+)
 async def update_environment_mount(
     runtime: CurrentRuntime,
     response: Response,
@@ -322,8 +359,9 @@ async def update_environment_mount(
 
 @router.get(
     "/threads/{thread_id}/session-bindings/{environment_id}/{name}",
+    responses=etag_responses(),
     response_model=SessionBindingView,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("read"),
 )
 async def get_session_binding(
     runtime: CurrentRuntime,
@@ -341,8 +379,9 @@ async def get_session_binding(
 
 @router.put(
     "/threads/{thread_id}/session-bindings/{environment_id}/{name}",
+    responses=etag_responses(),
     response_model=SessionBindingView,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("write"),
 )
 async def update_session_binding(
     runtime: CurrentRuntime,
@@ -372,7 +411,7 @@ async def update_session_binding(
 @router.post(
     "/environments/{environment_id}/computer/check",
     response_model=ComputerCheck,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("read"),
 )
 async def check_computer(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, environment_id: str, actor: Actor
@@ -384,7 +423,7 @@ async def check_computer(
 @router.get(
     "/environments/{environment_id}/creation",
     response_model=e2b_creation.CreationProgress | None,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("read"),
 )
 async def get_environment_creation(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, environment_id: str, actor: Actor, response: Response
@@ -395,9 +434,10 @@ async def get_environment_creation(
 
 @router.post(
     "/environments/{environment_id}/retry-creation",
+    responses=etag_responses(202),
     response_model=EnvironmentView,
     status_code=202,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("write"),
 )
 async def retry_environment_creation(
     runtime: CurrentRuntime,
@@ -413,7 +453,6 @@ async def retry_environment_creation(
 @router.get(
     "/environments/{environment_id}/desktop-preview",
     response_class=Response,
-    openapi_extra={"x-a13n-mcp": False},
     responses={200: {"content": {"image/png": {}, "image/jpeg": {}}}},
 )
 async def get_environment_desktop_preview(
@@ -427,7 +466,7 @@ async def get_environment_desktop_preview(
     )
 
 
-@router.post("/environments/{environment_id}/files", openapi_extra={"x-a13n-mcp": False})
+@router.post("/environments/{environment_id}/files")
 async def access_instance_files(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
@@ -439,7 +478,7 @@ async def access_instance_files(
     return await project_files.operate(runtime, environment_id, body, source)
 
 
-@router.post("/threads/{thread_id}/environments/{mount_name}/files", openapi_extra={"x-a13n-mcp": False})
+@router.post("/threads/{thread_id}/environments/{mount_name}/files")
 async def access_mounted_files(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,

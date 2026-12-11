@@ -8,6 +8,7 @@ import { ApiError } from "../../service-client";
 import {
   allPages,
   data,
+  fieldIssues,
   ifMatch,
   type representation,
   type Schema,
@@ -270,9 +271,9 @@ export function TemplateConfig({
   // mount outside the operator's directories; the refusal reads beside it.
   const recipeRefusal =
     save.error instanceof ApiError &&
-    save.error.code === "invalid_argument" &&
-    (save.error.details.field === "config.recipe" ||
-      save.error.details.field === "recipe")
+    fieldIssues(save.error).some(({ field }) =>
+      /^(?:body\.)?(?:config\.)?recipe$/.test(field),
+    )
       ? save.error.message
       : undefined;
   const templateOutcomeUnknown =

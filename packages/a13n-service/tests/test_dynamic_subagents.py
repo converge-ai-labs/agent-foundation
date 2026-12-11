@@ -447,7 +447,7 @@ async def test_control_names_are_reserved_only_when_tools_are_exposed(service, s
         service, root["thread"]["id"], runs_kit.message(ordinary, "Use client tool", delivery="next_run")
     )
     assert collision.status_code == 400, collision.text
-    assert collision.json()["error"]["details"]["field"] == "client_tools.0.name"
+    assert collision.json()["error"]["details"]["fields"][0]["field"] == "client_tools.0.name"
 
 
 @pytest.mark.anyio

@@ -972,7 +972,7 @@ async def test_patch_app_egress_secrets_in_each_shared_binding(
         alias = ref.model_copy(update={"env": "SECOND_APP_TOKEN"})
         with pytest.raises(ServiceError) as revoked:
             await threads.update_app_egress_secrets(db, runtime, ws, **args, set_secrets=[alias])
-        assert revoked.value.details["reason"] == "credential_revoked"
+        assert revoked.value.details["fields"][0]["reason"] == "credential_revoked"
         assert cached_credential.state == "revoked"
         assert (await saved(db, root.id)).version == root_before
         assert (await saved(db, shared_id)).version == child_before
@@ -1228,7 +1228,7 @@ async def test_read_asset_content_returns_verified_bytes_respects_scope_retireme
         with pytest.raises(ServiceError) as invalid_limit:
             await threads.read_asset_content(runtime, ws, created.id, max_bytes=bad_limit)
         assert invalid_limit.value.code == "invalid_argument"
-        assert invalid_limit.value.details["field"] == "max_bytes"
+        assert invalid_limit.value.details["fields"][0]["field"] == "max_bytes"
 
     with pytest.raises(ServiceError) as too_large:
         await threads.read_asset_content(runtime, ws, created.id, max_bytes=len(payload) - 1)

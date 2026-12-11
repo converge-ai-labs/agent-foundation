@@ -2,8 +2,7 @@
 
 from fastapi import APIRouter, Request, Response
 
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
-from a13n_service.infra.platform import platform_operation
+from a13n_service.infra.http import IfMatch, PageLimit, etag_responses, mcp_operation, tagged
 from a13n_service.providers.registry import ProviderKind
 from a13n_service.resources.providers import discovery, oauth, service, vercel_options
 from a13n_service.resources.providers.oauth import (
@@ -45,11 +44,12 @@ def _add_routes(row_type: type[ProviderRow]) -> None:
     # Every kind shares these handlers; the summary and operation name carry the kind.
     @router.post(
         collection,
+        responses=etag_responses(201),
         response_model=Provider,
         status_code=201,
         summary=f"Create {kind} provider",
         name=f"create_{kind}_provider",
-        openapi_extra={"x-a13n-mcp": True},
+        openapi_extra=mcp_operation("write"),
     )
     async def create_provider(
         response: Response, workspace_id: WorkspaceId, body: ProviderCreate, actor: Actor, runtime: CurrentRuntime
@@ -64,7 +64,7 @@ def _add_routes(row_type: type[ProviderRow]) -> None:
         response_model=ProviderPage,
         summary=f"List {kind} providers",
         name=f"list_{kind}_providers",
-        openapi_extra=platform_operation("providers", "read") if kind != "memory" else {"x-a13n-mcp": True},
+        openapi_extra=mcp_operation("read"),
     )
     async def list_providers(
         workspace_id: WorkspaceId,
@@ -77,10 +77,11 @@ def _add_routes(row_type: type[ProviderRow]) -> None:
 
     @router.get(
         item,
+        responses=etag_responses(),
         response_model=Provider,
         summary=f"Get {kind} provider",
         name=f"get_{kind}_provider",
-        openapi_extra=platform_operation("providers", "read") if kind != "memory" else {"x-a13n-mcp": True},
+        openapi_extra=mcp_operation("read"),
     )
     async def get_provider(
         response: Response, workspace_id: WorkspaceId, provider_id: str, actor: Actor, runtime: CurrentRuntime
@@ -90,10 +91,11 @@ def _add_routes(row_type: type[ProviderRow]) -> None:
 
     @router.patch(
         item,
+        responses=etag_responses(),
         response_model=Provider,
         summary=f"Update {kind} provider",
         name=f"update_{kind}_provider",
-        openapi_extra={"x-a13n-mcp": True},
+        openapi_extra=mcp_operation("write"),
     )
     async def update_provider(
         response: Response,
@@ -125,7 +127,7 @@ def _add_routes(row_type: type[ProviderRow]) -> None:
         response_model=ProviderTest,
         summary=f"Test {kind} provider",
         name=f"test_{kind}_provider",
-        openapi_extra=platform_operation("providers", "write") if kind != "memory" else {"x-a13n-mcp": True},
+        openapi_extra=mcp_operation("write"),
     )
     async def test_provider(
         workspace_id: WorkspaceId, provider_id: str, actor: Actor, runtime: CurrentRuntime
@@ -154,7 +156,7 @@ for _row_type in (
     _add_routes(_row_type)
 
 
-@router.get("/provider-types/{kind}", response_model=ProviderTypePage, openapi_extra={"x-a13n-mcp": True})
+@router.get("/provider-types/{kind}", response_model=ProviderTypePage, openapi_extra=mcp_operation("read"))
 async def list_provider_types(kind: ProviderKind, actor: Actor, runtime: CurrentRuntime) -> ProviderTypePage:
     return service.list_provider_types(runtime.registry, kind)
 
@@ -219,7 +221,7 @@ async def disconnect_model_authorization(
 @router.get(
     "/model-providers/{provider_id}/models",
     response_model=list[ProviderModel],
-    openapi_extra=platform_operation("providers", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def discover_model_provider_models(
     request: Request, workspace_id: WorkspaceId, provider_id: str, actor: Actor, runtime: CurrentRuntime
@@ -240,7 +242,7 @@ async def discover_model_provider_models(
 @router.post(
     "/environment-provider-options/vercel",
     response_model=vercel_options.VercelOptions,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("read"),
 )
 async def vercel_provider_options(
     workspace_id: WorkspaceId, body: vercel_options.VercelOptionsRequest, actor: Actor, runtime: CurrentRuntime

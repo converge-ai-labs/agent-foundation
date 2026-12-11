@@ -4,8 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response
 
-from a13n_service.infra.http import IfMatch, PageLimit, download_headers, tagged
-from a13n_service.infra.platform import platform_operation
+from a13n_service.infra.http import IfMatch, PageLimit, download_headers, etag_responses, mcp_operation, tagged
 from a13n_service.resources.requests import CurrentRuntime
 from a13n_service.resources.revisions import Search
 from a13n_service.resources.skills import content, service
@@ -28,7 +27,9 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = APIRouter(prefix="/api/v1/skills", tags=["skills"])
 
 
-@router.post("", response_model=Skill, status_code=201, openapi_extra=platform_operation("skills", "write"))
+@router.post(
+    "", responses=etag_responses(201), response_model=Skill, status_code=201, openapi_extra=mcp_operation("write")
+)
 async def create_skill(
     request: Request,
     response: Response,
@@ -42,7 +43,7 @@ async def create_skill(
     return tagged(response, result)
 
 
-@router.post("/validate", response_model=SkillManifest, openapi_extra=platform_operation("skills", "read"))
+@router.post("/validate", response_model=SkillManifest, openapi_extra=mcp_operation("read"))
 async def validate_skill(
     request: Request, workspace_id: WorkspaceId, body: SkillValidate, actor: Actor, runtime: CurrentRuntime
 ) -> SkillManifest:
@@ -52,7 +53,7 @@ async def validate_skill(
     return await service.validate_package(runtime.storage, runtime.objects, github, actor, workspace_id, body.source)
 
 
-@router.get("", response_model=SkillPage, openapi_extra=platform_operation("skills", "read"))
+@router.get("", response_model=SkillPage, openapi_extra=mcp_operation("read"))
 async def list_skills(
     workspace_id: WorkspaceId,
     actor: Actor,
@@ -80,7 +81,11 @@ async def list_skills(
 
 
 @router.post(
-    "/{skill_id}/duplicate", response_model=Skill, status_code=201, openapi_extra=platform_operation("skills", "write")
+    "/{skill_id}/duplicate",
+    responses=etag_responses(201),
+    response_model=Skill,
+    status_code=201,
+    openapi_extra=mcp_operation("write"),
 )
 async def duplicate_skill(
     response: Response,
@@ -94,14 +99,14 @@ async def duplicate_skill(
     return tagged(response, result)
 
 
-@router.get("/{skill_id}", response_model=Skill, openapi_extra=platform_operation("skills", "read"))
+@router.get("/{skill_id}", responses=etag_responses(), response_model=Skill, openapi_extra=mcp_operation("read"))
 async def get_skill(
     response: Response, workspace_id: WorkspaceId, skill_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Skill:
     return tagged(response, await service.get_skill(runtime.storage, actor, workspace_id, skill_id))
 
 
-@router.patch("/{skill_id}", response_model=Skill, openapi_extra=platform_operation("skills", "write"))
+@router.patch("/{skill_id}", responses=etag_responses(), response_model=Skill, openapi_extra=mcp_operation("write"))
 async def update_skill(
     response: Response,
     workspace_id: WorkspaceId,
@@ -116,7 +121,9 @@ async def update_skill(
     return tagged(response, result)
 
 
-@router.post("/{skill_id}/archive", response_model=Skill, openapi_extra=platform_operation("skills", "write"))
+@router.post(
+    "/{skill_id}/archive", responses=etag_responses(), response_model=Skill, openapi_extra=mcp_operation("write")
+)
 async def archive_skill(
     response: Response,
     workspace_id: WorkspaceId,
@@ -132,7 +139,9 @@ async def archive_skill(
     return tagged(response, result)
 
 
-@router.post("/{skill_id}/unarchive", response_model=Skill, openapi_extra=platform_operation("skills", "write"))
+@router.post(
+    "/{skill_id}/unarchive", responses=etag_responses(), response_model=Skill, openapi_extra=mcp_operation("write")
+)
 async def unarchive_skill(
     response: Response,
     workspace_id: WorkspaceId,
@@ -151,7 +160,7 @@ async def unarchive_skill(
     "/{skill_id}/revisions",
     response_model=SkillRevision,
     status_code=201,
-    openapi_extra=platform_operation("skills", "write"),
+    openapi_extra=mcp_operation("write"),
 )
 async def create_skill_revision(
     request: Request,
@@ -169,9 +178,7 @@ async def create_skill_revision(
     )
 
 
-@router.get(
-    "/{skill_id}/revisions", response_model=SkillRevisionPage, openapi_extra=platform_operation("skills", "read")
-)
+@router.get("/{skill_id}/revisions", response_model=SkillRevisionPage, openapi_extra=mcp_operation("read"))
 async def list_skill_revisions(
     workspace_id: WorkspaceId,
     skill_id: str,
@@ -186,7 +193,7 @@ async def list_skill_revisions(
 @router.get(
     "/{skill_id}/revisions/{revision_id}",
     response_model=SkillRevision,
-    openapi_extra=platform_operation("skills", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_skill_revision(
     workspace_id: WorkspaceId, skill_id: str, revision_id: str, actor: Actor, runtime: CurrentRuntime
@@ -196,8 +203,9 @@ async def get_skill_revision(
 
 @router.post(
     "/{skill_id}/revisions/{revision_id}/set-default",
+    responses=etag_responses(),
     response_model=Skill,
-    openapi_extra=platform_operation("skills", "write"),
+    openapi_extra=mcp_operation("write"),
 )
 async def set_default_skill_revision(
     response: Response,

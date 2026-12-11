@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from pydantic import JsonValue, SecretStr, ValidationError
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -166,14 +167,16 @@ async def update_connection(
     registry: Registry,
     policy: EndpointPolicy,
 ) -> Connection:
-    replaces_credential = "credential" in body.model_fields_set
+    replaces_credential = body.credential is not MISSING
+    credential = body.credential if replaces_credential else None
+    client_secret = None if body.client_secret is MISSING else body.client_secret
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
         row = await find_row(session, actor, ConnectionRow, scope, connection_id, "write", lock=True)
         require_match(if_match, row.id, row.version)
         stored = parse_config(row.type, row.config)
         config = stored
-        if body.config is not None:
+        if body.config is not MISSING:
             config = await _validated_config(
                 session,
                 actor,
@@ -184,10 +187,8 @@ async def update_connection(
                 registry=registry,
                 policy=policy,
             )
-        auth = body.auth or row.auth
-        _check_auth(
-            row.type, auth, config, body.credential, body.client_secret, replaces_credential=replaces_credential
-        )
+        auth = row.auth if body.auth is MISSING else body.auth
+        _check_auth(row.type, auth, config, credential, client_secret, replaces_credential=replaces_credential)
         rebound = _identity(row.auth, stored) != _identity(auth, config)
         keeps_secret = "client_secret" not in body.model_fields_set and _client(row.auth, stored) == _client(
             auth, config
@@ -195,21 +196,21 @@ async def update_connection(
         changed = assign(
             row, {**given(body, "name", "auth", "enabled", "archived"), "config": config.model_dump(mode="json")}
         )
-        if replaces_credential and (body.credential is not None or row.credential is not None):
+        if replaces_credential and (credential is not None or row.credential is not None):
             changed.append("credential")
-        if body.client_secret is not None or (row.client_secret is not None and not keeps_secret):
+        if client_secret is not None or (row.client_secret is not None and not keeps_secret):
             changed.append("client_secret")
         if rebound or {"credential", "client_secret"} & set(changed):
             invalidate(row)
             drop_credential(row)
             row.failure = None
             row.status = _unauthorized_status(auth)
-        if body.credential is not None:
-            _store_entered(keys, row, body.credential)
+        if credential is not None:
+            _store_entered(keys, row, credential)
         if "client_secret" in changed:
             row.client_secret = None
-            if body.client_secret is not None:
-                _store_client_secret(keys, row, body.client_secret)
+            if client_secret is not None:
+                _store_client_secret(keys, row, client_secret)
         if record_update(session, actor, row, changed):
             await session.flush()
         return connection_view(row)
