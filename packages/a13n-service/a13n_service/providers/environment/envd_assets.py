@@ -6,7 +6,7 @@ from typing import Literal
 from .envd_release import download_command
 
 Profile = Literal["headless", "desktop"]
-SOURCE_REVISION = "de37b16263a80a7e9d92f5dd4a1a7452553b4644"
+SOURCE_REVISION = "49eff71f04cc34bd67aee5319d919ad3efb7a87c"
 BASE_IMAGE = "debian:trixie-slim@sha256:4876fdea29cac1a33a3195f1eb1952feb1fca7dd6dd00be3e2f1879cf20d34d2"
 HEADLESS_FILES = (
     (
@@ -29,7 +29,7 @@ DESKTOP_FILES = (
     (
         "packages/a13n-service/a13n_service/providers/environment/desktop_guest.py",
         "/opt/a13n-desktop-access.py",
-        "31258fa2bf58bce9abb953124d445642d6c18eb7b47f084f2f734e320387f09d",
+        "ce1be9c1c8864ad6408107466d21c1e05a8daf04836822e568572fc67157cf46",
     ),
 )
 

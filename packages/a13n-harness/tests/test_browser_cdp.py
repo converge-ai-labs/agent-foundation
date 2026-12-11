@@ -118,19 +118,16 @@ async def test_direct_connection_closes_only_its_page_on_exception(monkeypatch, 
 
 
 async def test_cdp_discovery_accepts_http_base_urls_and_preserves_query(monkeypatch):
-    original = httpx2.AsyncClient
     urls = []
 
     def response(request):
         urls.append(str(request.url))
         return httpx2.Response(200, json={"webSocketDebuggerUrl": "wss://browser.example/devtools/browser/test"})
 
-    monkeypatch.setattr(
-        httpx2, "AsyncClient", lambda **kwargs: original(transport=httpx2.MockTransport(response), **kwargs)
-    )
+    monkeypatch.setattr(httpx2, "AsyncHTTPTransport", lambda **kwargs: httpx2.MockTransport(response))
     assert (
         await websocket_url("https://browser.example/cdp?token=example")
-        == "wss://browser.example/devtools/browser/test"
+        == "wss://browser.example/cdp/devtools/browser/test"
     )
     assert urls == ["https://browser.example/cdp/json/version?token=example"]
     assert (
@@ -139,13 +136,10 @@ async def test_cdp_discovery_accepts_http_base_urls_and_preserves_query(monkeypa
 
 
 async def test_discovery_failure_is_a_browser_error(monkeypatch):
-    original = httpx2.AsyncClient
     monkeypatch.setattr(
         httpx2,
-        "AsyncClient",
-        lambda **kwargs: original(
-            transport=httpx2.MockTransport(lambda request: httpx2.Response(200, json={})), **kwargs
-        ),
+        "AsyncHTTPTransport",
+        lambda **kwargs: httpx2.MockTransport(lambda request: httpx2.Response(200, json={})),
     )
     with pytest.raises(BrowserError, match="Cannot discover"):
         await websocket_url("http://localhost:9222")

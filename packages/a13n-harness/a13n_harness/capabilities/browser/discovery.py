@@ -96,11 +96,16 @@ async def read_cdp_discovery(response: httpx2.Response) -> str:
         or response.headers.get("content-encoding", "identity").lower() != "identity"
     ):
         raise ValueError("Unusable CDP discovery response")
-    data = bytearray()
-    async for chunk in response.aiter_raw():
-        if len(data) + len(chunk) > 64 * 1024:
+    if response.is_stream_consumed:
+        if len(response.content) > 64 * 1024:
             raise ValueError("CDP discovery is too large")
-        data.extend(chunk)
+        data: bytes | bytearray = response.content
+    else:
+        data = bytearray()
+        async for chunk in response.aiter_raw():
+            if len(data) + len(chunk) > 64 * 1024:
+                raise ValueError("CDP discovery is too large")
+            data.extend(chunk)
     document = json.loads(data)
     if not isinstance(document, dict) or not isinstance(advertised := document.get("webSocketDebuggerUrl"), str):
         raise ValueError("No browser debugger URL")
@@ -129,6 +134,9 @@ async def fetch_cdp_discovery(
 async def discover_cdp(endpoint: str, headers: Mapping[str, str] | None = None, *, timeout: float = 5) -> CdpEndpoint:
     try:
         parsed = parse_cdp_url(endpoint)
+    except ValueError:
+        raise BrowserError("Use an HTTP(S) CDP base URL or a WS(S) debugger URL.") from None
+    try:
         for name in headers or {}:
             validate_cdp_header(name)
         if parsed.scheme in {"ws", "wss"}:

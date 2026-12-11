@@ -478,9 +478,12 @@ class HostBrowsers:
 
     async def enable(self, thread_id: str) -> BrowserState:
         await self.authorize(thread_id)
-        result = await self.inspect(self.configuration)
-        if not result.ready:
-            raise failure(result.message, "runtime_not_ready")
+        if self.driver is None:
+            await require_browser(self.configuration, no_sandbox=self.no_sandbox)
+        else:
+            result = await self.driver.check()
+            if not result.ready:
+                raise failure(result.message, "runtime_not_ready")
         self.bindings.setdefault(thread_id, Binding())
         return self.state(thread_id)
 
