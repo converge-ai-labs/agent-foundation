@@ -6,7 +6,7 @@ import {
   metadataIcons,
   type MetadataField,
 } from "./navigation-display";
-import { memo, useContext, useId, useRef, useState } from "react";
+import { memo, useContext, useEffect, useId, useRef, useState } from "react";
 import { NavLink, useNavigate, useLocation } from "react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -223,6 +223,8 @@ function ThreadRowView({
   const [actionsMenu] = useState(() => MenuCreateHandle());
   const actionsId = useId();
   const actionsButton = useRef<HTMLButtonElement>(null);
+  const quickArchiveButton = useRef<HTMLButtonElement>(null);
+  const restoreQuickArchiveFocus = useRef(false);
   const canStar = row.thread.role !== "worker" && !row.thread.parent_thread_id;
   const canPin =
     canStar &&
@@ -317,6 +319,24 @@ function ThreadRowView({
     )
       navigate(newConversationPath(row.thread.configuration.project_id));
   });
+  const canArchive =
+    row.thread.configuration.agent_source.kind !== "live" &&
+    row.thread.thread_id !== "thread_bot" &&
+    !row.thread.memory_scope &&
+    !row.thread.parent_thread_id;
+  const archiveDisabled =
+    archive.isPending ||
+    row.thread.root_activity.state !== "inactive" ||
+    (!row.thread.archived && activeWorkerCount > 0);
+  useEffect(() => {
+    if (!restoreQuickArchiveFocus.current) return;
+    restoreQuickArchiveFocus.current = false;
+    if (row.thread.archived || document.activeElement !== document.body) return;
+    const button = quickArchiveButton.current;
+    if (button && !button.disabled) button.focus();
+    if (document.activeElement === document.body)
+      actionsButton.current?.focus();
+  }, [archive.status, archive.submittedAt, row.thread.archived]);
   return (
     <div>
       <div
@@ -523,23 +543,47 @@ function ThreadRowView({
           )}
         </div>
         <Menu handle={actionsMenu}>
-          <MenuTrigger
-            id={actionsId}
-            handle={actionsMenu}
-            render={
-              <Button ref={actionsButton} variant="ghost" size="icon-xs" />
-            }
-            className={styles.threadActions}
-            aria-busy={
-              pin.isPending ||
-              star.isPending ||
-              fork.isPending ||
-              markUnread.isPending
-            }
-            aria-label={t("Actions for {{name}}", { name: title })}
-          >
-            <DotsThree className="size-3.5" />
-          </MenuTrigger>
+          <div className={styles.threadActions}>
+            {canArchive && !row.thread.archived && (
+              <Button
+                ref={quickArchiveButton}
+                variant="ghost"
+                size="icon-xs"
+                className={styles.quickArchive}
+                disabled={archiveDisabled}
+                aria-busy={archive.isPending}
+                aria-label={t("Archive chat: {{name}}", { name: title })}
+                title={t("Archive chat")}
+                onClick={() => {
+                  if (archiveDisabled) return;
+                  archive.mutate(true, {
+                    onSettled: () => {
+                      // Restore lost focus after the updated button commits.
+                      restoreQuickArchiveFocus.current = true;
+                    },
+                  });
+                }}
+              >
+                <Archive className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+            <MenuTrigger
+              id={actionsId}
+              handle={actionsMenu}
+              render={
+                <Button ref={actionsButton} variant="ghost" size="icon-xs" />
+              }
+              aria-busy={
+                pin.isPending ||
+                star.isPending ||
+                fork.isPending ||
+                markUnread.isPending
+              }
+              aria-label={t("Actions for {{name}}", { name: title })}
+            >
+              <DotsThree className="size-3.5" />
+            </MenuTrigger>
+          </div>
           <MenuPopup align="start" side="right">
             {row.thread.role === "coordinator" && (
               <MenuItem
@@ -667,13 +711,9 @@ function ThreadRowView({
                   : t("Enable follow-ups")}
               </MenuItem>
             )}
-            {row.thread.configuration.agent_source.kind !== "live" && (
+            {canArchive && (
               <MenuItem
-                disabled={
-                  archive.isPending ||
-                  row.thread.root_activity.state !== "inactive" ||
-                  (!row.thread.archived && activeWorkerCount > 0)
-                }
+                disabled={archiveDisabled}
                 onClick={() => archive.mutate(!row.thread.archived)}
               >
                 <Archive />

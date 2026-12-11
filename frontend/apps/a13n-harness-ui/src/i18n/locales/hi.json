@@ -1214,6 +1214,7 @@
   "Enable follow-ups": "फ़ॉलो-अप चालू करें",
   "Restore chat": "चैट वापस लाएँ",
   "Archive chat": "चैट आर्काइव करें",
+  "Archive chat: {{name}}": "चैट आर्काइव करें: {{name}}",
   "Delete chat": "चैट मिटाएँ",
   "Delete chat?": "चैट मिटाएँ?",
   "Cancel deletion": "मिटाना रद्द करें",
