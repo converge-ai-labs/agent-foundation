@@ -25,8 +25,11 @@ from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.model_presets import (
     API_MODEL_SUGGESTIONS,
     API_PROVIDERS,
+    GPT_63_ASTRA,
+    OPENAI_STARTER_EFFORTS,
     SettingsPreset,
     configured_price_entry,
+    has_openai_fixed_efforts,
     known_context_window,
     known_model_capabilities,
     known_model_characteristics,
@@ -36,11 +39,6 @@ from a13n_harness_ui.model_presets import (
 from a13n_harness_ui.model_providers.catalog import Registration
 from a13n_harness_ui.model_providers.sdk import PluginModelSuggestion
 from a13n_harness_ui.model_reasoning_mode import ReasoningModeControl, apply_reasoning_mode, describe_reasoning_mode
-from a13n_harness_ui.model_thinking import (
-    GPT_63_ASTRA,
-    OPENAI_STARTER_EFFORTS,
-    has_openai_fixed_efforts,
-)
 from a13n_harness_ui.resource_names import model_name
 
 type AuthenticationKind = Literal[

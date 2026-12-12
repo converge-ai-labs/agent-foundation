@@ -14,7 +14,7 @@ from pydantic import Field
 
 from a13n_harness_ui.configuration.models import StrictModel
 from a13n_harness_ui.model_authoring import model_connections
-from a13n_harness_ui.model_thinking import GPT_63_ASTRA
+from a13n_harness_ui.model_presets import GPT_63_ASTRA
 
 _DIRECTORY_URL = "https://models.dev/catalog.json"
 _MAX_BYTES = 8 * 1024 * 1024

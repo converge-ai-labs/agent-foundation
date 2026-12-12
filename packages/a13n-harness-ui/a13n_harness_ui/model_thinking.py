@@ -17,6 +17,7 @@ from pydantic_ai.profiles.google import GOOGLE_THINKING_LEVEL_SCALE, google_mode
 from pydantic_ai.profiles.openai import openai_model_profile
 
 from a13n_harness_ui.errors import CompositionError
+from a13n_harness_ui.model_presets import OPENAI_FIXED_EFFORTS, has_openai_fixed_efforts
 
 type ThinkingSelection = bool | Literal["minimal", "low", "medium", "high", "xhigh", "max"]
 
@@ -65,16 +66,6 @@ _CONTROL_KEYS = {
 }
 _OPENAI_ROUTES = {"openai", "openai-chat", "openai-responses", "openai-codex"}
 _GOOGLE_ROUTES = {"google", "google-gla", "google-cloud", "google-vertex", "gemini"}
-GPT_63_ASTRA = "gpt-6.3-astra"
-_OPENAI_FIXED_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# Keep the existing starter order while the composer presents increasing effort.
-OPENAI_STARTER_EFFORTS = _OPENAI_FIXED_EFFORTS[2::-1] + _OPENAI_FIXED_EFFORTS[3:]
-
-
-def has_openai_fixed_efforts(provider: str, model_id: str) -> bool:
-    if model_id == GPT_63_ASTRA:
-        return provider in {"openai", "openai-responses", "openai-codex"}
-    return provider in _OPENAI_ROUTES and model_id in {"gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"}
 
 
 def _label(value: ThinkingSelection) -> str:
@@ -87,7 +78,7 @@ def _choices(route: str) -> tuple[_Choice, ...]:
         if has_openai_fixed_efforts(provider, name):
             return tuple(
                 _Choice(effort, "Reasoning effort", {"openai_reasoning_effort": effort})
-                for effort in _OPENAI_FIXED_EFFORTS
+                for effort in OPENAI_FIXED_EFFORTS
             )
         profile = openai_model_profile(name)
         if not profile.get("supports_thinking"):

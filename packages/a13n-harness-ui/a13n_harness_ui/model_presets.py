@@ -13,12 +13,6 @@ from urllib.parse import urlsplit
 
 from pydantic import JsonValue
 
-from a13n_harness_ui.model_thinking import (
-    GPT_63_ASTRA,
-    OPENAI_STARTER_EFFORTS,
-    has_openai_fixed_efforts,
-)
-
 if TYPE_CHECKING:
     from a13n_harness.pricing import ModelPricingEntry, PricingCatalog
     from a13n_harness.spec import HarnessModelCharacteristics, ModelCapability
@@ -61,6 +55,22 @@ API_PROVIDERS = (
     ApiProvider("xai", "xAI · Native SDK (gRPC)", "", "XAI_API_KEY", "xai", supports_session_affinity=False),
 )
 API_PROVIDER_BY_ROUTE = {provider.route: provider for provider in API_PROVIDERS}
+
+GPT_63_ASTRA = "gpt-6.3-astra"
+OPENAI_FIXED_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Keep the existing starter order while the composer presents increasing effort.
+OPENAI_STARTER_EFFORTS = OPENAI_FIXED_EFFORTS[2::-1] + OPENAI_FIXED_EFFORTS[3:]
+
+
+def has_openai_fixed_efforts(provider: str, model_id: str) -> bool:
+    if model_id == GPT_63_ASTRA:
+        return provider in {"openai", "openai-responses", "openai-codex"}
+    return provider in {"openai", "openai-chat", "openai-responses", "openai-codex"} and model_id in {
+        "gpt-6.1-sol",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+    }
+
 
 # Starter suggestions, not a live inventory or an account entitlement claim.
 # Model IDs are case-sensitive and custom endpoints can use other identifiers.
