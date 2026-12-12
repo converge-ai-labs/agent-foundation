@@ -13,8 +13,8 @@ from typing import Any, Literal, cast
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
-from pydantic_ai import ModelRetry, ModelSettings, RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai import CallToolsNode, ModelRetry, ModelSettings, RunContext
+from pydantic_ai.capabilities import AbstractCapability, AgentNode, CapabilityOrdering
 from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import ModelContextWindowExceededError, ToolFailed
 from pydantic_ai.messages import (
@@ -68,11 +68,13 @@ from a13n_harness.compaction import (
     _compaction_parameters,
     _compaction_retry_delay,
     _CompactionState,
+    _prefix_digest,
     _prefix_matches,
     _prepare_compaction,
     _processed_disposition,
+    _validated_compaction_summary,
 )
-from a13n_harness.content import CONTENT_METADATA_KEY
+from a13n_harness.content import CONTENT_METADATA_KEY, merge_request_history
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.bootstrap import (
     FileBootstrapObservation,
@@ -102,6 +104,7 @@ from a13n_harness.model_context import (
     ModelContextProjection,
     ModelContextProjectionRequest,
     ModelContextRequestKind,
+    _detach_compacted_remote_history,
     _last_complete_history_boundary,
     _replace_messages,
     _requires_exact_boundary,
@@ -1072,9 +1075,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
                     basis = operation.input.basis
                     await ctx.deps.state.write(
                         COMPACTION_CAPABILITY_ID,
-                        _CompactionState(
-                            operation_id=basis.operation_id, basis_digest=basis.digest, disposition="skipped"
-                        ),
+                        _CompactionState.for_result(basis, "skipped", state),
                         version="1",
                     )
             return request_context
@@ -1181,7 +1182,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
                 model_name=request.model.model_name,
                 provider_name=request.model.system,
                 parameters=request.model_request_parameters,
-                settings=_background_request_settings(ctx, request),
+                settings=await _background_request_settings(ctx, request),
                 request_limit=(limits.request_limit - ctx.usage.requests - 1)
                 if limits is not None and limits.request_limit is not None
                 else None,
@@ -1208,7 +1209,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             if _processed_disposition(state, basis) is None:
                 await ctx.deps.state.write(
                     COMPACTION_CAPABILITY_ID,
-                    _CompactionState(operation_id=basis.operation_id, basis_digest=basis.digest, disposition="skipped"),
+                    _CompactionState.for_result(basis, "skipped", state),
                     version="1",
                 )
             return await self._foreground_fallback(ctx, request)
@@ -1245,7 +1246,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             and failed.input.model_id == request.model_id
             and failed.input.model_name == request.model.model_name
             and failed.input.provider_name == request.model.system
-            and failed.input.settings == (_background_request_settings(ctx, request) or {})
+            and failed.input.settings == ((await _background_request_settings(ctx, request)) or {})
             and failed.input.parameters == _compaction_parameters(request.model_request_parameters)
         ):
             # Reuse the applicable native failure, never repeat it just to prove overflow.
@@ -1398,13 +1399,18 @@ class CompactionCapability(AbstractCapability[AgentContext]):
         await ctx.emit(CompactionSummaryEvent(operation_id=operation_id, summary=summary))
         replacement = _replace_context_history(ctx, request_context, messages, names)
         await ctx.emit(ContextRestoredEvent(source="compact", operation_id=operation_id))
+        previous = await ctx.deps.state.read(COMPACTION_CAPABILITY_ID, _CompactionState, version="1")
         if failed is not None:
-            basis = failed.input.basis
-            await ctx.deps.state.write(
-                COMPACTION_CAPABILITY_ID,
-                _CompactionState(operation_id=basis.operation_id, basis_digest=basis.digest, disposition="skipped"),
-                version="1",
+            marker = _CompactionState.for_result(failed.input.basis, "skipped", previous)
+        elif previous is not None:
+            marker = previous
+        else:
+            marker = _CompactionState(
+                operation_id=operation_id, basis_digest=_prefix_digest(request_context.messages), disposition="applied"
             )
+        await ctx.deps.state.write(
+            COMPACTION_CAPABILITY_ID, marker.model_copy(update={"remote_history_detached": True}), version="1"
+        )
         ctx.messages[:] = replacement.messages
         from a13n_harness.tools.discovery import finish_discovery_replacement
 
@@ -1449,7 +1455,11 @@ async def _restore_compacted_state(ctx: RunContext[AgentContext], request: Model
 
     discovery, names = await retain_discovery(ctx, request, restore=True)
     # Compaction leaves the discovery slot immediately after the summary.
-    messages = _mark_current_restored_boundary(deepcopy([*ctx.messages[:2], *discovery, *ctx.messages[2:]]))
+    # Normalize now as on Run admission. Otherwise the next Run's merge changes
+    # the native history digest and prevents chaining from the first new response.
+    messages = _mark_current_restored_boundary(
+        list(merge_request_history(deepcopy([*ctx.messages[:2], *discovery, *ctx.messages[2:]])))
+    )
     replacement = _replace_context_history(
         replace(ctx, messages=messages, discovered_tool_names=ctx.discovered_tool_names | names),
         request,
@@ -1517,8 +1527,11 @@ def _compaction_has_request_budget(ctx: RunContext[AgentContext]) -> bool:
     return limits is None or limits.request_limit is None or limits.request_limit - used >= 2
 
 
-def _background_request_settings(ctx: RunContext[AgentContext], request: ModelRequestContext) -> ModelSettings | None:
+async def _background_request_settings(
+    ctx: RunContext[AgentContext], request: ModelRequestContext
+) -> ModelSettings | None:
     # Background generation calls the selected model without the per-attempt hooks.
+    request = await _detach_compacted_remote_history(ctx, request)
     affinity = ctx.capabilities.get(MODEL_REQUEST_HEADERS_CAPABILITY_ID)
     if isinstance(affinity, ModelRequestHeadersCapability):
         return affinity.settings_with_cache_key(ctx.deps.thread_id, request)
@@ -1556,6 +1569,14 @@ class _SummaryModelAttempt(AbstractCapability[AgentContext]):
     ) -> ModelRequestContext:
         self.matches_selection = self._selection is not None and _same_request_model(self._selection, request_context)
         return request_context
+
+    async def before_node_run(
+        self, ctx: RunContext[AgentContext], *, node: AgentNode[AgentContext]
+    ) -> AgentNode[AgentContext]:
+        if isinstance(node, CallToolsNode):
+            # Reject invalid native replies before tool dispatch or business-output handling.
+            _validated_compaction_summary(node.model_response)
+        return node
 
 
 async def _compact_with_same_agent(
@@ -1608,9 +1629,10 @@ async def _compact_with_same_agent(
             usage_limits=usage_limits,
             retries=0,
         )
-    if not isinstance(result.output, str) or not (summary := result.output.strip()):
-        raise DefinitionError("Compaction returned an empty summary.", code="compaction_summary_invalid")
-    return summary
+    for message in reversed(result.new_messages()):
+        if isinstance(message, ModelResponse):
+            return _validated_compaction_summary(message)
+    raise DefinitionError("Compaction produced no model response.", code="compaction_summary_invalid")
 
 
 def _require_operation_id(state: _HandoffState) -> str:

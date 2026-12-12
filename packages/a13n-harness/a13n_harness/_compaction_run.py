@@ -17,9 +17,6 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     ModelResponseState,
-    NativeToolCallPart,
-    TextPart,
-    ToolCallPart,
     _merge_consecutive_messages,
 )
 from pydantic_ai.models import ModelRequestContext
@@ -36,6 +33,7 @@ from a13n_harness.compaction import (
     _CompactionState,
     _prefix_digest,
     _prepare_compaction,
+    _validated_compaction_summary,
 )
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.providers import BoundEnvironment
@@ -233,20 +231,11 @@ class _CompactionRunStream(HarnessRunStream[str]):
                             async for _ in events:
                                 pass
                     elif Agent.is_call_tools_node(node):
-                        response = node.model_response
-                        if response.state != "complete" or capture.last_segment_state not in (None, "complete"):
+                        if capture.last_segment_state not in (None, "complete"):
                             raise DefinitionError(
                                 "Compaction returned an unfinished response.", code="compaction_summary_invalid"
                             )
-                        if any(isinstance(part, (ToolCallPart, NativeToolCallPart)) for part in response.parts):
-                            raise DefinitionError("Compaction returned tool calls.", code="compaction_summary_invalid")
-                        summary = "\n\n".join(
-                            part.content for part in response.parts if isinstance(part, TextPart)
-                        ).strip()
-                        if not summary:
-                            raise DefinitionError(
-                                "Compaction returned an empty summary.", code="compaction_summary_invalid"
-                            )
+                        summary = _validated_compaction_summary(node.model_response)
                         assert capture.context is not None
                         self._phase = "checkpoint"
                         # Export the compressed checkpoint now. Runtime restoration uses

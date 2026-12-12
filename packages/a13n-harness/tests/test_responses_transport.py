@@ -2,15 +2,27 @@
 
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 import httpx2
 import pytest
-from a13n_harness import HarnessBuilder
+from a13n_harness import HarnessBuilder, HarnessState
+from a13n_harness.compaction import CompactionInput, CompactionResult
 from a13n_harness.models.responses import ResponsesModel
+from a13n_harness.state import encode_messages
 from openai import AsyncOpenAI
 from pydantic_ai import Agent
 from pydantic_ai.agent.spec import AgentSpec
-from pydantic_ai.messages import InstructionPart, ModelRequest, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import (
+    CompactionPart,
+    InstructionPart,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.providers.openai import OpenAIProvider
 from websockets.asyncio.server import serve
@@ -61,7 +73,7 @@ def events(response_id="resp-test"):
 
 
 @asynccontextmanager
-async def endpoint(*, process_request=None, handler=None, model_name="gpt-5", settings=None):
+async def endpoint(*, process_request=None, handler=None, model_name="gpt-5", settings=None, report_store=False):
     sockets, requests, http_requests = [], [], []
 
     async def respond(socket):
@@ -69,6 +81,8 @@ async def endpoint(*, process_request=None, handler=None, model_name="gpt-5", se
         async for message in socket:
             requests.append(json.loads(message))
             for event in events(f"resp-{len(requests)}"):
+                if report_store and "response" in event:
+                    event["response"]["store"] = requests[-1].get("store")
                 await socket.send(json.dumps(event))
 
     async def http_respond(request):
@@ -97,6 +111,105 @@ async def consume(model, messages, settings=None):
         async for _ in response:
             pass
         return response.get()
+
+
+@pytest.mark.parametrize("provider_compaction", [False, True], ids=["response-id", "provider-compaction-item"])
+async def test_background_compaction_starts_a_fresh_openai_auto_chain(provider_compaction):
+    settings = {"openai_transport": "websocket", "openai_store": True, "openai_previous_response_id": "auto"}
+    async with endpoint(settings=settings, report_store=True, model_name="gpt-4.1") as (
+        model,
+        _sockets,
+        requests,
+        http_requests,
+    ):
+        executable = HarnessBuilder(instrumentation=None).build(AgentSpec(), model=model, output_type=str)
+        first = await executable.run("original long history")
+        delta = await executable.run("retained delta", previous_state=first.state)
+        assert delta.status == "completed", delta.failure
+        assert requests[1]["previous_response_id"] == "resp-1"
+        basis = CompactionInput.create(
+            operation_id="compaction-old-prefix",
+            thread_id=first.state.thread_id,
+            run_id="detached-run",
+            messages=first.state.message_history,
+            model_name=model.model_name,
+            provider_name=model.system,
+            parameters=PARAMETERS,
+        ).basis
+        previous = delta.state
+        if provider_compaction:
+            *prefix, latest = previous.message_history
+            item = CompactionPart(provider_name="openai", encrypted_content="opaque-old-prefix")
+            latest = replace(latest, parts=[item, *latest.parts])
+            previous = previous.model_copy(update={"message_history_json": encode_messages([*prefix, latest])})
+        applied = await executable.run(
+            "after compaction",
+            previous_state=previous,
+            compaction_result=CompactionResult.from_summary(basis, "summary of the old prefix"),
+        )
+        assert applied.status == "completed", applied.failure
+        assert requests[2].get("previous_response_id") is None
+        body = json.dumps(requests[2]["input"])
+        assert all(text in body for text in ("summary of the old prefix", "retained delta", "after compaction"))
+        assert "original long history" not in body and "opaque-old-prefix" not in body
+        assert delta.state.message_history[-1].provider_response_id == "resp-2"
+        assert applied.state.message_history[-3].provider_response_id is None
+
+        following = await executable.run("keep chaining", previous_state=applied.state)
+        assert following.status == "completed", following.failure
+        assert requests[3]["previous_response_id"] == "resp-3"
+        replay = json.dumps(requests[3]["input"])
+        assert "keep chaining" in replay and "summary of the old prefix" not in replay
+        assert not http_requests
+
+
+@pytest.mark.parametrize("from_model", [False, True], ids=["agent-settings", "model-settings"])
+@pytest.mark.parametrize(
+    ("key", "wire_key", "seed"),
+    [
+        ("openai_previous_response_id", "previous_response_id", "resp_old"),
+        ("openai_conversation_id", "conversation", "conv_old"),
+    ],
+)
+async def test_compacted_checkpoint_never_sends_pinned_openai_history(from_model, key, wire_key, seed):
+    transport = {"openai_transport": "http"}
+    pinned = {key: seed, "openai_prompt_cache_key": "preserved"}
+    async with endpoint(settings={**transport, **pinned} if from_model else transport, model_name="gpt-4.1") as (
+        model,
+        _sockets,
+        _requests,
+        http_requests,
+    ):
+        previous = HarnessState.new(
+            message_history=(
+                ModelRequest(parts=[UserPromptPart("old history")]),
+                ModelResponse(parts=[TextPart("old answer")]),
+            )
+        )
+        basis = CompactionInput.create(
+            operation_id="compaction-pinned-seed",
+            thread_id=previous.thread_id,
+            run_id="detached-run",
+            messages=previous.message_history,
+            model_name=model.model_name,
+            provider_name=model.system,
+            parameters=PARAMETERS,
+        ).basis
+        executable = HarnessBuilder(instrumentation=None).build(
+            AgentSpec(model_settings=None if from_model else pinned), model=model, output_type=str
+        )
+        first = await executable.run(
+            "resume",
+            previous_state=previous,
+            compaction_result=CompactionResult.from_summary(basis, "compressed memory"),
+        )
+        second = await executable.run("follow up", previous_state=first.state)
+        assert first.status == second.status == "completed"
+        assert len(http_requests) == 2
+        for request in http_requests:
+            assert request.get(wire_key) is None
+            assert request["prompt_cache_key"] == "preserved"
+            assert "compressed memory" in json.dumps(request["input"])
 
 
 @pytest.mark.parametrize("transport", ["http", "websocket"])

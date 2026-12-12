@@ -88,7 +88,7 @@ _OPENAI_MODELS = (
     "gpt-5.4-mini",
 )
 API_MODEL_SUGGESTIONS: dict[str, tuple[str, ...]] = {
-    "openai-responses": (*_OPENAI_MODELS[:3], GPT_63_ASTRA, *_OPENAI_MODELS[3:]),
+    "openai-responses": (*_OPENAI_MODELS[:2], GPT_63_ASTRA, *_OPENAI_MODELS[2:]),
     "openai-chat": _OPENAI_MODELS,
     "anthropic": (
         "claude-sonnet-5-5",
@@ -337,10 +337,10 @@ _OUTPUT_TOKEN_BUDGETS = {
 
 def settings_presets(provider: str, model_id: str) -> tuple[SettingsPreset, ...]:
     """Materialize paired thinking/output recommendations as editable native settings."""
-    if model_id == GPT_63_ASTRA and not has_openai_fixed_efforts(provider, model_id):
-        return (SettingsPreset("default", "Provider defaults", "Use native settings for this model", {}),)
     if provider == "openai-chatgpt":
         provider = "openai-responses"
+    if model_id == GPT_63_ASTRA and not has_openai_fixed_efforts(provider, model_id):
+        return (SettingsPreset("default", "Provider defaults", "Use native settings for this model", {}),)
     if provider in {"openai", "openai-responses", "openai-chat"} and has_openai_fixed_efforts(provider, model_id):
         defaults: dict[str, JsonValue] = (
             {"openai_reasoning_summary": "detailed", "openai_store": False} if provider != "openai-chat" else {}

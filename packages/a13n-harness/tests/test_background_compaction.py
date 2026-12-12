@@ -29,7 +29,7 @@ from a13n_harness.model_context import _last_complete_history_boundary, _require
 from a13n_harness.state import encode_messages
 from a13n_harness.usage import ModelUsageRecord
 from PIL import Image
-from pydantic_ai.capabilities import Capability
+from pydantic_ai.capabilities import AbstractCapability, Capability
 from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
 from pydantic_ai.messages import (
@@ -49,6 +49,8 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.usage import RequestUsage, UsageLimits
+
+from .test_first_party_events import _collect_extensions
 
 pytestmark = pytest.mark.anyio
 
@@ -296,14 +298,73 @@ async def test_generator_does_not_retry_refusal_permanent_failure_or_cancellatio
         assert calls == 1
 
 
-async def test_generator_rejects_invalid_summary_without_dispatching_tools():
-    for parts in ([TextPart("  ")], [ToolCallPart("dangerous", {}, "call")]):
+@pytest.mark.parametrize("path", ["background", "foreground", "explicit"])
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        pytest.param(ModelResponse(parts=[TextPart("partial")], state="incomplete"), id="incomplete"),
+        pytest.param(ModelResponse(parts=[TextPart("truncated")], finish_reason="length"), id="length"),
+        pytest.param(ModelResponse(parts=[TextPart("refused")], finish_reason="content_filter"), id="content-filter"),
+        pytest.param(ModelResponse(parts=[TextPart("error")], finish_reason="error"), id="finish-error"),
+        pytest.param(ModelResponse(parts=[TextPart("tool turn")], finish_reason="tool_call"), id="finish-tool-call"),
+        pytest.param(
+            ModelResponse(parts=[TextPart("mixed"), NativeToolCallPart("web_search", {}, "native")]), id="native-call"
+        ),
+        pytest.param(
+            ModelResponse(parts=[TextPart("mixed"), ToolCallPart("dangerous", {}, "call")]), id="function-call"
+        ),
+        pytest.param(ModelResponse(parts=[TextPart("  ")]), id="blank"),
+    ],
+)
+async def test_all_compaction_paths_reject_invalid_summaries_without_retry(path, invalid):
+    previous = _previous()
+    calls = 0
 
-        async def request(*args, parts=parts):
-            return ModelResponse(parts=parts)
+    async def respond(*args):
+        nonlocal calls
+        calls += 1
+        return deepcopy(invalid)
 
-        with pytest.raises(DefinitionError, match="Compaction returned"):
-            await generate_compaction(_input(), request)
+    async def dangerous():
+        pytest.fail("the summary dispatched a function tool")
+
+    if path == "background":
+        with pytest.raises(DefinitionError) as exc_info:
+            await generate_compaction(_input(previous), respond)
+        assert exc_info.value.code == "compaction_summary_invalid"
+    else:
+
+        class InvalidSummary(AbstractCapability):
+            async def after_model_request(self, ctx, *, request_context, response):
+                if path == "explicit" or _COMPACTION_PROMPT in _user_values(request_context.messages):
+                    return await respond()
+                return response
+
+        async def stream(messages, info):
+            yield "ordinary reply"
+
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            model=FunctionModel(stream_function=stream),
+            output_type=str,
+            capabilities=(
+                CompactionCapability(CompactionPolicy(trigger_tokens=1000)),
+                InvalidSummary(),
+                Capability(id="tools", tools=[dangerous]),
+            ),
+        )
+        if path == "explicit":
+            result = await executable.compact(previous_state=previous)
+            assert result.status == "failed"
+            assert result.failure.code == "compaction_summary_invalid"
+            assert result.state.message_history == previous.message_history
+        else:
+            events, terminal = await _collect_extensions(executable, "continue", previous_state=previous)
+            failure = next(event.payload for event in events if event.payload.get("type") == "compaction_failed")
+            assert failure["error_code"] == "compaction_summary_invalid" and not failure["retryable"]
+            assert terminal.result.output_or_raise() == "ordinary reply"
+            assert "old history" in _user_values(terminal.result.state.message_history)
+    assert calls == 1
 
 
 class _Operator(CompactionOperator):
@@ -605,6 +666,132 @@ async def test_compacted_state_next_run_needs_no_capability_operator_or_summary_
     assert len(requests) == 2
     assert "old history" not in _user_values(requests[0])
     assert "continue" in _user_values(requests[1])
+
+
+@pytest.mark.parametrize("path", ["foreground", "background", "explicit"])
+@pytest.mark.parametrize("from_model", [False, True], ids=["agent-settings", "model-settings"])
+async def test_compaction_detaches_pinned_history_in_this_and_later_runs(path, from_model):
+    pinned = {
+        "openai_previous_response_id": "resp_old",
+        "openai_conversation_id": "conv_old",
+        "xai_previous_response_id": "xai_old",
+    }
+    unchanged = {"openai_prompt_cache_key": "thread-cache-key", "google_cached_content": "cachedContents/static"}
+    settings = {**pinned, **unchanged}
+    sent = []
+
+    async def summarize(messages, info):
+        assert all(info.model_settings[key] == value for key, value in pinned.items())
+        return ModelResponse(parts=[TextPart("valid summary")])
+
+    async def stream(messages, info):
+        if any(isinstance(value, str) and _COMPACTION_PROMPT in value for value in _user_values(messages)):
+            assert all(info.model_settings[key] == value for key, value in pinned.items())
+            yield "valid summary"
+        else:
+            sent.append(info.model_settings)
+            yield "ordinary reply"
+
+    def build(settings, *, automatic=False):
+        return HarnessBuilder().build(
+            AgentSpec(model_settings=None if from_model else settings),
+            model=FunctionModel(summarize, stream_function=stream, settings=settings if from_model else None),
+            output_type=str,
+            capabilities=(CompactionCapability(CompactionPolicy(trigger_tokens=1000)),) if automatic else (),
+        )
+
+    def assert_detached(actual, expected_previous=None):
+        assert actual["openai_previous_response_id"] == expected_previous
+        assert actual["openai_conversation_id"] is None and actual["xai_previous_response_id"] is None
+        assert all(actual[key] == value for key, value in unchanged.items())
+
+    previous = _previous()
+    executable = build(settings, automatic=path == "foreground")
+    if path == "foreground":
+        first = await executable.run("continue", previous_state=previous)
+    elif path == "background":
+        result = CompactionResult.from_summary(_input(previous).basis, "valid summary")
+        first = await executable.run("continue", previous_state=previous, compaction_result=result)
+    else:
+        first = await executable.compact(previous_state=previous)
+    assert first.status == "completed", first.failure
+    assert first.state.agent_context_state.get("a13n.compaction").data["remote_history_detached"] is True
+    if path != "explicit":
+        assert_detached(sent.pop())
+    assert not sent
+
+    # Resume from serialized state, without CompactionCapability, and apply a stale background result.
+    previous = HarnessState.model_validate_json(first.state.model_dump_json())
+    if path == "explicit":
+        restored = await build(settings).run("restore", previous_state=previous)
+        assert restored.status == "completed", restored.failure
+        assert_detached(sent.pop())
+        previous = restored.state
+    alien_prefix = previous.model_copy(update={"message_history_json": encode_messages(_previous().message_history)})
+    basis = _input(alien_prefix).basis.model_copy(update={"operation_id": "stale-background-work"})
+    stale = CompactionResult.from_summary(basis, "stale summary")
+    resumed = await build(settings).run("resume", previous_state=previous, compaction_result=stale)
+    assert resumed.status == "completed", resumed.failure
+    assert await compaction_disposition(resumed.state, basis=stale.basis) == "skipped"
+    assert_detached(sent.pop())
+    assert resumed.state.agent_context_state.get("a13n.compaction").data["remote_history_detached"] is True
+
+    next_turn = await build({**settings, "openai_previous_response_id": "auto"}).run(
+        "again", previous_state=resumed.state
+    )
+    assert next_turn.status == "completed", next_turn.failure
+    assert_detached(sent.pop(), "auto")
+
+
+async def test_foreground_compaction_completes_successful_native_run_lifecycle():
+    outputs = []
+
+    class ObserveCompletion(AbstractCapability):
+        async def wrap_run(self, ctx, *, handler):
+            result = await handler()
+            outputs.append(result.output)
+            return result
+
+    async def stream(messages, info):
+        yield "summary" if _COMPACTION_PROMPT in _user_values(messages) else "ordinary reply"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        model=FunctionModel(stream_function=stream),
+        output_type=str,
+        capabilities=(CompactionCapability(CompactionPolicy(trigger_tokens=1000)), ObserveCompletion()),
+    )
+    result = await executable.run("continue", previous_state=_previous())
+    assert result.output_or_raise() == "ordinary reply"
+    assert outputs == ["summary", "ordinary reply"]
+
+
+async def test_detached_primary_default_does_not_suppress_auto_on_fallback_model():
+    previous = _previous()
+    summary = CompactionResult.from_summary(_input(previous).basis, "history summary")
+    settings = []
+
+    async def primary(messages, info):
+        settings.append(info.model_settings["openai_previous_response_id"])
+        if settings:
+            raise ModelHTTPError(503, "primary", {"error": "unavailable"})
+        yield "not used"
+
+    async def secondary(messages, info):
+        settings.append(info.model_settings["openai_previous_response_id"])
+        yield "fallback reply"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=primary, settings={"openai_previous_response_id": "resp_old"}),
+        capabilities=(
+            ModelFallback(FunctionModel(stream_function=secondary, settings={"openai_previous_response_id": "auto"})),
+        ),
+    )
+    result = await executable.run("resume", previous_state=previous, compaction_result=summary)
+    assert result.output_or_raise() == "fallback reply"
+    assert settings == [None, "auto"]
 
 
 @pytest.mark.parametrize("media", ["text", "image", "video"])

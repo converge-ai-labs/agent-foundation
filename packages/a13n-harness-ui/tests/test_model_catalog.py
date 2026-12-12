@@ -4,6 +4,7 @@ import pytest
 from a13n_harness_ui import model_catalog as module
 from a13n_harness_ui.model_authoring import ModelOptionsRequest, model_connection, model_options
 from a13n_harness_ui.model_catalog import ModelCatalog, bundled_models, parse_directory
+from a13n_harness_ui.model_presets import settings_presets
 from a13n_harness_ui.model_thinking import describe_thinking
 from anyio import CancelScope, Event, create_task_group, sleep_forever
 
@@ -46,8 +47,13 @@ def test_astra_authoring_offers_fixed_effort_on_responses_and_codex():
     assert {item.connection for item in bundled_models() if item.model_id == astra} == expected_connections
     assert {item.connection for item in items if item.model_id == astra} == expected_connections
 
-    for connection, default in (("openai-responses", "gpt-6.1-sol"), ("codex", "gpt-6.2-sol")):
-        assert model_connection(connection).default_model == default
+    for connection, sol_order in (
+        ("openai-responses", ["gpt-6.1-sol", "gpt-6.2-sol"]),
+        ("codex", ["gpt-6.2-sol", "gpt-6.1-sol"]),
+    ):
+        provider = model_connection(connection)
+        assert provider.default_model == sol_order[0]
+        assert [model.value for model in provider.models[:4]] == [*sol_order, astra, "gpt-6.2-astra"]
 
     for connection in ("openai-responses", "openai-chat", "codex"):
         options = model_options(ModelOptionsRequest(connection=connection, model_id=astra))
@@ -65,6 +71,17 @@ def test_astra_authoring_offers_fixed_effort_on_responses_and_codex():
             assert options.pricing is None
         else:
             assert options.known_context_window == 1050000
+
+
+def test_astra_chatgpt_presets_match_responses_not_chat_completions():
+    model = "gpt-6.3-astra"
+    presets = settings_presets("openai-chatgpt", model)
+    assert presets == settings_presets("openai-responses", model)
+    assert [preset.key for preset in presets] == ["high", "medium", "low", "xhigh", "max", "default"]
+    assert all(preset.settings["openai_reasoning_summary"] == "detailed" for preset in presets)
+    assert all(preset.settings["openai_store"] is False for preset in presets)
+    (default,) = settings_presets("openai-chat", model)
+    assert default.key == "default" and default.settings == {}
 
 
 def test_directory_skips_malformed_rows_and_keeps_valid_models() -> None:
