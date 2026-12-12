@@ -698,6 +698,7 @@ export function Composer({
     editingMessage ||
     draft.submission.kind === "pending" ||
     !!queuedInput?.pending;
+  const submitting = preparing || pending;
   const unknown = draft.submission.kind === "unknown";
   const input = values(draft.doc);
   const missing = selections.some(({ key, id }, index) =>
@@ -1537,7 +1538,7 @@ export function Composer({
     return editor.current;
   };
   const currentAppEditor = () => appEditor.current(draft, appDoc, transport);
-  const goalDisabled = !canRun || busy || preparing || pending || unknown;
+  const goalDisabled = !canRun || busy || submitting || unknown;
   const setGoalMode = (enabled: boolean) => {
     draft.mode = enabled ? "goal" : "normal";
     draft.notify();
@@ -1546,8 +1547,7 @@ export function Composer({
     draft.coordinatorUncertain ||
     !!coordinator?.locked ||
     busy ||
-    preparing ||
-    pending ||
+    submitting ||
     unknown ||
     (!coordinatorRequested && (!canRun || !coordinator?.available));
   const setCoordinatorMode = (enabled: boolean) => {
@@ -1563,7 +1563,7 @@ export function Composer({
       <ComposerIdentity
         owner={owner}
         coordinatorActive={coordinatorActive}
-        disabled={owner?.locked || preparing || pending || unknown}
+        disabled={owner?.locked || submitting || unknown}
       />
     ) : null;
   return (
@@ -1755,7 +1755,13 @@ export function Composer({
         <div
           className={styles.composerInput}
           data-dictating={dictating || undefined}
-          data-submitting={preparing || pending || undefined}
+          data-submitting={
+            submitting
+              ? externalAgent || editingMessage
+                ? "muted"
+                : "collapsed"
+              : undefined
+          }
         >
           <input
             ref={upload}
@@ -1773,13 +1779,13 @@ export function Composer({
             aria-label={t("Attach files")}
             title={t("Attach files - you can also paste or drop files")}
             loading={uploading}
-            disabled={preparing || pending || queuedInput?.locked}
+            disabled={submitting || queuedInput?.locked}
             onClick={() => upload.current?.click()}
           >
             <Plus />
           </Button>
           <div
-            inert={preparing || pending || queuedInput?.locked}
+            inert={submitting || queuedInput?.locked}
             className={styles.composerEditor}
           >
             <AnnotationChip />
@@ -1794,7 +1800,7 @@ export function Composer({
               local={local}
               skillContext={skillContext}
               acpCommands={acpCommands}
-              submitting={preparing || pending}
+              submitting={submitting}
               disconnected={disconnected}
               loadSkills={
                 transport.shareId || queuedInput ? undefined : loadSkills
@@ -1935,11 +1941,7 @@ export function Composer({
                       threadId={threadId}
                       continuationId={continuationId}
                       disabled={
-                        !canClearContext ||
-                        busy ||
-                        preparing ||
-                        pending ||
-                        unknown
+                        !canClearContext || busy || submitting || unknown
                       }
                       onPendingChange={setClearing}
                       onCleared={() => setContextCleared(true)}
@@ -1951,7 +1953,7 @@ export function Composer({
             )}
             {!transport.shareId && !queuedInput && (
               <AppComposerActions
-                disabled={preparing || pending || unknown || editingMessage}
+                disabled={submitting || unknown}
                 composer={{
                   getText: () => currentAppEditor()?.state.doc.toString() ?? "",
                   replaceText: (text) => {
@@ -2027,7 +2029,7 @@ export function Composer({
               <Dictation
                 key={threadId}
                 target={dictation}
-                disabled={preparing || pending || queuedInput?.locked}
+                disabled={submitting || queuedInput?.locked}
                 onActive={setDictating}
                 readFocusNames={() =>
                   selections.slice(0, 8).flatMap(({ key }, index) => {
@@ -2100,11 +2102,6 @@ export function Composer({
               />
             )}
           </div>
-          {(preparing || pending) && (
-            <p className={styles.composerSubmitting} role="status">
-              {t("Sending…")}
-            </p>
-          )}
           <Tooltip disabled={stopAction || sendDisabled}>
             <TooltipTrigger
               render={
@@ -2112,7 +2109,7 @@ export function Composer({
                   ref={sendButton}
                   size="icon"
                   disabled={sendDisabled}
-                  loading={stopAction ? stopping : pending || preparing}
+                  loading={stopAction ? stopping : submitting}
                 />
               }
               className={styles.sendButton}

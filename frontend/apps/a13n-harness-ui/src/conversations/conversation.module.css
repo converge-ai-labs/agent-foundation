@@ -1405,7 +1405,6 @@ summary:is(:hover, :focus-visible) > .logCaret {
   position: relative;
   container: composer / inline-size;
 
-  --composer-content-height: 32px;
   flex-shrink: 0;
   /* Reserve room for the input timeline rail beside the reading column. */
   width: min(var(--harness-reading-width), 100% - 84px);
@@ -1584,6 +1583,16 @@ a.workerIdentity:focus-visible {
   max-width: 100%;
 }
 .composerEditor {
+  /* Match CodeMirror's padded line at every configured composer font size. */
+  --composer-line-height: 1.5;
+  --composer-text-block-inset: 4px;
+  --composer-content-height: max(
+    32px,
+    calc(
+      var(--composer-font-size, 16px) * var(--composer-line-height) + 2 *
+        var(--composer-text-block-inset)
+    )
+  );
   grid-area: editor;
   flex: 1;
   min-width: 0;
@@ -1599,29 +1608,14 @@ a.workerIdentity:focus-visible {
   font-size: var(--a13n-text-body);
   line-height: 24px;
 }
-/* Submitting hands the message to the transcript. The editor keeps its box so
-   the composer does not resize, and shows one quiet line instead of the text
-   the reader can already see above. */
-.composerInput[data-submitting] .composerEditor {
+/* Hide the echoed draft without disturbing the mounted editor or its history. */
+.composerInput[data-submitting="collapsed"] .composerEditor {
+  height: var(--composer-content-height);
+  overflow: clip;
   opacity: 0;
 }
-.composerSubmitting {
-  grid-area: editor;
-  align-self: center;
-  margin: 0;
-  padding: 4px var(--composer-text-inset, 8px);
-  color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  line-height: 24px;
-  animation: revealSubmitting 0s 120ms both;
-}
-@keyframes revealSubmitting {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
+.composerInput[data-submitting="muted"] .composerEditor {
+  opacity: 0.5;
 }
 .attachButton {
   grid-area: attach;
@@ -1689,9 +1683,6 @@ a.workerIdentity:focus-visible {
   gap: 8px;
 }
 @container composer (max-width: 480px) {
-  .composerBody {
-    --composer-content-height: 32px;
-  }
   .composerActions > button.composerMode {
     width: 28px;
     padding-inline: 0;

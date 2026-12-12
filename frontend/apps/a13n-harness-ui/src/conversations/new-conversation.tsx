@@ -750,6 +750,11 @@ function NewConversation({
       onContinue={() => setShowAvailable(true)}
     >
       <section className={styles.page} aria-label={t("New chat")}>
+        <span className={styles.srOnly} role="status">
+          {preparing || composerDraft.submission.kind === "pending"
+            ? t("Sending…")
+            : ""}
+        </span>
         <div
           className={styles.inputArea}
           data-handover={handingOver || undefined}

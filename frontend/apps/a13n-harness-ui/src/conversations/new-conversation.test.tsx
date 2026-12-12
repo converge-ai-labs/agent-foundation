@@ -2854,6 +2854,10 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
   // Promotion stays committed when the first submission is rejected.
   failure = "submit-reject";
   fireEvent.click(send);
+  const newChat = screen.getByRole("region", { name: "New chat" });
+  expect(within(newChat).getByText("Sending…").getAttribute("role")).toBe(
+    "status",
+  );
   await screen.findByText("Chat busy");
   await waitFor(() =>
     expect(screen.getByLabelText("Location").textContent).toBe(
