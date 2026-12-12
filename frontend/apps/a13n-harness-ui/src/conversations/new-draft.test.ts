@@ -5,12 +5,14 @@ import { decode, encode, replica, ThreadDraft, values } from "./draft";
 import {
   clearLegacyDraftStorage,
   clearOfflineDraft,
+  directSubmissionReview,
   migrateLegacyModel,
   newDraftId,
   NewDraftStore,
   offlineDraftForEntry,
   readLegacyDraftSlot,
   readOfflineDraft,
+  restoreDirectSubmission,
   saveOfflineDraft,
 } from "./new-draft";
 
@@ -179,3 +181,51 @@ it("applies legacy controls only when the Agent and effective Model match", () =
     ),
   ).toEqual({ model_controls: { fast: false, reasoning_mode: "pro" } });
 });
+
+it.each([true, false])(
+  "retains and restores an uncertain local submission capture (accepted: %s)",
+  (accepted) => {
+    const source = new ThreadDraft();
+    const draftId = newDraftId();
+    const text = source.doc.getText("text");
+    text.insert(0, "Original prompt");
+    source.mode = "goal";
+    source.holdUncertainLocalCapture(source.captureLocal());
+    source.submission = {
+      kind: "unknown",
+      action: "send",
+      sourceId: "input-one",
+      message: "Unknown",
+    };
+    text.insert(text.length, " later edit");
+    expect(
+      saveOfflineDraft(scope, {
+        draftId,
+        defaults: {},
+        coordinator: false,
+        createAttempt: "thread",
+        updateBase64: encode(Y.encodeStateAsUpdate(source.doc)),
+        optionsUpdateBase64: encode(Y.encodeStateAsUpdate(source.optionsDoc)),
+        directReview: directSubmissionReview(source),
+      }),
+    ).toBe(true);
+    const restored = new ThreadDraft();
+    restoreDirectSubmission(restored, readOfflineDraft(scope, draftId)!);
+    restored.confirmSubmission(new Set(["unrelated-source"]));
+    expect(restored.submission.kind).toBe("unknown");
+    expect(values(restored.doc).prompt).toBe("Original prompt later edit");
+    if (accepted) restored.confirmSubmission(new Set(["input-one"]));
+    else restored.allowNewSubmission();
+    expect(restored.submission.kind).toBe("idle");
+    expect(values(restored.doc).prompt).toBe(
+      accepted ? " later edit" : "Original prompt later edit",
+    );
+    expect(restored.mode).toBe(accepted ? "normal" : "goal");
+    expect(directSubmissionReview(restored)).toBeUndefined();
+    source.allowNewSubmission();
+    source.doc.destroy();
+    source.optionsDoc.destroy();
+    restored.doc.destroy();
+    restored.optionsDoc.destroy();
+  },
+);

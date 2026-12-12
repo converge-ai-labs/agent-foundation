@@ -10,9 +10,11 @@ import {
   within,
 } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
+import { Fragment } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { ThreadRow } from "./thread-row";
+import { UnsentProvider } from "./unsent";
 import { ResultTracker, ResultsContext } from "./results";
 import { NewConversationDrafts } from "./composer-drafts";
 import { NewDraftStore } from "./new-draft";
@@ -97,6 +99,7 @@ function mount({
   worker = false,
   activeWorkerCount = 0,
   secondRow = false,
+  unsent = false,
   path,
 }: {
   archived?: boolean;
@@ -110,6 +113,7 @@ function mount({
   worker?: boolean;
   activeWorkerCount?: number;
   secondRow?: boolean;
+  unsent?: boolean;
   path?: string;
 } = {}) {
   const row = {
@@ -137,6 +141,7 @@ function mount({
     },
   } as Schema<"ThreadActivityView">;
   mountedThread = row.thread;
+  const DraftProvider = unsent ? UnsentProvider : Fragment;
   const view = (current: typeof row, workers: number) => (
     <QueryClientProvider client={queries}>
       <TransportContext value={createTransport("test", () => {})}>
@@ -147,19 +152,21 @@ function mount({
         >
           <NewConversationDrafts value={newDrafts}>
             <ResultsContext value={results}>
-              <ThreadRow row={current} activeWorkerCount={workers} />
-              {secondRow && (
-                <ThreadRow
-                  row={{
-                    ...current,
-                    thread: {
-                      ...current.thread,
-                      thread_id: "thread-two",
-                      title: "Another chat",
-                    },
-                  }}
-                />
-              )}
+              <DraftProvider>
+                <ThreadRow row={current} activeWorkerCount={workers} />
+                {secondRow && (
+                  <ThreadRow
+                    row={{
+                      ...current,
+                      thread: {
+                        ...current.thread,
+                        thread_id: "thread-two",
+                        title: "Another chat",
+                      },
+                    }}
+                  />
+                )}
+              </DraftProvider>
             </ResultsContext>
           </NewConversationDrafts>
           <Location />
@@ -174,6 +181,34 @@ function mount({
       rendered.rerender(view(current, workers)),
   };
 }
+it("suppresses the current chat's unsent mark and restores it when another chat opens", async () => {
+  const fetchDefault = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (request) => {
+    if (
+      !(request instanceof Request) ||
+      new URL(request.url).pathname !== "/api/drafts"
+    )
+      return fetchDefault(request);
+    return Response.json(
+      ["thread-one", "thread-two"].map((thread_id) => ({
+        thread_id,
+        draft_id: `draft-${thread_id}`,
+        unsent_since: "2026-12-02T00:00:00Z",
+      })),
+    );
+  });
+  mount({ secondRow: true, unsent: true });
+  const other = await screen.findByRole("link", {
+    name: /Another chat.*Unsent input/,
+  });
+  expect(screen.getByRole("link", { name: "Example" })).toBeTruthy();
+  fireEvent.click(other);
+  expect(
+    await screen.findByRole("link", { name: /Example.*Unsent input/ }),
+  ).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Another chat" })).toBe(other);
+});
+
 it("archives directly from the menu with its observed version and opens the New draft", async () => {
   mount();
   await userEvent.click(

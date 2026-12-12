@@ -95,8 +95,6 @@ import {
 } from "./navigation-observations";
 import { InboxNavigation } from "../inbox";
 import { DraftsNavigation } from "./drafts-page";
-import { DraftNavigationRows } from "./draft-navigation-rows";
-import { useNewDrafts } from "./unsent";
 import { BotNavigation } from "../bot";
 import { ChatSearch } from "./chat-search";
 
@@ -152,7 +150,6 @@ export function ConversationNavigation({
   const tracker = useResultTracker();
   const lookupError = useLookupError();
   const projects = useProjects();
-  const newDrafts = useNewDrafts(active).data ?? [];
   const navigate = useNavigate();
   const match = useMatch("/threads/:threadId");
   const selectedId = match?.params.threadId ?? "";
@@ -554,11 +551,6 @@ export function ConversationNavigation({
                         onDisclosureChange={setPinnedDisclosedGroup}
                         selected={selected}
                         selectedUpdatedAt={selectedDetail.dataUpdatedAt}
-                        newDrafts={newDrafts.filter(
-                          (draft) =>
-                            draft.coordinator_thread_id ===
-                            row.thread.thread_id,
-                        )}
                         pinnedSection
                         projectName={projectName}
                       />
@@ -711,15 +703,6 @@ export function ConversationNavigation({
                   rename={() => setRenaming(group)}
                   pinnedIds={pinnedIds}
                   pinnedCount={pinnedByGroup.get(group.id) ?? 0}
-                  newDrafts={newDrafts.filter((draft) =>
-                    group.scope === "projectless"
-                      ? draft.project_id == null
-                      : group.scope === "unavailable"
-                        ? draft.project_id != null &&
-                          projects.data &&
-                          !projectNames.has(draft.project_id)
-                        : draft.project_id === group.projectId,
-                  )}
                 />
               ))}
             </div>
@@ -732,7 +715,6 @@ export function ConversationNavigation({
                   selected={selected}
                   selectedUpdatedAt={selectedDetail.dataUpdatedAt}
                   pinnedIds={pinnedIds}
-                  newDrafts={newDrafts}
                 />
               </NavigationDragContext.Provider>
             )}
@@ -775,7 +757,6 @@ function ProjectGroup({
   drag,
   pinnedIds,
   pinnedCount,
-  newDrafts,
 }: {
   group: Group;
   expanded: boolean;
@@ -790,7 +771,6 @@ function ProjectGroup({
   drag: ReturnType<typeof useNavigationDrag>;
   pinnedIds: ReadonlySet<string>;
   pinnedCount: number;
-  newDrafts: readonly Schema<"NewDraftSummary">[];
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -887,27 +867,6 @@ function ProjectGroup({
     activeRows.length + unreadRows.length,
     selected,
     showAll,
-  );
-  const draftOwners = useThreadOwners(
-    newDrafts.flatMap((draft) =>
-      draft.coordinator_thread_id ? [draft.coordinator_thread_id] : [],
-    ),
-    enabled && expanded,
-  );
-  const coordinatorIds = new Set(
-    [...rows.map((row) => row.thread), ...(draftOwners.data ?? [])].flatMap(
-      (thread) =>
-        thread.role === "coordinator" && !thread.archived && belongs(thread)
-          ? [thread.thread_id]
-          : [],
-    ),
-  );
-  const topDrafts = newDrafts.filter(
-    ({ coordinator_thread_id: owner }) =>
-      !owner ||
-      (!!draftOwners.data &&
-        !coordinatorIds.has(owner) &&
-        !pinnedIds.has(owner)),
   );
   const activeSet = new Set(activeRows);
   const unreadSet = new Set(unreadRows);
@@ -1159,7 +1118,6 @@ function ProjectGroup({
         />
       )}
       <div hidden={!expanded} className={styles.groupThreads}>
-        {enabled && expanded && <DraftNavigationRows drafts={topDrafts} />}
         <div>
           {enabled &&
             expanded &&
@@ -1181,12 +1139,6 @@ function ProjectGroup({
                     {row.thread.role === "coordinator" ? (
                       <CoordinatorEntry
                         row={row}
-                        newDrafts={newDrafts.filter(
-                          (draft) =>
-                            !row.thread.archived &&
-                            draft.coordinator_thread_id ===
-                              row.thread.thread_id,
-                        )}
                         activeWorkerCount={
                           activeWorkerCounts.get(row.thread.thread_id) ?? 0
                         }
@@ -1215,16 +1167,11 @@ function ProjectGroup({
               <span>{t("Loading chats…")}</span>
             </div>
           )}
-          {list.data &&
-            !list.isPreviousData &&
-            !rows.length &&
-            !topDrafts.length && (
-              <small className={styles.emptyGroup}>
-                {pinnedCount > 0
-                  ? t("All chats are pinned")
-                  : t("No chats yet")}
-              </small>
-            )}
+          {list.data && !list.isPreviousData && !rows.length && (
+            <small className={styles.emptyGroup}>
+              {pinnedCount > 0 ? t("All chats are pinned") : t("No chats yet")}
+            </small>
+          )}
           <SidebarListNotice
             active={enabled && expanded}
             list={list}

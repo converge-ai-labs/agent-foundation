@@ -26,6 +26,7 @@ from a13n_harness_ui.thread_files import AttachmentUpload
 from anyio import Event, create_task_group, fail_after, sleep, wait_all_tasks_blocked
 from pycrdt import Doc, Map, Text
 from websockets.asyncio.client import ClientConnection, connect
+from websockets.typing import Origin
 
 from .protocol_test_support import frame_until, listener_with_app
 from .test_app import _write_configuration
@@ -147,7 +148,7 @@ async def test_new_draft_crud_cas_and_discard(tmp_path: Path) -> None:
             assert (
                 await api.post(f"/api/new-drafts/{draft_id}/attachments?name=file.txt", content=b"text")
             ).status_code == 404
-            async with connect(_ws + f"/api/new-drafts/{draft_id}/connect", proxy=None, origin=http) as peer:
+            async with connect(_ws + f"/api/new-drafts/{draft_id}/connect", proxy=None, origin=Origin(http)) as peer:
                 await peer.send('{"api_key":"test-only-key"}')
                 assert (await frame_until(peer, lambda frame: "error" in frame))["error"]["code"] == "draft_missing"
                 await peer.wait_closed()
@@ -190,8 +191,8 @@ async def test_new_draft_crdt_collaborative_edit_concurrent_promote_and_attachme
 
             ws_url = ws + f"/api/new-drafts/{draft_id}/connect"
             async with (
-                connect(ws_url, proxy=None, origin=http) as peer_a,
-                connect(ws_url, proxy=None, origin=http) as peer_b,
+                connect(ws_url, proxy=None, origin=Origin(http)) as peer_a,
+                connect(ws_url, proxy=None, origin=Origin(http)) as peer_b,
             ):
                 frame_a = await _join(peer_a)
                 frame_b = await _join(peer_b)
@@ -253,7 +254,9 @@ async def test_new_draft_crdt_collaborative_edit_concurrent_promote_and_attachme
             assert not (tmp_path / "data/drafts" / draft_id).exists()
             assert (await api.get("/api/new-drafts")).json() == []
             # Handed-off Thread shared draft keeps exact draft_id incarnation.
-            async with connect(ws + f"/api/threads/{thread_id}/draft/connect", proxy=None, origin=http) as thread_ws:
+            async with connect(
+                ws + f"/api/threads/{thread_id}/draft/connect", proxy=None, origin=Origin(http)
+            ) as thread_ws:
                 handed = await _join(thread_ws)
                 assert handed["draft_id"] == draft_id
                 assert "Initial prompt" in str(_doc(handed)["text"])
@@ -287,7 +290,7 @@ async def test_empty_new_draft_auto_cleans_after_last_editor_leaves_and_coordina
                     json={"draft_id": empty_id, "update_base64": base64.b64encode(seed.get_update()).decode()},
                 )
             ).status_code == 201
-            async with connect(ws + f"/api/new-drafts/{empty_id}/connect", proxy=None, origin=http) as conn:
+            async with connect(ws + f"/api/new-drafts/{empty_id}/connect", proxy=None, origin=Origin(http)) as conn:
                 frame = await _join(conn)
                 doc = _doc(frame)
                 del doc.get("text", type=Text)[:]
@@ -333,6 +336,85 @@ def _draft_command(draft_id: str, prompt: str = "Draft input") -> NewDraftCreate
     doc = composer_document()
     doc.get("text", type=Text).insert(0, prompt)
     return NewDraftCreate(draft_id=draft_id, update_base64=base64.b64encode(doc.get_update()).decode())
+
+
+@pytest.mark.parametrize("room", ["warm", "cold", "unloaded"])
+async def test_submit_immediately_after_promoting_without_thread_editor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, room: str
+) -> None:
+    from contextlib import AsyncExitStack
+
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from pydantic_ai.models.function import FunctionModel
+
+    async def model(_messages, _info):
+        yield "Completed"
+
+    async def resolve(_self, _context, _model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with listener_with_app(tmp_path, configuration_path=_write_configuration(tmp_path)) as (http, ws, app):
+        async with (
+            httpx.AsyncClient(base_url=http, headers={"Authorization": "Bearer test-only-key"}) as api,
+            AsyncExitStack() as editors,
+        ):
+            draft_id = "draft_" + "d" * 32
+            command = _draft_command(draft_id)
+            created = await api.post("/api/new-drafts", json=command.model_dump(mode="json"))
+            assert created.status_code == 201, created.text
+            update = command.update_base64
+            if room == "warm":
+                peer = await editors.enter_async_context(
+                    connect(ws + f"/api/new-drafts/{draft_id}/connect", proxy=None, origin=Origin(http))
+                )
+                initial = await _join(peer)
+                doc = _doc(initial)
+                doc.get("text", type=Text).insert(0, "Edited: ")
+                await _sync(peer, draft_id, doc)
+                synced = await frame_until(
+                    peer,
+                    lambda frame: frame.get("kind") == "draft" and composer_values(_doc(frame))[0].startswith("Edited"),
+                )
+                update = synced["update_base64"]
+            else:
+                assert draft_id not in app._new_shared_drafts
+
+            promoted = await api.post(f"/api/new-drafts/{draft_id}/promote", json={})
+            assert promoted.status_code == 201, promoted.text
+            thread_id = promoted.json()["thread"]["thread_id"]
+            assert thread_id in app._shared_drafts
+            capture = {"draft_id": draft_id, "update_base64": update}
+            body = {"parts": ["Edited: Draft input" if room == "warm" else "Draft input"], "draft": capture}
+            if room == "unloaded":
+                removed = app._shared_drafts.pop(thread_id)
+                assert not removed.participants
+                for missing_storage in (False, True):
+                    if missing_storage:
+                        missing_thread = await app.create_thread()
+                        destination = missing_thread.thread_id
+                        rejected_body = body
+                    else:
+                        destination = thread_id
+                        rejected_body = {**body, "draft": {**capture, "draft_id": "draft_" + "f" * 32}}
+                    rejected = await api.post(f"/api/threads/{destination}/submit", json=rejected_body)
+                    assert rejected.status_code == 409, rejected.text
+                    assert rejected.json()["error"]["code"] == "draft_instance_conflict"
+                    assert destination not in app._shared_drafts
+
+            receipt = await api.post(f"/api/threads/{thread_id}/submit", json=body)
+            assert receipt.status_code == 200, receipt.text
+            assert receipt.json()["receipt_id"]
+            stored = await app._store.drafts.get(thread_id)
+            assert stored is not None and stored.draft_id == draft_id and stored.unsent_since is None
+            cleared = composer_document()
+            cleared.apply_update(stored.document_update)
+            assert composer_values(cleared) == ("", ())
+            assert (await api.get("/api/drafts")).json() == []
+            async with connect(ws + f"/api/threads/{thread_id}/draft/connect", proxy=None, origin=Origin(http)) as peer:
+                frame = await _join(peer)
+                assert frame["draft_id"] == draft_id
+                assert composer_values(_doc(frame)) == ("", ())
 
 
 async def test_cold_promotion_fences_editor_join(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -463,7 +545,7 @@ async def test_failed_promotion_removes_only_its_staged_target(tmp_path: Path, m
         draft_id = "draft_" + "7" * 32
         await app.create_new_draft(_draft_command(draft_id))
         attachment = await app.stage_new_draft_attachment(draft_id, AttachmentUpload(name="file.txt", data=b"data"))
-        async with connect(ws + f"/api/new-drafts/{draft_id}/connect", proxy=None, origin=http) as peer:
+        async with connect(ws + f"/api/new-drafts/{draft_id}/connect", proxy=None, origin=Origin(http)) as peer:
             doc = _doc(await _join(peer))
             key = "inline-11111111-1111-1111-1111-111111111111"
             doc.get("attachments", type=Map)[key] = attachment.attachment_id

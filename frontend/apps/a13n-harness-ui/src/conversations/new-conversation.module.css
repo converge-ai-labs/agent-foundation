@@ -1,4 +1,5 @@
 .page {
+  --harness-reading-width: 800px;
   container-type: size;
   container-name: new-conversation conversation-page;
   display: flex;
@@ -20,14 +21,19 @@
 .inputArea {
   --composer-inset: 4px;
   flex-shrink: 0;
-  width: min(100%, 800px);
+  width: min(var(--harness-reading-width), 100% - 84px);
   margin: 0 auto;
 }
-.inputArea > section {
-  width: 100%;
+.page[data-handover] {
+  justify-content: flex-start;
+  overflow: hidden;
+  padding: 0;
 }
-.inputArea[data-handover] > .welcome,
-.inputArea[data-handover] > .context {
+.page[data-handover] .inputArea {
+  --composer-inset: 6px;
+  margin-top: 4px;
+}
+.page[data-handover] :is(.welcome, .context) {
   display: none;
 }
 .context {
@@ -74,29 +80,76 @@
     margin-top: auto;
   }
 }
-.draftStrip {
+.composerSlot {
+  position: relative;
+}
+.composerSlot > section {
+  width: 100%;
+}
+.legacyRecovery {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  width: min(var(--harness-reading-width), 100% - 84px);
-  margin: 0 auto 10px;
-  padding: 4px 10px 4px 14px;
+  gap: 4px 8px;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 6px 8px 6px 12px;
   border-radius: 12px;
   background: var(--a13n-surface);
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-sm);
 }
-.draftStripIcon {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
-  color: var(--a13n-secondary);
+.legacyRecovery > span {
+  flex: 1 1 220px;
 }
-.draftStripCount {
-  flex-shrink: 0;
-  font-weight: 500;
+.legacyRecovery > a {
+  padding: 6px 8px;
+  border-radius: 8px;
   color: var(--a13n-text);
+  font-weight: 500;
+  text-decoration: none;
+}
+.legacyRecovery > a:hover {
+  background: var(--a13n-hover);
+}
+.draftStrip {
+  /* Keep discoveries and expansion outside the centered composer's sizing. */
+  position: absolute;
+  inset-block-start: calc(100% + 8px);
+  inset-inline: 0;
+  width: 100%;
+  border-radius: 12px;
+  background: var(--a13n-surface);
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-sm);
+}
+.draftStripRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+}
+.draftStripLink {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+.draftStripLink:hover,
+.draftViewAll:hover {
+  background: var(--a13n-hover);
+  color: var(--a13n-text);
+}
+.draftStripLink > svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
 }
 .draftPreview {
   flex: 1;
@@ -105,24 +158,50 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.draftStripActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.draftStrip a {
+.draftContinue {
   color: var(--a13n-text);
   font-weight: 500;
+}
+.draftToggle > svg {
+  width: 12px;
+  height: 12px;
+}
+.draftToggle[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+.draftStripDetails {
+  margin-inline: 4px;
+  padding: 4px 0;
+  border-top: 1px solid var(--a13n-border-soft);
+}
+.draftStripDetails ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.draftViewAll {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  margin-inline-start: 4px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  color: var(--a13n-text);
   text-decoration: none;
-  padding: 4px 6px;
-  border-radius: 6px;
 }
-.draftStrip a:hover {
-  background: var(--a13n-hover);
+@media (pointer: coarse) {
+  .draftStripRow > *,
+  .draftViewAll {
+    min-height: 44px;
+  }
+  .draftStripRow > button {
+    min-width: 44px;
+  }
 }
-.draftStripActions > button {
-  color: var(--a13n-secondary);
+@container new-conversation (max-width: 380px) {
+  .draftAttachmentCount {
+    display: none;
+  }
 }
 .context {
   align-items: center;
@@ -136,7 +215,8 @@
   color: var(--destructive);
 }
 .recoveryStatus {
-  width: min(var(--harness-reading-width), 100% - 84px);
+  width: 100%;
+  max-width: var(--harness-reading-width);
   margin: 0 auto 12px;
   padding-inline: 12px;
   color: var(--a13n-secondary);
@@ -179,9 +259,7 @@
 }
 
 @container new-conversation (max-width: 600px) {
-  .context,
-  .draftStrip,
-  .recoveryStatus {
+  .inputArea {
     width: 100%;
   }
 }

@@ -1,6 +1,14 @@
 import * as Y from "yjs";
 import type { Schema } from "../transport/client";
-import { decode, encode, ThreadDraft, values } from "./draft";
+import {
+  decode,
+  directOutcomeMessage,
+  encode,
+  optionsReplica,
+  replica,
+  ThreadDraft,
+  values,
+} from "./draft";
 import { attachmentToken } from "./inline-attachments";
 
 const LEGACY_STORAGE_KEY = "a13n-harness-ui.new-draft";
@@ -44,6 +52,10 @@ export function migrateLegacyModel(
 
 export function newDraftId(): string {
   return `draft_${crypto.randomUUID().replaceAll("-", "")}`;
+}
+
+export function threadIdForNewDraft(draftId: string): string {
+  return `thread_${draftId.slice("draft_".length)}`;
 }
 
 export function deriveLegacyDraftId(legacyThreadId: string): string {
@@ -237,9 +249,57 @@ export type OfflineDraftSnapshot = {
   updateBase64: string;
   optionsUpdateBase64: string;
   materialized?: boolean;
+  createAttempt?: "draft" | "thread";
+  directReview?: DirectSubmissionReview;
   configDirty?: boolean;
   configVersion?: number;
 };
+
+type DirectSubmissionReview = {
+  sourceId: string;
+  updateBase64: string;
+  optionsUpdateBase64: string;
+};
+
+export function directSubmissionReview(
+  composer: ThreadDraft,
+): DirectSubmissionReview | undefined {
+  const captured = composer.localCaptureUnderReview;
+  const submission = composer.submission;
+  if (captured && submission.kind === "unknown" && submission.sourceId) {
+    return {
+      sourceId: submission.sourceId,
+      updateBase64: encode(Y.encodeStateAsUpdate(captured.doc)),
+      optionsUpdateBase64: encode(Y.encodeStateAsUpdate(captured.optionsDoc)),
+    };
+  }
+}
+
+export function restoreDirectSubmission(
+  composer: ThreadDraft,
+  saved: OfflineDraftSnapshot,
+) {
+  const review = saved.directReview;
+  if (!review || composer.localCaptureUnderReview) return;
+  composer.holdUncertainLocalCapture({
+    doc: replica(decode(review.updateBase64)),
+    optionsDoc: optionsReplica(decode(review.optionsUpdateBase64)),
+    localDocument: composer.doc,
+  });
+  composer.submission = {
+    kind: "unknown",
+    action: "send",
+    sourceId: review.sourceId,
+    message: directOutcomeMessage,
+  };
+  Y.applyUpdate(composer.doc, decode(saved.updateBase64), "restore");
+  Y.applyUpdate(
+    composer.optionsDoc,
+    decode(saved.optionsUpdateBase64),
+    "restore",
+  );
+  composer.notify();
+}
 
 export function saveOfflineDraft(
   scope: string | undefined,
@@ -330,12 +390,15 @@ export function restoreOfflineDraft(
   if (!saved || composers.has(draftId)) return saved;
   const composer = new ThreadDraft();
   try {
-    Y.applyUpdate(composer.doc, decode(saved.updateBase64), "restore");
-    Y.applyUpdate(
-      composer.optionsDoc,
-      decode(saved.optionsUpdateBase64),
-      "restore",
-    );
+    if (saved.directReview) restoreDirectSubmission(composer, saved);
+    else {
+      Y.applyUpdate(composer.doc, decode(saved.updateBase64), "restore");
+      Y.applyUpdate(
+        composer.optionsDoc,
+        decode(saved.optionsUpdateBase64),
+        "restore",
+      );
+    }
     composers.set(draftId, composer);
     return saved;
   } catch {

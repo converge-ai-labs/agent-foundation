@@ -270,6 +270,7 @@ if TYPE_CHECKING:
 
     from a13n_harness_ui.app_plugin_web import AppWebRuntime
     from a13n_harness_ui.model_accounts.chatgpt import ChatGPTAccountStore
+    from a13n_harness_ui.storage.drafts import StoredDraft
 
 from a13n_harness.context import AgentContext
 from a13n_harness.providers.model.oauth.models import ModelAuthenticationError
@@ -3396,7 +3397,7 @@ class HarnessUiApp:
     async def promote_new_draft(self, draft_id: str, request: NewDraftPromoteRequest | None = None) -> NewDraftPromoted:
         """Atomically promote a pre-Thread draft into one Thread with its exact CRDT room and attachments."""
         from a13n_harness_ui.acp_sessions import AcpOptionSelection
-        from a13n_harness_ui.storage.drafts import PromotedDraftHandoff
+        from a13n_harness_ui.storage.drafts import PromotedDraftHandoff, StoredDraft
 
         command = request or NewDraftPromoteRequest()
         async with self._operation(), self._new_draft_lock(draft_id):
@@ -3420,7 +3421,7 @@ class HarnessUiApp:
 
             async def commit_with_snapshot(
                 doc_bytes: bytes, options_bytes: bytes, unsent_since: datetime | None
-            ) -> Thread:
+            ) -> tuple[Thread, StoredDraft]:
                 doc = composer_document()
                 doc.apply_update(doc_bytes)
                 ready_ids = composer_ready_attachment_ids(doc)
@@ -3447,7 +3448,7 @@ class HarnessUiApp:
                     expected_version=row.config_version,
                     source_id=command.source_id,
                 )
-                return await self._threads.create(
+                thread = await self._threads.create(
                     defaults=selected,
                     acp_options=acp_options,
                     coordinator_thread_id=row.coordinator_thread_id,
@@ -3455,14 +3456,26 @@ class HarnessUiApp:
                     promoted_draft=handoff,
                     stage_before_commit=stage_attachments if ready_ids else None,
                 )
+                return thread, StoredDraft(
+                    thread_id=thread.thread_id,
+                    draft_id=draft_id,
+                    document_update=doc_bytes,
+                    options_update=options_bytes,
+                    unsent_since=unsent_since,
+                    updated_at=thread.created_at,
+                )
 
             try:
                 if live is not None:
                     async with live._lock:
-                        thread = await commit_with_snapshot(live._update, live._options_update, live.unsent_since)
+                        thread, stored = await commit_with_snapshot(
+                            live._update, live._options_update, live.unsent_since
+                        )
                         live.close(converted_thread_id=thread.thread_id)
                 else:
-                    thread = await commit_with_snapshot(row.document_update, row.options_update, row.unsent_since)
+                    thread, stored = await commit_with_snapshot(
+                        row.document_update, row.options_update, row.unsent_since
+                    )
             except StoreConflictError as exc:
                 if exc.code != "draft_already_promoted":
                     raise
@@ -3480,6 +3493,9 @@ class HarnessUiApp:
             async with self._shared_drafts_lock:
                 self._new_shared_drafts.pop(draft_id, None)
                 self._new_draft_summary_state.pop(draft_id, None)
+                if thread.thread_id not in self._shared_drafts:
+                    await self._thread_files.touch(thread.thread_id)
+                    self._register_shared_draft(thread.thread_id, stored)
             await self._draft_files.remove(draft_id)
             await self._summary_hub.publish(kind="thread", thread_id=thread.thread_id)
             if row.coordinator_thread_id is not None:
@@ -3530,21 +3546,26 @@ class HarnessUiApp:
         if thread.parent_thread_id is not None:
             raise AppStateError("Shared drafts require a root Thread.", code="child_thread_scoped")
         await self._thread_files.touch(thread_id)
-        if thread_id not in self._shared_drafts:
-            from a13n_harness_ui.storage.drafts import DRAFT_RETENTION
+        if (draft := self._shared_drafts.get(thread_id)) is None:
+            draft = self._register_shared_draft(thread_id, await self._retained_shared_draft(thread_id))
+        return draft
 
-            stored = await self._store.drafts.get(thread_id)
-            if stored is not None and stored.updated_at < datetime.now(UTC) - DRAFT_RETENTION:
-                stored = None
-            try:
-                draft = SharedDraft(thread_id=thread_id, stored=stored, persist=self._store.drafts.save)
-            except ValueError as exc:
-                raise StoreIntegrityError(
-                    "Couldn't restore this saved composer. Its stored input was preserved; repair the saved draft before reconnecting.",
-                    code="draft_restore_failed",
-                ) from exc
-            self._shared_drafts[thread_id] = draft
-        return self._shared_drafts[thread_id]
+    async def _retained_shared_draft(self, thread_id: str) -> StoredDraft | None:
+        from a13n_harness_ui.storage.drafts import DRAFT_RETENTION
+
+        stored = await self._store.drafts.get(thread_id)
+        return stored if stored is not None and stored.updated_at >= datetime.now(UTC) - DRAFT_RETENTION else None
+
+    def _register_shared_draft(self, thread_id: str, stored: StoredDraft | None) -> SharedDraft:
+        try:
+            draft = SharedDraft(thread_id=thread_id, stored=stored, persist=self._store.drafts.save)
+        except ValueError as exc:
+            raise StoreIntegrityError(
+                "Couldn't restore this saved composer. Its stored input was preserved; repair the saved draft before reconnecting.",
+                code="draft_restore_failed",
+            ) from exc
+        self._shared_drafts[thread_id] = draft
+        return draft
 
     async def edit_shared_draft(
         self, thread_id: str, participant: str, command: DraftCommand, *, edit_options: bool = True
@@ -3579,7 +3600,14 @@ class HarnessUiApp:
             return None
         draft = self._shared_drafts.get(thread_id)
         if draft is None:
-            raise AppStateError("The shared draft instance changed.", code="draft_instance_conflict")
+            async with self._shared_drafts_lock:
+                draft = self._shared_drafts.get(thread_id)
+                if draft is None:
+                    stored = await self._retained_shared_draft(thread_id)
+                    if stored is None or stored.draft_id != capture.draft_id:
+                        raise AppStateError("The shared draft instance changed.", code="draft_instance_conflict")
+                    await self._thread_files.touch(thread_id)
+                    draft = self._register_shared_draft(thread_id, stored)
         if len(draft._update) + len(capture.update_base64) > 16384:
             cleared = await to_thread.run_sync(partial(draft.prepare_clear, capture, reset_mode=reset_mode))
         else:

@@ -344,6 +344,7 @@ export function Composer({
   skillDefaults,
   skillCoordinator,
   materializeDraft,
+  prepareDirectThread,
   prepareThread,
   queuedInput,
   coordinator,
@@ -395,6 +396,12 @@ export function Composer({
   skillDefaults?: Schema<"NewThreadDefaults">;
   skillCoordinator?: { id: string; configurationVersion?: number };
   materializeDraft?: () => Promise<void>;
+  prepareDirectThread?: (
+    coordinator: boolean,
+    signal: AbortSignal,
+    capture: () => void,
+    hasAttachments: boolean,
+  ) => Promise<{ threadId: string; skipSubmit: boolean }> | undefined;
   prepareThread?: (
     coordinator: boolean,
     sourceId: string,
@@ -424,6 +431,8 @@ export function Composer({
   const openSideQuestion = useContext(OpenSideQuestion);
   const sidePending = useRef(false);
   const draft = useDraft(threadId);
+  const localRef = useRef(local);
+  localRef.current = local;
   const [dictating, setDictating] = useState(false);
   const {
     canSubmit,
@@ -1009,9 +1018,22 @@ export function Composer({
         controller.signal,
         undefined,
         prepareThread || promote || !draft.synchronized
-          ? async (captureBeforePromotion) => {
+          ? async (captureInput) => {
               if (prepareThread) {
                 transport.connectivity?.assertCanSubmit();
+                const direct =
+                  action === "send"
+                    ? prepareDirectThread?.(
+                        coordinatorRequested,
+                        controller.signal,
+                        () => captureInput("local"),
+                        attachmentSelections(draft.doc).length > 0,
+                      )
+                    : undefined;
+                if (direct) {
+                  handoff.result = await direct;
+                  return handoff.result;
+                }
                 await materializeDraft?.();
                 controller.signal.throwIfAborted();
                 await Promise.all(
@@ -1025,7 +1047,7 @@ export function Composer({
                   }),
                 );
                 await waitForSynchronization(draft, controller.signal, true);
-                captureBeforePromotion();
+                captureInput();
                 handoff.result = await prepareThread(
                   coordinatorRequested,
                   localInput.id,
@@ -1465,13 +1487,14 @@ export function Composer({
           insert += attachmentToken(key);
         }
       }
+      const stageLocally = localRef.current && !queuedInput;
       draft.undo.stopCapturing();
       doc.transact(() => {
         for (const [key, id] of entries) registry.set(key, id);
         for (const { key, file } of pending)
           draft.uploads.set(key, {
             file,
-            status: local && !queuedInput ? "staged" : "pending",
+            status: stageLocally ? "staged" : "pending",
           });
         if (current.to > current.from)
           text.delete(current.from, current.to - current.from);
@@ -1483,7 +1506,7 @@ export function Composer({
         scrollIntoView: !clipboard || view.hasFocus,
       });
       if (!clipboard) view?.focus();
-      if (!local || queuedInput)
+      if (!stageLocally)
         void Promise.all(pending.map(({ key, file }) => uploadOne(key, file)));
     } catch (failure) {
       if (
@@ -1737,10 +1760,7 @@ export function Composer({
                       "Your message may already be sent. Check the chat before allowing another message.",
                     )}
                     confirmLabel={t("Enable submission")}
-                    onConfirm={() => {
-                      draft.submission = { kind: "idle" };
-                      draft.notify();
-                    }}
+                    onConfirm={() => draft.allowNewSubmission()}
                   />
                 )}
               </>

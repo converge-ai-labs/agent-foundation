@@ -33,7 +33,12 @@ import { ComposerDrafts } from "./composer";
 import { previewInput } from "./local-input";
 import { ThreadDraft, decode, encode, replica, values } from "./draft";
 import { NewConversationPage, newConversationPath } from "./new-conversation";
-import { NewDraftStore, readOfflineDraft, saveOfflineDraft } from "./new-draft";
+import {
+  NewDraftStore,
+  readOfflineDraft,
+  saveOfflineDraft,
+  threadIdForNewDraft,
+} from "./new-draft";
 import { DraftsPage } from "./drafts-page";
 import {
   LegacyDraftRecovery,
@@ -62,7 +67,6 @@ let replies: Schema<"DraftSummary">[];
 let replyError = false;
 let replyPause: Promise<void> | undefined;
 let ownerRows: Schema<"ThreadSummary">[];
-let lookupIds: string[][];
 let recent:
   | { rows: Schema<"ThreadActivityView">[]; next_cursor: string | null }
   | undefined;
@@ -96,6 +100,16 @@ function promotionWrites() {
     new URL(request.url).pathname.endsWith("/promote"),
   );
 }
+function flushLocalDraft() {
+  act(() => window.dispatchEvent(new Event("blur")));
+}
+
+async function materialize() {
+  const [, draft] = activeNew();
+  flushLocalDraft();
+  await waitFor(() => expect(draft.synchronized).toBe(true));
+}
+
 async function send() {
   const button = screen.getByRole("button", { name: "Send" });
   await waitFor(() => expect(button).toHaveProperty("disabled", false));
@@ -104,6 +118,9 @@ async function send() {
 
 let reads: string[];
 let failure: "create" | "submit" | "reject" | "submit-reject" | null;
+let directRows: Map<string, Schema<"ThreadDetail">>;
+let directCreate: "lost" | "exists" | null;
+let directReadFailure: boolean;
 let paused: Promise<void> | undefined;
 let releaseUpload: (() => void) | undefined;
 const transports: ReturnType<typeof createTransport>[] = [];
@@ -159,7 +176,6 @@ beforeEach(() => {
   replyPause = undefined;
   discardPause = undefined;
   ownerRows = [{ ...threadDetail.thread, title: "Saved conversation" }];
-  lookupIds = [];
   recent = undefined;
   terminalFrames = new Map();
   promotionWon = true;
@@ -170,6 +186,9 @@ beforeEach(() => {
   ownerArchived = false;
   createdOwner = undefined;
   failure = null;
+  directRows = new Map();
+  directCreate = null;
+  directReadFailure = false;
   paused = undefined;
   releaseUpload = undefined;
   readPaused = undefined;
@@ -197,22 +216,26 @@ beforeEach(() => {
             snapshot: focused ?? {
               epoch: "epoch-one",
               cutover_sequence: 0,
-              thread: createdOwner
-                ? {
-                    ...threadDetail,
-                    thread: {
-                      ...threadDetail.thread,
-                      role: "worker",
-                      coordinator_thread_id: createdOwner,
-                    },
-                  }
-                : {
-                    ...threadDetail,
-                    thread: {
-                      ...threadDetail.thread,
-                      configuration: savedConfiguration,
-                    },
-                  },
+              thread:
+                (subscription.root
+                  ? directRows.get(subscription.root)
+                  : undefined) ??
+                (createdOwner
+                  ? {
+                      ...threadDetail,
+                      thread: {
+                        ...threadDetail.thread,
+                        role: "worker",
+                        coordinator_thread_id: createdOwner,
+                      },
+                    }
+                  : {
+                      ...threadDetail,
+                      thread: {
+                        ...threadDetail.thread,
+                        configuration: savedConfiguration,
+                      },
+                    }),
             },
           });
         });
@@ -339,6 +362,7 @@ beforeEach(() => {
           return json(
             [...newRows.values()]
               .filter((draft) => !draft.converted_thread_id)
+              .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
               .map((draft) => ({
                 ...draft,
                 project_id: draft.defaults?.project_id,
@@ -439,6 +463,14 @@ beforeEach(() => {
           });
         if (pathname.endsWith("/configuration"))
           return json({ next_run: { configuration: savedConfiguration } });
+        if (pathname.startsWith("/api/inbox/threads/")) return json([]);
+        const direct = directRows.get(
+          pathname.match(/^\/api\/threads\/([^/]+)$/)?.[1] ?? "",
+        );
+        if (direct) {
+          if (directReadFailure) throw new TypeError("Chat lookup unavailable");
+          return json(direct);
+        }
         if (pathname === `/api/threads/${id}`) {
           const detail =
             reads.filter((path) => path === pathname).length === 1
@@ -508,7 +540,7 @@ beforeEach(() => {
             receipt: { receipt_id: "receipt-one", thread_id: id },
             status: "completed",
           });
-        if (pathname === `/api/threads/${id}/transcript`) {
+        if (/^\/api\/threads\/[^/]+\/transcript$/.test(pathname)) {
           await historyPaused;
           return json({
             continuation_id: "initial:one",
@@ -536,12 +568,34 @@ beforeEach(() => {
       }
       if (pathname === "/api/threads/lookup") {
         const { thread_ids } = (await request.json()) as Schema<"ThreadLookup">;
-        lookupIds.push(thread_ids);
         return json({
           threads: ownerRows.filter((thread) =>
             thread_ids.includes(thread.thread_id),
           ),
         });
+      }
+      if (pathname === "/api/threads" && request.method === "POST") {
+        writes.push(request.clone());
+        const { thread_id, defaults } = await request.json();
+        directRows.set(thread_id, {
+          ...threadDetail,
+          thread: {
+            ...threadDetail.thread,
+            thread_id,
+            configuration: {
+              ...threadDetail.thread.configuration,
+              project_id: defaults.project_id,
+            },
+          },
+        });
+        if (directCreate === "lost")
+          throw new TypeError("Chat acknowledgement lost");
+        if (directCreate === "exists")
+          return json(
+            { error: { code: "thread_exists", message: "Chat exists" } },
+            409,
+          );
+        return json({ thread_id }, 201);
       }
       if (pathname === "/api/new-drafts") {
         draftWrites.push(request.clone());
@@ -668,7 +722,10 @@ beforeEach(() => {
           return json({ error: { message: "Chat busy" } }, 409);
         if (failure === "submit")
           throw new TypeError("Submission acknowledgement lost");
-        return json({ thread_id: id, receipt_id: "receipt-one" });
+        return json({
+          thread_id: pathname.split("/").at(-2),
+          receipt_id: "receipt-one",
+        });
       }
       throw new Error(`Unexpected request ${request.method} ${url}`);
     }),
@@ -882,6 +939,7 @@ it("distinguishes inherited choices and sends an independent model without chang
   await user.click(screen.getByRole("button", { name: "Thinking" }));
   await user.click(screen.getByRole("button", { name: /Quick thinking/ }));
   await user.keyboard("[Escape]");
+  flushLocalDraft();
   await waitFor(() =>
     expect([...newRows.values()][0]?.defaults?.model_controls?.thinking).toBe(
       "low",
@@ -927,6 +985,7 @@ it("keeps accepted input and the next prompt visible while the new chat loads", 
   });
   const view = mount();
   await fill();
+  await materialize();
   await send();
   await waitFor(() =>
     expect(
@@ -1034,6 +1093,7 @@ it("uses the focused first frame without waiting for a slow detail read or allow
   try {
     mount();
     await fill();
+    await materialize();
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(staleRequest?.signal.aborted).toBe(false));
     await act(async () => releaseFocus());
@@ -1671,6 +1731,7 @@ it("offers Worktree after switching a new Git chat to Full Control and submits t
   expect(
     screen.getByRole("button", { name: "Turn off worktree mode" }),
   ).toBeTruthy();
+  await materialize();
   await send();
   await waitFor(() =>
     expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
@@ -1823,6 +1884,7 @@ it("preserves inherited project directories after applying projectless settings 
   ).toBeTruthy();
   expect(screen.getByText("/project-root")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await materialize();
   await user.click(send);
   await waitFor(() =>
     expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
@@ -1894,6 +1956,7 @@ it("only uses inherited directories from a Project preview when the Project list
   expect(dialog.queryByText("Working directories unavailable")).toBeNull();
   await user.click(apply);
   act(() => activeNew()[1].doc.getText("text").insert(0, "Keep these choices"));
+  flushLocalDraft();
   await waitFor(() => expect(newRows.size).toBe(1));
   expect([...newRows.values()][0]!.defaults).toEqual({
     project_id: "project-one",
@@ -2438,11 +2501,11 @@ it("blocks unavailable owners rather than silently creating an independent threa
       .disabled,
   ).toBe(true);
   expect(writes).toHaveLength(0);
-  const textbox = await screen.findByRole("textbox", { name: "Shared prompt" });
+  const textbox = await screen.findByRole("textbox", { name: "Message" });
   const originalReads = reads.length;
   await act(() => i18n.changeLanguage("zh-CN"));
   await screen.findByText("当前协调者无法用于此项目。请重试，或取消关联。");
-  expect(screen.getByRole("textbox", { name: i18n.t("Shared prompt") })).toBe(
+  expect(screen.getByRole("textbox", { name: i18n.t("Message") })).toBe(
     textbox,
   );
   expect(textbox.textContent).toBe("Build this");
@@ -2552,6 +2615,7 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
   await waitFor(() => expect(trigger().textContent).toContain("Draft model"));
   const [firstDraftId, firstComposer] = activeNew();
   act(() => firstComposer.doc.getText("text").insert(0, "ACP draft"));
+  flushLocalDraft();
   await waitFor(() =>
     expect(newRows.get(firstDraftId)?.acp_options?.values).toEqual({
       model: "draft",
@@ -2773,7 +2837,7 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
     "No model is available for Antigravity. Retry loading options.",
   );
   expect(send.disabled).toBe(true);
-  fireEvent.keyDown(screen.getByRole("textbox", { name: "Shared prompt" }), {
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), {
     key: "Enter",
   });
   expect(writes).toHaveLength(0);
@@ -2852,6 +2916,7 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
   await waitFor(() => expect(send.disabled).toBe(false));
 
   // Promotion stays committed when the first submission is rejected.
+  await materialize();
   failure = "submit-reject";
   fireEvent.click(send);
   const newChat = screen.getByRole("region", { name: "New chat" });
@@ -3108,6 +3173,198 @@ it.each([
   },
 );
 
+it("saves every local edit, cancels on empty, and creates after 1500ms of nonempty input", async () => {
+  mount();
+  await screen.findByRole("textbox", { name: "Message" });
+  await waitFor(() =>
+    expect(screen.getByLabelText(/^Agent: Writer\. Model:/)).toBeTruthy(),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const [draftId, composer] = activeNew();
+  const text = composer.doc.getText("text");
+  act(() => text.insert(0, "first edit"));
+  const saved = readOfflineDraft(scope, draftId)!;
+  const restored = replica(decode(saved.updateBase64));
+  expect(values(restored).prompt).toBe("first edit");
+  restored.destroy();
+  await act(() => vi.advanceTimersByTimeAsync(1499));
+  expect(draftWrites).toHaveLength(0);
+  act(() => text.delete(0, text.length));
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(draftWrites).toHaveLength(0);
+  act(() => text.insert(0, "second edit"));
+  await act(() => vi.advanceTimersByTimeAsync(1499));
+  expect(draftWrites).toHaveLength(0);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  vi.useRealTimers();
+  expect(draftWrites).toHaveLength(1);
+});
+
+it.each(["blur", "hidden", "route"] as const)(
+  "flushes local input on %s without waiting for the timer",
+  async (event) => {
+    mount();
+    await fill();
+    const [draftId] = activeNew();
+    expect(draftWrites).toHaveLength(0);
+    if (event === "blur") flushLocalDraft();
+    else if (event === "hidden") {
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+    } else fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() =>
+      expect(newRows.get(draftId)?.preview_text).toBe("Build this"),
+    );
+    expect(draftWrites).toHaveLength(1);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location").textContent).toBe(
+        event === "route" ? "/settings" : `/drafts/${draftId}`,
+      ),
+    );
+  },
+);
+
+it.each([null, "submit-reject"] as const)(
+  "sends text directly without a shared room (outcome: %s)",
+  async (outcome) => {
+    failure = outcome;
+    mount();
+    await fill();
+    const [draftId, composer] = activeNew();
+    const threadId = threadIdForNewDraft(draftId);
+    await send();
+    expect(draftWrites).toHaveLength(0);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location").textContent).toBe(
+        `/threads/${threadId}`,
+      ),
+    );
+    expect(writes.map((request) => new URL(request.url).pathname)).toEqual([
+      "/api/threads",
+      `/api/threads/${threadId}/submit`,
+    ]);
+    expect(await writes[0].json()).toMatchObject({
+      thread_id: threadId,
+      defaults: { project_id: "project-one" },
+    });
+    const submission = await submittedWrites()[0].json();
+    expect(submission).toMatchObject({
+      parts: ["Build this"],
+      mode: "normal",
+      source_id: expect.any(String),
+    });
+    expect(submission).not.toHaveProperty("draft");
+    expect(draftWrites).toHaveLength(0);
+    expect(drafts.get(threadId)).toBe(composer);
+    expect(values(composer.doc).prompt).toBe(outcome ? "Build this" : "");
+  },
+);
+
+it("retains an unknown direct submission across a reload until the user resolves it", async () => {
+  failure = "submit";
+  mount();
+  await fill();
+  const [draftId] = activeNew();
+  const threadId = threadIdForNewDraft(draftId);
+  await send();
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/threads/${threadId}`,
+    ),
+  );
+  expect(drafts.get(threadId)?.submission).toMatchObject({ kind: "unknown" });
+  expect(drafts.get(threadId)?.localCaptureUnderReview).toBeDefined();
+  expect(values(drafts.get(threadId)!.doc).prompt).toBe("Build this");
+  const sourceId = (await submittedWrites()[0].json()).source_id;
+  expect(readOfflineDraft(scope, draftId)?.directReview?.sourceId).toBe(
+    sourceId,
+  );
+  reload(`/threads/${threadId}`);
+  await screen.findByText(
+    "Your message may already be sent. Open the chat and check before sending again.",
+  );
+  expect(
+    (await screen.findByRole("textbox", { name: "Shared prompt" })).textContent,
+  ).toBe("Build this");
+  expect(submittedWrites()).toHaveLength(1);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Allow new message" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Enable submission" }),
+  );
+  await waitFor(() => expect(readOfflineDraft(scope, draftId)).toBeNull());
+  expect(values(drafts.get(threadId)!.doc).prompt).toBe("Build this");
+  expect(submittedWrites()).toHaveLength(1);
+});
+
+it.each(["exists", "lost"] as const)(
+  "reads the deterministic Chat without replaying Send when create %s",
+  async (outcome) => {
+    directCreate = outcome;
+    mount();
+    await fill();
+    const [draftId, composer] = activeNew();
+    const threadId = threadIdForNewDraft(draftId);
+    await send();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location").textContent).toBe(
+        `/threads/${threadId}`,
+      ),
+    );
+    expect(reads).toContain(`/api/threads/${threadId}`);
+    expect(submittedWrites()).toHaveLength(0);
+    expect(draftWrites).toHaveLength(0);
+    expect(values(composer.doc).prompt).toBe("Build this");
+  },
+);
+
+it("recovers an unresolved create with staged files and preserves the destination composer without replaying Send", async () => {
+  directCreate = "lost";
+  directReadFailure = true;
+  const view = mount();
+  await fill();
+  const [draftId, composer] = activeNew();
+  const threadId = threadIdForNewDraft(draftId);
+  await send();
+  await waitFor(() => expect(composer.submission.kind).toBe("rejected"));
+  expect(reads).toContain(`/api/threads/${threadId}`);
+  directReadFailure = false;
+  const cached = new ThreadDraft();
+  cached.doc.getText("text").insert(0, "Existing reply");
+  drafts.set(threadId, cached);
+  fireEvent.change(view.container.querySelector('input[type="file"]')!, {
+    target: {
+      files: [new File(["notes"], "notes.txt", { type: "text/plain" })],
+    },
+  });
+  await send();
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/threads/${threadId}`,
+    ),
+  );
+  expect(
+    writes.filter(
+      (request) => new URL(request.url).pathname === "/api/threads",
+    ),
+  ).toHaveLength(1);
+  expect(submittedWrites()).toHaveLength(0);
+  expect(draftWrites).toHaveLength(0);
+  expect(drafts.get(threadId)).toBe(cached);
+  expect(values(cached.doc).prompt).toContain("Existing reply");
+  expect(values(cached.doc).prompt).toContain("Build this");
+  await waitFor(() =>
+    expect(
+      writes.some(
+        (request) =>
+          new URL(request.url).pathname ===
+          `/api/threads/${threadId}/attachments`,
+      ),
+    ).toBe(true),
+  );
+});
+
 it("materializes once without replacing the focused editor and uploads before promoting and sending", async () => {
   paused = new Promise<void>((resolve) => {
     releaseUpload = resolve;
@@ -3119,7 +3376,7 @@ it("materializes once without replacing the focused editor and uploads before pr
   act(() => composer.doc.getText("text").insert(0, "  "));
   expect(draftWrites).toHaveLength(0);
   act(() => composer.doc.getText("text").insert(0, "Build this"));
-  await waitFor(() => expect(draftWrites).toHaveLength(1));
+  expect(draftWrites).toHaveLength(0);
   expect(screen.getByLabelText("Location").textContent).toBe("/new");
   fireEvent.change(view.container.querySelector('input[type="file"]')!, {
     target: {
@@ -3127,6 +3384,7 @@ it("materializes once without replacing the focused editor and uploads before pr
     },
   });
   await screen.findByRole("button", { name: "notes.txt - ready to upload" });
+  expect(draftWrites).toHaveLength(1);
   act(() => composer.doc.getText("text").insert(0, "Please "));
   await act(async () => releaseUpload!());
   expect(await screen.findByRole("textbox", { name: "Shared prompt" })).toBe(
@@ -3172,6 +3430,7 @@ it("keeps a Project's draft independent when another Project's plus opens a blan
   mount(path, true);
   await fill();
   const [draftId, composer] = activeNew();
+  flushLocalDraft();
   await screen.findByRole("textbox", { name: "Shared prompt" });
   fireEvent.click(
     screen.getByRole("button", { name: "New chat in Second project" }),
@@ -3186,44 +3445,79 @@ it("keeps a Project's draft independent when another Project's plus opens a blan
   expect(draftWrites).toHaveLength(1);
 });
 
-it("offers modal-free Continue, Discard and View all for blank New chat and hides them on typing", async () => {
+it("shows a compact preview under the composer, expands at most five matching drafts, and hides when typing", async () => {
   const firstId = `draft_${"d".repeat(32)}`;
-  const secondId = `draft_${"e".repeat(32)}`;
   newRows.set(
     firstId,
     draftDetail(firstId, { preview_text: "First saved draft" }),
   );
   mount();
-  expect(await screen.findByRole("link", { name: "Continue" })).toHaveProperty(
-    "pathname",
-    `/drafts/${firstId}`,
-  );
+  expect(
+    await screen.findByRole("link", { name: /First saved draft.*Continue/ }),
+  ).toHaveProperty("pathname", `/drafts/${firstId}`);
   fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await waitFor(() =>
-    expect(screen.queryByRole("link", { name: "Continue" })).toBeNull(),
+    expect(screen.queryByRole("link", { name: /Continue/ })).toBeNull(),
   );
   expect(screen.queryByRole("alertdialog")).toBeNull();
+  for (let index = 0; index < 6; index++) {
+    const draftId = `draft_${String(index).repeat(32)}`;
+    newRows.set(
+      draftId,
+      draftDetail(draftId, {
+        preview_text: `Saved draft number ${index}`,
+        updated_at: `2026-12-10T20:00:0${index}Z`,
+      }),
+    );
+  }
   newRows.set(
     firstId,
-    draftDetail(firstId, { preview_text: "First saved draft" }),
-  );
-  newRows.set(
-    secondId,
-    draftDetail(secondId, { preview_text: "Second saved draft" }),
+    draftDetail(firstId, {
+      defaults: { project_id: "project-two" },
+      preview_text: "Different project",
+    }),
   );
   await act(() => queries.invalidateQueries({ queryKey: ["new-drafts"] }));
-  expect(await screen.findByRole("link", { name: "View all" })).toHaveProperty(
+  const toggle = await screen.findByRole("button", { name: "6 drafts" });
+  expect(
+    screen.getByRole("link", { name: /Saved draft number 5.*Continue/ }),
+  ).toBeTruthy();
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("link", { name: "View all" })).toBeNull();
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    screen.getAllByRole("button", { name: /^Discard draft: Saved draft/ }),
+  ).toHaveLength(5);
+  expect(screen.queryByRole("link", { name: /Different project/ })).toBeNull();
+  expect(screen.getByRole("link", { name: "View all" })).toHaveProperty(
     "search",
     "?project=project-one",
   );
   act(() => activeNew()[1].doc.getText("text").insert(0, "Another task"));
-  expect(screen.queryByRole("link", { name: "View all" })).toBeNull();
+  expect(screen.queryByRole("link", { name: /Continue|View all/ })).toBeNull();
+});
+
+it("opens a saved draft from its preview and omits the toolbar discard for an empty room", async () => {
+  const draftId = `draft_${"d".repeat(32)}`;
+  newRows.set(
+    draftId,
+    draftDetail(draftId, { preview_text: "Saved in another tab" }),
+  );
+  mount();
+  fireEvent.click(await screen.findByText("Saved in another tab"));
+  await screen.findByRole("textbox", { name: "Shared prompt" });
+  expect(screen.getByLabelText("Location").textContent).toBe(
+    `/drafts/${draftId}`,
+  );
+  expect(screen.queryByRole("button", { name: "Discard draft" })).toBeNull();
 });
 
 it("applies a peer conversion frame without losing unacknowledged edits or submitting", async () => {
   mount();
   await fill();
   const [draftId, composer] = activeNew();
+  flushLocalDraft();
   await waitFor(() => expect(composer.synchronized).toBe(true));
   suppressAcknowledgement = true;
   act(() => {
@@ -3250,6 +3544,7 @@ it.each(["claimed by a peer", "acknowledgement lost"] as const)(
     mount();
     await fill();
     const [, composer] = activeNew();
+    await materialize();
     await send();
     await waitFor(() =>
       expect(screen.getByLabelText("Location").textContent).toBe(
@@ -3267,6 +3562,7 @@ it("refetches a settings conflict without replacing edited text", async () => {
   mount();
   await fill();
   const [draftId, composer] = activeNew();
+  flushLocalDraft();
   await screen.findByRole("textbox", { name: "Shared prompt" });
   newRows.set(draftId, {
     ...newRows.get(draftId)!,
@@ -3308,10 +3604,12 @@ it("restores offline input from sessionStorage and materializes the retained ide
   expect(activeNew()[0]).toBe(draftId);
   online = true;
   act(() => window.dispatchEvent(new Event("online")));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      `/drafts/${draftId}`,
-    ),
+  await waitFor(
+    () =>
+      expect(screen.getByLabelText("Location").textContent).toBe(
+        `/drafts/${draftId}`,
+      ),
+    { timeout: 2500 },
   );
   await waitFor(() => expect(readOfflineDraft(scope, draftId)).toBeNull());
   expect(draftWrites).toHaveLength(1);
@@ -3477,8 +3775,10 @@ it.each([false, true])(
     );
     newRows.set(draftId, draftDetail(draftId));
     mount(opened ? `/drafts/${draftId}` : path);
-    await waitFor(() =>
-      expect(newRows.get(draftId)?.defaults?.project_id).toBe("project-two"),
+    await waitFor(
+      () =>
+        expect(newRows.get(draftId)?.defaults?.project_id).toBe("project-two"),
+      { timeout: 2500 },
     );
     const edit = draftWrites.find((request) => request.method === "PATCH");
     expect(await edit?.json()).toMatchObject({
@@ -3531,11 +3831,44 @@ it("waits for unsent replies and retries both requests when that list fails", as
     expect(reads.filter((read) => read === route)).toHaveLength(2);
 });
 
+it("counts the active new-chat draft only after leaving it and keeps the empty Drafts shortcut after discard", async () => {
+  mount(path, true);
+  await fill();
+  expect(screen.queryByRole("link", { name: /^Drafts/ })).toBeNull();
+  const [draftId] = activeNew();
+  await materialize();
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/drafts/${draftId}`,
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      queries
+        .getQueryData<Schema<"NewDraftSummary">[]>(["new-drafts"])
+        ?.some((draft) => draft.draft_id === draftId),
+    ).toBe(true),
+  );
+  expect(screen.queryByRole("link", { name: /^Drafts/ })).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("link", { name: /^Drafts\s*1$/ }));
+  expect(
+    await screen.findByRole("link", { name: /Build this.*New chat/ }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  await screen.findByText("No drafts");
+  expect(
+    screen.getByRole("link", { name: "Drafts" }).getAttribute("aria-current"),
+  ).toBe("page");
+});
+
 it("shows the Drafts count and aggregates replies and new chats with one-click discard", async () => {
   const draftId = `draft_${"b".repeat(32)}`;
   mount("/drafts", true);
   await screen.findByText("No drafts");
-  expect(screen.queryByRole("link", { name: /^Drafts/ })).toBeNull();
+  expect(
+    screen.getByRole("link", { name: "Drafts" }).getAttribute("aria-current"),
+  ).toBe("page");
   newRows.set(
     draftId,
     draftDetail(draftId, { preview_text: "Draft note", attachment_count: 2 }),
@@ -3619,6 +3952,7 @@ it("keeps App project context when New chat materializes into a draft URL", asyn
     expect(project.textContent?.trim()).toBe("project-one Example project"),
   );
   await fill();
+  flushLocalDraft();
   await waitFor(() =>
     expect(screen.getByLabelText("Location").textContent).toBe(
       `/drafts/${activeNew()[0]}`,
@@ -3627,7 +3961,7 @@ it("keeps App project context when New chat materializes into a draft URL", asyn
   expect(project.textContent?.trim()).toBe("project-one Example project");
 });
 
-it("keeps a worker draft under its Coordinator across sidebar pages", async () => {
+it("keeps worker drafts out of Project groups across pages", async () => {
   const draftId = `draft_${"d".repeat(32)}`;
   newRows.set(
     draftId,
@@ -3663,12 +3997,6 @@ it("keeps a worker draft under its Coordinator across sidebar pages", async () =
     screen.getByRole("region", { name: "Example project" }),
   );
   await project.findByRole("link", { name: "Recent chat 0" });
-  await waitFor(() =>
-    expect(
-      queries.getQueryState(["threads", "owners", [ownerId]])?.status,
-    ).toBe("success"),
-  );
-  expect(lookupIds).toContainEqual([ownerId]);
   expect(project.queryByRole("link", { name: "Worker draft" })).toBeNull();
   expect(
     project.queryByRole("link", { name: /Off-page coordinator/ }),
@@ -3682,7 +4010,7 @@ it("keeps a worker draft under its Coordinator across sidebar pages", async () =
   expect(project.queryByRole("link", { name: "Worker draft" })).toBeNull();
 });
 
-it("puts draft rows first, collapses after three and allows discard from a focused row", async () => {
+it("shows drafts in the dedicated list, not inline with Project conversations", async () => {
   for (let index = 0; index < 4; index++) {
     const draftId = `draft_${String(index).repeat(32)}`;
     newRows.set(
@@ -3698,22 +4026,10 @@ it("puts draft rows first, collapses after three and allows discard from a focus
     await screen.findByRole("region", { name: "Example project" }),
   );
   expect(
-    await project.findAllByRole("link", { name: /^Draft number/ }),
-  ).toHaveLength(3);
-  expect(project.getAllByRole("link")[0].textContent).toBe("Draft number 0");
-  fireEvent.click(project.getByRole("button", { name: "Show more drafts" }));
-  expect(project.getAllByRole("link", { name: /^Draft number/ })).toHaveLength(
-    4,
-  );
-  const discard = project.getByRole("button", {
-    name: "Discard draft: Draft number 0",
-  });
-  discard.focus();
-  fireEvent.click(discard);
-  await waitFor(() =>
-    expect(project.queryByRole("link", { name: "Draft number 0" })).toBeNull(),
-  );
-  expect(project.getAllByRole("link", { name: /^Draft number/ })).toHaveLength(
-    3,
-  );
+    project.queryAllByRole("link", { name: /^Draft number/ }),
+  ).toHaveLength(0);
+  fireEvent.click(await screen.findByRole("link", { name: /Drafts.*4/ }));
+  expect(
+    await screen.findAllByRole("link", { name: /^Draft number/ }),
+  ).toHaveLength(4);
 });

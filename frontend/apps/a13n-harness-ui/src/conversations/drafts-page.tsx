@@ -1,6 +1,6 @@
 import { ChatText, NotePencil } from "@phosphor-icons/react";
 import { Button, SearchPicker } from "a13n-ui";
-import { Link, NavLink, useSearchParams } from "react-router";
+import { Link, NavLink, useMatch, useSearchParams } from "react-router";
 import type { TFunction } from "i18next";
 import { BOT_THREAD_ID } from "../bot-identity";
 import { useTranslation } from "../i18n";
@@ -38,15 +38,18 @@ export function draftPreview(draft: Schema<"NewDraftSummary">, t: TFunction) {
 
 export function DraftsNavigation() {
   const { t } = useTranslation();
-  const { total } = useDraftCounts();
-  if (!total) return null;
+  const { otherCount } = useDraftCounts();
+  const onDraftsPage = !!useMatch("/drafts");
+  if (!otherCount && !onDraftsPage) return null;
   return (
     <NavLink to="/drafts" end className={`${row.row} ${styles.navigation}`}>
       <NotePencil aria-hidden="true" />
       <span>{t("Drafts")}</span>
-      <span className={styles.count}>
-        {t("{{count, number}}", { count: total })}
-      </span>
+      {otherCount > 0 && (
+        <span className={styles.count}>
+          {t("{{count, number}}", { count: otherCount })}
+        </span>
+      )}
     </NavLink>
   );
 }

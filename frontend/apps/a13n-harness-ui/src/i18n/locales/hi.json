@@ -4540,8 +4540,6 @@
   "Unsent reply": "न भेजा गया जवाब",
   "Loading drafts…": "ड्राफ़्ट लोड हो रहे हैं…",
   "Filter drafts by project": "प्रोजेक्ट के अनुसार ड्राफ़्ट फ़िल्टर करें",
-  "Show more drafts": "और ड्राफ़्ट दिखाएँ",
-  "Show fewer drafts": "कम ड्राफ़्ट दिखाएँ",
   "Discard draft: {{title}}": "ड्राफ़्ट हटाएँ: {{title}}",
   "Draft settings changed elsewhere. Review them before sending.": "ड्राफ़्ट की सेटिंग किसी और जगह बदली गई हैं। भेजने से पहले उनकी समीक्षा करें।",
   "This draft is no longer available.": "यह ड्राफ़्ट अब उपलब्ध नहीं है।",

@@ -28,6 +28,7 @@ import { ConnectivityStore } from "../transport/connectivity";
 import { isConnectionError } from "../transport/client";
 import type { Schema } from "../transport/client";
 import { UnsentProvider, useTrackUnsent } from "./unsent";
+import { BOT_THREAD_ID } from "../bot-identity";
 import { ThreadDraft } from "./draft";
 
 const checking = new ConnectivityStore(isConnectionError, () => {});
@@ -208,6 +209,7 @@ beforeEach(async () => {
     vi.fn(async (request: Request) => {
       const url = new URL(request.url);
       if (url.pathname === "/api/drafts") return json(unsentDrafts);
+      if (url.pathname === "/api/bot") return json({ enabled: true });
       if (url.pathname === "/api/inbox")
         return json({ items: [], unread_count: inboxUnread });
       if (
@@ -664,6 +666,27 @@ const groupNames = () =>
   [...document.querySelectorAll("[data-project-key]")].map((element) =>
     element.getAttribute("aria-label"),
   );
+
+it("keeps the sidebar stable while the only unsent draft is in Bot", async () => {
+  unsentDrafts = [
+    {
+      thread_id: BOT_THREAD_ID,
+      draft_id: "bot-draft",
+      unsent_since: "2026-09-21T10:00:00Z",
+    },
+  ];
+  mount("/bot");
+  await waitFor(() =>
+    expect(queryClient.getQueryData(["unsent-drafts"])).toEqual(unsentDrafts),
+  );
+  expect(screen.queryByRole("link", { name: /^Drafts/ })).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "New" }));
+  expect(
+    await screen.findByRole("link", { name: /^Drafts\s*1$/ }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: /^Bot/ }));
+  expect(screen.queryByRole("link", { name: /^Drafts/ })).toBeNull();
+});
 
 it("lazily fetches five rows per expanded project and preserves each page through collapse and global search", async () => {
   mount();
