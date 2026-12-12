@@ -1,10 +1,10 @@
 """One organization executor for standalone files, Spaces and automatic policies."""
 
 import pytest
-from a13n_service.infra.db import short_session
-from a13n_service.runs.memories.organization_tables import OrganizationRow
+from a13n_service.infra.db import short_session, transaction
+from a13n_service.runs.memories.organization_tables import FileOrganizationRow, OrganizationRow, SpaceOrganizationRow
 from a13n_service.runs.tables import SessionRow
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from .test_memory_spaces import create_space, due, patch, save
 from .test_runs_memory import team_memory, text, tool_names, tool_result
@@ -284,3 +284,36 @@ def test_historical_organization_mount_decodes_without_rewriting_snapshot():
     }
     assert FrozenMemoryMount.model_validate(historical).model_dump(mode="json")["roots"] == historical["roots"]
     assert "organization" not in FrozenMemoryMount.model_validate(historical).model_dump(mode="json")
+
+
+async def test_organization_orm_leaves_legacy_sequence_to_older_replicas(service):
+    space, memory = await create_space(service), await team_memory(service)
+    storage = service.runtime.storage
+    targets = (
+        (SpaceOrganizationRow, space["id"], {"space_id": space["id"]}),
+        (FileOrganizationRow, memory["id"], {"memory_id": memory["id"], "policy": {}}),
+    )
+    engine = storage.engine.sync_engine
+    statements = []
+
+    def capture(_, __, statement, *args):
+        if any(model.__tablename__ in statement for model, _, _ in targets):
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        async with transaction(storage) as session:
+            for model, _, values in targets:
+                session.add(model(**values))
+        async with transaction(storage) as session:
+            for model, identity, _ in targets:
+                row = await session.get_one(model, identity)
+                row.processed_seq = 5
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    for model, _, _ in targets:
+        assert {sql.split()[0] for sql in statements if model.__tablename__ in sql} == {"INSERT", "SELECT", "UPDATE"}
+    assert all("observed_seq" not in sql for sql in statements)
+    async with short_session(storage) as session:
+        for model, _, _ in targets:
+            assert (await session.execute(select(model.__table__.c.observed_seq, model.processed_seq))).one() == (0, 5)

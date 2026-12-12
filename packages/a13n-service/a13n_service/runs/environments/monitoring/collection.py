@@ -128,7 +128,11 @@ async def selected(
         environment.device_id or environment.id,
         status,
         target,
-        None if config.export is None else Destination(config.export.endpoint, headers(runtime.keys, source, "export")),
+        None
+        if config.export is None
+        else Destination(
+            config.export.endpoint, headers(runtime.keys, source, "export"), source=(source.workspace_id, source.id)
+        ),
         30 if config.export is None else config.export.interval_seconds,
     )
 
@@ -250,6 +254,10 @@ def selected_device(runtime: Runtime, device: DeviceRow, source: DataSourceRow) 
         device.device_id,
         "waiting",
         ReverseTarget(device.token_hash),
-        None if config.export is None else Destination(config.export.endpoint, headers(runtime.keys, source, "export")),
+        None
+        if config.export is None
+        else Destination(
+            config.export.endpoint, headers(runtime.keys, source, "export"), source=(source.workspace_id, source.id)
+        ),
         30 if config.export is None else config.export.interval_seconds,
     )

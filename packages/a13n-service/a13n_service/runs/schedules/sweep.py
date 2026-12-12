@@ -3,7 +3,7 @@
 import asyncio
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.sweeps import Sweep
@@ -15,16 +15,16 @@ from a13n_service.runs.schedules.tables import OccurrenceRow, ScheduleRow
 async def plan_next(runtime: Runtime) -> str | None:
     """Transaction A. Return the processed Schedule ID only after its intent and timeline have committed."""
     async with transaction(runtime.storage) as session:
+        current = await now(session)
         row = await session.scalar(
             select(ScheduleRow)
-            .where(ScheduleRow.state == "enabled", ScheduleRow.next_fire_at <= func.clock_timestamp())
+            .where(ScheduleRow.state == literal("enabled", literal_execute=True), ScheduleRow.next_fire_at <= current)
             .order_by(ScheduleRow.next_fire_at, ScheduleRow.id)
             .limit(1)
             .with_for_update(skip_locked=True)
         )
         if row is None:
             return None
-        current = await now(session)
         latest = lifecycle.latest_due(row, current)
         if latest is None:
             return row.id
@@ -74,11 +74,12 @@ class Scheduler:
 
     async def _pending(self) -> None:
         async with short_session(self.runtime.storage) as session:
+            current = await now(session)
             due = func.least(OccurrenceRow.next_attempt_at, OccurrenceRow.deadline_at)
             ids = (
                 await session.scalars(
                     select(OccurrenceRow.schedule_id)
-                    .where(OccurrenceRow.status == "pending", due <= func.clock_timestamp())
+                    .where(OccurrenceRow.status == literal("pending", literal_execute=True), due <= current)
                     .order_by(due, OccurrenceRow.id)
                     .limit(self.runtime.settings.schedules.batch)
                 )

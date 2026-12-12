@@ -12,7 +12,7 @@ from a13n_service.resources.memories.store import PostgresFileStore, file_format
 from a13n_service.runs.memories.organization import organize
 from a13n_service.runs.memories.organization_tables import SpaceOrganizationRow
 from a13n_service.runs.memories.view import SpaceFileView
-from sqlalchemy import update
+from sqlalchemy import event, update
 
 from .conftest import domain_http
 
@@ -141,6 +141,34 @@ async def test_space_view_hides_siblings_and_allows_global_cas_edits(service) ->
     assert set(changes.paths) == {"global/summary.md", "sessions/own/note.md"}
     with pytest.raises(MemoryStoreError):
         await scoped.purge()
+
+
+async def test_space_search_filters_literal_roots_before_the_sql_limit(service):
+    space = await create_space(service)
+    raw = PostgresFileStore(service.runtime.storage, space["memory_id"], service.runtime.settings.memory)
+    scoped = SpaceFileView(raw, ("sessions/own_id/",), file_format(service.runtime.settings.memory))
+    for path in (
+        "global/notes.md",
+        "sessions/another/secret.md",
+        "sessions/ownXid/secret.md",
+        "sessions/own_id/note.md",
+    ):
+        await raw.write(path, "same term", expected=None, origin=Origin())
+    engine = service.runtime.storage.engine.sync_engine
+    sql = []
+
+    def capture(_, __, statement, *args):
+        sql.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        matches, more = await scoped.search("same term", regex=False, case_sensitive=True, path="", limit=1)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert [match.path for match in matches] == ["sessions/own_id/note.md"] and not more
+    selects = [statement for statement in sql if statement.startswith("SELECT")]
+    assert len(selects) == 2  # One store check and a single scoped line search, not individual reads.
+    assert "LATERAL" in selects[1] and "LIMIT" in selects[1]
 
 
 async def test_managed_backing_refuses_raw_mount_and_configuration_but_keeps_files(

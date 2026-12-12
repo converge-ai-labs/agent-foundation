@@ -317,7 +317,7 @@ class Proxy:
                     except RedisError:
                         pass
 
-    async def tick(self) -> None:
+    async def candidates(self) -> list[str]:
         # Existing entries retain admission; the cursor advances through candidates not owned here.
         ids = list(self.entries)
         if len(ids) < self.config.max_devices:
@@ -331,9 +331,16 @@ class Proxy:
             else:
                 self.cursor = found[-1] if len(found) == self.config.max_devices else ""
                 ids = list(dict.fromkeys([*ids, *found]))
-        async with asyncio.TaskGroup() as group:
-            for target_id in ids:
-                group.create_task(self.poll(target_id))
+        return ids
+
+    async def _collect_target(self, target_id: str) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            next_due = loop.time() + self.config.poll_seconds
+            await self.poll(target_id)
+            if target_id not in self.entries:
+                return  # Redis ownership or capacity may change; discovery can try again.
+            await asyncio.sleep(max(0, next_due - loop.time()))
 
     async def renew(self) -> None:
         """Keep admitted ownership alive independently of slow Device polling batches."""
@@ -382,14 +389,27 @@ class Proxy:
                             pass
 
     async def collect(self) -> None:
-        while True:
-            try:
-                await self.tick()
-            except Exception as error:
-                logger.warning(
-                    "Environment monitoring pass failed", extra={"exception_details": exception_details(error)}
-                )
-            await asyncio.sleep(self.config.poll_seconds)
+        # Keep at most one poll loop per target. A slow observer holds only its own slot;
+        # healthy, already admitted targets don't wait for the discovery batch to finish.
+        active: dict[str, asyncio.Task[None]] = {}
+        async with asyncio.TaskGroup() as group:
+            while True:
+                active = {target: task for target, task in active.items() if not task.done()}
+                try:
+                    candidates = await self.candidates()
+                except Exception as error:
+                    logger.warning(
+                        "Environment monitoring pass failed", extra={"exception_details": exception_details(error)}
+                    )
+                else:
+                    for target_id in candidates:
+                        if target_id in active:
+                            continue
+                        # Bound pending discoveries as well as active RPCs. Owned entries are listed first.
+                        if len(active) >= 2 * self.config.max_devices:
+                            break
+                        active[target_id] = group.create_task(self._collect_target(target_id))
+                await asyncio.sleep(self.config.poll_seconds)
 
     async def local(self, target_id: str, revision: str, query: MetricQuery) -> LocalResult | None:
         entry = self.entries.get(target_id)

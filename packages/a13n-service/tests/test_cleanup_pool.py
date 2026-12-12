@@ -102,7 +102,7 @@ async def test_cleanup_finishes_while_foreground_get_holds_its_only_connection(s
                     session.add(row)
                     row_id = row.id
                 # The GET remains incomplete throughout native delivery and settlement.
-                await asyncio.wait_for(_deliver_outbox(runtime).run(), 2)
+                await asyncio.wait_for(_deliver_outbox(runtime, kind=CLEANUP).run(), 2)
                 assert not reading.done()
                 assert deleted == [f"owned/{key}"]
                 assert listed == ([f"owned/orgs/{tenant.organization_id}/runs/run_cleanup/"] if mode == "scan" else [])
@@ -160,7 +160,7 @@ async def test_cleanup_claim_limit_respects_pool_and_smaller_policy(runtime, ten
             }
         ),
     )
-    delivery = _deliver_outbox(runtime).run
+    delivery = _deliver_outbox(runtime, kind=CLEANUP).run
     assert isinstance(delivery, Delivery)
     assert delivery.policies[CLEANUP].parallel == expected
     assert runtime.settings.outbox.policies[CLEANUP].parallel == parallel

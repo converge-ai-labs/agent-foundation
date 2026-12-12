@@ -5,10 +5,13 @@ address pinning. Native transports and operator-configured proxies own resolutio
 The URL and TLS identity are never rewritten.
 """
 
+import asyncio
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from urllib.parse import urlsplit
 
 import anyio
@@ -28,6 +31,8 @@ from a13n_harness.providers.http_transport import EnvironmentProxyClient
 from a13n_service.infra.errors import ServiceError
 
 _LIMITS = httpx2.Limits(max_connections=4, max_keepalive_connections=2)
+# Cover the ordinary 30 s OTLP cadence instead of discarding that connection between samples.
+_FIXED_LIMITS = httpx2.Limits(max_connections=4, max_keepalive_connections=2, keepalive_expiry=60)
 
 
 async def validate_ws_endpoint(policy: EndpointPolicy, endpoint: str, *, allow_query: bool = False) -> None:
@@ -112,6 +117,33 @@ def bound_response(response: httpx2.Response, max_bytes: int) -> None:
     )
 
 
+def _request_hooks(
+    policy: EndpointPolicy,
+    max_bytes: int,
+    *,
+    before_request: Callable[[httpx2.Request], Awaitable[None]] | None = None,
+    after_response: Callable[[httpx2.Response], Awaitable[None]] | None = None,
+    origin: httpx2.URL | None = None,
+) -> dict[str, list[Callable]]:
+    async def check_request(request: httpx2.Request) -> None:
+        await policy.validate(str(request.url))
+        if origin is not None and (request.url.scheme, request.url.host, request.url.port) != (
+            origin.scheme,
+            origin.host,
+            origin.port,
+        ):
+            raise EndpointPolicyError("Request left its configured origin")
+        if before_request is not None:
+            await before_request(request)
+
+    async def check_response(response: httpx2.Response) -> None:
+        if after_response is not None:
+            await after_response(response)
+        bound_response(response, max_bytes)
+
+    return {"request": [check_request], "response": [check_response]}
+
+
 @asynccontextmanager
 async def open_http(
     policy: EndpointPolicy,
@@ -121,20 +153,81 @@ async def open_http(
     before_request: Callable[[httpx2.Request], Awaitable[None]] | None = None,
     after_response: Callable[[httpx2.Response], Awaitable[None]] | None = None,
 ) -> AsyncGenerator[httpx2.AsyncClient]:
-    async def check_request(request: httpx2.Request) -> None:
-        await policy.validate(str(request.url))
-        if before_request is not None:
-            await before_request(request)
-
-    async def check_response(response: httpx2.Response) -> None:
-        if after_response is not None:
-            await after_response(response)
-        bound_response(response, max_bytes)
-
     async with _http_client(
-        timeout=timeout, event_hooks={"request": [check_request], "response": [check_response]}
+        timeout=timeout,
+        event_hooks=_request_hooks(policy, max_bytes, before_request=before_request, after_response=after_response),
     ) as client:
         yield client
+
+
+@dataclass(slots=True)
+class _FixedClient:
+    client: EnvironmentProxyClient
+    policy: EndpointPolicy
+    users: int = 0
+
+
+class FixedHTTP:
+    """Bounded, origin-pinned keep-alive for previously authorized, stored Metrics Data Sources.
+
+    Each workspace/source/endpoint owns its own small pool. A request without a source, a policy
+    change, or a burst with all slots occupied can use a short-lived client instead. Headers stay
+    per request and cookies never carry from one request to the next.
+    """
+
+    def __init__(self, *, timeout: float, max_bytes: int, capacity: int = 8):
+        self.timeout, self.max_bytes, self.capacity = timeout, max_bytes, capacity
+        self.clients: OrderedDict[tuple[str, str, str], _FixedClient] = OrderedDict()
+        self.lock = asyncio.Lock()
+        self.closed = False
+
+    @asynccontextmanager
+    async def client(
+        self, policy: EndpointPolicy, endpoint: str, source: tuple[str, str] | None
+    ) -> AsyncGenerator[httpx2.AsyncClient]:
+        entry = None
+        if source is not None:
+            key = (*source, endpoint)
+            async with self.lock:
+                if self.closed:
+                    raise RuntimeError("Fixed HTTP destination owner is closed")
+                entry = self.clients.get(key)
+                if entry is not None and entry.policy != policy:
+                    if entry.users == 0:
+                        await _close_client(self.clients.pop(key).client)
+                    entry = None
+                if entry is None and key not in self.clients:
+                    if len(self.clients) >= self.capacity:
+                        idle = next((key for key, item in self.clients.items() if item.users == 0), None)
+                        if idle is not None:
+                            await _close_client(self.clients.pop(idle).client)
+                    if len(self.clients) < self.capacity:
+                        client = _new_http_client(
+                            timeout=self.timeout,
+                            event_hooks=_request_hooks(policy, self.max_bytes, origin=httpx2.URL(endpoint)),
+                            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
+                            limits=_FIXED_LIMITS,
+                        )
+                        entry = self.clients[key] = _FixedClient(client, policy)
+                if entry is not None:
+                    self.clients.move_to_end(key)
+                    entry.users += 1
+        if entry is None:
+            async with open_http(policy, timeout=self.timeout, max_bytes=self.max_bytes) as temporary:
+                yield temporary
+        else:
+            try:
+                yield entry.client
+            finally:
+                entry.users -= 1
+
+    async def close(self) -> None:
+        with anyio.CancelScope(shield=True):
+            async with self.lock:
+                self.closed = True
+                clients = list(self.clients.values())
+                self.clients.clear()
+            await asyncio.gather(*(_close_client(entry.client) for entry in clients))
 
 
 @asynccontextmanager
@@ -143,22 +236,37 @@ async def _http_client(
     timeout: float,
     event_hooks: Mapping[str, list[Callable]] | None = None,
 ) -> AsyncIterator[EnvironmentProxyClient]:
+    client = _new_http_client(timeout=timeout, event_hooks=event_hooks)
+    try:
+        yield client
+    finally:
+        await _close_client(client)
+
+
+async def _close_client(client: EnvironmentProxyClient) -> None:
+    if not client.is_closed:
+        with anyio.fail_after(5, shield=True):
+            await client.aclose()
+
+
+def _new_http_client(
+    *,
+    timeout: float,
+    event_hooks: Mapping[str, list[Callable]] | None = None,
+    cookies: CookieJar | None = None,
+    limits: httpx2.Limits = _LIMITS,
+) -> EnvironmentProxyClient:
     # Native MCP owns entry/exit; model clients start lazily on first send.
     # The outer owner also closes clients that never reached native setup.
     verify = httpx2.create_ssl_context(verify=outbound_tls_verify(), trust_env=False)
-    direct_transport = httpx2.AsyncHTTPTransport(verify=verify, trust_env=False, limits=_LIMITS)
-    client = EnvironmentProxyClient(
+    direct_transport = httpx2.AsyncHTTPTransport(verify=verify, trust_env=False, limits=limits)
+    return EnvironmentProxyClient(
         direct_transport,
         verify=verify,
-        limits=_LIMITS,
+        limits=limits,
         timeout=timeout,
         follow_redirects=False,
         headers={"accept-encoding": "identity"},
         event_hooks=event_hooks,
+        cookies=cookies,
     )
-    try:
-        yield client
-    finally:
-        if not client.is_closed:
-            with anyio.fail_after(5, shield=True):
-                await client.aclose()

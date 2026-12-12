@@ -225,7 +225,7 @@ async def observe(
     # Human observation uses workspace read authority, never a fabricated Run caller.
     async with short_session(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "read")
-        await get_thread(session, workspace_id, thread_id)
+        await get_thread(session, workspace_id, thread_id, history=False)
         row = await execution_row(session, thread_id, execution_id)
         worker_id = row.worker_id
         terminal = row.completed_at is not None
@@ -237,7 +237,7 @@ async def observe(
     # Recheck after cache I/O: durable completion, expiry and owner loss win.
     async with short_session(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "read")
-        await get_thread(session, workspace_id, thread_id)
+        await get_thread(session, workspace_id, thread_id, history=False)
         row = await execution_row(session, thread_id, execution_id)
         execution = view(row)
         ref = ObjectRef(**row.result_ref) if row.result_ref is not None else None

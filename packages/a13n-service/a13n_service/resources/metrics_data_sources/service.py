@@ -283,7 +283,7 @@ def query_destination(keys: KeyRing, row: DataSourceRow) -> Destination:
     config = Configuration.model_validate(row.config)
     if config.query is None:
         raise conflict(row.KIND, row.id, "query_not_configured")
-    return Destination(config.query.endpoint, headers(keys, row, "query"))
+    return Destination(config.query.endpoint, headers(keys, row, "query"), source=(row.workspace_id, row.id))
 
 
 async def query_source(

@@ -401,3 +401,68 @@ async def test_delivery_probes_only_due_kinds_when_retries_are_backed_up(runtime
         plan = (await connection.exec_driver_sql(f"EXPLAIN (COSTS OFF) {statement}", parameters)).scalars().all()
     assert any("ix_outbox_due" in line for line in plan), plan
     assert any("Index Cond:" in line and "available_at <= statement_timestamp()" in line for line in plan), plan
+
+
+async def test_kind_sweeps_keep_polling_tools_while_a_webhook_is_blocked(runtime, tenant, monkeypatch):
+    from contextlib import suppress
+    from dataclasses import replace
+
+    from a13n_service import distribution
+    from a13n_service.infra.sweeps import run_sweeps
+
+    async def enqueue_kind(kind):
+        async with transaction(runtime.storage) as session:
+            return enqueue(
+                session,
+                organization_id=tenant.organization_id,
+                workspace_id=tenant.workspace_id,
+                kind=kind,
+                target={},
+                payload={},
+            )
+
+    started, tool_done, claim_failed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    webhook_id = await enqueue_kind("webhook")
+    claimed = []
+
+    async def webhook(item):
+        assert item.id == webhook_id
+        started.set()
+        await asyncio.Future()
+
+    async def tool(item):
+        claimed.append(item.id)
+        async with transaction(runtime.storage) as session:
+            assert await settle(session, item, "delivered")
+        tool_done.set()
+
+    async def claim_kind(storage, kind, **kwargs):
+        if kind == "child_result":
+            await started.wait()
+            claim_failed.set()
+            raise RuntimeError("Claim failed for one kind")
+        return await claim(storage, kind, **kwargs)
+
+    monkeypatch.setattr(distribution, "WebhookSender", lambda *args, **kwargs: webhook)
+    monkeypatch.setattr(distribution, "tool_results", lambda _: tool)
+    monkeypatch.setattr(outbox, "claim", claim_kind)
+    control = runtime.settings.control.model_copy(update={"scan_seconds": 0.01})
+    runtime = replace(runtime, settings=runtime.settings.model_copy(update={"control": control}))
+    kinds = ["webhook", "tool_result", "child_result"]
+    sweeps = [distribution._deliver_outbox(runtime, kind=kind) for kind in kinds]
+    supervisor = asyncio.create_task(run_sweeps(sweeps))
+    try:
+        async with asyncio.timeout(4):
+            await claim_failed.wait()
+            for _ in range(2):
+                tool_done.clear()
+                tool_id = await enqueue_kind("tool_result")
+                await tool_done.wait()
+                assert claimed[-1] == tool_id
+        async with short_session(runtime.storage) as session:
+            assert (await session.get_one(OutboxRow, webhook_id)).status == "pending"
+            assert (await session.get_one(OutboxRow, tool_id)).status == "delivered"
+    finally:
+        supervisor.cancel()
+        with suppress(asyncio.CancelledError):
+            await supervisor

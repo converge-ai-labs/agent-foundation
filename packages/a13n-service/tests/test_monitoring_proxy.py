@@ -123,7 +123,7 @@ async def test_ineligible_targets_do_not_reserve_proxy_capacity(service, monkeyp
         assert await service.runtime.redis.get(lease_key(identity)) is None
     # The candidate cursor traverses unsupported rows without retaining a slot.
     for _ in range(len(ineligible) + 1):
-        await proxy.tick()
+        await _poll_discovered(proxy)
     assert set(proxy.entries) == {ready}
     selection = await collection.resolve(service.runtime, ineligible[1])
     result = await proxy.query(selection, query())
@@ -334,13 +334,17 @@ async def test_duplicate_and_stale_samples_are_not_reexported(service, monkeypat
     assert (await proxy.query(entry.selection, query())).observation.status == "offline"
 
 
+async def _poll_discovered(proxy):
+    await asyncio.gather(*(proxy.poll(target_id) for target_id in await proxy.candidates()))
+
+
 async def test_selection_failure_retires_only_bad_target_and_preserves_cancellation(service, monkeypatch):
     proxy = await controlled(service)
     source = await local_source(service)
     bad, healthy = await external_row(service, source), await external_row(service, source)
     read = AsyncMock(return_value=fake_observation())
     monkeypatch.setattr(collection, "read", read)
-    await proxy.tick()
+    await _poll_discovered(proxy)
     old = proxy.entries[bad]
     real_resolve = collection.resolve
 
@@ -352,7 +356,7 @@ async def test_selection_failure_retires_only_bad_target_and_preserves_cancellat
 
     monkeypatch.setattr(collection, "resolve", resolve)
     read.reset_mock()
-    await proxy.tick()
+    await _poll_discovered(proxy)
     assert set(proxy.entries) == {healthy}
     assert await service.runtime.redis.get(lease_key(bad)) is None
     assert [call.args[1].target_id for call in read.await_args_list] == [healthy]
@@ -414,7 +418,7 @@ async def test_discovery_failure_still_polls_owned_entries_and_renewal_expires_d
     monkeypatch.setattr(collection, "candidates", AsyncMock(side_effect=failure))
     resolve = AsyncMock(side_effect=failure)
     monkeypatch.setattr(collection, "resolve", resolve)
-    await proxy.tick()
+    await _poll_discovered(proxy)
     assert proxy.entries[environment] is entry
     assert entry.cache.status == "offline"
     assert entry.authority_failed_at == now
@@ -499,3 +503,38 @@ async def test_proxy_credential_cache_is_per_entry_and_cleared_after_failure(ser
         row.endpoint = "http://127.0.0.1:10"
     await proxy.poll(environment)
     assert seen[-1] is not seen[0]
+
+
+async def test_healthy_device_keeps_its_cadence_while_another_read_stalls(service, monkeypatch):
+    from contextlib import suppress
+
+    proxy = await controlled(service)
+    source = await local_source(service)
+    healthy, slow = await external_row(service, source), await external_row(service, source)
+    proxy.config = proxy.config.model_copy(update={"poll_seconds": 0.03, "request_seconds": 2})
+    reads = {healthy: 0, slow: 0}
+    slow_started, healthy_repeated = asyncio.Event(), asyncio.Event()
+
+    async def read(runtime, selection, **kwargs):
+        target = selection.target_id
+        reads[target] += 1
+        if target == slow:
+            slow_started.set()
+            await asyncio.Future()
+        if reads[target] >= 3 and slow_started.is_set():
+            healthy_repeated.set()
+        return fake_observation(sequence=reads[target])
+
+    monkeypatch.setattr(collection, "read", read)
+    collection_task = asyncio.create_task(proxy.collect())
+    try:
+        async with asyncio.timeout(1.5):
+            await healthy_repeated.wait()
+        assert reads[slow] == 1 and reads[healthy] >= 3
+        entry = proxy.entries[healthy]
+        found = await proxy.local(healthy, entry.selection.revision, query())
+        assert found is not None and found.observation.status != "stale"
+    finally:
+        collection_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await collection_task

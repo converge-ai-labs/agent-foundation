@@ -72,17 +72,18 @@ class LocalObjects:
     async def put(self, key: str, data: bytes, *, content_type: str) -> ObjectRef:
         if len(data) > self.max_bytes:
             raise ServiceError("payload_too_large", "Object exceeds its byte limit", {"limit": self.max_bytes})
+        # Wait for mutations to settle: a cancelled caller must not outlive an unpublished write.
         with fail_after(self.timeout):
             await run_sync(partial(self._put, key, data))
         return reference(key, data, content_type)
 
     async def get(self, key: str) -> bytes | None:
         with fail_after(self.timeout):
-            return await run_sync(partial(self._get, key))
+            return await run_sync(partial(self._get, key), abandon_on_cancel=True)
 
     async def keys(self, prefix: str, *, limit: int, after: str | None = None) -> list[str]:
         with fail_after(self.timeout):
-            return await run_sync(partial(self._keys, prefix, limit, after))
+            return await run_sync(partial(self._keys, prefix, limit, after), abandon_on_cancel=True)
 
     async def delete(self, key: str) -> None:
         with fail_after(self.timeout):

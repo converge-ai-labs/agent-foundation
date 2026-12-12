@@ -1,7 +1,5 @@
 """Durable Vercel snapshot preparation, isolated by account, credentials and frozen manifest."""
 
-import hashlib
-import json
 import secrets
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -16,10 +14,9 @@ from a13n_harness.providers.environment.vercel.shared import VercelConnectionCon
 from pydantic import JsonValue
 from sqlalchemy import DateTime, ForeignKeyConstraint, Select, String, UniqueConstraint, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
-from a13n_service.infra.db import Base, Stamped, advisory_lock, lock, now, transaction
+from a13n_service.infra.db import Base, Stamped, lock, now, transaction
 from a13n_service.providers.environment.vercel_build import BuildTarget, VercelDesktopPreparation, VercelSnapshotAPI
 from a13n_service.resources.providers.service import ResolvedProvider, read_provider
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
@@ -67,47 +64,8 @@ def _builder(runtime: Runtime, provider: ResolvedProvider) -> VercelSnapshotAPI:
     )
 
 
-def _backend(runtime: Runtime, provider: ResolvedProvider) -> str:
+def _backend(provider: ResolvedProvider) -> str:
     return VercelConnectionConfiguration.model_validate(provider.config).model_dump_json()
-
-
-async def bind(runtime: Runtime, session: AsyncSession, environment: EnvironmentRow, provider: ResolvedProvider) -> str:
-    version = credential_version(provider)
-    if version is None:
-        raise failure("vercel", "desktop_build_credential_missing", Category.INVALID)
-    backend = _backend(runtime, provider)
-    scope = hashlib.sha256(
-        json.dumps(
-            [
-                environment.workspace_id,
-                provider.id,
-                backend,
-                version,
-                _capability(runtime).revision(),
-            ]
-        ).encode()
-    ).hexdigest()
-    await advisory_lock(session, "vercel-desktop-snapshot", scope)
-    row = await session.scalar(select(VercelDesktopSnapshotRow).where(VercelDesktopSnapshotRow.scope == scope))
-    if row is not None and row.phase == "failed":
-        row.scope = hashlib.sha256((scope + row.id).encode()).hexdigest()
-        await session.flush()
-        row = None
-    if row is None:
-        row = VercelDesktopSnapshotRow(
-            id="a13n-desktop-" + secrets.token_hex(16),
-            workspace_id=environment.workspace_id,
-            provider_id=provider.id,
-            scope=scope,
-            credential_version=version,
-            backend=backend,
-            manifest=_capability(runtime).specification(),
-            phase="new",
-            deadline=await now(session) + timedelta(minutes=20),
-        )
-        session.add(row)
-        await session.flush()
-    return row.id
 
 
 @dataclass(frozen=True)
@@ -137,7 +95,7 @@ async def _claim(
         row = await lock(session, VercelDesktopSnapshotRow, key)
         if row is None or row.provider_id != provider.id or row.credential_version != credential_version(provider):
             raise failure("vercel", "desktop_build_credential_changed", Category.CONFLICT)
-        if row.backend != _backend(runtime, provider):
+        if row.backend != _backend(provider):
             raise failure("vercel", "desktop_build_account_changed", Category.CONFLICT)
         if cancel and (
             row.phase in {"ready", "failed"}

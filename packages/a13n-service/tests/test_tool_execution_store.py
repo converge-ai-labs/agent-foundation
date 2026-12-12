@@ -1417,3 +1417,61 @@ async def test_durable_mcp_task_hands_off_to_control_over_http(service, scripted
                         .where(RunRow.thread_id == lease.thread_id, RunRow.status == "accepted")
                         .values(available_at=datetime.now(UTC) + timedelta(hours=1))
                     )
+
+
+async def test_mcp_poll_bounds_parallel_claims_and_isolates_endpoint_failure(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from a13n_service.runs.tool_executions import mcp
+
+    pending = iter(range(mcp._POLL_PARALLEL + 2))
+    full, release = asyncio.Event(), asyncio.Event()
+    started, released, saved = [], [], []
+    active = peak = 0
+
+    async def claim(_):
+        task = next(pending, None)
+        if task is not None:
+            return task, SimpleNamespace(record=SimpleNamespace(execution_id=task, status="succeeded"))
+
+    async def poll(_, lease, item):
+        nonlocal active, peak
+        assert mcp.ORIGIN.get() == lease == item.record.execution_id
+        started.append(lease)
+        active += 1
+        peak = max(peak, active)
+        try:
+            if lease < mcp._POLL_PARALLEL:
+                if len(started) == mcp._POLL_PARALLEL:
+                    full.set()
+                await release.wait()
+            if lease == 0:
+                raise RuntimeError("Endpoint failed")
+            return item
+        finally:
+            active -= 1
+
+    async def save(item, **_):
+        saved.append(item.record.execution_id)
+
+    async def relinquish(_, lease, execution_id):
+        assert lease == execution_id and mcp.ORIGIN.get(None) is None
+        released.append(execution_id)
+
+    monkeypatch.setattr(mcp, "_claim", claim)
+    monkeypatch.setattr(mcp, "_poll", poll)
+    monkeypatch.setattr(mcp, "Store", Mock(return_value=SimpleNamespace(save=AsyncMock(side_effect=save))))
+    monkeypatch.setattr(mcp, "relinquish_shell", relinquish)
+    async with asyncio.TaskGroup() as group:
+        task = group.create_task(mcp.poll_mcp_tasks(object(), limit=100))
+        try:
+            async with asyncio.timeout(2):
+                await full.wait()
+            assert sorted(started) == list(range(mcp._POLL_PARALLEL))
+        finally:
+            release.set()
+    assert task.result() == peak + 2 and peak == mcp._POLL_PARALLEL
+    assert sorted(released) == list(range(task.result()))
+    assert sorted(saved) == list(range(1, task.result()))

@@ -102,6 +102,14 @@ class OutboxRow(Base):
         CheckConstraint("(status <> 'pending') = (settled_at IS NOT NULL)", name="settled"),
         Index("ix_outbox_due", "kind", "available_at", postgresql_where=text("status = 'pending'")),
         Index(
+            "ix_outbox_subscription_history",
+            "workspace_id",
+            "subscription_id",
+            "created_at",
+            "id",
+            postgresql_where=text("subscription_id IS NOT NULL"),
+        ),
+        Index(
             "ix_outbox_pending_child_thread",
             "workspace_id",
             text("(target ->> 'thread_id')"),
@@ -291,23 +299,22 @@ async def claim(
     """Lease up to `limit` due rows, each using an attempt. A row that has already used `max_attempts` is dead
     instead: its last claim lapsed without settling, since a settled failure there would have ended it."""
     async with transaction(storage) as session:
-        current = await now(session)
-        rows = (
-            await session.scalars(
-                select(OutboxRow)
-                .where(
-                    OutboxRow.kind == kind,
-                    OutboxRow.status == "pending",
-                    OutboxRow.available_at <= current,
-                    or_(OutboxRow.lease_expires_at.is_(None), OutboxRow.lease_expires_at <= current),
-                )
-                .order_by(OutboxRow.available_at, OutboxRow.id)
-                .limit(limit)
-                .with_for_update(skip_locked=True)
+        # One stable database timestamp serves both the range predicate and the claims it selects.
+        sampled = func.statement_timestamp()
+        rows = await session.execute(
+            select(OutboxRow, sampled)
+            .where(
+                OutboxRow.kind == kind,
+                OutboxRow.status == "pending",
+                OutboxRow.available_at <= sampled,
+                or_(OutboxRow.lease_expires_at.is_(None), OutboxRow.lease_expires_at <= sampled),
             )
-        ).all()
+            .order_by(OutboxRow.available_at, OutboxRow.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
         claims = []
-        for row in rows:
+        for row, current in rows:
             if row.attempts >= max_attempts:
                 row.status, row.last_error = "dead", "unsettled"
                 row.settled_at = current
@@ -412,23 +419,34 @@ class Delivery:
     policies: Mapping[OutboxKind, Policy]
 
     async def __call__(self) -> None:
-        kinds: Iterable[OutboxKind] = self.handlers
-        if len(self.handlers) > 1:
-            current = func.statement_timestamp()
-            pending = select(OutboxRow.id).where(
-                OutboxRow.status == "pending",
-                OutboxRow.available_at <= current,
-                or_(OutboxRow.lease_expires_at.is_(None), OutboxRow.lease_expires_at <= current),
-            )
-            # Separate EXISTS probes can use the kind/time index and stop at the first due row for each kind.
-            probes = select(*(pending.where(OutboxRow.kind == kind).exists() for kind in self.handlers))
-            async with short_session(self.storage) as session:
-                due = (await session.execute(probes)).one()
-            kinds = [kind for kind, found in zip(self.handlers, due, strict=True) if found]
-        # Like workers and sweeps, cancel once: database drivers await their own query cleanup.
+        if len(self.handlers) <= 1:
+            for kind, handler in self.handlers.items():
+                # Production has one sweep per kind. Let its own failure metric and deadline see a claim failure.
+                await self._deliver_kind(kind, handler)
+            return
+        current = func.statement_timestamp()
+        pending = select(OutboxRow.id).where(
+            OutboxRow.status == "pending",
+            OutboxRow.available_at <= current,
+            or_(OutboxRow.lease_expires_at.is_(None), OutboxRow.lease_expires_at <= current),
+        )
+        # Separate EXISTS probes can use the kind/time index and stop at the first due row for each kind.
+        probes = select(*(pending.where(OutboxRow.kind == kind).exists() for kind in self.handlers))
+        async with short_session(self.storage) as session:
+            due = (await session.execute(probes)).one()
         async with asyncio.TaskGroup() as group:
-            for kind in kinds:
-                group.create_task(self._deliver_kind(kind, self.handlers[kind]))
+            for (kind, handler), found in zip(self.handlers.items(), due, strict=True):
+                if found:
+                    group.create_task(self._run_kind(kind, handler))
+
+    async def _run_kind(self, kind: OutboxKind, handler: Handler) -> None:
+        try:
+            await self._deliver_kind(kind, handler)
+        except Exception as error:
+            logger.warning(
+                "Outbox delivery pass failed",
+                extra={"kind": kind, "exception_details": exception_details(error)},
+            )
 
     async def _deliver_kind(self, kind: OutboxKind, handler: Handler) -> None:
         # No batch starts after one lease has passed, so a pass ends within two leases, whatever the limit.

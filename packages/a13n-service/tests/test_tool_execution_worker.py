@@ -244,7 +244,7 @@ async def test_uncooperative_tool_cannot_extend_worker_process_shutdown(cause, m
                     return (), {"other-execution"} if cause == "other_renewed" else set()
 
                 monkeypatch.setattr(worker_module, "heartbeat", heartbeat)
-                await worker._supervise()
+                await worker._supervise_executions()
             else:
                 await worker._drain()
         assert exited.value.code == 1
@@ -507,3 +507,62 @@ async def test_tool_heartbeat_renews_unlocked_sibling_then_retries_skipped_row(s
     finally:
         finish.set()
         await runtime.executions.close()
+
+
+@pytest.mark.parametrize("blocked", ["heartbeat", "renew"])
+async def test_authority_loops_overlap_without_sharing_a_deadline(runtime, monkeypatch, blocked):
+    from contextlib import suppress
+
+    from a13n_service.runs.worker import _Running
+
+    worker = Worker(runtime, execute)
+    interval = 0.3
+    settings = runtime.settings.model_copy(
+        update={"worker": runtime.settings.worker.model_copy(update={"authority_seconds": interval})}
+    )
+    worker.runtime = replace(runtime, settings=settings)
+    loop = asyncio.get_running_loop()
+    sent = loop.time()
+    deadline = sent + 5
+    attempt = SimpleNamespace(attempt_id="attempt")
+    control = SimpleNamespace(deadline=deadline, renewal_missed=lambda: False)
+    worker.running[attempt.attempt_id] = _Running(attempt, control, asyncio.current_task())
+    entered = {name: asyncio.Event() for name in ("heartbeat", "renew")}
+    expired = asyncio.Event()
+
+    async def ticks():
+        yield sent
+        await asyncio.Future()
+
+    async def wash(name):
+        entered[name].set()
+        if name == blocked:
+            try:
+                await asyncio.Future()
+            finally:
+                expired.set()
+
+    async def heartbeat(*_):
+        await wash("heartbeat")
+        return (), set()
+
+    async def renew(storage, access, attempts, **kwargs):
+        assert storage is (runtime.supervisor_storage or runtime.storage)
+        assert attempts == [attempt] and kwargs["extend"] == {"attempt"}
+        await wash("renew")
+        return {}, {"attempt"}
+
+    monkeypatch.setattr(worker, "_authority_ticks", ticks)
+    monkeypatch.setattr(worker_module, "heartbeat", heartbeat)
+    monkeypatch.setattr(worker_module, "renew", renew)
+    supervisor = asyncio.create_task(worker._supervise())
+    try:
+        async with asyncio.timeout(2):
+            await asyncio.gather(*(event.wait() for event in entered.values()))
+            assert not expired.is_set()
+            await expired.wait()
+        assert control.deadline == (sent + settings.worker.lease_seconds if blocked == "heartbeat" else deadline)
+    finally:
+        supervisor.cancel()
+        with suppress(asyncio.CancelledError):
+            await supervisor

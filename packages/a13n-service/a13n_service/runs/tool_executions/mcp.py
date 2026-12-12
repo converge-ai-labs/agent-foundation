@@ -15,6 +15,7 @@ from a13n_harness.mcp_inputs import McpInputResponse, McpTaskInputRequest
 from a13n_harness.mcp_task_state import McpInputDelivery, McpTaskExecutionState
 from a13n_harness.mcp_tasks import cancel_mcp_task, get_mcp_task, has_tasks, task_server_id, task_value, update_mcp_task
 from a13n_harness.tool_execution import StoredToolExecution
+from a13n_logging import get_logger
 from a13n_stream_protocol.interactions import McpElicitation
 from mcp.shared.exceptions import MCPError
 from mcp.types import CONNECTION_CLOSED, INVALID_PARAMS, METHOD_NOT_FOUND, REQUEST_TIMEOUT
@@ -313,24 +314,44 @@ async def _poll(
     return StoredToolExecution(terminal, result=result, mcp_task=state)
 
 
-async def poll_mcp_tasks(runtime: Runtime, *, limit: int) -> int:
-    count = 0
-    for _ in range(limit):
-        claim = await _claim(runtime)
-        if claim is None:
-            break
-        lease, execution = claim
-        token = ORIGIN.set(lease)
+logger = get_logger(__name__)
+_POLL_PARALLEL = 8
+
+
+async def _poll_claim(runtime: Runtime, lease: Lease, execution: StoredToolExecution) -> None:
+    token = ORIGIN.set(lease)
+    try:
         try:
             updated = await _poll(runtime, lease, execution)
             await Store(runtime).save(updated, poll_cancelled=updated.record.status == "cancelled")
-        except LeaseLost:
-            # A newer owner or cancellation fence won; no stale result is published.
-            pass
         finally:
             ORIGIN.reset(token)
             await relinquish_shell(runtime, lease, execution.record.execution_id)
-        count += 1
+    except LeaseLost:
+        pass  # A newer owner or cancellation fence won.
+    except Exception as error:
+        logger.warning("MCP task poll failed", extra={"error_type": type(error).__name__})
+
+
+async def poll_mcp_tasks(runtime: Runtime, *, limit: int) -> int:
+    count = 0
+    while count < limit:
+        batch = min(_POLL_PARALLEL, limit - count)
+        before = count
+        async with asyncio.TaskGroup() as group:
+            for _ in range(batch):
+                try:
+                    claim = await _claim(runtime)
+                except Exception as error:
+                    # Stop admitting work, but let already claimed executions finish and release their leases.
+                    logger.warning("MCP task claim failed", extra={"error_type": type(error).__name__})
+                    break
+                if claim is None:
+                    break
+                group.create_task(_poll_claim(runtime, *claim))
+                count += 1
+        if count - before < batch:
+            break
     return count
 
 

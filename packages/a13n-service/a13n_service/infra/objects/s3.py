@@ -112,10 +112,12 @@ class S3Objects:
                 with observation.timing("sdk_request"):
                     response = await self.client.get_object(Bucket=self.bucket, Key=self._key(key))
                 observation.payload_bytes = response["ContentLength"]
-                if response["ContentLength"] > self.max_bytes:
-                    raise ServiceError("unavailable", "Stored object exceeds its byte limit", {"dependency": "objects"})
-                with observation.timing("body_read"):
-                    async with response["Body"] as body:
+                async with response["Body"] as body:
+                    if response["ContentLength"] > self.max_bytes:
+                        raise ServiceError(
+                            "unavailable", "Stored object exceeds its byte limit", {"dependency": "objects"}
+                        )
+                    with observation.timing("body_read"):
                         return await body.read()
         except ClientError as error:
             if _code(error) in {"NoSuchKey", "404"}:

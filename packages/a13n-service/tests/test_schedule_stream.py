@@ -186,3 +186,43 @@ async def test_all_session_threads_remain_observable_after_completion_and_reconn
                 ),
             )
             assert changed[-1][2]["current_run"] is None
+
+
+async def test_unchanged_occurrence_refresh_only_reads_versions(service, scripted_model, runs_kit):
+    from sqlalchemy import event
+
+    schedule, _ = await create_schedule(service, scripted_model, runs_kit)
+    pending = await history_item(service, schedule, status="pending", key="pending")
+    prior = await history_item(service, schedule, key="prior")
+    scope = Scope(schedule["workspace_id"], schedule["session_id"])
+    async with short_session(service.runtime.storage) as session:
+        await repeatable(session)
+        initial = (await observation.snapshots(session, [scope]))[scope]
+    assert [item.occurrence.id for item in initial.occurrences] == [pending, prior]
+    engine = service.runtime.storage.engine.sync_engine
+    selects = []
+
+    def capture(_, __, statement, *args):
+        if statement.startswith("SELECT") and "FROM schedule_occurrences" in statement:
+            selects.append(statement)
+
+    async def refresh():
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            async with short_session(service.runtime.storage) as session:
+                await repeatable(session)
+                return (await observation.snapshots(session, [scope], known={scope: initial.occurrence_versions}))[
+                    scope
+                ]
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+
+    unchanged = await refresh()
+    assert unchanged.occurrences == [] and unchanged.occurrence_versions == initial.occurrence_versions
+    assert len(selects) == 1 and "schedule_occurrences.status" not in selects[0]
+    await dispatch.process(service.runtime, schedule["id"])
+    selects.clear()
+    changed = await refresh()
+    assert len(selects) == 2 and "schedule_occurrences.status" in selects[1]
+    assert [(item.occurrence.id, item.occurrence.status) for item in changed.occurrences] == [(pending, "submitted")]
+    assert changed.occurrence_versions[prior] == initial.occurrence_versions[prior]

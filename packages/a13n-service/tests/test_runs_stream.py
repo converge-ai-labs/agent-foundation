@@ -991,20 +991,20 @@ async def test_a_refresh_sends_items_again_for_missing_output_and_final_previews
 
     hub.base = base
     # Output committed ahead of delivery is expected by the next refresh, and arriving in time is enough.
-    assert await connection.update(_refresh("run_b", 5, first=1)) == []
+    assert [frame async for frame in connection.update(_refresh("run_b", 5, first=1))] == []
     assert _names(connection.entry(_stream_entry("run_b", 4)) + connection.entry(_stream_entry("run_b", 5))) == [
         "delta",
         "delta",
     ]
-    assert await connection.update(_refresh("run_b", 5, first=3)) == []
+    assert [frame async for frame in connection.update(_refresh("run_b", 5, first=3))] == []
     assert connection.follows["run_b"].first == 3 and hub.bases == []
     # Output still missing a refresh later was lost: a gap, then items from the first item not received final.
-    assert await connection.update(_refresh("run_b", 7, first=3)) == []
-    assert _names(await connection.update(_refresh("run_b", 7, first=3))) == ["gap", "items"]
+    assert [frame async for frame in connection.update(_refresh("run_b", 7, first=3))] == []
+    assert _names([frame async for frame in connection.update(_refresh("run_b", 7, first=3))]) == ["gap", "items"]
     assert hub.bases == [3]
     # That base sent item 4 as a preview of a large field: it is sent again once final.
-    assert await connection.update(_refresh("run_b", 7, first=4)) == []
-    assert _names(await connection.update(_refresh("run_b", 7, first=5))) == ["items"]
+    assert [frame async for frame in connection.update(_refresh("run_b", 7, first=4))] == []
+    assert _names([frame async for frame in connection.update(_refresh("run_b", 7, first=5))]) == ["items"]
     assert hub.bases == [3, 4]
 
 

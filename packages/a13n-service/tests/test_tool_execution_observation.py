@@ -65,7 +65,18 @@ async def test_live_observation_cache_miss_owner_loss_and_terminal_race(service,
         Snapshot(thread_id=lease.thread_id, worker_id=lease.worker_id, observation=_observation(b"live\xff")),
     )
     await output.flush()
+    from a13n_service.runs.tool_executions import views
+
+    history = []
+    get_thread = views.get_thread
+
+    async def check_history(*args, **kwargs):
+        history.append(kwargs.get("history"))
+        return await get_thread(*args, **kwargs)
+
+    monkeypatch.setattr(views, "get_thread", check_history)
     response = await service.client.get(base)
+    assert history == [False, False]  # Admission and the post-cache authority check both avoid history.
     assert response.status_code == 200, response.text
     assert response.json()["source"] == "live"
     assert response.json()["shell"]["stdout"]["text"] == "live\ufffd"

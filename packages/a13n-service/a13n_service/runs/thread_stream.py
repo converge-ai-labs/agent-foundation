@@ -17,7 +17,8 @@ session that repairs lost output on its own.
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections import OrderedDict
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -36,7 +37,7 @@ from a13n_service.infra.errors import ServiceError, invalid
 from a13n_service.infra.redis import StreamEntry, last_id, read, read_entry, read_range
 from a13n_service.runs.display import StreamPosition
 from a13n_service.runs.runtime import Runtime
-from a13n_service.runs.stream import GAPS, STREAM_PREFIX, stream_key
+from a13n_service.runs.stream import GAPS, STREAM_PREFIX, remember, stream_key
 from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow
 from a13n_service.runs.threads import get_run, get_thread
 from a13n_service.tenancy.access import Access, Authenticated, reauthenticate, workspace_scope
@@ -340,14 +341,21 @@ class _View:
     hub: ThreadHub
     thread_id: str
     snapshot: Snapshot
-    sequences: dict[tuple[str, int], int] = field(default_factory=dict)
-    attempts: dict[str, int] = field(default_factory=dict)
-    sealed: dict[str, int] = field(default_factory=dict)
+    sequences: OrderedDict[tuple[str, int], int] = field(default_factory=OrderedDict)
+    attempts: OrderedDict[str, int] = field(default_factory=OrderedDict)
+    sealed: OrderedDict[str, int] = field(default_factory=OrderedDict)
     last_run_id: str | None = None
+    resume_key: tuple[str, int] | None = None
+
+    def sequence(self, run_id: str, attempt: int, sequence: int) -> None:
+        keep = () if self.snapshot.run_id is None else ((self.snapshot.run_id, self.snapshot.attempt),)
+        if self.resume_key is not None:
+            keep += (self.resume_key,)
+        remember(self.sequences, (run_id, attempt), sequence, keep=keep)
 
     def seed(self, entry: StreamEntry) -> None:
         fields = entry.fields
-        self.sequences[(fields["run_id"], int(fields["attempt"]))] = int(fields["sequence"])
+        self.sequence(fields["run_id"], int(fields["attempt"]), int(fields["sequence"]))
 
     def gap(self) -> list[str]:
         run_id = self.snapshot.run_id or self.last_run_id or self.snapshot.last_run_id
@@ -355,9 +363,13 @@ class _View:
 
     def observe_attempt(self, run_id: str | None, attempt: int) -> list[str]:
         """Keep attempt history across a change of current Run, and reset when its attempt advances."""
-        if run_id is None or attempt <= (previous := self.attempts.get(run_id, 0)):
+        if run_id is None:
             return []
-        self.attempts[run_id] = attempt
+        previous = self.attempts.get(run_id, 0)
+        keep = () if self.snapshot.run_id is None else (self.snapshot.run_id,)
+        remember(self.attempts, run_id, max(previous, attempt), keep=keep)
+        if attempt <= previous:
+            return []
         return [_frame("reset", RunSignal(run_id=run_id))] if previous else []
 
     def update(self, snapshot: Snapshot) -> list[str]:
@@ -373,6 +385,7 @@ class _View:
 
     async def _attempt(self, run_id: str, attempt: int, frames: list[str]) -> int | None:
         if run_id in self.sealed:
+            self.sealed.move_to_end(run_id)
             return self.sealed[run_id]
         if run_id == self.snapshot.run_id and attempt <= self.snapshot.attempt:
             return self.snapshot.attempt
@@ -384,7 +397,7 @@ class _View:
         snapshot, sealed = state
         frames.extend(self.update(snapshot))
         if sealed is not None:
-            self.sealed[run_id] = sealed
+            remember(self.sealed, run_id, sealed)
             frames.extend(self.observe_attempt(run_id, sealed))
             return sealed
         return self.snapshot.attempt if run_id == self.snapshot.run_id else None
@@ -401,14 +414,14 @@ class _View:
             # by the writer or removed before it read them. After the gap's re-read, deltas continue from the boundary.
             if self.sequences.get((run_id, attempt), 0) < sequence:
                 frames.append(_frame("gap", Gap(run_id=run_id, position=f"{attempt}-{sequence}")))
-            self.sequences[(run_id, attempt)] = max(self.sequences.get((run_id, attempt), 0), sequence)
+            self.sequence(run_id, attempt, max(self.sequences.get((run_id, attempt), 0), sequence))
             return [*frames, _frame("boundary", Boundary(run_id=run_id, attempt=attempt, sequence=sequence), entry.id)]
         expected = self.sequences.get((run_id, attempt), 0) + 1
         if sequence < expected:
             return frames
         if sequence > expected:
             frames.append(_frame("gap", Gap(run_id=run_id, position=f"{attempt}-{sequence - 1}")))
-        self.sequences[(run_id, attempt)] = sequence
+        self.sequence(run_id, attempt, sequence)
         if "event" not in fields:
             # An incompatible retained frame cannot be interpreted as a raw event.
             return [*frames, _frame("gap", Gap(run_id=run_id, position=f"{attempt}-{sequence}"))]
@@ -424,7 +437,7 @@ class _View:
 
 async def frames(
     hub: ThreadHub, reader: Reader, last_event_id: str | None, resume: Resume | None = None
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str]:
     """SSE for one connection: retained entries after its cursor, then live entries and control frames."""
     redis, key = hub.runtime.redis, stream_key(reader.thread_id)
     view: _View | None = None
@@ -445,8 +458,9 @@ async def frames(
             return
         view = _View(hub, reader.thread_id, snapshot)
         if resume is not None:
-            view.sequences[(resume.run_id, resume.position.attempt)] = resume.position.sequence
-            view.attempts[resume.run_id] = resume.position.attempt
+            view.resume_key = (resume.run_id, resume.position.attempt)
+            view.sequence(resume.run_id, resume.position.attempt, resume.position.sequence)
+            view.observe_attempt(resume.run_id, resume.position.attempt)
             view.last_run_id = resume.run_id
         initial = view.observe_attempt(snapshot.run_id, snapshot.attempt)
         selected_attempt = None
@@ -483,20 +497,25 @@ async def frames(
                     after = last_event_id
             # An absent or incompatible hint replays retained entries against the business position.
             # Its absence alone says nothing about whether the required suffix is missing.
-        while _order(after) < _order(live_after):
+        while not reader.revoked and _order(after) < _order(live_after):
             batch = await read_range(redis, key, after=after, until=live_after, count=READ_BATCH)
             if not batch:
                 break
             for entry in batch:
+                if reader.revoked:
+                    return
                 for frame in await view.entry(entry):
                     if reader.revoked:
                         return
                     yield frame
             after = batch[-1].id
-        while True:
+        view.resume_key = None
+        while not reader.revoked:
             try:
                 signal = await asyncio.wait_for(reader.signals.get(), timeout=KEEPALIVE_SECONDS)
             except TimeoutError:
+                if reader.revoked:
+                    return
                 yield ": keepalive\n\n"
                 continue
             if reader.revoked:

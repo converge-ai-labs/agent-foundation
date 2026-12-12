@@ -3,7 +3,7 @@
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from typing import Literal
@@ -28,7 +28,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from pydantic import BaseModel
 
-from a13n_service.infra.outbound import open_http
+from a13n_service.infra.outbound import FixedHTTP
 from a13n_service.providers.metrics import Destination
 
 logger = get_logger(__name__)
@@ -270,6 +270,7 @@ class Exporter:
 
     def __init__(self, policy: EndpointPolicy, *, timeout: float = 5) -> None:
         self.policy, self.timeout = policy, timeout
+        self.http = FixedHTTP(timeout=timeout, max_bytes=65536)
         self.queue: asyncio.Queue[Pending] = asyncio.Queue(maxsize=128)
         self.exported = self.failed = self.dropped = 0
         self.buffered_bytes = 0
@@ -298,7 +299,7 @@ class Exporter:
                 health.dropped += 1
             return
         # Freeze headers as well as the encoded observation; the caller may reuse its dictionaries.
-        destination = Destination(destination.endpoint, dict(destination.headers))
+        destination = replace(destination, headers=dict(destination.headers))
         if health is not None:
             health.queued += 1
         self.queue.put_nowait(Pending(body, destination, current, health))
@@ -363,9 +364,9 @@ class Exporter:
     async def deliver(self, item: Pending) -> Outcome:
         try:
             with anyio.fail_after(self.timeout):
-                if not await item.current():
-                    return "dropped"
-                async with open_http(self.policy, timeout=self.timeout, max_bytes=65536) as client:
+                async with self.http.client(self.policy, item.destination.endpoint, item.destination.source) as client:
+                    if not await item.current():
+                        return "dropped"
                     response = await client.post(
                         item.destination.endpoint,
                         content=item.body,
@@ -390,3 +391,4 @@ class Exporter:
             self.buffered_bytes -= len(item.body)
             self.queue.task_done()
             self.dropped += 1
+        await self.http.close()

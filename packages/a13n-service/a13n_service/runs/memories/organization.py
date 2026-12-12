@@ -57,8 +57,6 @@ async def _settle(session: AsyncSession, memory_id: str, policy: OrganizationPol
         state.processed_seq = store.seq
     # Keep external changes eligible under the current automatic policy. Consume our own writes,
     # including a history gap caused by them, so they do not schedule another round.
-    has_external = external is not None or store.change_count > state.source_change_count
-    state.observed_seq = state.source_seq if has_external else store.seq
     state.observed_change_count = state.source_change_count
     state.last_run_id, state.active_run_id = run.id, None
     state.failure = run.failure
@@ -199,7 +197,6 @@ async def _round(
         files_ready = files_ready and store.change_count - state.observed_change_count >= policy.trigger.count
     if store.file_count == 0 and policy.history is None:
         state.pending = False
-        state.observed_seq = store.seq
         state.configuration_version = version
         return
     if not state.pending and not files_ready and policy.history is None:

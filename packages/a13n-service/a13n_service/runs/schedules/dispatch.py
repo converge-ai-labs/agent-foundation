@@ -3,7 +3,7 @@
 from functools import partial
 
 from a13n_logging import exception_details, get_logger
-from sqlalchemy import select
+from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_provenance import AppProvenance
@@ -47,6 +47,8 @@ async def manual(
                 OccurrenceRow.workspace_id == scope.workspace_id,
                 OccurrenceRow.requested_by_id == actor.id,
                 OccurrenceRow.request_key == request_key,
+                # A generic prepared plan can only prove the partial index predicate from a SQL literal.
+                OccurrenceRow.trigger == literal("manual", literal_execute=True),
             )
         )
         if found is not None:

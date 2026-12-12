@@ -125,3 +125,16 @@ async def test_timeout_returns_503_and_preserves_http_connection():
         assert response.headers.get("connection") != "close"
         assert (await client.get("/probe")).json() == {"ok": True}
     assert peers[0] == peers[1]
+
+
+async def test_oversized_report_closes_body_without_reading_it():
+    body = AsyncMock()
+    body.__aenter__.return_value = body
+    store = slow_store(timeout=1)
+    store.client.get_object.side_effect = None
+    store.client.get_object.return_value = {"ContentLength": store.max_bytes + 1, "Body": body}
+    with pytest.raises(ServiceError, match="byte limit"):
+        await store.get("object")
+    body.__aenter__.assert_awaited_once()
+    body.__aexit__.assert_awaited_once()
+    body.read.assert_not_called()
