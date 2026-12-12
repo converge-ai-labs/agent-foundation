@@ -33194,7 +33194,8 @@
                   "failed",
                   "denied",
                   "interrupted",
-                  "retried"
+                  "retried",
+                  "skipped"
                 ]
               },
               {

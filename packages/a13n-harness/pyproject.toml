@@ -27,7 +27,7 @@ dependencies = [
     "google-auth>=2.40,<3",
     "google-genai>=1.0,<3",
     "openai>=3.50,<4",
-    "genai-prices==0.2.*",
+    "genai-prices==0.3.*",
     "httpx2>=2.5,<3",
     "jsonschema>=4.25,<5",
     "opentelemetry-api>=1.39,<2",
@@ -35,7 +35,7 @@ dependencies = [
     "opentelemetry-exporter-otlp-proto-http>=1.39,<2",
     "opentelemetry-sdk>=1.39,<2",
     "pydantic>=2.12,<3",
-    "pydantic-ai[bedrock,bedrock-mantle,cohere,google-realtime,groq,huggingface,mistral,openai-realtime,openrouter,retries,typesafe,xai,xai-realtime]==2.79.*",
+    "pydantic-ai[bedrock,bedrock-mantle,cohere,google-realtime,groq,huggingface,mistral,openai-realtime,openrouter,retries,typesafe,xai,xai-realtime]==2.81.*",
     "pydantic-core>=2.41,<3",
     "pydantic-monty==1.7.0",
     "pyjwt[crypto]>=2.10,<3",
@@ -44,7 +44,7 @@ dependencies = [
     "tenacity>=9,<10",
     "typing-extensions>=4.15,<5",
     "typesafe-sdk>=0.7.1,<1",
-    "pydantic-ai-harness==0.79.*",
+    "pydantic-ai-harness==0.81.*",
 ]
 
 [project.optional-dependencies]

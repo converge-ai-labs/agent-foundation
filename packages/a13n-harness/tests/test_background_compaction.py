@@ -23,6 +23,7 @@ from a13n_harness.compaction import (
     generate_compaction,
 )
 from a13n_harness.errors import DefinitionError
+from a13n_harness.model_affinity import derive_model_affinity_id
 from a13n_harness.model_calls import ModelCallCheckError
 from a13n_harness.model_context import _last_complete_history_boundary, _requires_exact_history
 from a13n_harness.state import encode_messages
@@ -1370,31 +1371,51 @@ async def test_joint_resume_defers_exact_approval_then_applies_on_later_run():
     assert executed == [1]
 
 
-@pytest.mark.parametrize("triggered", [False, True])
-async def test_no_operation_does_not_use_native_counting_for_mode_selection(triggered):
+@pytest.mark.parametrize(
+    "triggered,model_name,cache_enabled,explicit_key",
+    [
+        (False, "gpt-6.2-sol", True, None),
+        (True, "gpt-6.2-sol", True, None),
+        (True, "gpt-6.2-sol", True, "explicit-key"),
+        (True, "gpt-6.2-sol", False, None),
+        (True, "claude-sonnet-5-5", True, None),
+    ],
+)
+async def test_background_capture_uses_same_thread_affinity_without_counting(
+    triggered, model_name, cache_enabled, explicit_key
+):
     operator = _Operator()
     previous = _previous()
     if not triggered:
         previous = HarnessState.new(message_history=previous.message_history[:1])
-    requests = []
+    request_settings = []
 
     async def stream(messages, info):
-        requests.append(deepcopy(messages))
+        request_settings.append(info.model_settings)
         yield "foreground summary" if _COMPACTION_PROMPT in _user_values(messages) else "done"
 
-    executable = HarnessBuilder().build(
+    settings = {"max_tokens": 100}
+    if explicit_key is not None:
+        settings["openai_prompt_cache_key"] = explicit_key
+    executable = HarnessBuilder(openai_prompt_cache_key_enabled=cache_enabled).build(
         AgentSpec(
-            model_settings={"max_tokens": 100},
+            model_settings=settings,
             model_characteristics=HarnessModelCharacteristics(context_window_tokens=10000),
         ),
-        model=_CountingModel(stream_function=stream),
+        model=_CountingModel(stream_function=stream, model_name=model_name),
         output_type=str,
         capabilities=(CompactionCapability(CompactionPolicy(trigger_tokens=8000), background=True, operator=operator),),
     )
     result = await executable.run("current input", previous_state=previous)
     assert result.output_or_raise() == "done"
-    assert len(requests) == 1
+    assert len(request_settings) == 1
     assert operator.submissions == int(triggered)
+    expected_key = explicit_key
+    if cache_enabled and model_name.startswith("gpt-") and explicit_key is None:
+        expected_key = derive_model_affinity_id(previous.thread_id)
+    assert request_settings[0].get("openai_prompt_cache_key") == expected_key
+    if triggered:
+        assert operator.operation.input.settings.get("openai_prompt_cache_key") == expected_key
     assert "old history" in _user_values(result.state.message_history)
     assert _user_values(result.state.message_history).count("current input") == 1
     if operator.task is not None:

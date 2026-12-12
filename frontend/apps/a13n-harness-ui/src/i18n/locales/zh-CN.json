@@ -2226,6 +2226,7 @@
   "Resume subagent": "恢复子智能体",
   "Retry requested": "已请求重试",
   "Interrupted": "已中断",
+  "Skipped": "已跳过",
   "Denied": "已拒绝",
   "Result received": "已收到结果",
   "No result recorded": "未记录结果",

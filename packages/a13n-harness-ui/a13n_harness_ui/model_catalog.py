@@ -14,6 +14,7 @@ from pydantic import Field
 
 from a13n_harness_ui.configuration.models import StrictModel
 from a13n_harness_ui.model_authoring import model_connections
+from a13n_harness_ui.model_thinking import GPT_63_ASTRA
 
 _DIRECTORY_URL = "https://models.dev/catalog.json"
 _MAX_BYTES = 8 * 1024 * 1024
@@ -105,6 +106,9 @@ def parse_directory(payload: object) -> tuple[CatalogModel, ...]:
             inputs = modalities.get("input")
             tool_call = model.get("tool_call")
             for connection in _CHANNELS[channel]:
+                # Review Astra as an agent model on Responses; Chat rejects function tools with reasoning.
+                if model_id == GPT_63_ASTRA and connection == "openai-chat":
+                    continue
                 entries[connection, model_id] = CatalogModel(
                     connection=connection,
                     model_id=model_id,

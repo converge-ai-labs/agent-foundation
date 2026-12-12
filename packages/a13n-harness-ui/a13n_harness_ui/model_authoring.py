@@ -36,6 +36,11 @@ from a13n_harness_ui.model_presets import (
 from a13n_harness_ui.model_providers.catalog import Registration
 from a13n_harness_ui.model_providers.sdk import PluginModelSuggestion
 from a13n_harness_ui.model_reasoning_mode import ReasoningModeControl, apply_reasoning_mode, describe_reasoning_mode
+from a13n_harness_ui.model_thinking import (
+    GPT_63_ASTRA,
+    OPENAI_STARTER_EFFORTS,
+    has_openai_fixed_efforts,
+)
 from a13n_harness_ui.resource_names import model_name
 
 type AuthenticationKind = Literal[
@@ -126,6 +131,7 @@ SUBSCRIPTION_CONNECTIONS = (
                 "gpt-6.2-sol",
                 "gpt-6.1-sol",
                 "gpt-6.2-astra",
+                GPT_63_ASTRA,
                 "gpt-6-astra",
                 "gpt-5.6-terra",
                 "gpt-6-sol",
@@ -408,7 +414,7 @@ def authoring_presets(connection: ModelConnection, model_id: str) -> tuple[Setti
                     "default", "Subscription defaults", "Use native settings for this model", {"openai_store": False}
                 ),
             )
-        native_effort = model_id in {"gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"}
+        native_effort = has_openai_fixed_efforts(connection.provider, model_id)
         return tuple(
             SettingsPreset(
                 effort,
@@ -420,9 +426,7 @@ def authoring_presets(connection: ModelConnection, model_id: str) -> tuple[Setti
                     "openai_store": False,
                 },
             )
-            for effort in (
-                ("high", "medium", "low", "xhigh", "max") if native_effort else ("high", "medium", "low", "xhigh")
-            )
+            for effort in (OPENAI_STARTER_EFFORTS if native_effort else ("high", "medium", "low", "xhigh"))
         )
     if connection.authentication in {"grok_subscription", "copilot_subscription"}:
         return (SettingsPreset("default", "Subscription defaults", "Keep native subscription behavior", {}),)

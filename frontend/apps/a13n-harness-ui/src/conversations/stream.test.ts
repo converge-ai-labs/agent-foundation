@@ -299,6 +299,51 @@ it("retains unsaved initial output and only cuts over after replacement history 
   expect(showFocusedOutput(display, "C2", null)).toBe(false);
 });
 
+it.each([
+  ["a13n.pydantic_ai.function_tool_result", "tool-return", "run-one:skipped"],
+  [
+    "a13n.pydantic_ai.part_end",
+    "builtin-tool-return",
+    "run-one:native:openai:skipped",
+  ],
+])("preserves a skipped tool result in %s", (name, part_kind, key) => {
+  const display = new FocusDisplay();
+  display.accept(snapshot(1));
+  display.accept(
+    focusFrame({
+      kind: "root_stream",
+      run_id: "run-one",
+      events: [
+        {
+          index: 0,
+          event_type: "CUSTOM",
+          payload: {
+            name,
+            value: {
+              event: {
+                part: {
+                  part_kind,
+                  tool_call_id: "skipped",
+                  tool_name: "edit",
+                  provider_name: "openai",
+                  outcome: "skipped",
+                  content:
+                    "Tool not executed because a final result was reached.",
+                },
+              },
+            },
+          },
+          payload_omitted: false,
+        },
+      ],
+    }),
+  );
+  expect(display.blocks.get(key)).toMatchObject({
+    done: true,
+    outcome: "skipped",
+  });
+});
+
 it.each([{ part_kind: "retry-prompt" }])(
   "folds native applied edits and failed results by exact ID: %j",
   (retry) => {

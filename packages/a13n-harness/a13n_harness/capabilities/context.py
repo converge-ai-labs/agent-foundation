@@ -106,6 +106,7 @@ from a13n_harness.model_context import (
     _replace_messages,
     _requires_exact_boundary,
 )
+from a13n_harness.models.request_headers import MODEL_REQUEST_HEADERS_CAPABILITY_ID, ModelRequestHeadersCapability
 from a13n_harness.observation import observe_operation, observe_output, record_span_metadata
 from a13n_harness.recovery import is_recoverable_model_failure
 from a13n_harness.tools.invocation import disabled_tool_execution
@@ -1180,7 +1181,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
                 model_name=request.model.model_name,
                 provider_name=request.model.system,
                 parameters=request.model_request_parameters,
-                settings=request.model_settings,
+                settings=_background_request_settings(ctx, request),
                 request_limit=(limits.request_limit - ctx.usage.requests - 1)
                 if limits is not None and limits.request_limit is not None
                 else None,
@@ -1244,7 +1245,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             and failed.input.model_id == request.model_id
             and failed.input.model_name == request.model.model_name
             and failed.input.provider_name == request.model.system
-            and failed.input.settings == (request.model_settings or {})
+            and failed.input.settings == (_background_request_settings(ctx, request) or {})
             and failed.input.parameters == _compaction_parameters(request.model_request_parameters)
         ):
             # Reuse the applicable native failure, never repeat it just to prove overflow.
@@ -1514,6 +1515,14 @@ def _compaction_has_request_budget(ctx: RunContext[AgentContext]) -> bool:
     # ledger charges those dispatches as well as outstanding reservations.
     used = max(ctx.usage.requests, ctx.deps.usage_attribution.requests.used)
     return limits is None or limits.request_limit is None or limits.request_limit - used >= 2
+
+
+def _background_request_settings(ctx: RunContext[AgentContext], request: ModelRequestContext) -> ModelSettings | None:
+    # Background generation calls the selected model without the per-attempt hooks.
+    affinity = ctx.capabilities.get(MODEL_REQUEST_HEADERS_CAPABILITY_ID)
+    if isinstance(affinity, ModelRequestHeadersCapability):
+        return affinity.settings_with_cache_key(ctx.deps.thread_id, request)
+    return request.model_settings
 
 
 def _same_request_model(left: ModelRequestContext, right: ModelRequestContext) -> bool:

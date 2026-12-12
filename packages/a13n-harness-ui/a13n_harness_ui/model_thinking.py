@@ -65,6 +65,16 @@ _CONTROL_KEYS = {
 }
 _OPENAI_ROUTES = {"openai", "openai-chat", "openai-responses", "openai-codex"}
 _GOOGLE_ROUTES = {"google", "google-gla", "google-cloud", "google-vertex", "gemini"}
+GPT_63_ASTRA = "gpt-6.3-astra"
+_OPENAI_FIXED_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Keep the existing starter order while the composer presents increasing effort.
+OPENAI_STARTER_EFFORTS = _OPENAI_FIXED_EFFORTS[2::-1] + _OPENAI_FIXED_EFFORTS[3:]
+
+
+def has_openai_fixed_efforts(provider: str, model_id: str) -> bool:
+    if model_id == GPT_63_ASTRA:
+        return provider in {"openai", "openai-responses", "openai-codex"}
+    return provider in _OPENAI_ROUTES and model_id in {"gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"}
 
 
 def _label(value: ThinkingSelection) -> str:
@@ -74,12 +84,10 @@ def _label(value: ThinkingSelection) -> str:
 def _choices(route: str) -> tuple[_Choice, ...]:
     provider, _, name = route.partition(":")
     if provider in _OPENAI_ROUTES:
-        # GPT-6.1 Sol is not recognized by the bundled SDK profile yet.
-        # Its documented efforts exclude none/minimal and include max.
-        if name in {"gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"}:
+        if has_openai_fixed_efforts(provider, name):
             return tuple(
                 _Choice(effort, "Reasoning effort", {"openai_reasoning_effort": effort})
-                for effort in ("low", "medium", "high", "xhigh", "max")
+                for effort in _OPENAI_FIXED_EFFORTS
             )
         profile = openai_model_profile(name)
         if not profile.get("supports_thinking"):

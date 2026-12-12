@@ -2,7 +2,9 @@
 
 import pytest
 from a13n_harness_ui import model_catalog as module
+from a13n_harness_ui.model_authoring import ModelOptionsRequest, model_connection, model_options
 from a13n_harness_ui.model_catalog import ModelCatalog, bundled_models, parse_directory
+from a13n_harness_ui.model_thinking import describe_thinking
 from anyio import CancelScope, Event, create_task_group, sleep_forever
 
 
@@ -33,6 +35,36 @@ def test_directory_parses_display_metadata_without_changing_subscription_choices
             item.model_id for item in bundled_models() if item.connection == connection
         }
     assert any(item.connection == "xai" and item.model_id == "new-grok" for item in items)
+
+
+def test_astra_authoring_offers_fixed_effort_on_responses_and_codex():
+    astra = "gpt-6.3-astra"
+    items = parse_directory(
+        directory(**{name: {"modalities": {"output": ["text"]}} for name in (astra, "gpt-6.1-sol")})
+    )
+    expected_connections = {"openai-responses", "codex"}
+    assert {item.connection for item in bundled_models() if item.model_id == astra} == expected_connections
+    assert {item.connection for item in items if item.model_id == astra} == expected_connections
+
+    for connection, default in (("openai-responses", "gpt-6.1-sol"), ("codex", "gpt-6.2-sol")):
+        assert model_connection(connection).default_model == default
+
+    for connection in ("openai-responses", "openai-chat", "codex"):
+        options = model_options(ModelOptionsRequest(connection=connection, model_id=astra))
+        efforts = tuple(p.settings["openai_reasoning_effort"] for p in options.presets if p.value != "default")
+        manual = describe_thinking(options.route, {})
+        supported = connection in expected_connections
+        assert efforts == (("high", "medium", "low", "xhigh", "max") if supported else ())
+        assert tuple(c.value for c in manual.options[1:]) == (
+            ("low", "medium", "high", "xhigh", "max") if supported else ()
+        )
+        assert not options.reasoning_mode.supported
+        assert options.context_window == 350000
+        if connection == "codex":
+            assert options.known_context_window is None
+            assert options.pricing is None
+        else:
+            assert options.known_context_window == 1050000
 
 
 def test_directory_skips_malformed_rows_and_keeps_valid_models() -> None:

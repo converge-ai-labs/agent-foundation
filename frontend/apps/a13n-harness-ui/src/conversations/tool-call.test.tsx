@@ -222,18 +222,23 @@ it("discloses omitted input and results instead of presenting empty data as comp
   expect(screen.getByText("Result omitted by the server.")).toBeTruthy();
 });
 
-it("does not present interrupted history repair as a received execution result", () => {
-  const tool = {
-    id: "interrupted",
-    name: "edit",
-    result: "Run interrupted",
-    outcome: "interrupted" as const,
-  };
-  expect(describeTool(tool).phase).toBe("Interrupted");
-  render(<ToolCall tool={tool} />);
-  expect(screen.getByText("Interrupted", { exact: true })).toBeTruthy();
-  expect(screen.queryByText("Result received")).toBeNull();
-});
+it.each([
+  ["interrupted", "Interrupted", "Run interrupted"],
+  [
+    "skipped",
+    "Skipped",
+    "Tool not executed because a final result was reached.",
+  ],
+] as const)(
+  "presents %s without claiming an execution result",
+  (outcome, phase, result) => {
+    const tool = { id: outcome, name: "edit", result, outcome };
+    expect(describeTool(tool).phase).toBe(phase);
+    render(<ToolCall tool={tool} />);
+    expect(screen.getByText(phase, { exact: true })).toBeTruthy();
+    expect(screen.queryByText("Result received")).toBeNull();
+  },
+);
 
 it("renders multi-edit requested fragments as diffs without claiming applied evidence", () => {
   render(

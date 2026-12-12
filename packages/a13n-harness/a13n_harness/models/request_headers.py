@@ -7,7 +7,7 @@ import re
 from collections.abc import Mapping
 from copy import copy
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import cast
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
@@ -123,30 +123,41 @@ class ModelRequestHeadersCapability(AbstractCapability[AgentContext]):
         ctx: RunContext[AgentContext],
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
-        configuration = self._configuration
-        if configuration.session_affinity_header is None and not configuration.openai_prompt_cache_key_enabled:
-            return request_context
-
-        affinity_id = derive_model_affinity_id(ctx.deps.thread_id)
-        settings: dict[str, Any] = dict(request_context.model_settings or {})
-        # A fallback's model defaults may not be merged until the adapter prepares the request.
-        effective = merge_model_settings(request_context.model.settings, request_context.model_settings) or {}
-        if configuration.session_affinity_header is not None:
-            settings["extra_headers"] = _merge_headers(
-                {configuration.session_affinity_header: affinity_id},
-                cast(Mapping[str, str] | None, effective.get("extra_headers")),
+        thread_id = ctx.deps.thread_id
+        settings = self.settings_with_cache_key(thread_id, request_context)
+        if (header := self._configuration.session_affinity_header) is not None:
+            effective = merge_model_settings(request_context.model.settings, settings) or {}
+            settings = cast(
+                ModelSettings,
+                {
+                    **(settings or {}),
+                    "extra_headers": _merge_headers(
+                        {header: derive_model_affinity_id(thread_id)},
+                        cast(Mapping[str, str] | None, effective.get("extra_headers")),
+                    ),
+                },
             )
-        # This is a conservative naming policy, not endpoint capability detection.
+        if settings is request_context.model_settings:
+            return request_context
+        updated = copy(request_context)
+        updated.model_settings = settings
+        return updated
+
+    def settings_with_cache_key(self, thread_id: str, request_context: ModelRequestContext) -> ModelSettings | None:
+        """Project prompt cache affinity without copying underlying model headers into settings."""
+        settings = request_context.model_settings
+        # A fallback's defaults may be merged later. Test presence so an explicit key always wins.
+        # The name filter is a conservative policy, not endpoint capability detection.
         if (
-            configuration.openai_prompt_cache_key_enabled
-            and "openai_prompt_cache_key" not in effective
+            self._configuration.openai_prompt_cache_key_enabled
+            and "openai_prompt_cache_key" not in (settings or {})
+            and "openai_prompt_cache_key" not in (request_context.model.settings or {})
             and re.match(r"(?:openai/)?gpt-[0-9]", request_context.model.model_name) is not None
         ):
-            settings["openai_prompt_cache_key"] = affinity_id
-
-        updated = copy(request_context)
-        updated.model_settings = cast(ModelSettings, settings)
-        return updated
+            return cast(
+                ModelSettings, {**(settings or {}), "openai_prompt_cache_key": derive_model_affinity_id(thread_id)}
+            )
+        return settings
 
 
 __all__ = [
