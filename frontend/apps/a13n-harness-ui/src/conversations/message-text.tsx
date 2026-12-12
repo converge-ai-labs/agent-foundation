@@ -6,7 +6,8 @@ import {
   useMemo,
   type ComponentPropsWithoutRef,
 } from "react";
-import { useGuestAccess } from "../transport/context";
+import { useCanLinkThread, useGuestAccess } from "../transport/context";
+import { Link } from "react-router";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
@@ -38,6 +39,23 @@ const MarkdownNavigation = createContext<{
   onLineJump?: (line: number) => void;
 }>({});
 
+function guestThreadLink(href: string, shareId: string): string | undefined {
+  // Check the original path: URL normalization can hide extra path segments.
+  const origin = window.location.origin;
+  let path = href.startsWith(`${origin}/`) ? href.slice(origin.length) : href;
+  const sharePath = `/share/${encodeURIComponent(shareId)}/`;
+  if (path.startsWith(sharePath)) path = path.slice(sharePath.length - 1);
+  const segment = /^\/threads\/([^/?#\\]+)$/.exec(path)?.[1];
+  if (!segment) return;
+  try {
+    const id = decodeURIComponent(segment);
+    if (id !== "." && id !== ".." && !/[/\\?#\s\x00-\x1f\x7f]/.test(id))
+      return id;
+  } catch {
+    // A malformed escape cannot address a Thread.
+  }
+}
+
 function MarkdownLink({
   href,
   children,
@@ -46,23 +64,40 @@ function MarkdownLink({
   const openHostFile = useContext(OpenHostFile);
   const guest = useGuestAccess();
   const { basePath, onLineJump } = useContext(MarkdownNavigation);
+  const canLinkThread = useCanLinkThread();
   if (!href) return <span>{children}</span>;
   if (guest) {
-    try {
-      if (new URL(href, window.location.href).origin === window.location.origin)
+    if (href.startsWith("#")) {
+      if (lineAnchor(href) || !headingAnchor(href))
         return <span>{children}</span>;
-    } catch {
-      return <span>{children}</span>;
+    } else {
+      const threadId = guestThreadLink(href, guest.grant.share_id);
+      if (threadId && canLinkThread(threadId))
+        return (
+          <Link {...props} to={`/threads/${encodeURIComponent(threadId)}`}>
+            {children}
+          </Link>
+        );
+      try {
+        const url = new URL(href, window.location.href);
+        if (
+          url.origin === window.location.origin ||
+          !/^https?:$/.test(url.protocol)
+        )
+          return <span>{children}</span>;
+      } catch {
+        return <span>{children}</span>;
+      }
     }
   }
-  if (!guest && href.startsWith("#"))
+  if (href.startsWith("#"))
     return (
       <a
         {...props}
         href={href}
         onClick={(event) => {
           event.preventDefault();
-          const line = lineAnchor(href);
+          const line = guest ? undefined : lineAnchor(href);
           if (line !== undefined) {
             if (onLineJump) {
               onLineJump(line);
@@ -81,7 +116,7 @@ function MarkdownLink({
         {children}
       </a>
     );
-  const file = linkedHostFile(href, window.location.href);
+  const file = guest ? undefined : linkedHostFile(href, window.location.href);
   if (file && openHostFile)
     return (
       <a
@@ -210,7 +245,10 @@ export const MessageText = memo(function MessageText({
               ]}
               rehypePlugins={
                 guest
-                  ? [rehypeKatex]
+                  ? [
+                      rehypeKatex,
+                      [markdownHeadings, { localAnchorsOnly: true }],
+                    ]
                   : [
                       rehypeKatex,
                       markdownHeadings,

@@ -1334,6 +1334,7 @@ function ConversationContent({
   if (unavailable)
     return (
       <ConversationUnavailable
+        guest={!!guest}
         error={detail.error}
         reconnecting={owns(detail.error)}
         retry={() => void detail.refetch()}
@@ -1346,7 +1347,7 @@ function ConversationContent({
                 : "/",
             label:
               guest.grant.scope === "thread"
-                ? t("Back to shared chat")
+                ? t("Back to shared thread")
                 : t("Back to shared project"),
           }) ||
           undefined
@@ -1540,7 +1541,11 @@ function ConversationContent({
   const composerOwner = accessibleOwner
     ? {
         title: owner.data
-          ? conversationTitle(owner.data.thread)
+          ? conversationTitle(
+              owner.data.thread,
+              [],
+              guest ? t("Untitled thread") : t("Untitled chat"),
+            )
           : accessibleOwner,
         to: `/threads/${encodeURIComponent(accessibleOwner)}`,
       }
@@ -1893,7 +1898,7 @@ function ConversationContent({
           <ReadOnlyComposer
             renderHeader={renderWorkInspector}
             feedback={feedback}
-            notice={t("View-only link - Following this chat live.")}
+            notice={t("View-only link - Following this thread live.")}
             owner={composerOwner}
             coordinatorActive={isCoordinator}
             controls={<GuestModelBadge model={detail.data?.model_display} />}
@@ -2095,14 +2100,18 @@ function ConversationContent({
           (!canCompose || (accessibleOwner && owner.data)) && (
             <p className={styles.composerConnection}>
               {!canCompose && (
-                <span>{t("View-only link - Following this chat live.")}</span>
+                <span>{t("View-only link - Following this thread live.")}</span>
               )}
               {accessibleOwner && owner.data && (
                 <>
                   {!canCompose && <span aria-hidden="true">{" · "}</span>}
                   <Link to={`/threads/${encodeURIComponent(accessibleOwner)}`}>
                     {t("Managed by {{name}}", {
-                      name: conversationTitle(owner.data.thread),
+                      name: conversationTitle(
+                        owner.data.thread,
+                        [],
+                        guest ? t("Untitled thread") : t("Untitled chat"),
+                      ),
                     })}
                   </Link>
                 </>

@@ -44,7 +44,7 @@ class ShareAccess(SurfaceModel):
     input_prediction_enabled: bool = False
     send_shortcut: ComposerSendShortcut = "enter"
     grant: ShareGrant
-    title: str
+    title: str | None
     target_role: ThreadRole | None = None
 
 

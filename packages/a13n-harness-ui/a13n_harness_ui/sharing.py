@@ -169,7 +169,7 @@ class Sharing:
         self._app = app
         self._repository = repository
 
-    async def _target(self, scope: ShareScope, target_id: str) -> tuple[str, ThreadRole | None]:
+    async def _target(self, scope: ShareScope, target_id: str) -> tuple[str | None, ThreadRole | None]:
         if scope == "project":
             project = next((p for p in await self._app.projects() if p.project_id == target_id), None)
             if project is not None:
@@ -186,7 +186,7 @@ class Sharing:
                 and thread.memory_scope is None
                 and thread.configuration.agent_source.kind not in {"live", "bot"}
             ):
-                return thread.title or "Untitled conversation", thread.role
+                return thread.title or thread.excerpt.first_input or None, thread.role
         raise unavailable()
 
     async def create(self, command: ShareCreate) -> ShareCreated:

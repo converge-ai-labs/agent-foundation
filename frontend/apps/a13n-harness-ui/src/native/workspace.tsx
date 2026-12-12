@@ -1119,6 +1119,7 @@ export function NativeWorkspace({
           : conversationTitle(
               thread.data?.thread,
               composers.get(threadId)?.localInputs,
+              t("Untitled chat"),
             )
         : newDraftId
           ? t("Draft")

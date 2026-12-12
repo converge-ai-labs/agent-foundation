@@ -10,7 +10,7 @@ from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.surfaces import NewThreadDefaults
 from a13n_harness_ui.webui import create_webui
 
-from .test_app import _settings, _write_configuration
+from .test_app import _CompletedReconstructor, _settings, _write_configuration
 from .test_coordinators import coordinator_configuration
 from .test_sharing import owned_child
 
@@ -124,6 +124,39 @@ async def test_workbench_shortcuts_follow_accepted_owner_configuration_and_stay_
         assert rejected.status_code == 400
         assert rejected.json()["error"]["code"] == "settings_invalid"
         assert await shortcuts() == configured
+
+
+async def test_shared_access_title_tracks_metadata_and_saved_first_input(tmp_path):
+    async with shared_server(tmp_path, skip_auth=True) as (_, app, client):
+        thread = await app.create_thread(title="Untitled conversation")
+        prefix, guest = await create_link(client, "thread", thread.thread_id)
+        metadata = f"/api/threads/{thread.thread_id}/metadata"
+
+        async def access_title():
+            response = await client.get(prefix + "/access", headers=guest)
+            assert response.status_code == 200
+            return response.json()["title"]
+
+        async def update_title(title):
+            current = (await app.get_thread(thread.thread_id)).thread
+            response = await client.patch(
+                metadata,
+                json={"expected_version": current.metadata_version, "patch": {"title": title}},
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["title"] == title
+
+        assert await access_title() == "Untitled conversation"
+        await update_title(None)
+        assert await access_title() is None
+        await update_title("Renamed")
+        assert await access_title() == "Renamed"
+
+        app._root_runs._executor._agents = _CompletedReconstructor()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Compare the design options")
+        await app.wait_root_operation(receipt.receipt_id)
+        await update_title(None)
+        assert await access_title() == "Compare the design options"
 
 
 async def test_guest_cannot_read_other_threads_or_call_owner_apis(tmp_path):
