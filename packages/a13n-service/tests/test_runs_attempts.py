@@ -154,8 +154,8 @@ async def test_a_renewal_that_never_answers_stops_the_attempt(runtime, monkeypat
         await loop
 
 
-@pytest.mark.parametrize("has_attempt", [False, True])
-async def test_supervisor_counts_poll_work_toward_the_authority_interval(runtime, monkeypatch, has_attempt) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("attempt_renewal", [False, True], ids=["executions", "attempts"])
+async def test_supervisor_counts_poll_work_toward_the_authority_interval(runtime, monkeypatch, attempt_renewal) -> None:  # type: ignore[no-untyped-def]
     from a13n_service.runs import attempts as attempts_module
 
     runtime = _with_worker(runtime, lease_seconds=3, authority_seconds=0.5)
@@ -165,7 +165,7 @@ async def test_supervisor_counts_poll_work_toward_the_authority_interval(runtime
     control = AttemptControl(deadline=3, renewal_margin=1)
     task = asyncio.create_task(asyncio.Event().wait())
     worker = Worker(runtime, AsyncMock())
-    if has_attempt:
+    if attempt_renewal:
         worker.running[LEASE.attempt_id] = worker_module._Running(LEASE, control, task)
 
     async def sleep(delay: float) -> None:
@@ -173,24 +173,27 @@ async def test_supervisor_counts_poll_work_toward_the_authority_interval(runtime
         assert delay >= 0
         clock += delay
 
-    async def heartbeat(*args) -> tuple[list, set]:  # type: ignore[no-untyped-def]
-        nonlocal clock
+    def start_poll() -> None:
         if len(starts) == 3:
             raise asyncio.CancelledError
         starts.append(clock)
+
+    async def heartbeat(*args) -> tuple[list, set]:  # type: ignore[no-untyped-def]
+        nonlocal clock
+        start_poll()
         clock += 0.12
         return [], set()
 
     async def renew(*args, extend, **kwargs) -> tuple[dict, set]:  # type: ignore[no-untyped-def]
         nonlocal clock
-        if extend and not renewals:
-            # One renewal consumes its entire authority budget before timing out.
-            renewals.append(clock)
-            clock += 0.5
-            raise TimeoutError
-        clock += 0.12
+        start_poll()
         if extend:
             renewals.append(clock)
+            if len(renewals) == 1:
+                # One renewal consumes its entire authority budget before timing out.
+                clock += 0.5
+                raise TimeoutError
+        clock += 0.12
         return {}, set(extend)
 
     fake_loop = SimpleNamespace(time=lambda: clock)
@@ -202,14 +205,17 @@ async def test_supervisor_counts_poll_work_toward_the_authority_interval(runtime
     monkeypatch.setattr(attempts_module, "asyncio", SimpleNamespace(get_running_loop=lambda: fake_loop))
     monkeypatch.setattr(worker_module, "heartbeat", heartbeat)
     monkeypatch.setattr(worker_module, "renew", renew)
+    # Exercise each independent clock in isolation; a fake clock advancing without
+    # real sleeps cannot model the concurrency of the shared TaskGroup.
+    supervise = worker._supervise_attempts if attempt_renewal else worker._supervise_executions
     try:
         with pytest.raises(asyncio.CancelledError):
-            await worker._supervise()
-        assert starts == pytest.approx([0.5, 1.0, 1.62] if has_attempt else [0.5, 1.0, 1.5])
-        if has_attempt:
-            # The retry finishes before the original lease's dispatch fence at t=2.
-            assert renewals == pytest.approx([1.12, 1.86])
-            assert control.deadline == pytest.approx(4.74)
+            await supervise()
+        assert starts == pytest.approx([0.5, 1.0, 1.5])
+        if attempt_renewal:
+            # A full-budget timeout does not delay the next renewal past the dispatch fence at t=2.
+            assert renewals == pytest.approx([1.0, 1.5])
+            assert control.deadline == pytest.approx(4.5)
             assert not task.cancelling()
     finally:
         task.cancel()
