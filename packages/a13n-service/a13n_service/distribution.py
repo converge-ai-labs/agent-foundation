@@ -23,7 +23,7 @@ from a13n_service.app_database import DatabaseRow as AppDatabaseRow
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import Base, schema_rules, table_rules
 from a13n_service.infra.ids import new_object_id
-from a13n_service.infra.outbox import Delivery, OutboxRow, purge_settled
+from a13n_service.infra.outbox import Delivery, Handler, OutboxKind, OutboxRow, purge_settled
 from a13n_service.infra.sweeps import Sweep
 from a13n_service.platform_catalog import catalog as platform_catalog
 from a13n_service.platform_tools import Definition
@@ -374,38 +374,46 @@ def _reconcile_compactions(runtime: Runtime) -> Sweep:
     )
 
 
-def _deliver_outbox(runtime: Runtime) -> Sweep:
+_OUTBOX_KINDS: tuple[OutboxKind, ...] = (
+    "webhook",
+    "child_result",
+    "tool_result",
+    "browser_handback",
+    "desktop_handback",
+    "email",
+    MEMORY_PURGE,
+    CLEANUP,
+)
+
+
+def _deliver_outbox(runtime: Runtime, *, kind: OutboxKind) -> Sweep:
     settings = runtime.settings
     control = settings.control
     policies = dict(settings.outbox.policies)
-    if settings.objects.backend == "s3":
+    if kind == CLEANUP and settings.objects.backend == "s3":
         cleanup = policies[CLEANUP]
         # Bound claims before leasing: queued handlers would spend their I/O
         # budgets and leases waiting for this process's reserved connections.
         policies[CLEANUP] = cleanup.model_copy(
             update={"parallel": min(cleanup.parallel, settings.objects.cleanup_max_pool_connections)}
         )
-    webhooks = WebhookSender(runtime.storage, runtime.keys, runtime.endpoint_policy, timeout=control.webhook_timeout)
-    mail = partial(deliver_mail, runtime.storage, runtime.keys, SmtpMailer(settings.auth.mail))
-    return Sweep(
-        name="deliver_outbox",
-        every=control.scan_seconds,
-        run=Delivery(
-            runtime.storage,
-            {
-                "webhook": webhooks,
-                "child_result": child_results(runtime),
-                "tool_result": tool_results(runtime),
-                "browser_handback": handbacks(runtime),
-                "desktop_handback": desktop_handbacks(runtime),
-                "email": mail,
-                MEMORY_PURGE: MemoryPurger(runtime),
-                CLEANUP: partial(clean, runtime),
-            },
-            owner=new_object_id("ctl"),
-            policies=policies,
+    handlers: dict[OutboxKind, Callable[[], Handler]] = {
+        "webhook": lambda: WebhookSender(
+            runtime.storage, runtime.keys, runtime.endpoint_policy, timeout=control.webhook_timeout
         ),
-        timeout=2 * max(policy.lease_seconds for policy in settings.outbox.policies.values()),
+        "child_result": lambda: child_results(runtime),
+        "tool_result": lambda: tool_results(runtime),
+        "browser_handback": lambda: handbacks(runtime),
+        "desktop_handback": lambda: desktop_handbacks(runtime),
+        "email": lambda: partial(deliver_mail, runtime.storage, runtime.keys, SmtpMailer(settings.auth.mail)),
+        MEMORY_PURGE: lambda: MemoryPurger(runtime),
+        CLEANUP: lambda: partial(clean, runtime),
+    }
+    return Sweep(
+        name=f"deliver_outbox:{kind}",
+        every=control.scan_seconds,
+        run=Delivery(runtime.storage, {kind: handlers[kind]()}, owner=new_object_id("ctl"), policies=policies),
+        timeout=2 * policies[kind].lease_seconds,
     )
 
 
@@ -597,7 +605,7 @@ OSS = Distribution(
         _recover_connection_operations,
         connector_delivery_sweep,
         connector_subscription_sweep,
-        _deliver_outbox,
+        *(partial(_deliver_outbox, kind=kind) for kind in _OUTBOX_KINDS),
         _purge_outbox,
         _report_backlog,
     ),

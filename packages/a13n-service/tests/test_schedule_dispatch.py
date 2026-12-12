@@ -87,9 +87,22 @@ async def test_manual_replay_concurrent_processing_and_run_origin(service, scrip
     run = (await service.client.get(f"{service.api}/runs/{run_id}")).json()
     assert run["trigger"] == "input" and run["lineage"] == "root"
     assert run["schedule_origin"] == {"schedule_id": schedule["id"], "occurrence_id": item["id"]}
-    replay = await service.client.post(
-        f"{service.api}/schedules/{schedule['id']}/dispatch", json={}, headers={"idempotency-key": "manual"}
-    )
+    replay_sql = []
+    engine = service.runtime.storage.engine.sync_engine
+
+    def capture(_, __, statement, parameters, *args):
+        if "schedule_occurrences.request_key =" in statement:
+            replay_sql.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        replay = await service.client.post(
+            f"{service.api}/schedules/{schedule['id']}/dispatch", json={}, headers={"idempotency-key": "manual"}
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert len(replay_sql) == 1
+    assert "schedule_occurrences.trigger = 'manual'" in replay_sql[0][0]
     assert replay.status_code == 200 and replay.json()["id"] == item["id"]
     assert replay.json()["status"] == "submitted"
     busy = await service.client.post(
@@ -367,6 +380,12 @@ async def test_execution_history_batches_reads_and_preserves_pagination_and_scop
     one, one_sql = await counted(limit=1, include="execution")
     many, many_sql = await counted(limit=5, include="execution")
     assert len(one_sql) == len(many_sql) == len(plain_sql) + 1
+    for statements in (plain_sql, one_sql, many_sql):
+        occurrence_selects = [line for line in statements if line.startswith("SELECT schedule_occurrences.")]
+        assert occurrence_selects and all(
+            "schedule_occurrences.snapshot" not in line and "schedule_occurrences.authority" not in line
+            for line in occurrence_selects
+        )
     assert len(many["items"]) == 5
     assert all("execution" not in item for item in plain["items"])
     for item in many["items"]:

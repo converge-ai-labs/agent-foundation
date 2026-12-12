@@ -24,8 +24,8 @@ import asyncio
 import json
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from weakref import WeakValueDictionary
@@ -42,7 +42,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
-from a13n_service.infra.redis import StreamEntry, append, last_id, read, read_range, trim
+from a13n_service.infra.redis import StreamEntry, append, last_ids, read, read_range, trim
 from a13n_service.infra.telemetry import meter
 from a13n_service.runs import checkpoints
 from a13n_service.runs.checkpoints import PageRef, Pointer, TailPointer
@@ -52,7 +52,7 @@ from a13n_service.runs.mcp_apps.schemas import AppReference
 from a13n_service.runs.runs import NEWEST_ITEMS, newest
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schedules import observation
-from a13n_service.runs.session_state import Progress, Scope, ThreadState, Watch, may_read, repeatable
+from a13n_service.runs.session_state import Progress, Scope, ThreadState, Version, Watch, may_read, repeatable
 from a13n_service.runs.session_state import states as thread_states
 from a13n_service.runs.session_state import versions as thread_versions
 from a13n_service.runs.sessions import find_session
@@ -82,6 +82,11 @@ MAX_DELTA_BYTES = 262144
 READ_BUFFER = 1024
 READ_BYTES = 4 * 1024 * 1024
 READ_BATCH = 256
+# Each pipelined XREVRANGE reply can include a full delta, even though we only use its ID.
+CURSOR_BATCH = 32
+# Keep one replay page within the byte budget even when every entry carries a maximum-size delta.
+REPLAY_BATCH = READ_BYTES // (MAX_DELTA_BYTES + 256)
+RECENT_RUNS = 256
 BLOCK_MS = 1000
 # A short pause after a read that returned entries, so one XREAD collects the entries of many threads.
 READ_PAUSE = 0.05
@@ -349,12 +354,17 @@ class Reader:
 
 def _size(signal: Signal) -> int:
     """Queued bytes a signal holds for this reader alone; state frames are shared by every reader."""
-    return sum(len(value) for value in signal.fields.values()) if isinstance(signal, StreamEntry) else 0
+    return sum(_utf8_size(value) for value in signal.fields.values()) if isinstance(signal, StreamEntry) else 0
+
+
+def _utf8_size(value: str) -> int:
+    return len(value) if value.isascii() else len(value.encode())
 
 
 @dataclass(eq=False)
 class Watched:
     frames: dict[str, str] = field(default_factory=dict)
+    occurrence_versions: dict[str, int] = field(default_factory=dict)
     interactions: dict[str, str] = field(default_factory=dict)
     readers: set[Reader] = field(default_factory=set)
     threads: dict[str, Watch] = field(default_factory=dict)
@@ -387,7 +397,7 @@ class SessionHub:
         # Redis key → the subscription scopes following it; one cursor per shared Thread stream.
         self.owners: dict[str, set[Scope]] = {}
         self.cursors: dict[str, str] = {}
-        # Serializes refreshes and session registration, so frames reach each reader in commit order.
+        # Serializes registration and the in-memory publication of a refresh, never its I/O.
         self.lock = asyncio.Lock()
         self.watching: WeakValueDictionary[Scope, asyncio.Lock] = WeakValueDictionary()
         self.joined = asyncio.Event()
@@ -461,23 +471,41 @@ class SessionHub:
             versions = await thread_versions(session, [(scope.workspace_id, scope.session_id)])
             states = await thread_states(session, [version.thread_id for version in versions])
             inputs = await mcp_inputs.pending(session, thread_ids=list(states))
-        cursors = await asyncio.gather(*(self._cursor(version.thread_id) for version in versions))
-        watched = Watched(frames=_metadata(snapshot), interactions=_interactions(inputs))
+        cursors = await self._cursors([version.thread_id for version in versions])
+        watched = Watched(
+            frames=_metadata(snapshot),
+            occurrence_versions=snapshot.occurrence_versions if snapshot else {},
+            interactions=_interactions(inputs),
+        )
         threads = [
-            (version.thread_id, version.watch(_frame("thread", states[version.thread_id])), cursor)
-            for version, cursor in zip(versions, cursors, strict=True)
+            (
+                version.thread_id,
+                version.watch(_frame("thread", states[version.thread_id])),
+                cursors[version.thread_id],
+            )
+            for version in versions
         ]
         return watched, threads
 
-    async def _cursor(self, thread_id: str) -> str:
-        """The thread's newest Redis entry: its live entries start after it."""
-        if (cursor := self.cursors.get(stream_key(thread_id))) is not None:
-            return cursor
-        try:
-            return await last_id(self.runtime.redis, stream_key(thread_id))
-        except ServiceError:
-            # Redis is down: read what it stores from now on. Earlier output reaches readers through their bases.
-            return f"{time.time_ns() // 1_000_000}-0"
+    async def _cursors(self, thread_ids: list[str]) -> dict[str, str]:
+        """Live entries start after the newest entry of each newly watched Thread."""
+        cursors, missing = {}, []
+        for thread_id in thread_ids:
+            if (cursor := self.cursors.get(stream_key(thread_id))) is not None:
+                cursors[thread_id] = cursor
+            else:
+                missing.append(thread_id)
+        for start in range(0, len(missing), CURSOR_BATCH):
+            batch = missing[start : start + CURSOR_BATCH]
+            try:
+                newest = await last_ids(self.runtime.redis, [stream_key(thread_id) for thread_id in batch])
+            except ServiceError:
+                # Redis is down. Earlier output reaches readers through their committed bases.
+                fallback = f"{time.time_ns() // 1_000_000}-0"
+                cursors.update(dict.fromkeys(missing[start:], fallback))
+                break
+            cursors.update((thread_id, newest[stream_key(thread_id)]) for thread_id in batch)
+        return cursors
 
     def _add(self, thread_id: str, scope: Scope, cursor: str) -> None:
         """Add a thread's Redis stream to the shared read, after `cursor`."""
@@ -526,50 +554,46 @@ class SessionHub:
 
     async def _refresh_once(self) -> None:
         """Snapshot Session state and recheck each credential before delivery."""
-        async with self.lock:
-            sessions = dict(self.sessions)
-            readers = [reader for watched in sessions.values() for reader in watched.readers]
-            async with short_session(self.runtime.storage) as session:
-                await repeatable(session)
-                snapshots = await observation.snapshots(session, list(sessions))
-                versions = await thread_versions(
-                    session, [(scope.workspace_id, scope.session_id) for scope in sessions]
-                )
-                scoped = {
-                    scope: [version for version in versions if version.session_id == scope.session_id]
-                    for scope in sessions
-                }
-                changed = {
-                    version.thread_id
-                    for scope, values in scoped.items()
-                    for version in values
-                    if (watch := sessions[scope].threads.get(version.thread_id)) is None or watch.key != version.key
-                }
-                states = await thread_states(session, list(changed)) if changed else {}
-                inputs = _interactions(await mcp_inputs.pending(session, thread_ids=[v.thread_id for v in versions]))
-                readable: dict[tuple[str, str], bool] = {}
-                for reader in readers:
-                    key = (reader.credential.credential_id, reader.workspace_id)
-                    if key not in readable:
-                        readable[key] = await may_read(
-                            session, self.runtime.access, reader.credential, reader.workspace_id
-                        )
+        sessions = dict(self.sessions)
+        readers = [reader for watched in sessions.values() for reader in watched.readers if not reader.revoked]
+        async with short_session(self.runtime.storage) as session:
+            await repeatable(session)
+            snapshots = await observation.snapshots(
+                session,
+                list(sessions),
+                known={scope: watched.occurrence_versions for scope, watched in sessions.items()},
+            )
+            versions = await thread_versions(session, [(scope.workspace_id, scope.session_id) for scope in sessions])
+            scoped: dict[Scope, list[Version]] = {scope: [] for scope in sessions}
+            changed, new_ids = [], []
+            for version in versions:
+                scoped[version.scope].append(version)
+                watch = sessions[version.scope].threads.get(version.thread_id)
+                if watch is None:
+                    new_ids.append(version.thread_id)
+                if watch is None or watch.key != version.key:
+                    changed.append(version.thread_id)
+            states = await thread_states(session, changed) if changed else {}
+            inputs = _interactions(await mcp_inputs.pending(session, thread_ids=[v.thread_id for v in versions]))
+            readable: dict[tuple[str, str], bool] = {}
             for reader in readers:
-                if not readable[(reader.credential.credential_id, reader.workspace_id)]:
+                key = (reader.credential.credential_id, reader.workspace_id)
+                if key not in readable:
+                    readable[key] = await may_read(session, self.runtime.access, reader.credential, reader.workspace_id)
+        # Authority loss must not wait for Redis, even when a Thread was added in the same refresh.
+        for watched in sessions.values():
+            for reader in watched.readers:
+                if readable.get((reader.credential.credential_id, reader.workspace_id)) is False:
                     reader.revoke()
-            new_ids = {
-                version.thread_id
-                for scope, values in scoped.items()
-                for version in values
-                if version.thread_id not in sessions[scope].threads
-            }
-            new = {thread_id: await self._cursor(thread_id) for thread_id in new_ids}
-            # From here no await: updates and finalization reach readers in this snapshot's order.
+        new = await self._cursors(new_ids)
+        async with self.lock:
             for scope, watched in sessions.items():
                 if self.sessions.get(scope) is not watched:
                     continue
                 updates: list[Update | StateFrame] = []
-                metadata = _metadata(snapshots.get(scope))
+                snapshot = snapshots.get(scope)
+                metadata = _metadata(snapshot, watched.frames)
+                watched.occurrence_versions = snapshot.occurrence_versions if snapshot else {}
                 updates.extend(StateFrame(frame) for key, frame in metadata.items() if watched.frames.get(key) != frame)
                 watched.frames = metadata
                 current = {v.thread_id: inputs[v.thread_id] for v in scoped[scope] if v.thread_id in inputs}
@@ -590,6 +614,13 @@ class SessionHub:
                     if frame is not None or version.progress is not None:
                         updates.append(Update(version.thread_id, frame, version.progress, cursor))
                 for reader in watched.readers:
+                    allowed = readable.get((reader.credential.credential_id, reader.workspace_id))
+                    if allowed is False:
+                        reader.revoke()
+                        continue
+                    if allowed is None and not reader.revoked:
+                        # This reader was authorized during HTTP admission after we took the refresh snapshot.
+                        self.nudge()
                     for update in updates:
                         reader.send(update)
 
@@ -718,31 +749,43 @@ def _interactions(inputs: list[McpElicitation]) -> dict[str, str]:
     }
 
 
-def _metadata(snapshot: observation.Snapshot | None) -> dict[str, str]:
+def _metadata(snapshot: observation.Snapshot | None, previous: dict[str, str] | None = None) -> dict[str, str]:
     if snapshot is None:
         return {}
-    return {
-        **{item.schedule_id: _frame("schedule", item) for item in snapshot.schedules},
-        **{item.occurrence.id: _frame("occurrence", item) for item in snapshot.occurrences},
-    }
+    occurrences = {item.occurrence.id: _frame("occurrence", item) for item in snapshot.occurrences}
+    if previous is not None:
+        # The version read lists every currently scoped Occurrence in creation order, including
+        # unchanged entries. A move to another Session removes the frame from this watch.
+        occurrences = {
+            key: occurrences[key] if key in occurrences else previous[key] for key in snapshot.occurrence_versions
+        }
+    return {**{item.schedule_id: _frame("schedule", item) for item in snapshot.schedules}, **occurrences}
 
 
 def _frame(event: FrameName, data: BaseModel) -> str:
     return f"event: {event}\ndata: {data.model_dump_json(by_alias=True)}\n\n"
 
 
-def _items_frames(base: _Base) -> list[str]:
+def _items_frames(base: _Base) -> Iterator[str]:
     """Only committed display can announce readiness, including reconnect, repair and final seal."""
     snapshot = base.snapshot
-    frames = [_frame("items", snapshot)]
+    yield _frame("items", snapshot)
     for app in base.apps:
-        frames.append(_frame("app_ready", AppReady(thread_id=snapshot.thread_id, run_id=snapshot.run_id, apps=[app])))
-    return frames
+        yield _frame("app_ready", AppReady(thread_id=snapshot.thread_id, run_id=snapshot.run_id, apps=[app]))
 
 
 def _order(entry_id: str) -> tuple[int, int]:
     milliseconds, _, sequence = entry_id.partition("-")
     return int(milliseconds), int(sequence or 0)
+
+
+def remember[K, V](history: OrderedDict[K, V], key: K, value: V, *, keep: tuple[K, ...] = ()) -> None:
+    """Bound replay history without evicting the current Run or a resume position still needed by the reader."""
+    history[key] = value
+    history.move_to_end(key)
+    if len(history) > RECENT_RUNS:
+        oldest = next(candidate for candidate in history if candidate not in keep)
+        del history[oldest]
 
 
 @dataclass
@@ -771,25 +814,34 @@ class _Connection:
         self.hub, self.reader = hub, reader
         self.positions: dict[str, str] = {}
         self.follows: dict[str, _Follow] = {}
+        # A refresh queued while we opened a base may still name that Thread's just-finalized Run.
+        # Keep one seal per Thread, independent of eviction of older Run history.
+        self.last_final: dict[str, str] = {}
         # Runs whose final display this connection sent, and the run attempts it already asked a refresh for.
-        self.ended: set[str] = set()
-        self.asked: set[tuple[str, int]] = set()
+        self.ended: OrderedDict[str, None] = OrderedDict()
+        self.asked: OrderedDict[tuple[str, int], None] = OrderedDict()
 
-    async def open(self) -> list[str]:
-        threads, self.positions, frames = await self.hub.join(self.reader)
+    async def open(self) -> AsyncGenerator[str]:
+        threads, self.positions, metadata = await self.hub.join(self.reader)
+        for frame in metadata:
+            if self.reader.revoked:
+                return
+            yield frame
         for thread_id, watch in threads.items():
             if self.reader.revoked:
-                return []
-            frames.append(watch.frame)
+                return
+            yield watch.frame
             if watch.current_run_id is not None:
-                frames += await self.follow(thread_id, watch.current_run_id, None)
-        return frames
+                async for frame in self.follow(thread_id, watch.current_run_id, None):
+                    yield frame
 
-    async def handle(self, signal: StreamEntry | Update | StateFrame) -> list[str]:
+    async def handle(self, signal: StreamEntry | Update | StateFrame) -> AsyncGenerator[str]:
         if isinstance(signal, StateFrame):
-            return [signal.frame] if not signal.human_only or _human(self.reader) else []
-        if isinstance(signal, StreamEntry):
-            frames = self.entry(signal)
+            if not signal.human_only or _human(self.reader):
+                yield signal.frame
+        elif isinstance(signal, StreamEntry):
+            for frame in self.entry(signal):
+                yield frame
             run_id = signal.fields["run_id"]
             follow = self.follows.get(run_id)
             if (
@@ -800,15 +852,20 @@ class _Connection:
                 and follow.app_sequence is not None
                 and int(signal.fields["sequence"]) >= follow.app_sequence
             ):
-                frames += await self.follow(follow.thread_id, run_id, follow.first)
-            return frames
-        return await self.update(signal)
+                async for frame in self.follow(follow.thread_id, run_id, follow.first):
+                    yield frame
+        else:
+            async for frame in self.update(signal):
+                yield frame
 
     def entry(self, entry: StreamEntry) -> list[str]:
-        self.positions[entry.key.removeprefix(STREAM_PREFIX)] = entry.id
+        thread_id = entry.key.removeprefix(STREAM_PREFIX)
+        self.positions[thread_id] = entry.id
         run_id = entry.fields["run_id"]
         if (follow := self.follows.get(run_id)) is None:
-            if run_id not in self.ended:
+            if run_id in self.ended:
+                self.ended.move_to_end(run_id)
+            elif self.last_final.get(thread_id) != run_id:
                 self.ask(run_id, int(entry.fields["attempt"]))
             return []
         return self.deliver(run_id, follow, entry)
@@ -854,111 +911,146 @@ class _Connection:
         return [_frame("gap", Gap(thread_id=follow.thread_id, run_id=run_id))]
 
     def ask(self, run_id: str, attempt: int) -> None:
-        if (run_id, attempt) not in self.asked:
-            self.asked.add((run_id, attempt))
+        key = (run_id, attempt)
+        if key not in self.asked:
             self.hub.nudge()
+        remember(self.asked, key, None)
 
-    async def update(self, update: Update) -> list[str]:
-        frames = [update.frame] if update.frame is not None else []
+    def _finish(self, thread_id: str, run_id: str) -> None:
+        self.follows.pop(run_id, None)
+        self.last_final[thread_id] = run_id
+        remember(self.ended, run_id, None)
+
+    async def update(self, update: Update) -> AsyncGenerator[str]:
+        if update.frame is not None:
+            yield update.frame
         if update.cursor is not None:
             self.positions[update.thread_id] = update.cursor
         progress = update.progress
         for run_id, follow in list(self.follows.items()):
+            if self.reader.revoked:
+                return
             if follow.thread_id == update.thread_id and (progress is None or run_id != progress.run_id):
-                # Sealed: its final display.
-                del self.follows[run_id]
-                self.ended.add(run_id)
+                # Sealed: its final display follows the new thread state.
+                self._finish(update.thread_id, run_id)
+                base = await self.hub.base(run_id, follow.first)
                 if self.reader.revoked:
-                    return []
-                frames += _items_frames(await self.hub.base(run_id, follow.first))
-        if self.reader.revoked:
-            return []
-        if progress is None or progress.run_id in self.ended:
-            return frames
+                    return
+                for frame in _items_frames(base):
+                    if self.reader.revoked:
+                        return
+                    yield frame
+        if (
+            self.reader.revoked
+            or progress is None
+            or progress.run_id in self.ended
+            or self.last_final.get(update.thread_id) == progress.run_id
+        ):
+            return
         run_id = progress.run_id
-        if (follow := self.follows.get(run_id)) is None:
-            return frames + await self.follow(update.thread_id, run_id, None)
-        if progress.attempt > follow.attempt:
-            return frames + await self.follow(update.thread_id, run_id, follow.first)
-        committed = progress.position
-        covered = committed.attempt == follow.attempt
-        if follow.held is None and covered:
-            if follow.app_sequence is not None and committed.sequence >= follow.app_sequence:
-                # Covers a lost Redis boundary too; readiness never depends on receiving that marker.
-                return frames + await self.follow(update.thread_id, run_id, follow.first)
-            if follow.expected is not None and follow.sequence < follow.expected:
-                # Output committed a whole refresh interval ago never arrived: it was lost on its way here.
-                frames += self.hold(run_id, follow, follow.expected)
-            elif committed.sequence > follow.sequence:
-                follow.expected = committed.sequence
-            elif follow.preview is not None and progress.first > follow.preview:
-                # The item sent as a preview is final now.
-                return frames + await self.follow(update.thread_id, run_id, follow.first)
-            else:
-                # Every item before the committed tail was final when this connection had received its output.
-                follow.expected, follow.first = None, max(follow.first, progress.first)
-        if follow.held is not None and covered and committed.sequence >= follow.held:
-            return frames + await self.follow(update.thread_id, run_id, follow.first)
-        return frames
+        follow = self.follows.get(run_id)
+        first = follow.first if follow is not None else None
+        rebuild = follow is None or progress.attempt > follow.attempt
+        if follow is not None and not rebuild and progress.position.attempt == follow.attempt:
+            committed = progress.position.sequence
+            if follow.held is None:
+                if follow.app_sequence is not None and committed >= follow.app_sequence:
+                    # Covers a lost Redis boundary too; readiness never depends on receiving that marker.
+                    rebuild = True
+                elif follow.expected is not None and follow.sequence < follow.expected:
+                    # Output committed a whole refresh interval ago never arrived: it was lost on its way here.
+                    for frame in self.hold(run_id, follow, follow.expected):
+                        yield frame
+                elif committed > follow.sequence:
+                    follow.expected = committed
+                elif follow.preview is not None and progress.first > follow.preview:
+                    # The item sent as a preview is final now.
+                    rebuild = True
+                else:
+                    # Every item before the committed tail was final when this connection received it.
+                    follow.expected, follow.first = None, max(follow.first, progress.first)
+            rebuild |= follow.held is not None and committed >= follow.held
+        if rebuild:
+            async for frame in self.follow(update.thread_id, run_id, first):
+                yield frame
 
-    async def follow(self, thread_id: str, run_id: str, first: int | None) -> list[str]:
-        """Send a fresh base of the run, then the deltas Redis retains after it up to this connection's position."""
+    async def follow(self, thread_id: str, run_id: str, first: int | None) -> AsyncGenerator[str]:
+        """Send a committed base, then page through retained deltas up to the connection's position."""
         if self.reader.revoked:
-            return []
+            return
         base = await self.hub.base(run_id, first)
         if self.reader.revoked:
-            return []
-        self.asked.difference_update(key for key in self.asked.copy() if key[0] == run_id)
-        frames = _items_frames(base)
+            return
+        for key in list(self.asked):
+            if key[0] == run_id:
+                del self.asked[key]
+        for frame in _items_frames(base):
+            if self.reader.revoked:
+                return
+            yield frame
         if base.snapshot.complete:
-            self.follows.pop(run_id, None)
-            self.ended.add(run_id)
-            return frames
+            self._finish(thread_id, run_id)
+            return
         follow = self.follows[run_id] = _Follow(thread_id, base.attempt, base.sequence, base.first, base.preview)
         after, until = base.resume_after or "0-0", self.positions.get(thread_id, "0-0")
         try:
             while not self.reader.revoked and _order(after) < _order(until):
                 batch = await read_range(
-                    self.hub.runtime.redis, stream_key(thread_id), after=after, until=until, count=READ_BATCH
+                    self.hub.runtime.redis, stream_key(thread_id), after=after, until=until, count=REPLAY_BATCH
                 )
                 if not batch:
                     break
                 for entry in batch:
+                    if self.reader.revoked:
+                        return
                     if entry.fields.get("run_id") == run_id:
-                        frames += self.deliver(run_id, follow, entry)
+                        for frame in self.deliver(run_id, follow, entry):
+                            yield frame
                 after = batch[-1].id
+                del batch  # Do not hold one page while reading the next.
         except ServiceError:
-            frames += self.hold(run_id, follow, None)
-        return frames
+            if not self.reader.revoked:
+                for frame in self.hold(run_id, follow, None):
+                    yield frame
 
 
-async def frames(hub: SessionHub, reader: Reader) -> AsyncIterator[str]:
+async def frames(hub: SessionHub, reader: Reader) -> AsyncGenerator[str]:
     """SSE for one connection: a snapshot of the session, then live frames until it closes."""
     connection = _Connection(hub, reader)
     try:
         if reader.revoked:
             return
-        for frame in await connection.open():
-            if reader.revoked:
-                return
-            yield frame
+        source = connection.open()
         while not reader.revoked:
+            async with aclosing(source):
+                async for frame in source:
+                    if reader.revoked:
+                        return
+                    # A committed base can itself be large. Send one at a time and count it against
+                    # the live backlog until the network consumes it; never drop the base itself.
+                    size = _utf8_size(frame)
+                    reader.size += size
+                    try:
+                        yield frame
+                    finally:
+                        reader.size -= size
             try:
                 signal = await asyncio.wait_for(reader.receive(), timeout=KEEPALIVE_SECONDS)
             except TimeoutError:
                 if reader.revoked:
                     return
-                yield ": keepalive\n\n"
+                source = _keepalive()
                 continue
             if reader.revoked or isinstance(signal, Close):
                 return
-            for frame in await connection.handle(signal):
-                if reader.revoked:
-                    return
-                yield frame
+            source = connection.handle(signal)
     except (ServiceError, OperationalError, InterfaceError, PoolTimeout) as error:
         # The database or object store cannot serve this connection now; the client reconnects with backoff.
         code = error.code if isinstance(error, ServiceError) else "unavailable"
         logger.warning("Session stream closed", extra={"error_code": code, "session_id": reader.session_id})
     finally:
         hub.leave(reader)
+
+
+async def _keepalive() -> AsyncGenerator[str]:
+    yield ": keepalive\n\n"

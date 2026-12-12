@@ -1,7 +1,7 @@
 """Schedule and Occurrence state added to the ordinary Session stream."""
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from pydantic import BaseModel
@@ -50,36 +50,45 @@ class OccurrenceEvent(BaseModel):
 class Snapshot:
     schedules: list[ScheduleEvent]
     occurrences: list[OccurrenceEvent]
+    occurrence_versions: dict[str, int] = field(default_factory=dict)
 
 
-async def snapshots(session: AsyncSession, scopes: Sequence[Scope]) -> dict[Scope, Snapshot]:
-    """Read compact state for all watched Sessions in the caller's read-only transaction."""
-    schedules = (
-        await session.scalars(
-            select(ScheduleRow)
-            .options(defer(ScheduleRow.invocation), defer(ScheduleRow.authority))
-            .where(
-                tuple_(ScheduleRow.workspace_id, ScheduleRow.session_id).in_(
-                    [(scope.workspace_id, scope.session_id) for scope in scopes]
-                )
-            )
-        )
-    ).all()
-    occurrences = (
-        await session.scalars(
-            select(OccurrenceRow)
-            .options(defer(OccurrenceRow.snapshot), defer(OccurrenceRow.authority))
-            .where(
-                tuple_(OccurrenceRow.workspace_id, OccurrenceRow.session_id).in_(
-                    [(scope.workspace_id, scope.session_id) for scope in scopes]
-                )
-            )
-            .order_by(OccurrenceRow.created_at, OccurrenceRow.id)
-        )
-    ).all()
+async def snapshots(
+    session: AsyncSession,
+    scopes: Sequence[Scope],
+    *,
+    known: Mapping[Scope, Mapping[str, int]] | None = None,
+) -> dict[Scope, Snapshot]:
+    """Read compact state in one snapshot; on refresh, expand only new or changed Occurrences."""
+    pairs = [(scope.workspace_id, scope.session_id) for scope in scopes]
+    schedules = await session.scalars(
+        select(ScheduleRow)
+        .options(defer(ScheduleRow.invocation), defer(ScheduleRow.authority))
+        .where(tuple_(ScheduleRow.workspace_id, ScheduleRow.session_id).in_(pairs))
+    )
+    scope_filter = tuple_(OccurrenceRow.workspace_id, OccurrenceRow.session_id).in_(pairs)
+    order = (OccurrenceRow.created_at, OccurrenceRow.id)
+    occurrence_query = select(OccurrenceRow).options(defer(OccurrenceRow.snapshot), defer(OccurrenceRow.authority))
     result = {scope: Snapshot(schedules=[], occurrences=[]) for scope in scopes}
+    if known is None:
+        occurrences = await session.scalars(occurrence_query.where(scope_filter).order_by(*order))
+    else:
+        versions = await session.execute(
+            select(OccurrenceRow.workspace_id, OccurrenceRow.session_id, OccurrenceRow.id, OccurrenceRow.version)
+            .where(scope_filter)
+            .order_by(*order)
+        )
+        changed = []
+        for workspace_id, session_id, occurrence_id, version in versions:
+            scope = Scope(workspace_id, session_id)
+            result[scope].occurrence_versions[occurrence_id] = version
+            if known.get(scope, {}).get(occurrence_id) != version:
+                changed.append(occurrence_id)
+        occurrences = await session.scalars(occurrence_query.where(OccurrenceRow.id.in_(changed))) if changed else ()
     for item in occurrences:
-        result[Scope(item.workspace_id, item.session_id)].occurrences.append(
+        snapshot = result[Scope(item.workspace_id, item.session_id)]
+        snapshot.occurrence_versions[item.id] = item.version
+        snapshot.occurrences.append(
             OccurrenceEvent(
                 session_id=item.session_id,
                 schedule_id=item.schedule_id,
@@ -111,4 +120,4 @@ async def snapshots(session: AsyncSession, scopes: Sequence[Scope]) -> dict[Scop
                 ),
             )
         )
-    return {scope: snapshot for scope, snapshot in result.items() if snapshot.schedules or snapshot.occurrences}
+    return {scope: snapshot for scope, snapshot in result.items() if snapshot.schedules or snapshot.occurrence_versions}

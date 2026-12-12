@@ -43,6 +43,8 @@ class OrganizationRow(Base):
 class OrganizationState:
     """One scheduler lifecycle, mapped to the owning Space or standalone Memory."""
 
+    __mapper_args__: ClassVar[dict[str, set[str]]] = {"exclude_properties": {"observed_seq"}}
+
     session_id: Mapped[str | None] = mapped_column(ForeignKey("sessions.id"), unique=True)
     # An explicit manual request; automatic work is discovered from sequence/configuration changes.
     pending: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
@@ -53,7 +55,8 @@ class OrganizationState:
     active_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
     last_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
     source_seq: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
-    observed_seq: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    # Keep the physical column for older processes until a later rolling upgrade drops it.
+    observed_seq: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     processed_seq: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     configuration_version: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     history_gap: Mapped[bool] = mapped_column(default=False, server_default=text("false"))

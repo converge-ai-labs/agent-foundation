@@ -305,6 +305,12 @@ async def open_runtime(
             + config.tool_executions.shutdown_grace_seconds
             + config.tool_executions.finalization_seconds
         )
+    metrics_queries = Queries(
+        concurrency=config.monitoring.query_concurrency,
+        timeout=config.monitoring.query_seconds,
+        max_bytes=config.monitoring.query_bytes,
+    )
+    stack.push_async_callback(metrics_queries.close)
     stack.push_async_callback(tasks.close, timeout=shutdown_seconds)
     access = distribution.access()
     runtime = Runtime(
@@ -321,11 +327,7 @@ async def open_runtime(
         platform_mounts=platform_files.mounts,
         builtin_skills=platform_files.skills,
         modal_transports=modal_transports,
-        metrics_queries=Queries(
-            concurrency=config.monitoring.query_concurrency,
-            timeout=config.monitoring.query_seconds,
-            max_bytes=config.monitoring.query_bytes,
-        ),
+        metrics_queries=metrics_queries,
         access=replace(access, authenticator=RunAuthenticator(access.authenticator)),
         plugins=build_harness_plugin_factory_catalog(
             plugin_keys=tuple(dict.fromkeys((*config.plugins.keys, *catalog.factory_keys)))

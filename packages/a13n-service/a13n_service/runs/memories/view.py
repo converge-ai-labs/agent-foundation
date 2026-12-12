@@ -1,4 +1,4 @@
-"""A Run's directory view of a Space. Search falls back to the same scoped file interface."""
+"""A Run's directory view of a Space."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -7,7 +7,6 @@ from a13n_harness.providers.memory import (
     Changes,
     FileEntry,
     FileFormat,
-    FileStore,
     FileText,
     FullResync,
     MemoryStoreError,
@@ -15,10 +14,12 @@ from a13n_harness.providers.memory import (
     validate_path,
 )
 
+from a13n_service.resources.memories.store import Matches, PostgresFileStore
+
 
 @dataclass(frozen=True, slots=True)
 class SpaceFileView:
-    store: FileStore
+    store: PostgresFileStore
     roots: tuple[str, ...]
     format: FileFormat
 
@@ -87,6 +88,11 @@ class SpaceFileView:
         if isinstance(changes, FullResync):
             return changes
         return Changes(changes.cursor, tuple(path for path in changes.paths if self.visible(path)))
+
+    async def search(self, pattern: str, *, regex: bool, case_sensitive: bool, path: str, limit: int) -> Matches:
+        return await self.store.search(
+            pattern, regex=regex, case_sensitive=case_sensitive, path=path, limit=limit, roots=self.roots
+        )
 
     async def purge(self) -> None:
         raise MemoryStoreError("forbidden", "A Run cannot purge a Memory Space")

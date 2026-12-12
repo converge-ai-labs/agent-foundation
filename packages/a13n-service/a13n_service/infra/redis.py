@@ -112,6 +112,18 @@ async def last_id(client: Redis, key: str) -> str:
     return newest[0].id if newest else "0-0"
 
 
+async def last_ids(client: Redis, keys: list[str]) -> dict[str, str]:
+    """Return just the newest entry IDs, using one Redis round trip."""
+    try:
+        async with client.pipeline(transaction=False) as pipe:
+            for key in keys:
+                pipe.xrevrange(key, count=1)
+            results = await pipe.execute()
+    except RedisError:
+        raise _unavailable() from None
+    return {key: str(entries[0][0]) if entries else "0-0" for key, entries in zip(keys, results, strict=True)}
+
+
 async def read_entry(client: Redis, key: str, entry_id: str) -> StreamEntry | None:
     """One retained entry by ID; None once trimming or expiry removed it."""
     try:

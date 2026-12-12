@@ -116,7 +116,7 @@ async def test_overlap_retains_existing_pending_and_advances_periodic_time(
     config = service.runtime.settings.model_copy(
         update={"schedules": service.runtime.settings.schedules.model_copy(update={"batch": planning_passes})}
     )
-    await Scheduler(replace(service.runtime, settings=config))()
+    await Scheduler(replace(service.runtime, settings=config))._due()
     assert clock.await_count == planning_passes
     async with short_session(service.runtime.storage) as session:
         row = await session.get_one(ScheduleRow, schedule["id"])
@@ -287,3 +287,27 @@ async def test_planning_checks_root_completion_and_ignores_later_conversation(
         item = (await session.scalars(select(OccurrenceRow).where(OccurrenceRow.trigger == "scheduled"))).one()
         assert item.status == ("pending" if completed else "skipped")
         assert item.reason == (None if completed else "overlap")
+
+
+async def test_sweep_samples_database_time_once_per_indexed_scan(runtime):
+    from sqlalchemy import event
+
+    engine = runtime.storage.engine.sync_engine
+    selects = []
+
+    def capture(_, __, statement, parameters, *args):
+        if statement.startswith("SELECT"):
+            selects.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        assert await plan_next(runtime) is None
+        await Scheduler(runtime)._pending()
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    clocks = [sql for sql, _ in selects if sql.startswith("SELECT clock_timestamp()")]
+    scans = [(sql, params) for sql, params in selects if "FROM schedules" in sql or "FROM schedule_occurrences" in sql]
+    assert len(clocks) == len(scans) == 2
+    for sql, parameters in scans:
+        assert "clock_timestamp()" not in sql and any(hasattr(param, "tzinfo") for param in parameters.values())
+        assert " <= " in sql

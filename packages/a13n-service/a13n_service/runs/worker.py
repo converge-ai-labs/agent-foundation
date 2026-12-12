@@ -9,7 +9,7 @@ deadline, still renewing; unfinished attempts then rely on lease expiry.
 import asyncio
 import os
 import socket
-from collections.abc import Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import dataclass
 from importlib.metadata import version
 from typing import Any
@@ -256,21 +256,26 @@ class Worker:
             await asyncio.sleep(self.runtime.settings.worker.scan_seconds)
 
     async def _supervise(self) -> None:
-        """Every authority interval, one heartbeat polls cancellation and each principal's authority for all running
-        attempts and renews the leases with no more than two thirds left, independently of the Harness tasks.
+        """Use independent deadlines for attempt renewal and retained execution heartbeats."""
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self._supervise_executions())
+            group.create_task(self._supervise_attempts())
 
-        A renewal not confirmed within one authority interval has failed. Once an attempt's lease has missed its
-        renewal, stop it: another worker may take over once the lease expires, and a stale attempt must not keep
-        dispatching.
-        """
-        settings = self.runtime.settings.worker
+    async def _authority_ticks(self) -> AsyncIterator[float]:
+        interval = self.runtime.settings.worker.authority_seconds
         loop = asyncio.get_running_loop()
-        next_poll = loop.time() + settings.authority_seconds
+        next_poll = loop.time() + interval
         while True:
             await asyncio.sleep(max(0, next_poll - loop.time()))
             sent = loop.time()
-            # Poll work consumes the interval; a timed-out renewal must not add another full sleep.
-            next_poll = sent + settings.authority_seconds
+            # Work consumes the interval; a timeout must not add a second full interval.
+            next_poll = sent + interval
+            yield sent
+
+    async def _supervise_executions(self) -> None:
+        settings = self.runtime.settings.worker
+        loop = asyncio.get_running_loop()
+        async for sent in self._authority_ticks():
             due_executions = {
                 record.execution_id
                 for record in self.runtime.executions.active
@@ -303,10 +308,13 @@ class Worker:
                     # Another execution's renewal never extends this invocation's fencing window.
                     logger.error("Tool execution owner lease expired; forcing process exit")
                     os._exit(1)
+
+    async def _supervise_attempts(self) -> None:
+        settings = self.runtime.settings.worker
+        async for sent in self._authority_ticks():
             attempts = list(self.running.values())
             if not attempts:
                 continue
-            sent = loop.time()
             due = {
                 running.lease.attempt_id
                 for running in attempts

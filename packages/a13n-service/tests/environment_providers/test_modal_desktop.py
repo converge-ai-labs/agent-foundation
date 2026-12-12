@@ -1,7 +1,7 @@
 """Modal readiness, desktop assistance and snapshot-retirement boundaries."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from a13n_harness.environment.errors import EnvironmentProviderError
@@ -214,3 +214,43 @@ async def test_preinstalled_allocation_preserves_the_authored_startup_argv(monke
     monkeypatch.setattr(modal.Sandbox.create, "aio", create)
     await manage._allocate(None)
     assert create.call_args.args == ("/usr/local/bin/start-envd",)
+
+
+@pytest.mark.anyio
+async def test_shared_kubernetes_configuration_keeps_management_and_execution_policies_separate():
+    from a13n_harness.configuration import RunConfiguration
+    from a13n_harness.providers.endpoint_policy import EndpointPolicy
+    from a13n_harness.providers.environment.kubernetes.configuration import KubernetesConnectionConfiguration
+    from a13n_service.runs.environments import adapters
+    from pydantic import SecretStr
+
+    definition = SimpleNamespace(
+        configuration_model=KubernetesConnectionConfiguration,
+        open_provider=AsyncMock(),
+        execution=SimpleNamespace(execution_connector=Mock()),
+        execution_environment=Mock(),
+    )
+    checked = AsyncMock()
+    host_policy = EndpointPolicy(require_https=True)
+    runtime = SimpleNamespace(
+        keys=None,
+        endpoint_policy=host_policy,
+        registry=SimpleNamespace(check_environment_endpoint=checked, get=lambda *args: definition),
+    )
+    account = SimpleNamespace(
+        type="kubernetes",
+        config={"cluster": "local", "namespace": "agents"},
+        reveal_credential=lambda _: None,
+    )
+    bootstrap = SecretStr("test-key")
+    target = adapters.Target("env-fixed", account, {}, None, bootstrap=bootstrap)
+    run_configuration = RunConfiguration(allowed_hosts=frozenset({"allowed.example"}))
+    await adapters.open_provider(runtime, target)
+    await adapters.execution_connector(runtime, target, configuration=run_configuration)
+    management = definition.open_provider.call_args.kwargs["configuration"]
+    execution = definition.execution.execution_connector.call_args.kwargs["configuration"]
+    assert management is not execution
+    assert management._bootstrap is execution._bootstrap is bootstrap
+    assert management._endpoint_policy is host_policy
+    assert execution._endpoint_policy == host_policy.for_run(run_configuration)
+    assert [invocation.args[-1] for invocation in checked.await_args_list] == [host_policy, execution._endpoint_policy]

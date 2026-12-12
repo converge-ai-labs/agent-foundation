@@ -196,6 +196,7 @@ class OccurrenceRow(AppOwned, Stamped, Base):
         ),
         Index("ix_schedule_occurrences_session", "workspace_id", "session_id", "created_at", "id"),
         Index("ix_schedule_occurrences_history", "schedule_id", "created_at", "id"),
+        Index("ix_schedule_occurrences_submitted", "schedule_id", postgresql_where=text("status = 'submitted'")),
         Index(
             "ix_schedule_occurrences_pending",
             text("LEAST(next_attempt_at, deadline_at)"),

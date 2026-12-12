@@ -22,7 +22,7 @@ from a13n_harness.providers.memory import (
     validate_directory,
     validate_path,
 )
-from sqlalchemy import ColumnElement, delete, func, select, true
+from sqlalchemy import ColumnElement, delete, false, func, or_, select, true
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -400,6 +400,7 @@ async def search_lines(
     case_sensitive: bool,
     path: str,
     limit: int,
+    roots: tuple[str, ...] | None = None,
 ) -> Matches:
     """Matching lines under `path` in path and line order, and whether more matched; regular expressions use
     PostgreSQL's syntax."""
@@ -427,6 +428,8 @@ async def search_lines(
         .order_by(MemoryFileRow.path, number)
         .limit(limit + 1)
     )
+    if roots is not None:
+        query = query.where(or_(false(), *(MemoryFileRow.path.startswith(root, autoescape=True) for root in roots)))
     try:
         rows = (await session.execute(query)).all()
     except DBAPIError as error:
@@ -555,7 +558,16 @@ class PostgresFileStore:
         async with short_session(self.storage) as session:
             return await changes_since(session, self.memory_id, since)
 
-    async def search(self, pattern: str, *, regex: bool, case_sensitive: bool, path: str, limit: int) -> Matches:
+    async def search(
+        self,
+        pattern: str,
+        *,
+        regex: bool,
+        case_sensitive: bool,
+        path: str,
+        limit: int,
+        roots: tuple[str, ...] | None = None,
+    ) -> Matches:
         await self.gate("read")
         async with short_session(self.storage) as session:
             return await search_lines(
@@ -567,6 +579,7 @@ class PostgresFileStore:
                 case_sensitive=case_sensitive,
                 path=path,
                 limit=limit,
+                roots=roots,
             )
 
     async def purge(self) -> None:

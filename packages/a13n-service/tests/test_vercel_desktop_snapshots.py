@@ -6,12 +6,14 @@ from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as Category
 from a13n_harness.environment.errors import EnvironmentProviderOutcomeCertainty as Certainty
 from a13n_harness.providers.environment.native.errors import failure
+from a13n_harness.providers.environment.vercel.shared import VercelConnectionConfiguration
 from a13n_service.infra.db import now, transaction
 from a13n_service.providers.environment.vercel_build import BuildTarget, Snapshot
 from a13n_service.resources.environment_templates.routes import router as templates_router
@@ -19,6 +21,7 @@ from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.environments import lifecycle, maintenance
 from a13n_service.runs.environments import vercel_snapshots as builds
+from a13n_service.runs.environments.adapters import credential_version
 from a13n_service.runs.environments.routes import router as environments_router
 from a13n_service.runs.environments.schemas import Handle
 from a13n_service.runs.environments.tables import EnvironmentRow
@@ -124,7 +127,26 @@ async def setup(service, monkeypatch):
             # Seed a pre-upgrade handle: new automatic instances no longer bind snapshot jobs.
             async with transaction(service.runtime.storage) as session:
                 row = await session.get(EnvironmentRow, op.environment_id)
-                key = await builds.bind(service.runtime, session, row, op.target.account)
+                account = op.target.account
+                ledger = builds.VercelDesktopSnapshotRow
+                scope = account.id
+                key = await session.scalar(select(ledger.id).where(ledger.scope == scope))
+                if key is None:
+                    key = "a13n-desktop-" + uuid4().hex
+                    capability = service.runtime.registry.get("environment", "vercel").vercel_desktop_preparation
+                    session.add(
+                        ledger(
+                            id=key,
+                            scope=scope,
+                            workspace_id=row.workspace_id,
+                            provider_id=account.id,
+                            credential_version=credential_version(account),
+                            backend=VercelConnectionConfiguration.model_validate(account.config).model_dump_json(),
+                            manifest=capability.specification(),
+                            phase="new",
+                            deadline=await now(session) + timedelta(minutes=20),
+                        )
+                    )
                 handle = Handle.model_validate(row.handle)
                 row.handle = handle.model_copy(update={"vercel_desktop_snapshot": key}).model_dump(mode="json")
             op = replace(op, vercel_desktop_snapshot=key)

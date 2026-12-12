@@ -125,7 +125,8 @@ async def test_unconfigured_device_has_no_collection_and_duplicate_identity_is_r
     result = await registration(service)
     identity = result.json()["device"]["id"]
     assert await collection.resolve(service.runtime, identity) is None
-    await proxy.tick()
+    assert identity not in await proxy.candidates()
+    await proxy.poll(identity)
     assert not proxy.entries
     duplicate = await service.client.post(
         f"{service.api}/devices", json={"name": "Duplicate", "device_id": "device-test"}

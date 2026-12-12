@@ -1,5 +1,7 @@
 """The runs HTTP surface: sessions and their stream, threads, their inbox and stream, and runs."""
 
+import asyncio
+from collections.abc import AsyncGenerator
 from typing import Annotated, Literal
 
 from a13n_harness.mcp_inputs import McpInputResponse
@@ -7,6 +9,8 @@ from a13n_stream_protocol.display import ItemKind, ItemState
 from a13n_stream_protocol.interactions import McpElicitation
 from fastapi import APIRouter, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from starlette.types import Message as ASGIMessage
+from starlette.types import Receive, Scope, Send
 
 from a13n_service.infra import reads
 from a13n_service.infra.errors import ServiceError, invalid
@@ -81,6 +85,37 @@ from a13n_service.runs.tool_executions import mcp as mcp_inputs
 from a13n_service.tenancy.requests import Actor, Credential, WorkspaceId
 
 router = APIRouter(prefix="/api/v1", tags=["runs"])
+STREAM_SEND_SECONDS = 15
+
+
+class _SendTimeout(Exception):
+    pass
+
+
+class _StreamResponse(StreamingResponse):
+    def __init__(self, events: AsyncGenerator[str]):
+        super().__init__(
+            events,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+        self.events = events
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def send_bounded(message: ASGIMessage) -> None:
+            try:
+                async with asyncio.timeout(STREAM_SEND_SECONDS):
+                    await send(message)
+            except TimeoutError as error:
+                raise _SendTimeout from error
+
+        try:
+            await super().__call__(scope, receive, send_bounded)
+        except* _SendTimeout:
+            # Older ASGI servers run send and disconnect handling in a task group.
+            pass
+        finally:
+            await self.events.aclose()
 
 
 def _created(response: Response, result: tuple[Submitted, bool]) -> Submitted:
@@ -157,11 +192,7 @@ async def session_stream(
     """The session's threads and the live output of their runs over SSE: `thread`, `items`, `delta` and `gap`
     frames, plus `schedule` and `occurrence` state scoped to this session. Every connection starts from a snapshot."""
     reader = await stream.open_stream(runtime, credential, workspace_id, session_id)
-    return StreamingResponse(
-        stream.frames(request.app.state.session_hub, reader),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
+    return _StreamResponse(stream.frames(request.app.state.session_hub, reader))
 
 
 @router.get(
@@ -364,11 +395,7 @@ async def thread_stream(
         attempt, sequence = map(int, position.split("-"))
         resume = thread_streams.Resume(run, StreamPosition(attempt=attempt, sequence=sequence))
     reader = await thread_streams.open_stream(runtime, credential, workspace_id, thread_id, resume)
-    return StreamingResponse(
-        thread_streams.frames(request.app.state.thread_hub, reader, last_event_id, resume),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
+    return _StreamResponse(thread_streams.frames(request.app.state.thread_hub, reader, last_event_id, resume))
 
 
 # Inbox

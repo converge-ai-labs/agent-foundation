@@ -75,31 +75,39 @@ def test_counter_first_point_and_reset_preserve_cumulative_semantics():
 
 
 @asynccontextmanager
-async def receiver(*, status=200, receipt=None, wait=None):
+async def receiver(*, status=200, receipt=None, wait=None, keepalive_connections=None):
     calls, tasks = [], []
 
     async def respond(reader, writer):
         try:
             async with asyncio.timeout(3):
-                raw = (await reader.readuntil(b"\r\n\r\n")).decode()
-                lines = raw.split("\r\n")
-                headers = dict(line.lower().split(": ", 1) for line in lines[1:] if ": " in line)
-                body = await reader.readexactly(int(headers["content-length"]))
-                calls.append((lines[0], headers, ExportMetricsServiceRequest.FromString(body)))
-                if wait:
-                    await wait()
-                content = (receipt or ExportMetricsServiceResponse()).SerializeToString()
-                writer.write(
-                    f"HTTP/1.1 {status} Test\r\nContent-Length: {len(content)}\r\n"
-                    "Location: http://127.0.0.1:9/leak\r\nConnection: close\r\n\r\n".encode()
-                    + content
-                )
-                await writer.drain()
+                while True:
+                    raw = (await reader.readuntil(b"\r\n\r\n")).decode()
+                    lines = raw.split("\r\n")
+                    headers = dict(line.lower().split(": ", 1) for line in lines[1:] if ": " in line)
+                    body = await reader.readexactly(int(headers["content-length"]))
+                    calls.append((lines[0], headers, ExportMetricsServiceRequest.FromString(body)))
+                    if wait:
+                        await wait()
+                    content = (receipt or ExportMetricsServiceResponse()).SerializeToString()
+                    writer.write(
+                        f"HTTP/1.1 {status} Test\r\nContent-Length: {len(content)}\r\n"
+                        "Location: http://127.0.0.1:9/leak\r\n"
+                        f"Connection: {'close' if keepalive_connections is None else 'keep-alive'}\r\n\r\n".encode()
+                        + content
+                    )
+                    await writer.drain()
+                    if keepalive_connections is None:
+                        return
+        except asyncio.IncompleteReadError:
+            pass
         finally:
             writer.close()
             await writer.wait_closed()
 
     def accept(reader, writer):
+        if keepalive_connections is not None:
+            keepalive_connections.append(writer.get_extra_info("peername"))
         tasks.append(asyncio.create_task(respond(reader, writer)))
 
     server = await asyncio.start_server(accept, "127.0.0.1", 0)
@@ -431,3 +439,34 @@ async def test_slow_destination_does_not_block_others_and_shutdown_accounts_in_f
         assert blocked.queued == 0 and blocked.dropped == 16
         assert fast.exported == 1 and fast.dropped == 0
         await asyncio.wait_for(exporter.queue.join(), 1)
+
+
+@pytest.mark.anyio
+async def test_fixed_otlp_source_reuses_keepalive_but_rechecks_fence():
+    exporter = Exporter(EndpointPolicy())
+    connections = []
+    admitted = True
+
+    async def fence():
+        return admitted
+
+    async with receiver(keepalive_connections=connections) as (endpoint, calls):
+        task = asyncio.create_task(exporter.run())
+        try:
+            for token in ("first", "rotated", "revoked"):
+                admitted = token != "revoked"
+                exporter.submit(
+                    Projection("workspace", "environment", "device-test").encode(report(), observed_at=NOW),
+                    Destination(endpoint, {"authorization": f"bearer {token}"}, source=("workspace", "source")),
+                    fence,
+                )
+                await asyncio.wait_for(exporter.queue.join(), timeout=2)
+            assert len(connections) == 1
+            assert [headers["authorization"].split()[-1] for _, headers, _ in calls] == ["first", "rotated"]
+            assert exporter.exported == 2 and exporter.dropped == 1
+            client = next(iter(exporter.http.clients.values())).client
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await exporter.close()
+    assert client.is_closed

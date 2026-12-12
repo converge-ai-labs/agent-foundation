@@ -8,6 +8,7 @@ from a13n_harness import RunConfiguration
 from a13n_harness.environment.execution import EnvironmentConnector, EnvironmentExecution
 from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.environment.session_recovery import EnvdSessionBorrower
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.environment.daytona.shared import DaytonaConnectionConfiguration
 from a13n_harness.providers.environment.docker.shared import DockerConnectionConfiguration
 from a13n_harness.providers.environment.e2b.configuration import E2BConnectionConfiguration
@@ -16,7 +17,7 @@ from a13n_harness.providers.environment.modal.shared import ModalConnectionConfi
 from a13n_harness.providers.environment.sprites.shared import SpritesConnectionConfiguration
 from a13n_harness.providers.environment.vercel.shared import VercelConnectionConfiguration
 from a13n_logging import exception_details, get_logger
-from pydantic import JsonValue, SecretStr
+from pydantic import BaseModel, JsonValue, SecretStr
 from sqlalchemy import ColumnElement, select
 
 from a13n_service.infra.crypto import Envelope, KeyRing, SecretLocation
@@ -93,23 +94,7 @@ async def open_provider(runtime: Runtime, target: Target) -> EnvironmentProvider
         raise ValueError("External targets have no Service management authority")
     await runtime.registry.check_environment_endpoint(account.type, account.config, runtime.endpoint_policy)
     definition = runtime.registry.get("environment", account.type)
-    connection = definition.configuration_model.model_validate(account.config)
-    if isinstance(
-        connection,
-        (
-            CloudflareAccount,
-            DockerConnectionConfiguration,
-            E2BConnectionConfiguration,
-            KubernetesConnectionConfiguration,
-            DaytonaConnectionConfiguration,
-            ModalConnectionConfiguration,
-            VercelConnectionConfiguration,
-            SpritesConnectionConfiguration,
-        ),
-    ):
-        connection._endpoint_policy = runtime.endpoint_policy
-    if isinstance(connection, KubernetesConnectionConfiguration):
-        connection._bootstrap = target.bootstrap
+    connection = _connection(definition.configuration_model, account, runtime.endpoint_policy, target.bootstrap)
     borrowed = _modal_runtime(runtime, account, connection)
     provider = await definition.open_provider(
         configuration=connection,
@@ -142,7 +127,23 @@ async def execution_connector(
         )
     await runtime.registry.check_environment_endpoint(account.type, account.config, policy)
     definition = runtime.registry.get("environment", account.type)
-    connection = definition.configuration_model.model_validate(account.config)
+    connection = _connection(definition.configuration_model, account, policy, target.bootstrap)
+    borrowed = _modal_runtime(runtime, account, connection)
+    return definition.execution.execution_connector(
+        definition.execution_environment(dict(target.recipe)),
+        configuration=connection,
+        credential=account.reveal_credential(runtime.keys) if borrowed is None else None,
+        runtime=borrowed,
+        environment_id=target.environment_id,
+        state=target.state,
+        session_recovery=session_recovery,
+    )
+
+
+def _connection[C: BaseModel](
+    model: type[C], account: ResolvedProvider, policy: EndpointPolicy, bootstrap: SecretStr | None
+) -> C:
+    connection = model.model_validate(account.config)
     if isinstance(
         connection,
         (
@@ -158,17 +159,8 @@ async def execution_connector(
     ):
         connection._endpoint_policy = policy
     if isinstance(connection, KubernetesConnectionConfiguration):
-        connection._bootstrap = target.bootstrap
-    borrowed = _modal_runtime(runtime, account, connection)
-    return definition.execution.execution_connector(
-        definition.execution_environment(dict(target.recipe)),
-        configuration=connection,
-        credential=account.reveal_credential(runtime.keys) if borrowed is None else None,
-        runtime=borrowed,
-        environment_id=target.environment_id,
-        state=target.state,
-        session_recovery=session_recovery,
-    )
+        connection._bootstrap = bootstrap
+    return connection
 
 
 def _modal_runtime(runtime: Runtime, account: ResolvedProvider, connection: object) -> ModalRuntime | None:

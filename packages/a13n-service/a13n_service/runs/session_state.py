@@ -50,7 +50,7 @@ class Progress:
 @dataclass(frozen=True, slots=True)
 class Version:
     thread_id: str
-    session_id: str
+    scope: Scope
     # The thread's version and those of the runs its pointers name: a `thread` frame follows any change.
     key: tuple[int, int | None, int | None]
     # Its current run's, None without one.
@@ -87,6 +87,7 @@ async def versions(session: AsyncSession, sessions: Sequence[tuple[str, str]]) -
     rows = await session.execute(
         select(
             ThreadRow.id,
+            ThreadRow.workspace_id,
             ThreadRow.session_id,
             ThreadRow.version,
             ThreadRow.current_run_id,
@@ -105,7 +106,7 @@ async def versions(session: AsyncSession, sessions: Sequence[tuple[str, str]]) -
     return [
         Version(
             thread_id,
-            session_id,
+            Scope(workspace_id, session_id),
             (version, current_version, last_version),
             Progress(run_id, attempt or 0, StreamPosition(attempt=committed or 0, sequence=sequence or 0), first or 1)
             if run_id is not None
@@ -113,6 +114,7 @@ async def versions(session: AsyncSession, sessions: Sequence[tuple[str, str]]) -
         )
         for (
             thread_id,
+            workspace_id,
             session_id,
             version,
             run_id,

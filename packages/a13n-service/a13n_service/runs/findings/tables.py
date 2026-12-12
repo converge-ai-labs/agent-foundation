@@ -76,6 +76,12 @@ class FindingRow(Stamped, Base):
             "assessment IN ('unreviewed', 'confirmed', 'expected', 'insufficient', 'false_positive')", name="assessment"
         ),
         Index("ix_findings_workspace_created", "workspace_id", "created_at", "id"),
+        Index(
+            "ix_findings_workspace_source_run",
+            "workspace_id",
+            "source_run_id",
+            postgresql_where=text("source_run_id IS NOT NULL"),
+        ),
         Index("ix_findings_revision_feedback", "workspace_id", "agent_id", "agent_revision_id", "updated_at", "id"),
         rules(identity_guarded("findings")),
     )

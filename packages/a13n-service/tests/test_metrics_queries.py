@@ -23,32 +23,41 @@ RESULT = {"status": "success", "data": {"resultType": "matrix", "result": []}}
 
 
 @asynccontextmanager
-async def backend(*, status=200, payload=None, wait=None):
+async def backend(*, status=200, payload=None, wait=None, keepalive_connections=None):
     calls = []
     tasks = []
 
     async def respond(reader, writer):
         try:
             async with asyncio.timeout(5):
-                raw = (await reader.readuntil(b"\r\n\r\n")).decode()
-                lines = raw.split("\r\n")
-                headers = dict(line.lower().split(": ", 1) for line in lines[1:] if ": " in line)
-                body = await reader.readexactly(int(headers.get("content-length", "0")))
-                calls.append((lines[0], headers, parse_qs(body.decode())))
-                if wait is not None:
-                    await wait()
-                content = json.dumps(RESULT if payload is None else payload).encode()
-                writer.write(
-                    f"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {len(content)}\r\n"
-                    "Location: http://127.0.0.1:9/credential-leak\r\nConnection: close\r\n\r\n".encode()
-                    + content
-                )
-                await writer.drain()
+                while True:
+                    raw = (await reader.readuntil(b"\r\n\r\n")).decode()
+                    lines = raw.split("\r\n")
+                    headers = dict(line.lower().split(": ", 1) for line in lines[1:] if ": " in line)
+                    body = await reader.readexactly(int(headers.get("content-length", "0")))
+                    calls.append((lines[0], headers, parse_qs(body.decode())))
+                    if wait is not None:
+                        await wait()
+                    content = json.dumps(RESULT if payload is None else payload).encode()
+                    writer.write(
+                        f"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {len(content)}\r\n"
+                        "Location: http://127.0.0.1:9/credential-leak\r\n"
+                        "Set-Cookie: unexpected=value\r\n"
+                        f"Connection: {'close' if keepalive_connections is None else 'keep-alive'}\r\n\r\n".encode()
+                        + content
+                    )
+                    await writer.drain()
+                    if keepalive_connections is None:
+                        return
+        except asyncio.IncompleteReadError:
+            pass
         finally:
             writer.close()
             await writer.wait_closed()
 
     def accept(reader, writer):
+        if keepalive_connections is not None:
+            keepalive_connections.append(writer.get_extra_info("peername"))
         tasks.append(asyncio.create_task(respond(reader, writer)))
 
     server = await asyncio.start_server(accept, "127.0.0.1", 0)
@@ -424,3 +433,31 @@ async def test_deleted_environment_can_release_its_source_reference(service):
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["status"] == "deleted" and cleared.json()["metrics_data_source_id"] is None
     assert (await service.client.delete(source_url, headers={"if-match": created.headers["etag"]})).status_code == 204
+
+
+async def test_fixed_source_reuses_tcp_but_not_credentials_or_cookies_across_queries(monkeypatch):
+    checked, connections = [], []
+    validate = EndpointPolicy.validate
+
+    async def check(policy, endpoint):
+        checked.append(endpoint)
+        return await validate(policy, endpoint)
+
+    monkeypatch.setattr(EndpointPolicy, "validate", check)
+    queries = Queries()
+    async with backend(keepalive_connections=connections) as (endpoint, calls):
+        try:
+            for workspace, token in (("own", "old"), ("own", "new"), ("other", "separate")):
+                request = InstantQuery(expression="up")
+                destination = Destination(endpoint, {"Authorization": f"Bearer {token}"}, source=(workspace, "source"))
+                assert (await queries.execute(EndpointPolicy(), destination, request)).status == "success"
+            assert len(connections) == 2 and len(calls) == 3
+            assert checked == [endpoint + "/api/v1/query"] * 3
+            assert [headers["authorization"] for _, headers, _ in calls] == [
+                f"bearer {token}" for token in ("old", "new", "separate")
+            ]
+            assert all("cookie" not in headers for _, headers, _ in calls)
+            clients = [entry.client for entry in queries.http.clients.values()]
+        finally:
+            await queries.close()
+    assert not queries.http.clients and all(client.is_closed for client in clients)

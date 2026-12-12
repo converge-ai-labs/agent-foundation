@@ -1,7 +1,8 @@
 """Scoped Schedule reads and indexed unfinished-work predicates shared by dispatch and observation."""
 
-from sqlalchemy import Select, and_, exists, func, or_, select, text
+from sqlalchemy import Select, and_, exists, func, literal, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 from sqlalchemy.sql.elements import ColumnElement
 
 from a13n_service.infra import cursors
@@ -75,7 +76,7 @@ async def find(session: AsyncSession, workspace_id: str, schedule_id: str, *, lo
 
 def unfinished_occurrence() -> ColumnElement[bool]:
     """Submission stays busy until its own execution records durable completion."""
-    return OccurrenceRow.status == "submitted"
+    return OccurrenceRow.status == literal("submitted", literal_execute=True)
 
 
 async def has_unfinished(session: AsyncSession, row: ScheduleRow) -> bool:
@@ -93,8 +94,10 @@ async def has_unfinished(session: AsyncSession, row: ScheduleRow) -> bool:
 
 
 def occurrence_query(row: ScheduleRow, filters: OccurrenceQuery) -> Select[tuple[OccurrenceRow]]:
-    query = select(OccurrenceRow).where(
-        OccurrenceRow.workspace_id == row.workspace_id, OccurrenceRow.schedule_id == row.id
+    query = (
+        select(OccurrenceRow)
+        .options(defer(OccurrenceRow.snapshot), defer(OccurrenceRow.authority))
+        .where(OccurrenceRow.workspace_id == row.workspace_id, OccurrenceRow.schedule_id == row.id)
     )
     if filters.status is not None:
         query = query.where(OccurrenceRow.status == filters.status)

@@ -698,7 +698,7 @@ def _cheap_password_hashing() -> Iterator[None]:
 
 
 _SWEEP_PROFILE: ContextVar[str | None] = ContextVar("_test_sweep_profile", default=None)
-_HOT_EXECUTING_SWEEPS = frozenset({"advance_threads", "deliver_outbox"})
+_HOT_EXECUTING_SWEEPS = frozenset({"advance_threads"})
 _WARM_EXECUTING_SWEEPS = frozenset(
     {"expire_leases", "realtime_cleanup", "reconcile_tool_executions", "reconcile_compactions"}
 )
@@ -1051,7 +1051,7 @@ def _cache_static_runtime_components() -> Iterator[None]:
         if profile == "executing":
             paced = []
             for sweep in sweeps:
-                if sweep.name in _HOT_EXECUTING_SWEEPS:
+                if sweep.name in _HOT_EXECUTING_SWEEPS or sweep.name.startswith("deliver_outbox:"):
                     paced.append(replace(sweep, every=min(sweep.every, 0.04)))
                 elif sweep.name in _WARM_EXECUTING_SWEEPS:
                     paced.append(replace(sweep, every=max(sweep.every, 0.2)))

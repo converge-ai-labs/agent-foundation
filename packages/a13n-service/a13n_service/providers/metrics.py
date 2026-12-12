@@ -10,7 +10,7 @@ from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from a13n_service.infra.errors import ServiceError, invalid, rate_limited
-from a13n_service.infra.outbound import open_http
+from a13n_service.infra.outbound import FixedHTTP
 
 
 def endpoint(value: str) -> str:
@@ -83,6 +83,7 @@ class QueryResult(BaseModel):
 class Destination:
     endpoint: str
     headers: dict[str, str] = field(default_factory=dict, repr=False)
+    source: tuple[str, str] | None = None  # workspace and stored Metrics Data Source, never caller-supplied URLs
 
 
 class Queries:
@@ -91,7 +92,10 @@ class Queries:
     def __init__(self, *, concurrency: int = 8, timeout: float = 5, max_bytes: int = 4194304):
         self.slots = anyio.CapacityLimiter(concurrency)
         self.timeout = timeout
-        self.max_bytes = max_bytes
+        self.http = FixedHTTP(timeout=timeout, max_bytes=max_bytes)
+
+    async def close(self) -> None:
+        await self.http.close()
 
     async def execute(self, policy: EndpointPolicy, destination: Destination, query: QueryRequest) -> QueryResult:
         try:
@@ -122,7 +126,7 @@ class Queries:
             path = "query"
             if query.time is not None:
                 parameters["time"] = str(query.time)
-        async with open_http(policy, timeout=self.timeout, max_bytes=self.max_bytes) as client:
+        async with self.http.client(policy, destination.endpoint, destination.source) as client:
             response = await client.post(
                 f"{destination.endpoint}/api/v1/{path}",
                 data=parameters,
