@@ -137,10 +137,10 @@ async def test_patch_requires_the_current_etag_and_replaces_or_removes_the_crede
 
     # Bearer authentication requires the credential, so removing it alone is refused ...
     refused = await service.client.patch(item, json={"credential": None}, headers={"if-match": current})
-    assert refused.status_code == 400 and refused.json()["error"]["details"]["field"] == "credential"
+    assert refused.status_code == 400 and refused.json()["error"]["details"]["fields"][0]["field"] == "credential"
     # ... and a configuration without authentication refuses a stored one until it is removed with it.
     kept = await service.client.patch(item, json={"config": {"auth_mode": "none"}}, headers={"if-match": current})
-    assert kept.status_code == 400 and kept.json()["error"]["details"]["field"] == "credential"
+    assert kept.status_code == 400 and kept.json()["error"]["details"]["fields"][0]["field"] == "credential"
     removed = await service.client.patch(
         item,
         json={"config": {"auth_mode": "none"}, "credential": None, "enabled": False},
@@ -223,13 +223,13 @@ async def test_config_and_credential_follow_the_type_schema(service) -> None:  #
         return response.json()["error"]
 
     named = {"name": "Account"}
-    assert (await refused("web", {**named, "type": "tavily"}))["details"]["field"] == "credential"
+    assert (await refused("web", {**named, "type": "tavily"}))["details"]["fields"][0]["field"] == "credential"
     forbidden = await refused("web", {**named, "type": "duckduckgo", "credential": {"api_key": SECRET}})
-    assert forbidden["details"]["field"] == "credential"
+    assert forbidden["details"]["fields"][0]["field"] == "credential"
     extra = await refused("web", {**named, "type": "tavily", "credential": {"api_key": SECRET, "extra": SECRET}})
-    assert extra["details"]["field"] == "credential"
+    assert extra["details"]["fields"][0]["field"] == "credential"
     config = await refused("model", {**named, "type": "openai", "config": {"unknown": 1}, "credential": {}})
-    assert config["details"]["field"] == "config"
+    assert config["details"]["fields"][0]["field"] == "config"
     unknown = await refused("web", {**named, "type": "nope"})
     assert unknown["code"] == "unavailable" and unknown["details"]["dependency"] == "web:nope"
     # The development-only local provider is not offered unless the operator allows it.
@@ -394,7 +394,9 @@ async def test_anthropic_provider_uses_saved_key_for_both_authentication_headers
             json={"extra_headers": {"Authorization": "Bearer other"}},
             headers={"if-match": etag(changed.json())},
         )
-        assert refused.status_code == 400 and refused.json()["error"]["details"]["field"] == "extra_headers"
+        assert (
+            refused.status_code == 400 and refused.json()["error"]["details"]["fields"][0]["field"] == "extra_headers"
+        )
 
 
 async def test_vertex_gateway_keeps_its_api_key_on_configuration_changes(service) -> None:  # type: ignore[no-untyped-def]
@@ -527,7 +529,9 @@ async def test_configuration_changes_keep_saved_credentials_and_headers(service,
             json={"config": {"base_url": second, "session_affinity_header": "x-gateway-key"}},
             headers={"if-match": etag(current)},
         )
-        assert refused.status_code == 400 and refused.json()["error"]["details"]["field"] == "extra_headers"
+        assert (
+            refused.status_code == 400 and refused.json()["error"]["details"]["fields"][0]["field"] == "extra_headers"
+        )
         assert (await service.client.get(item)).json() == current
         async with short_session(service.runtime.storage) as session:
             after = await session.get_one(ModelProviderRow, created["id"])
@@ -594,7 +598,9 @@ async def test_model_provider_headers_are_write_only_secrets_sent_with_each_requ
         reserved = await service.client.patch(
             item, json={"extra_headers": {"Authorization": "Bearer other"}}, headers=current
         )
-        assert reserved.status_code == 400 and reserved.json()["error"]["details"]["field"] == "extra_headers"
+        assert (
+            reserved.status_code == 400 and reserved.json()["error"]["details"]["fields"][0]["field"] == "extra_headers"
+        )
         transport = await service.client.patch(item, json={"extra_headers": {"host": "elsewhere"}}, headers=current)
         assert transport.status_code == 400 and "elsewhere" not in transport.text
 
@@ -611,7 +617,7 @@ async def test_model_provider_headers_are_write_only_secrets_sent_with_each_requ
         f"{service.api}/web-providers",
         json={"type": "duckduckgo", "name": "Search", "extra_headers": {"x-team": "a"}},
     )
-    assert web.status_code == 400 and web.json()["error"]["details"]["field"] == "extra_headers"
+    assert web.status_code == 400 and web.json()["error"]["details"]["fields"][0]["field"] == "extra_headers"
 
     async with short_session(service.runtime.storage) as session:
         details = (
@@ -718,7 +724,9 @@ async def test_docker_accounts_name_only_remote_engines_the_endpoint_policy_allo
         ):
             refused = await service.client.post(collection, json={**docker, "config": {"docker_host": docker_host}})
             assert refused.status_code == 400, (docker_host, refused.text)
-            assert refused.json()["error"]["details"]["field"] == "config" and "hunter2" not in refused.text
+            assert (
+                refused.json()["error"]["details"]["fields"][0]["field"] == "config" and "hunter2" not in refused.text
+            )
         assert (await create(service, "environment", docker))["config"] == {}
 
 
@@ -737,7 +745,7 @@ async def test_docker_recipes_bind_no_host_directory_by_default(service) -> None
     refused = await _docker_template(service, "default", {"mounts": [{"source": "/srv/shared/data", "target": "/d"}]})
     assert refused.status_code == 400
     # The recipe type's own message says why; the value is not echoed.
-    reason = refused.json()["error"]["details"]["reason"]
+    reason = refused.json()["error"]["details"]["fields"][0]["reason"]
     assert "Host mount sources must lie below a directory the operator allows" in reason
     assert "/srv/shared/data" not in refused.text
 
@@ -757,7 +765,7 @@ async def test_docker_recipes_keep_worker_buffers_within_the_harness_defaults(se
         ceiling = HarnessDockerRecipe.model_fields[name].default
         refused = await _docker_template(service, f"over-{index}", {name: ceiling + 1})
         assert refused.status_code == 400, name
-        assert refused.json()["error"]["details"]["reason"].startswith(f"invalid for docker: {name}: ")
+        assert refused.json()["error"]["details"]["fields"][0]["reason"].startswith(f"invalid for docker: {name}: ")
     assert (await _docker_template(service, "within", {"max_file_bytes": 1 << 20})).status_code == 201
 
 
@@ -848,13 +856,13 @@ async def test_model_settings_follow_the_schema_of_their_calling_api(service) ->
     check("bedrock.converse", {"bedrock_guardrail_config": {"guardrailIdentifier": "g"}}, field="settings")
     with pytest.raises(ServiceError) as unknown:
         check("anthropic.messages", {"thinkng": True}, field="model_settings")
-    assert unknown.value.details["field"] == "model_settings"
+    assert unknown.value.details["fields"][0]["field"] == "model_settings"
     with pytest.raises(ServiceError) as mistyped:
         check("openai.chat_completions", {"max_tokens": "many"}, field="model_settings")
-    assert mistyped.value.details["field"] == "model_settings.max_tokens"
+    assert mistyped.value.details["fields"][0]["field"] == "model_settings.max_tokens"
     with pytest.raises(ServiceError) as level:
         check("openai.responses", {"thinking": "maximal"}, field="settings")
-    assert level.value.details["field"] == "settings.thinking"
+    assert level.value.details["fields"][0]["field"] == "settings.thinking"
     # The provider resource owns the transport and the operator its timeouts; the model's name alone selects the
     # upstream model, and server-side state and tools of the provider account stay out of reach.
     for model_api, key, value in (
@@ -877,7 +885,7 @@ async def test_model_settings_follow_the_schema_of_their_calling_api(service) ->
             if key in {"extra_body", "extra_headers", "openai_previous_response_id"}
             else "model_settings"
         )
-        assert refused.value.details["field"] == expected, key
+        assert refused.value.details["fields"][0]["field"] == expected, key
 
 
 async def test_web_backends_carry_each_selected_account(service) -> None:  # type: ignore[no-untyped-def]

@@ -320,8 +320,7 @@ async def test_a_file_the_run_cannot_read_is_refused_when_submitted_or_edited(
         )
         assert refused.status_code == 400, refused.text
         assert refused.json()["error"]["details"] == {
-            "field": "content.1.asset_id",
-            "reason": "environment_required",
+            "fields": [{"field": "content.1.asset_id", "reason": "environment_required"}],
             "media_type": media_type,
         }
     assert (await service.client.get(f"{service.api}/threads")).json()["items"] == []
@@ -335,7 +334,9 @@ async def test_a_file_the_run_cannot_read_is_refused_when_submitted_or_edited(
     edit = {"input": {"content": [_attached(unreadable["application/zip"])]}}
     thread = runs_kit.if_match(await runs_kit.get_thread(service, thread_id))
     edited = await service.client.patch(entry, json=edit, headers=thread)
-    assert edited.status_code == 400 and edited.json()["error"]["details"]["field"] == "content.0.asset_id", edited.text
+    assert (
+        edited.status_code == 400 and edited.json()["error"]["details"]["fields"][0]["field"] == "content.0.asset_id"
+    ), edited.text
 
 
 async def test_other_files_are_placed_in_the_primary_environment(
@@ -552,7 +553,7 @@ async def test_extended_raster_is_a_file_without_image_preparation(
         )
         if not primary:
             assert started.status_code == 400, started.text
-            assert started.json()["error"]["details"]["reason"] == "environment_required"
+            assert started.json()["error"]["details"]["fields"][0]["reason"] == "environment_required"
             return
         assert started.status_code == 201, started.text
         run = started.json()["run"]
@@ -596,7 +597,7 @@ async def test_optional_pdf_reader_controls_attachment_admission_without_environ
     )
     if selection != "enabled":
         assert started.status_code == 400, started.text
-        assert started.json()["error"]["details"]["reason"] == "environment_required"
+        assert started.json()["error"]["details"]["fields"][0]["reason"] == "environment_required"
         return
     assert started.status_code == 201, started.text
     scripted_model.say("The PDF describes an attachment workflow.")
@@ -643,7 +644,7 @@ async def test_extended_raster_reader_admission_matches_image_preparation(
     )
     if not prepares_images:
         assert started.status_code == 400, started.text
-        assert started.json()["error"]["details"]["reason"] == "environment_required"
+        assert started.json()["error"]["details"]["fields"][0]["reason"] == "environment_required"
         return
     assert started.status_code == 201, started.text
     revision = "r1"
@@ -709,7 +710,7 @@ async def test_reader_transport_limits_admission_without_environment(service, sc
         f"{service.api}/threads", json=_message(agent, _attached(asset)), headers=runs_kit.fresh_key()
     )
     assert started.status_code == 400, started.text
-    assert started.json()["error"]["details"]["reason"] == "environment_required"
+    assert started.json()["error"]["details"]["fields"][0]["reason"] == "environment_required"
 
 
 def test_video_reader_respects_serving_model_byte_budget():
@@ -723,7 +724,10 @@ def test_video_reader_respects_serving_model_byte_budget():
     assert recipient.receives("video/mp4", 6, field="asset") == "native"
     with pytest.raises(ServiceError) as exc:
         recipient.receives("video/mp4", 7, field="asset")
-    assert exc.value.details == {"field": "asset", "reason": "environment_required", "media_type": "video/mp4"}
+    assert exc.value.details == {
+        "fields": [{"field": "asset", "reason": "environment_required"}],
+        "media_type": "video/mp4",
+    }
 
 
 async def test_document_reader_binding_requires_document_understanding(service, scripted_model):

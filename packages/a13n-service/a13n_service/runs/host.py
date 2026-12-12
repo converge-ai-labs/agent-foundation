@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_plugins import AppActivation
 from a13n_service.execution_policy import ExecutionPolicy
-from a13n_service.infra.errors import ServiceError, invalid
+from a13n_service.infra.errors import invalid
 from a13n_service.resources.agents import definition, instructions, stored
 from a13n_service.resources.agents.schemas import SharedSkillSync
 from a13n_service.resources.agents.tables import AgentRevisionRow, AgentRow
@@ -406,7 +406,11 @@ def _environment(
 ) -> EnvironmentRuntime:
     """Preserve the user's default while adding non-default Host document mounts."""
     if user.keys() & builtin.keys():
-        raise ServiceError("invalid_argument", "Environment names conflict with builtin Skill mounts")
+        raise invalid(
+            "environments",
+            "builtin_skill_mount_conflict",
+            message="Environment names conflict with builtin Skill mounts",
+        )
     default = PRIMARY if PRIMARY in user else next(iter(user)) if len(user) == 1 else None
     return create_environment_runtime(
         mounts={**user, **builtin},

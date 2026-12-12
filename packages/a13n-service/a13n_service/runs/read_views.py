@@ -24,7 +24,7 @@ class FailureSummary(BaseModel):
     message: Preview
 
 
-class RunSummary(BaseModel):
+class RunCompact(BaseModel):
     app_id: str | None = Field(default=None, json_schema_extra={"readOnly": True})
     trigger_app_id: str | None = Field(default=None, json_schema_extra={"readOnly": True})
     schedule_origin: ScheduleOrigin | None = None
@@ -71,8 +71,8 @@ class RunSummary(BaseModel):
     )
 
 
-def run_summary(value: RunView, agent_name: str | None = None) -> RunSummary:
-    fields = RunSummary.model_fields.keys() - {
+def run_summary(value: RunView, agent_name: str | None = None) -> RunCompact:
+    fields = RunCompact.model_fields.keys() - {
         "view",
         "agent_name",
         "failure",
@@ -82,7 +82,7 @@ def run_summary(value: RunView, agent_name: str | None = None) -> RunSummary:
         "omitted_sections",
     }
     return bounded(
-        RunSummary(
+        RunCompact(
             agent_name=agent_name,
             **{name: getattr(value, name) for name in fields},
             failure=FailureSummary(code=value.failure.code, message=preview(value.failure.message, 500))

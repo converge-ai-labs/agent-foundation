@@ -93,4 +93,4 @@ async def test_deleting_a_target_keeps_its_device_and_drops_its_token(service, r
     assert managed.status_code == 201, managed.text
     for body, field in (({"endpoint": "https://laptop.test", "token": TOKEN}, "endpoint"), ({"token": TOKEN}, "token")):
         refused = await change(service, managed.json()["id"], body)
-        assert refused.status_code == 400 and details(refused)["field"] == field
+        assert refused.status_code == 400 and details(refused)["fields"][0]["field"] == field

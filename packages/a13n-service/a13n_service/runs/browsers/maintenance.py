@@ -11,7 +11,7 @@ from a13n_service.infra.audit import record
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.sweeps import Sweep, item
 from a13n_service.runs.browsers import control, lifecycle
-from a13n_service.runs.browsers.schemas import Viewer
+from a13n_service.runs.browsers.schemas import BrowserViewer
 from a13n_service.runs.browsers.tables import BrowserRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.tenancy.authorize import WorkspaceScope
@@ -118,7 +118,7 @@ class ControlMaintenance:
                     if row.claim_until is not None and row.claim_until > current:
                         due = row.claim_until
                     elif row.control == "human" and row.viewer and row.control_expires_at:
-                        grant = Viewer.model_validate(lifecycle.reveal(self.runtime, row, "viewer", row.viewer))
+                        grant = BrowserViewer.model_validate(lifecycle.reveal(self.runtime, row, "viewer", row.viewer))
                         due = min(current + timedelta(seconds=30), row.control_expires_at)
                         if grant.expires_at < row.control_expires_at:
                             due = min(

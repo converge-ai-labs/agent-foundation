@@ -47,7 +47,7 @@ from a13n_logging import exception_details, get_logger
 from sqlalchemy import func, select, update
 
 from a13n_service.infra.db import lock, now, short_session, transaction
-from a13n_service.infra.errors import ServiceError, conflict, not_found
+from a13n_service.infra.errors import ServiceError, conflict, invalid, not_found
 from a13n_service.providers.environment import envd_policy
 from a13n_service.resources.environment_instances.tables import EnvironmentBootstrapSnapshotRow
 from a13n_service.resources.environment_templates.service import read_template
@@ -655,15 +655,15 @@ async def _check_directory(item: PreparedMount, files: FileOperator | None) -> N
             "environment_request_invalid",
         }:
             raise
-        raise ServiceError(
-            "invalid_argument",
-            f"Working directory {item.working_directory!r} for mount {item.name!r} "
+        raise invalid(
+            "working_directory",
+            error.code,
+            message=f"Working directory {item.working_directory!r} for mount {item.name!r} "
             "cannot be opened. Select an existing accessible directory in this environment.",
-            {
+            details={
                 "environment_id": item.target.environment_id,
                 "mount": item.name,
                 "working_directory": item.working_directory,
-                "reason": error.code,
             },
         ) from error
 

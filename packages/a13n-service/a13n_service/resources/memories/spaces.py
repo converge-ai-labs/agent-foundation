@@ -2,13 +2,13 @@
 
 from collections.abc import Sequence
 
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_provenance import AppProvenance
 from a13n_service.infra import cursors
 from a13n_service.infra.db import Storage, assign, short_session, transaction
-from a13n_service.infra.errors import invalid
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.labels import label_filter
@@ -189,16 +189,14 @@ async def update_space(
         values = given(body, "name", "labels", "enabled")
         if "description" in body.model_fields_set:
             values["description"] = body.description
-        if body.organization is not None:
+        if body.organization is not MISSING:
             values["organization"] = body.organization.model_dump(mode="json", exclude_none=True)
             values["authority"] = await _authority(session, actor, scope, body.organization)
         memory = await session.get_one(MemoryRow, row.memory_id)
         memory_values: dict[str, object] = {}
-        if "guidance" in body.model_fields_set and body.guidance is None:
-            raise invalid("guidance", "use a guidance object")
-        if body.guidance is not None:
+        if body.guidance is not MISSING:
             memory_values["guidance"] = validate_guidance(body.guidance, max_bytes=settings.guide_bytes)
-        if body.always_load is not None:
+        if body.always_load is not MISSING:
             memory_values["always_load"] = _always_load("file", body.always_load, settings)
         changed = assign(row, values) + assign(memory, memory_values)
         if record_update(session, actor, row, changed):

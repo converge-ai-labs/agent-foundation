@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import ClassVar, Protocol
 
 from pydantic import BaseModel, JsonValue
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -97,8 +98,8 @@ async def usable_row[R: _Switchable](
 
 
 def given(body: BaseModel, *names: str) -> dict[str, object]:
-    """The named fields of a partial update that carry a value; one left out or null keeps the row's."""
-    return {name: value for name in names if (value := getattr(body, name)) is not None}
+    """Values supplied by a PATCH, including an explicit null."""
+    return {name: value for name in names if (value := getattr(body, name)) is not MISSING}
 
 
 def record_update(

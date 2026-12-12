@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Response
 
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, etag_responses, mcp_operation, tagged
 from a13n_service.resources.memories.schemas import OrganizationPolicy
 from a13n_service.runs.memories import automation, candidates, organizations
 from a13n_service.runs.memories.organization_schemas import (
@@ -21,7 +21,7 @@ from a13n_service.runs.memories.organization_schemas import (
 from a13n_service.runs.requests import CurrentRuntime
 from a13n_service.tenancy.requests import Actor, WorkspaceId
 
-router = APIRouter(prefix="/api/v1", tags=["memory organizations"])
+router = APIRouter(prefix="/api/v1", tags=["memory-organizations"])
 
 
 @router.post("/memory-organizations", response_model=MemoryOrganization, status_code=202)
@@ -34,7 +34,7 @@ async def create_memory_organization(
     return await organizations.create(runtime, actor, workspace_id, body)
 
 
-@router.get("/memory-organizations", response_model=MemoryOrganizationPage, openapi_extra={"x-a13n-mcp": True})
+@router.get("/memory-organizations", response_model=MemoryOrganizationPage, openapi_extra=mcp_operation("read"))
 async def list_memory_organizations(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
@@ -46,7 +46,7 @@ async def list_memory_organizations(
 
 
 @router.get(
-    "/memory-organizations/{organization_id}", response_model=MemoryOrganization, openapi_extra={"x-a13n-mcp": True}
+    "/memory-organizations/{organization_id}", response_model=MemoryOrganization, openapi_extra=mcp_operation("read")
 )
 async def get_memory_organization(
     runtime: CurrentRuntime,
@@ -60,7 +60,7 @@ async def get_memory_organization(
 @router.get(
     "/memory-organizations/{organization_id}/candidate",
     response_model=OrganizationCandidate,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("read"),
 )
 async def get_organization_candidate(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, organization_id: str, actor: Actor
@@ -71,7 +71,7 @@ async def get_organization_candidate(
 @router.get(
     "/memory-organizations/{organization_id}/candidate/diff",
     response_model=CandidateDiff,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("read"),
 )
 async def get_organization_candidate_diff(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, organization_id: str, actor: Actor, path: str
@@ -82,7 +82,7 @@ async def get_organization_candidate_diff(
 @router.get(
     "/memory-organizations/{organization_id}/candidate/file",
     response_model=CandidateFile,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("read"),
 )
 async def get_organization_candidate_file(
     runtime: CurrentRuntime,
@@ -98,7 +98,7 @@ async def get_organization_candidate_file(
 @router.get(
     "/memory-organizations/{organization_id}/candidate/replacement",
     response_model=CandidateReplacement,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("read"),
 )
 async def get_organization_candidate_replacement(
     runtime: CurrentRuntime,
@@ -125,14 +125,19 @@ async def discard_organization_candidate(
     return await candidates.discard(runtime, actor, workspace_id, organization_id)
 
 
-@router.get("/memories/{memory_id}/organization", response_model=MemoryAutomation, openapi_extra={"x-a13n-mcp": True})
+@router.get(
+    "/memories/{memory_id}/organization",
+    response_model=MemoryAutomation,
+    openapi_extra=mcp_operation("read"),
+    responses=etag_responses(),
+)
 async def get_memory_automation(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, memory_id: str, actor: Actor, response: Response
 ) -> MemoryAutomation:
     return tagged(response, await automation.get(runtime, actor, workspace_id, memory_id))
 
 
-@router.put("/memories/{memory_id}/organization", response_model=MemoryAutomation)
+@router.put("/memories/{memory_id}/organization", response_model=MemoryAutomation, responses=etag_responses())
 async def update_memory_automation(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,

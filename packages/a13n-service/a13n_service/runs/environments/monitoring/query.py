@@ -1,5 +1,6 @@
 """Typed Environment queries authorize the private target before resolving shared backend credentials."""
 
+from datetime import UTC, datetime
 from typing import Literal
 
 from a13n_logging import exception_details, get_logger
@@ -51,7 +52,7 @@ async def readable_environment(
 class CollectorStatus(BaseModel):
     collector: Collector | None = None
     state: State | Literal["not_selected", "not_configured", "pending", "failed", "unavailable", "capacity"]
-    checked_at: float | None = None
+    checked_at: datetime | None = None
 
 
 async def collector_status(
@@ -104,7 +105,7 @@ async def collector_status(
         state = "capacity"
     elif target is not None and target.revision == selection.revision:
         state = target.state
-    return CollectorStatus(collector=kind, state=state, checked_at=receipt.checked_at)
+    return CollectorStatus(collector=kind, state=state, checked_at=datetime.fromtimestamp(receipt.checked_at, UTC))
 
 
 async def query_environment(

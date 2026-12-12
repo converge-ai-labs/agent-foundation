@@ -22,7 +22,7 @@ from a13n_service.runs.browsers.routes import router as browsers_router
 from a13n_service.runs.environments.adapters import provider_identity
 from a13n_service.runs.environments.desktop import access, control, viewer
 from a13n_service.runs.environments.desktop.routes import router as desktop_router
-from a13n_service.runs.environments.desktop.schemas import OpenViewer, Renew, Takeover
+from a13n_service.runs.environments.desktop.schemas import DesktopTakeover, OpenViewer, Renew
 from a13n_service.runs.environments.desktop.tables import DesktopControlRow
 from a13n_service.runs.environments.routes import router as environments_router
 from a13n_service.runs.environments.schemas import Handle
@@ -216,7 +216,7 @@ async def begin(service, desktop):
         actor,
         service.tenant.workspace_id,
         environment_id,
-        Takeover(thread_id=first["run"]["thread_id"]),
+        DesktopTakeover(thread_id=first["run"]["thread_id"]),
         if_match=etag(initial.id, initial.version),
     )
 
@@ -753,12 +753,14 @@ async def test_http_control_is_independent_of_resume_and_keeps_credentials_out_o
     assert run["status"] == first["run"]["status"] == "accepted"
 
 
-def test_desktop_control_and_viewer_routes_explicitly_excluded_from_mcp():
+def test_desktop_control_and_viewer_routes_are_not_admitted_to_mcp():
     from a13n_service.runs.environments.desktop.routes import router
     from fastapi.routing import APIRoute
 
     assert len(router.routes) == 5
-    assert all(isinstance(route, APIRoute) and route.openapi_extra == {"x-a13n-mcp": False} for route in router.routes)
+    assert all(
+        isinstance(route, APIRoute) and not (route.openapi_extra or {}).get("x-a13n-mcp") for route in router.routes
+    )
 
 
 async def returned_notice(service, desktop):

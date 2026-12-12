@@ -10,8 +10,8 @@ from pydantic import AwareDatetime
 
 from a13n_service.infra import reads
 from a13n_service.infra.errors import invalid
+from a13n_service.infra.http import mcp_operation
 from a13n_service.infra.ids import ObjectId
-from a13n_service.infra.platform import platform_operation
 from a13n_service.providers.traces import Span, SpanPage
 from a13n_service.runs import trace_reads, trace_search, traces
 from a13n_service.runs.findings import analysis
@@ -27,7 +27,7 @@ IdFilter = Annotated[ObjectId | None, Query()]
 @router.get(
     "/runs/{run_id}/attempts/{attempt_id}/trace",
     response_model=SpanPage | trace_reads.SpanReadPage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def list_attempt_spans(
     runtime: CurrentRuntime,
@@ -59,9 +59,7 @@ async def list_attempt_spans(
     )
 
 
-@router.get(
-    "/traces", response_model=SpanPage | trace_reads.SpanReadPage, openapi_extra=platform_operation("execution", "read")
-)
+@router.get("/traces", response_model=SpanPage | trace_reads.SpanReadPage, openapi_extra=mcp_operation("read"))
 async def list_traces(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
@@ -105,7 +103,7 @@ async def list_traces(
 @router.get(
     "/traces/search",
     response_model=trace_search.TraceSearchPage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def search_traces(
     runtime: CurrentRuntime,
@@ -126,7 +124,7 @@ async def search_traces(
 @router.get(
     "/traces/{trace_id}",
     response_model=Span | trace_reads.SpanSummary | reads.TextRead,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_trace(
     runtime: CurrentRuntime,
@@ -161,7 +159,7 @@ async def get_trace(
 @router.get(
     "/traces/{trace_id}/spans",
     response_model=SpanPage | trace_reads.SpanReadPage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def list_trace_spans(
     runtime: CurrentRuntime,
@@ -200,7 +198,7 @@ async def list_trace_spans(
 @router.get(
     "/traces/{trace_id}/spans/{span_id}",
     response_model=Span,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def get_trace_span(
     runtime: CurrentRuntime,
@@ -216,7 +214,7 @@ async def get_trace_span(
     return span
 
 
-@router.get("/trace-backend", response_model=traces.TraceBackend, openapi_extra=platform_operation("execution", "read"))
+@router.get("/trace-backend", response_model=traces.TraceBackend, openapi_extra=mcp_operation("read"))
 async def get_trace_backend(runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor) -> traces.TraceBackend:
     """The backend trace queries read, and how far back they find a trace."""
     return await traces.describe_backend(runtime.storage, runtime.traces, actor, workspace_id)
@@ -225,7 +223,7 @@ async def get_trace_backend(runtime: CurrentRuntime, workspace_id: WorkspaceId, 
 @router.get(
     "/traces/{trace_id}/spans/{span_id}/content",
     response_model=trace_reads.SpanContentPage,
-    openapi_extra=platform_operation("execution", "read"),
+    openapi_extra=mcp_operation("read"),
 )
 async def read_span_content(
     runtime: CurrentRuntime,

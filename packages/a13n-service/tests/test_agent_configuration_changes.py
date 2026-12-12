@@ -194,7 +194,7 @@ async def test_historical_base_requires_explicit_publication_choice(service):
     with pytest.raises(ServiceError) as refused:
         await edit(service, head, {"instructions": "Historical"}, base_revision_id=head["default_revision_id"])
     assert refused.value.code == "invalid_argument"
-    assert refused.value.details["field"] == "make_default"
+    assert refused.value.details["fields"][0]["field"] == "make_default"
     result = await edit(
         service, head, {"instructions": "Historical"}, base_revision_id=head["default_revision_id"], make_default=False
     )

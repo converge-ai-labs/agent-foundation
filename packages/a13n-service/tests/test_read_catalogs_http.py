@@ -1,5 +1,7 @@
 """Catalog indexes and definitions reuse provider discovery and workspace authorization."""
 
+import json
+
 import pytest
 from a13n_service.resources.models.schemas import ModelCatalog
 
@@ -66,6 +68,8 @@ async def test_connector_action_index_and_selected_versioned_definition(service,
 
 async def test_model_compact_filters_paging_and_single_model_sections(service) -> None:  # type: ignore[no-untyped-def]
     model = one({"input": 5, "output": 10})
+    assert model.pricing is not None
+    model = model.model_copy(update={"pricing": model.pricing.model_copy(update={"context_window_tokens": 200_000})})
     values = [
         model.model_copy(update={"ref": model.ref.model_copy(update={"model": f"model{i:02}"}), "name": f"Model {i}"})
         for i in range(23)
@@ -104,5 +108,8 @@ async def test_model_compact_filters_paging_and_single_model_sections(service) -
         "/api/v1/model-catalog", params={"provider": model.ref.provider, "model": "model00", "section": "pricing"}
     )
     assert selected.status_code == 200 and selected.json()["representation"] == "fragment", selected.text
+    fragment = json.loads(selected.json()["text"])
+    assert fragment["context_window_tokens"] == 200_000
+    assert "context_window" not in fragment
     refused = await service.client.get("/api/v1/model-catalog", params={"section": "pricing"})
     assert refused.status_code == 400

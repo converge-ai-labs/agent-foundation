@@ -126,7 +126,7 @@ async def test_template_lifecycle_delta_and_provider_recipe_fence(service):
             body=TemplateEdit(provider_id=other.json()["id"]),
         )
     assert missing_recipe.value.code == "invalid_argument"
-    assert missing_recipe.value.details["field"] == "recipe"
+    assert missing_recipe.value.details["fields"][0]["field"] == "recipe"
 
 
 async def test_skill_source_publication_returns_version_with_exact_package(service):

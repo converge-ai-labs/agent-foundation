@@ -69,7 +69,7 @@ def test_recovery_finds_latest_time_without_enumerating_missed_minutes() -> None
 def test_rejects_unsupported_cron(expression: str) -> None:
     with pytest.raises(ServiceError) as error:
         Calendar.parse(expression, "UTC")
-    assert error.value.details["field"] == "schedule.expression"
+    assert error.value.details["fields"][0]["field"] == "schedule.expression"
 
 
 def test_impossible_date_and_invalid_timezone_are_explicit_errors() -> None:

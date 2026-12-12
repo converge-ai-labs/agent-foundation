@@ -13,7 +13,7 @@ from a13n_service.infra.errors import ServiceError
 from a13n_service.providers.browser.definition import ViewerGrant
 from a13n_service.runs.browsers import admission, control, maintenance
 from a13n_service.runs.browsers.delivery import handbacks
-from a13n_service.runs.browsers.schemas import RenewControl, Viewer
+from a13n_service.runs.browsers.schemas import BrowserViewer, RenewControl
 from a13n_service.runs.browsers.tables import BrowserBlockedRow, BrowserRow
 from a13n_service.tenancy.access import principal_for
 from sqlalchemy import select, text
@@ -146,7 +146,7 @@ async def test_renew_wins_before_expiry_and_two_sweeps_share_one_ensure(
     async with transaction(service.runtime.storage) as session:
         row = await session.get_one(BrowserRow, browser["id"])
         row.control_expires_at = await now(session) + timedelta(seconds=5)
-        grant = Viewer.model_validate(control.lifecycle.reveal(service.runtime, row, "viewer", row.viewer))
+        grant = BrowserViewer.model_validate(control.lifecycle.reveal(service.runtime, row, "viewer", row.viewer))
         grant.expires_at = row.control_expires_at
         row.viewer = control.lifecycle.protect(service.runtime, row, "viewer", grant.model_dump(mode="json"))
     renewed = await renew(other, browser, seconds=600)
@@ -173,7 +173,7 @@ async def test_renew_wins_before_expiry_and_two_sweeps_share_one_ensure(
         await asyncio.gather(*dispatcher.inflight)
     row = await read(other, browser)
     assert row.control == "human" and row.claim_id is None
-    grant = Viewer.model_validate(control.lifecycle.reveal(other, row, "viewer", row.viewer))
+    grant = BrowserViewer.model_validate(control.lifecycle.reveal(other, row, "viewer", row.viewer))
     assert grant.expires_at == renewed.control_expires_at
 
 
@@ -323,7 +323,7 @@ async def test_out_of_order_ensure_uses_current_deadline_and_cannot_replace_newe
         finish.set()
         await taking
     row = await read(replica(), browser)
-    value = Viewer.model_validate(control.lifecycle.reveal(service.runtime, row, "viewer", row.viewer))
+    value = BrowserViewer.model_validate(control.lifecycle.reveal(service.runtime, row, "viewer", row.viewer))
     assert row.control == "human" and row.failure is None
     assert value.expires_at == renewed.control_expires_at
     assert value.url == "https://viewer.example/current"
@@ -335,7 +335,7 @@ async def test_viewer_expiry_rejects_renew_and_sensitive_read(service, runs_kit,
     taken = await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
     async with transaction(service.runtime.storage) as session:
         row = await session.get_one(BrowserRow, browser["id"])
-        value = Viewer.model_validate(control.lifecycle.reveal(service.runtime, row, "viewer", row.viewer))
+        value = BrowserViewer.model_validate(control.lifecycle.reveal(service.runtime, row, "viewer", row.viewer))
         value.expires_at = await now(session) - timedelta(seconds=1)
         row.viewer = control.lifecycle.protect(service.runtime, row, "viewer", value.model_dump(mode="json"))
     response = await service.client.post(
@@ -404,7 +404,7 @@ async def test_renew_during_inflight_ensure_requeues_after_other_lane_observes_c
     await renew(service.runtime, browser, seconds=600)
     async with transaction(service.runtime.storage) as session:
         row = await session.get_one(BrowserRow, browser["id"])
-        value = Viewer.model_validate(control.lifecycle.reveal(service.runtime, row, "viewer", row.viewer))
+        value = BrowserViewer.model_validate(control.lifecycle.reveal(service.runtime, row, "viewer", row.viewer))
         value.expires_at = await now(session) + timedelta(seconds=40)
         row.viewer = control.lifecycle.protect(service.runtime, row, "viewer", value.model_dump(mode="json"))
     entered, finish = asyncio.Event(), asyncio.Event()

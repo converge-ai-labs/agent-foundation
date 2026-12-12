@@ -269,7 +269,9 @@ async def test_business_requests_act_in_the_credential_workspace(service) -> Non
         login = await client.post("/api/v1/auth/login", json={"email": EMAIL, "password": PASSWORD})
         client.headers["x-csrf-token"] = login.json()["csrf_token"]
         missing = await client.get(agents)
-        assert missing.status_code == 400 and missing.json()["error"]["details"]["field"] == "X-Workspace-ID"
+        assert (
+            missing.status_code == 400 and missing.json()["error"]["details"]["fields"][0]["field"] == "X-Workspace-ID"
+        )
         # Management routes name their workspace in the path instead.
         assert (await client.get(service.workspace)).status_code == 200
         assert (await client.get(agents, headers={"x-workspace-id": other.json()["id"]})).status_code == 200

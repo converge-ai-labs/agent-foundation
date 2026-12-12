@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import ObjectId
 
@@ -69,16 +70,9 @@ class FindingCreate(_Input):
 
 
 class FindingUpdate(_Input):
-    assessment: Assessment | None = None
-    closed: bool | None = None
-    assessment_note: str | None = Field(default=None, max_length=2048)
-
-    @model_validator(mode="after")
-    def nonnullable_updates(self) -> Self:
-        for name in ("assessment", "closed"):
-            if name in self.model_fields_set and getattr(self, name) is None:
-                raise ValueError(f"{name} cannot be null")
-        return self
+    assessment: Assessment | MISSING = MISSING
+    closed: bool | MISSING = MISSING
+    assessment_note: str | MISSING | None = Field(default=MISSING, max_length=2048)
 
 
 class Finding(FindingCreate):

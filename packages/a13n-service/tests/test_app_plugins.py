@@ -22,6 +22,7 @@ from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.http import mcp_operation
 from a13n_service.runs.agent import ResolvedSubagent, build
 from a13n_service.runs.claim import claim
 from a13n_service.runs.execute import _plan
@@ -480,7 +481,7 @@ def test_catalog_rejects_duplicate_identity_ownership_and_unguarded_routes():
             app_webhook_routers(bad_app)
 
     mcp_webhook = app_webhook_router(APP_ID)
-    mcp_webhook.post("/events", openapi_extra={"x-a13n-mcp": True})(lambda: {})
+    mcp_webhook.post("/events", openapi_extra=mcp_operation("write"))(lambda: {})
     mcp_app = (InstalledApp(AppDefinition(APP_ID, "Reports", webhook_routers=(mcp_webhook,)), "test-reports", "1.0"),)
     with pytest.raises(ValueError, match="management MCP"):
         app_webhook_routers(mcp_app)

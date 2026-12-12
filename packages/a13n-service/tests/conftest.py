@@ -1510,12 +1510,18 @@ def service_app(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPat
         base_doc = json.loads(oss_schema_json)
         locally_authenticated = distribution.authenticator is None
         if not locally_authenticated:
-            base_doc.get("components", {}).pop("securitySchemes", None)
-            for item in base_doc.get("paths", {}).values():
-                if isinstance(item, dict):
-                    for operation in item.values():
-                        if isinstance(operation, dict):
-                            operation.pop("security", None)
+            local_schemes = app_module.SECURITY_SCHEMES.keys()
+            schemes = base_doc.get("components", {}).get("securitySchemes", {})
+            for name in local_schemes:
+                schemes.pop(name, None)
+            for item in base_doc["paths"].values():
+                for operation in item.values():
+                    if "security" in operation:
+                        remaining = [req for req in operation["security"] if req.keys().isdisjoint(local_schemes)]
+                        if remaining:
+                            operation["security"] = remaining
+                        else:
+                            operation.pop("security")
         if not extra_routers:
             return base_doc
         mini = FastAPI(

@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.db import Storage, now, short_session, transaction, violated_constraint
-from a13n_service.infra.errors import ServiceError, conflict
+from a13n_service.infra.errors import conflict, invalid
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.objects.interface import ObjectRef, ObjectStore, read
@@ -133,8 +133,9 @@ async def require_usable(session: AsyncSession, workspace_id: str, assets: Mappi
     )
     for field, asset_id in assets.items():
         if asset_id not in usable:
-            raise ServiceError(
-                "invalid_argument",
-                "Asset is not usable in this workspace",
-                {"field": field, "reason": "not_usable", "kind": "asset", "id": asset_id},
+            raise invalid(
+                field,
+                "not_usable",
+                message="Asset is not usable in this workspace",
+                details={"kind": "asset", "id": asset_id},
             )

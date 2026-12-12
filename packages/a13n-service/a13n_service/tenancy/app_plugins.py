@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_plugins import (
@@ -19,7 +20,7 @@ from a13n_service.app_plugins import (
 from a13n_service.infra.audit import record
 from a13n_service.infra.db import lock, short_session
 from a13n_service.infra.errors import ServiceError, invalid
-from a13n_service.infra.http import IfMatch, require_match, tagged
+from a13n_service.infra.http import IfMatch, etag_responses, require_match, tagged
 from a13n_service.tenancy.access import OrganizationPath, administering, resolve_organization, workspace_scope
 from a13n_service.tenancy.authorize import Principal, Scope, allowed_verbs, authorize
 from a13n_service.tenancy.requests import (
@@ -77,7 +78,7 @@ class AppUpdate(BaseModel):
 
 class AppThemeUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    default_theme: str | None = None
+    default_theme: str | MISSING | None = MISSING
 
 
 def policy(settings: Mapping[str, JsonValue]) -> AppPolicy:
@@ -210,7 +211,7 @@ async def update_default_theme(
         row = await lock(session, OrganizationRow, scope.organization_id)
         assert row is not None
         require_match(if_match, row.id, row.version)
-        if "default_theme" not in body.model_fields_set:
+        if body.default_theme is MISSING:
             return view(row, actor, runtime.apps)
         normalized = None if body.default_theme in (None, "", "core") else body.default_theme
         current = policy(row.settings)
@@ -240,7 +241,7 @@ async def update_default_theme(
 router = APIRouter(prefix="/api/v1/organizations", tags=["app-plugins"])
 
 
-@router.get("/{organization_id}/app-plugins", response_model=AppPlugins)
+@router.get("/{organization_id}/app-plugins", response_model=AppPlugins, responses=etag_responses())
 async def list_app_plugins(
     organization_id: str, response: Response, actor: Actor, runtime: CurrentRuntime
 ) -> AppPlugins:
@@ -250,7 +251,7 @@ async def list_app_plugins(
     return tagged(response, result)
 
 
-@router.patch("/{organization_id}/app-plugins", response_model=AppPlugins)
+@router.patch("/{organization_id}/app-plugins", response_model=AppPlugins, responses=etag_responses())
 async def update_app_plugin_defaults(
     organization_id: str,
     body: AppThemeUpdate,
@@ -263,7 +264,7 @@ async def update_app_plugin_defaults(
     return tagged(response, await update_default_theme(runtime, actor, organization_id, body, if_match))
 
 
-@router.put("/{organization_id}/app-plugins/{app_id}", response_model=AppPlugins)
+@router.put("/{organization_id}/app-plugins/{app_id}", response_model=AppPlugins, responses=etag_responses())
 async def update_app_plugin(
     organization_id: str,
     app_id: str,

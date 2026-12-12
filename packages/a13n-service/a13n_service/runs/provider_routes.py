@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Response
 
-from a13n_service.infra.http import IfMatch
+from a13n_service.infra.http import IfMatch, mcp_operation
 from a13n_service.resources.providers.tables import (
     BrowserProviderRow,
     ConnectorProviderRow,
@@ -25,7 +25,7 @@ def _add_route(row_type: type[ProviderRow]) -> None:
         f"/{kind}-providers/{{provider_id}}",
         status_code=204,
         name=f"delete_{kind}_provider",
-        openapi_extra={"x-a13n-mcp": True},
+        openapi_extra=mcp_operation("write"),
     )
     async def remove(
         workspace_id: WorkspaceId,

@@ -1,5 +1,6 @@
 """Workspace document editing, independent of authority to query monitoring targets."""
 
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 
@@ -109,7 +110,7 @@ async def update_dashboard(
         row = await find_row(session, actor, DashboardRow, scope, dashboard_id, "write", lock=True)
         require_match(if_match, row.id, row.version)
         values = given(body, "name")
-        if body.config is not None:
+        if body.config is not MISSING:
             values["config"] = body.config.model_dump(mode="json")
         if record_update(session, actor, row, assign(row, values)):
             await session.flush()

@@ -2,6 +2,7 @@
 
 import secrets
 
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -104,7 +105,7 @@ async def update_device(
         row = await find_row(session, actor, DeviceRow, scope, device_id, "read", lock=True)
         require_match(if_match, row.id, row.version)
         values = given(body, "name", "enabled")
-        if "metrics_data_source_id" in body.model_fields_set:
+        if body.metrics_data_source_id is not MISSING:
             await validate_source(session, actor, scope, body.metrics_data_source_id)
             values["metrics_data_source_id"] = body.metrics_data_source_id
         changed = assign(row, values)

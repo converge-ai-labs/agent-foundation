@@ -123,7 +123,7 @@ def test_openapi_describes_retry_and_precondition_semantics() -> None:
         assert row["responses"]["200"]["content"] == row["responses"][created]["content"]
         assert row["x-a13n-safe-repeat"] is True
 
-    for name in ("submit_message", "oidc_backchannel_logout", "complete_authorization"):
+    for name in ("submit_message", "oidc_backchannel_logout", "complete_authorization", "register_with_invite_link"):
         assert operations[name]["responses"]["429"] == {"$ref": "#/components/responses/RateLimited"}
     limited = openapi["components"]["responses"]["RateLimited"]
     assert limited["headers"]["Retry-After"]["schema"] == {"type": "integer", "minimum": 0}
@@ -136,6 +136,12 @@ def test_openapi_describes_retry_and_precondition_semantics() -> None:
     assert operations["restore_memory_revision"]["x-a13n-if-match"] == {"owner": "memory_file", "required": False}
     for name in ("revoke_organization_invite_link", "revoke_workspace_invite_link"):
         assert operations[name]["x-a13n-if-match"] == {"owner": "invite_link", "required": True}
+        assert "ETag" in operations[name]["responses"]["200"]["headers"]
+    for name in ("create_organization_invite_link", "create_workspace_invite_link", "redeem_invite_link"):
+        assert operations[name]["security"] == [{"loginSession": [], "csrf": []}]
+    assert "security" not in operations["register_with_invite_link"]
+    for name in ("InviteLinkCreate", "InviteLinkRedeem", "InviteLinkRegister"):
+        assert openapi["components"]["schemas"][name]["additionalProperties"] is False
     for name in ("search_records", "preview_schedule", "validate_agent", "validate_skill", "cancel_run"):
         assert operations[name]["x-a13n-safe-repeat"] is True
     for name in ("create_realtime_session", "edit_entry", "password_login"):

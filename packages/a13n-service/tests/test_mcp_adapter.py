@@ -7,7 +7,15 @@ from unittest.mock import patch
 
 import pytest
 from a13n_service.api_tools import api_tools, tool_name
-from a13n_service.infra.http import MCP_ENTITY_TAG, ErrorEnvelope, IfMatch, etag, install_error_envelope, require_match
+from a13n_service.infra.http import (
+    MCP_ENTITY_TAG,
+    ErrorEnvelope,
+    IfMatch,
+    etag,
+    install_error_envelope,
+    mcp_operation,
+    require_match,
+)
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -18,7 +26,6 @@ from pydantic import BaseModel, ConfigDict
 from starlette.requests import Request as HttpRequest
 
 pytestmark = pytest.mark.anyio
-ADMIT = {"x-a13n-mcp": True}
 
 
 def tools(app: FastAPI):
@@ -53,18 +60,18 @@ async def test_generated_schemas_bodies_metadata_errors_and_no_cookie_state() ->
     app = FastAPI()
     seen = []
 
-    @app.patch("/items/{item_id}", operation_id="update_item", openapi_extra=ADMIT)
+    @app.patch("/items/{item_id}", operation_id="update_item", openapi_extra=mcp_operation("write"))
     async def update(item_id: str, body: Nested, request: Request, if_match: str | None = Header(None)) -> Nested:
         seen.append((await request.json(), dict(request.headers)))
         return JSONResponse(
             body.model_dump(), headers={"etag": '"item:2"', "set-cookie": "session=secret", "x-request-id": "req_test"}
         )
 
-    @app.post("/union", operation_id="create_union", openapi_extra=ADMIT)
+    @app.post("/union", operation_id="create_union", openapi_extra=mcp_operation("write"))
     async def union(body: Managed | External) -> Managed | External:
         return body
 
-    @app.delete("/items/{item_id}", operation_id="delete_item", status_code=204, openapi_extra=ADMIT)
+    @app.delete("/items/{item_id}", operation_id="delete_item", status_code=204, openapi_extra=mcp_operation("write"))
     async def delete(item_id: str) -> Response:
         return Response(status_code=204)
 
@@ -100,7 +107,7 @@ async def test_compiled_transport_preserves_query_parameter_serialization(explod
         "/query",
         operation_id="query_items",
         openapi_extra={
-            **ADMIT,
+            **mcp_operation("write"),
             "parameters": [
                 {
                     "name": "tags",
@@ -129,7 +136,7 @@ async def test_path_arguments_cannot_change_operation_or_parameter_boundaries() 
         calls.append("special")
         return {}
 
-    @app.get("/items/{item_id}", operation_id="item", openapi_extra=ADMIT)
+    @app.get("/items/{item_id}", operation_id="item", openapi_extra=mcp_operation("read"))
     async def item(item_id: str) -> dict:
         calls.append("item")
         return {"id": item_id}
@@ -139,7 +146,7 @@ async def test_path_arguments_cannot_change_operation_or_parameter_boundaries() 
         calls.append("download")
         return Response(b"secret", media_type="application/octet-stream")
 
-    @app.get("/memories/{memory_id}/files/{path:path}", operation_id="file", openapi_extra=ADMIT)
+    @app.get("/memories/{memory_id}/files/{path:path}", operation_id="file", openapi_extra=mcp_operation("read"))
     async def file(memory_id: str, path: str) -> dict:
         calls.append("file")
         return {"memory_id": memory_id, "path": path}
@@ -169,7 +176,7 @@ async def test_write_with_undeliverable_result_is_not_reissued():
     app = FastAPI()
     writes = []
 
-    @app.post("/submit", operation_id="submit", openapi_extra=ADMIT)
+    @app.post("/submit", operation_id="submit", openapi_extra=mcp_operation("write"))
     async def submit() -> dict:
         writes.append(True)
         return Response("private invalid body", media_type="application/json")
@@ -187,8 +194,8 @@ async def test_write_with_undeliverable_result_is_not_reissued():
 def test_error_schema_is_generated_once_per_assembly_and_isolated_per_tool() -> None:
     app = FastAPI()
 
-    @app.get("/first", operation_id="first", openapi_extra=ADMIT)
-    @app.get("/second", operation_id="second", openapi_extra=ADMIT)
+    @app.get("/first", operation_id="first", openapi_extra=mcp_operation("read"))
+    @app.get("/second", operation_id="second", openapi_extra=mcp_operation("read"))
     async def item() -> dict:
         return {}
 
@@ -216,7 +223,7 @@ def test_error_schema_is_generated_once_per_assembly_and_isolated_per_tool() -> 
 def test_tool_schema_selection_preserves_openapi_and_independent_nested_schemas() -> None:
     app = FastAPI()
 
-    @app.patch("/items/{item_id}", operation_id="update_item", openapi_extra=ADMIT)
+    @app.patch("/items/{item_id}", operation_id="update_item", openapi_extra=mcp_operation("write"))
     async def update(item_id: str, body: Nested, if_match: str | None = Header(None)) -> Nested:
         return body
 
@@ -245,7 +252,7 @@ def test_assembly_rejects_invalid_admission_and_names_are_order_independent() ->
     @app.get(
         "/bytes",
         operation_id="bytes",
-        openapi_extra=ADMIT,
+        openapi_extra=mcp_operation("read"),
         response_class=Response,
         responses={200: {"content": {"application/octet-stream": {}}}},
     )
@@ -264,7 +271,7 @@ async def test_header_arguments_use_snake_case_names_and_reach_their_http_header
     app = FastAPI()
     seen = []
 
-    @app.post("/items/{item_id}/runs", operation_id="start_item", openapi_extra=ADMIT)
+    @app.post("/items/{item_id}/runs", operation_id="start_item", openapi_extra=mcp_operation("write"))
     async def start(
         item_id: str,
         body: Nested,
@@ -275,7 +282,7 @@ async def test_header_arguments_use_snake_case_names_and_reach_their_http_header
         seen.append(dict(request.headers))
         return {}
 
-    @app.get("/items/{item_id}/events", operation_id="item_events", openapi_extra=ADMIT)
+    @app.get("/items/{item_id}/events", operation_id="item_events", openapi_extra=mcp_operation("read"))
     async def events(item_id: str, request: Request, last_event_id: str | None = Header(None, alias="Last-Event-ID")):
         seen.append(dict(request.headers))
         return {}
@@ -310,7 +317,7 @@ async def test_header_arguments_use_snake_case_names_and_reach_their_http_header
 def test_header_argument_names_must_stay_unique() -> None:
     app = FastAPI()
 
-    @app.get("/items/{item_id}", operation_id="item", openapi_extra=ADMIT)
+    @app.get("/items/{item_id}", operation_id="item", openapi_extra=mcp_operation("read"))
     async def item(item_id: str, header: str | None = Header(None, alias="Item-Id")) -> dict:
         return {}
 
@@ -328,19 +335,21 @@ async def test_writes_take_expected_version_and_send_a_quoted_if_match() -> None
     seen = []
     version = {"value": 3}
 
-    @app.get("/items/{item_id}", operation_id="read_item", openapi_extra=ADMIT)
+    @app.get("/items/{item_id}", operation_id="read_item", openapi_extra=mcp_operation("read"))
     async def read(item_id: str, response: Response) -> dict:
         response.headers["etag"] = etag(item_id, version["value"])
         return {"id": item_id, "version": version["value"]}
 
-    @app.patch("/items/{item_id}", operation_id="change_item", openapi_extra=ADMIT)
+    @app.patch("/items/{item_id}", operation_id="change_item", openapi_extra=mcp_operation("write"))
     async def change(item_id: str, body: Nested, request: Request, if_match: IfMatch = None) -> dict:
         seen.append(request.headers.get("if-match"))
         require_match(if_match, item_id, version["value"])
         version["value"] += 1
         return {"id": item_id, "version": version["value"]}
 
-    @app.post("/items/{item_id}/pause", operation_id="pause_item", status_code=204, openapi_extra=ADMIT)
+    @app.post(
+        "/items/{item_id}/pause", operation_id="pause_item", status_code=204, openapi_extra=mcp_operation("write")
+    )
     async def pause(item_id: str, body: Command, request: Request, if_match: IfMatch = None) -> Response:
         seen.append((request.headers.get("if-match"), await request.json()))
         require_match(if_match, item_id, version["value"])

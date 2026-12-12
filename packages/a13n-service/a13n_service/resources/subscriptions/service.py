@@ -4,6 +4,7 @@ import base64
 import secrets
 
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import func, select
 
 from a13n_service.infra import cursors
@@ -151,7 +152,7 @@ async def update_subscription(
     action = "subscription.update"
     url = (
         None
-        if body.url is None
+        if body.url is MISSING
         else await _permitted_url(storage, access, policy, actor, workspace_id, body.url, action=action)
     )
     async with administering_workspace(storage, access, actor, workspace_id, action=action) as (session, scope):
@@ -160,10 +161,10 @@ async def update_subscription(
         values = given(body, "name", "kinds", "enabled")
         if url is not None:
             values["url"] = url
-        if body.filter is not None:
+        if body.filter is not MISSING:
             values["filter"] = body.filter.model_dump(exclude_none=True)
         changed = assign(row, values)
-        if body.signing_secret is not None:
+        if body.signing_secret is not MISSING:
             # Write-only: a replacement always changes the stored envelope, equal or not.
             row.signing_secret = keys.protect(
                 body.signing_secret.get_secret_value().encode(), signing_location(row)

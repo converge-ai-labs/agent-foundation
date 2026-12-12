@@ -21,7 +21,7 @@ from a13n_harness.providers.endpoint_policy import EndpointPolicyError
 from pydantic import JsonValue
 from pydantic_ai.messages import TextContent, UserContent
 
-from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.errors import ServiceError, invalid
 from a13n_service.infra.outbound import open_http
 from a13n_service.resources.assets.service import get_asset, read_asset_content
 from a13n_service.runs import attachments
@@ -82,9 +82,7 @@ async def _fetch(runtime: Runtime, url: str, *, field: str, configuration: RunCo
 
 
 def _unfetchable(field: str, reason: str, **details: JsonValue) -> ServiceError:
-    return ServiceError(
-        "invalid_argument", "URL input could not be fetched", {"field": field, "reason": reason, **details}
-    )
+    return invalid(field, reason, message="URL input could not be fetched", details=details)
 
 
 def _unreachable(details: dict[str, JsonValue]) -> ServiceError:

@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import ObjectId
 
@@ -78,8 +79,8 @@ class CredentialCreate(CredentialDefinition):
 
 class CredentialUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Name | None = None
-    description: Description | None = None
+    name: Name | MISSING = MISSING
+    description: Description | MISSING | None = MISSING
 
 
 class CredentialRotation(BaseModel):

@@ -55,8 +55,9 @@ export interface paths {
     put?: never;
     /**
      * Validate Agent
-     * @description No content when creating a revision of the configuration would accept it, else the same `invalid_argument`
-     *     error with the field's path relative to `config`; nothing is stored.
+     * @description Check whether a revision would accept this configuration without storing it.
+     *
+     *     Field errors report paths relative to `config`. A selection above the deployment limit returns `invalid_skill_policy`.
      */
     post: operations["validate_agent"];
     delete?: never;
@@ -6819,9 +6820,9 @@ export interface components {
       /** Labels */
       labels?: {
         [key: string]: string;
-      } | null;
+      };
       /** Name */
-      name?: string | null;
+      name?: string;
     };
     /** AgentUsage */
     AgentUsage: {
@@ -7729,6 +7730,40 @@ export interface components {
       | "deleting"
       | "deleted"
       | "lost";
+    /** BrowserTakeover */
+    BrowserTakeover: {
+      /** Lease Seconds */
+      lease_seconds?: number | null;
+      /** Thread Id */
+      thread_id?: string | null;
+    };
+    /**
+     * BrowserViewer
+     * @description Sensitive, authorized control response; excluded from ordinary Browser reads.
+     */
+    BrowserViewer: {
+      /** Episode */
+      episode: number;
+      /**
+       * Expires At
+       * Format: date-time
+       */
+      expires_at: string;
+      /** Generation */
+      generation?: number | null;
+      /** Password */
+      password?: string | null;
+      /**
+       * Protocol
+       * @default iframe
+       * @enum {string}
+       */
+      protocol?: "iframe" | "vnc";
+      /** Token */
+      token?: string | null;
+      /** Url */
+      url: string;
+    };
     /** BuiltinSkill */
     BuiltinSkill: {
       /** Description */
@@ -8164,7 +8199,7 @@ export interface components {
     /** CollectorStatus */
     CollectorStatus: {
       /** Checked At */
-      checked_at?: number | null;
+      checked_at?: string | null;
       collector?: components["schemas"]["Collector"] | null;
       /** State */
       state:
@@ -8502,16 +8537,19 @@ export interface components {
     /** ConnectionUpdate */
     ConnectionUpdate: {
       /** Archived */
-      archived?: boolean | null;
-      auth?: components["schemas"]["ConnectionAuth"] | null;
+      archived?: boolean;
+      /** Auth */
+      auth?: components["schemas"]["ConnectionAuth"];
       /** Client Secret */
       client_secret?: string | null;
-      config?: components["schemas"]["ConnectionConfig"] | null;
+      /** Config */
+      config?: components["schemas"]["ConnectionConfig"];
+      /** Credential */
       credential?: components["schemas"]["EnteredCredential"] | null;
       /** Enabled */
-      enabled?: boolean | null;
+      enabled?: boolean;
       /** Name */
-      name?: string | null;
+      name?: string;
     };
     /** ConnectorActionPage */
     ConnectorActionPage: {
@@ -8929,8 +8967,10 @@ export interface components {
     };
     /** CredentialUpdate */
     CredentialUpdate: {
+      /** Description */
       description?: components["schemas"]["Description"] | null;
-      name?: components["schemas"]["Name"] | null;
+      /** Name */
+      name?: components["schemas"]["Name"];
     };
     /** Format: password */
     CredentialValue: string;
@@ -9043,9 +9083,10 @@ export interface components {
     };
     /** DashboardUpdate */
     DashboardUpdate: {
-      config?: components["schemas"]["DashboardConfig"] | null;
+      /** Config */
+      config?: components["schemas"]["DashboardConfig"];
       /** Name */
-      name?: string | null;
+      name?: string;
     };
     /** DataSource */
     DataSource: {
@@ -9112,12 +9153,15 @@ export interface components {
     };
     /** DataSourceUpdate */
     DataSourceUpdate: {
-      config?: components["schemas"]["Configuration"] | null;
+      /** Config */
+      config?: components["schemas"]["Configuration"];
       /** Enabled */
-      enabled?: boolean | null;
+      enabled?: boolean;
+      /** Export Credentials */
       export_credentials?: components["schemas"]["Credentials"] | null;
       /** Name */
-      name?: string | null;
+      name?: string;
+      /** Query Credentials */
       query_credentials?: components["schemas"]["Credentials"] | null;
     };
     /** DaytonaVolumeMount */
@@ -9338,6 +9382,36 @@ export interface components {
       target: "worker" | "envd" | "all";
     };
     Description: string;
+    /** DesktopTakeover */
+    DesktopTakeover: {
+      /** Lease Seconds */
+      lease_seconds?: number | null;
+      /** Thread Id */
+      thread_id: string;
+    };
+    /** DesktopViewer */
+    DesktopViewer: {
+      /** Episode */
+      episode: number;
+      /**
+       * Expires At
+       * Format: date-time
+       */
+      expires_at: string;
+      /** Generation */
+      generation: number;
+      /**
+       * Mode
+       * @enum {string}
+       */
+      mode: "view" | "control";
+      /** Password */
+      password: string;
+      /** Viewer Id */
+      viewer_id?: string | null;
+      /** Websocket Url */
+      websocket_url: string;
+    };
     /** Device */
     Device: {
       /**
@@ -9413,11 +9487,11 @@ export interface components {
     /** DeviceUpdate */
     DeviceUpdate: {
       /** Enabled */
-      enabled?: boolean | null;
+      enabled?: boolean;
       /** Metrics Data Source Id */
       metrics_data_source_id?: string | null;
       /** Name */
-      name?: string | null;
+      name?: string;
     };
     /** Diagnostics */
     Diagnostics: {
@@ -9735,9 +9809,12 @@ export interface components {
     EntryUpdate: {
       /** Agent Revision Id */
       agent_revision_id?: string | null;
-      delivery?: components["schemas"]["Delivery"] | null;
-      input?: components["schemas"]["MessagePayload"] | null;
-      options?: components["schemas"]["RunOptions-Input"] | null;
+      /** Delivery */
+      delivery?: components["schemas"]["Delivery"];
+      /** Input */
+      input?: components["schemas"]["MessagePayload"];
+      /** Options */
+      options?: components["schemas"]["RunOptions-Input"];
     };
     /** EntryView */
     EntryView: {
@@ -10108,13 +10185,17 @@ export interface components {
      */
     EnvironmentUpdate: {
       /** Endpoint */
-      endpoint?: string | null;
+      endpoint?: string;
+      /** Idle Policy */
       idle_policy?: components["schemas"]["IdlePolicy"] | null;
       /** Name */
-      name?: string | null;
-      reclamation?: components["schemas"]["Reclamation"] | null;
-      /** Token */
-      token?: string | null;
+      name?: string;
+      reclamation?: components["schemas"]["Reclamation"];
+      /**
+       * Token
+       * Format: password
+       */
+      token?: string;
     };
     /** @description Default variables for Agent commands. Ordinary readable configuration, not secret storage. Command variables override these defaults. */
     EnvironmentVariables: {
@@ -10897,11 +10978,12 @@ export interface components {
     };
     /** FindingUpdate */
     FindingUpdate: {
-      assessment?: components["schemas"]["Assessment"] | null;
+      /** Assessment */
+      assessment?: components["schemas"]["Assessment"];
       /** Assessment Note */
       assessment_note?: string | null;
       /** Closed */
-      closed?: boolean | null;
+      closed?: boolean;
     };
     /** Fork */
     Fork: {
@@ -11641,7 +11723,7 @@ export interface components {
       next_after?: number | null;
       /** Next Before */
       next_before?: number | null;
-      run: components["schemas"]["a13n_service__runs__read_views__RunSummary"];
+      run: components["schemas"]["RunCompact"];
       /**
        * View
        * @enum {string}
@@ -12405,9 +12487,10 @@ export interface components {
      * @description Fields left out stay unchanged.
      */
     MemoryMountUpdate: {
-      access?: components["schemas"]["MemoryAccess"] | null;
+      /** Access */
+      access?: components["schemas"]["MemoryAccess"];
       /** Recall */
-      recall?: boolean | null;
+      recall?: boolean;
     };
     /** MemoryOrganization */
     MemoryOrganization: {
@@ -12663,19 +12746,21 @@ export interface components {
     /** MemorySpaceUpdate */
     MemorySpaceUpdate: {
       /** Always Load */
-      always_load?: string[] | null;
+      always_load?: string[];
       /** Description */
       description?: string | null;
       /** Enabled */
-      enabled?: boolean | null;
-      guidance?: components["schemas"]["FileMemoryGuidance"] | null;
+      enabled?: boolean;
+      /** Guidance */
+      guidance?: components["schemas"]["FileMemoryGuidance"];
       /** Labels */
       labels?: {
         [key: string]: string;
-      } | null;
+      };
       /** Name */
-      name?: string | null;
-      organization?: components["schemas"]["OrganizationPolicy"] | null;
+      name?: string;
+      /** Organization */
+      organization?: components["schemas"]["OrganizationPolicy"];
     };
     /**
      * MemoryUpdate
@@ -12683,18 +12768,19 @@ export interface components {
      */
     MemoryUpdate: {
       /** Always Load */
-      always_load?: string[] | null;
+      always_load?: string[];
       /** Description */
       description?: string | null;
-      guidance?: components["schemas"]["FileMemoryGuidance"] | null;
+      /** Guidance */
+      guidance?: components["schemas"]["FileMemoryGuidance"];
       /** Guide */
       guide?: string | null;
       /** Labels */
       labels?: {
         [key: string]: string;
-      } | null;
+      };
       /** Name */
-      name?: string | null;
+      name?: string;
     };
     /** Message */
     Message: {
@@ -13030,11 +13116,11 @@ export interface components {
     };
     /**
      * ModelPricingEntry
-     * @description Complete pricing declaration for one provider-qualified model.
+     * @description Service pricing declaration; the HTTP field names the unit explicitly.
      */
     "ModelPricingEntry-Input": {
-      /** Context Window */
-      context_window?: number | null;
+      /** Context Window Tokens */
+      context_window_tokens?: number | null;
       /** Model */
       model: string;
       /** Provider */
@@ -13050,11 +13136,11 @@ export interface components {
     };
     /**
      * ModelPricingEntry
-     * @description Complete pricing declaration for one provider-qualified model.
+     * @description Service pricing declaration; the HTTP field names the unit explicitly.
      */
     "ModelPricingEntry-Output": {
-      /** Context Window */
-      context_window?: number | null;
+      /** Context Window Tokens */
+      context_window_tokens?: number | null;
       /** Model */
       model: string;
       /** Provider */
@@ -13108,14 +13194,17 @@ export interface components {
     };
     /** ModelUpdate */
     ModelUpdate: {
+      /** Catalog Ref */
       catalog_ref?: components["schemas"]["CatalogRef"] | null;
-      config?: components["schemas"]["ModelConfig-Input"] | null;
+      /** Config */
+      config?: components["schemas"]["ModelConfig-Input"];
       /** Description */
       description?: string | null;
       /** Enabled */
-      enabled?: boolean | null;
+      enabled?: boolean;
       /** Name */
-      name?: string | null;
+      name?: string;
+      /** Pricing */
       pricing?: components["schemas"]["ModelPricingEntry-Input"] | null;
       /** Pricing Mode */
       pricing_mode?: components["schemas"]["PricingMode"];
@@ -13790,7 +13879,7 @@ export interface components {
     /** OrganizationUpdate */
     OrganizationUpdate: {
       /** Name */
-      name?: string | null;
+      name?: string;
     };
     OutputAlternative:
       | components["schemas"]["OutputReference"]
@@ -14273,12 +14362,18 @@ export interface components {
     };
     /** ProfileUpdate */
     ProfileUpdate: {
-      /** Current Password */
-      current_password?: string | null;
-      /** Email */
-      email?: string | null;
+      /**
+       * Current Password
+       * Format: password
+       */
+      current_password?: string;
+      /**
+       * Email
+       * Format: email
+       */
+      email?: string;
       /** Name */
-      name?: string | null;
+      name?: string;
     };
     /** PromQLQuery */
     PromQLQuery: {
@@ -14487,19 +14582,19 @@ export interface components {
       /** Config */
       config?: {
         [key: string]: components["schemas"]["JsonValue"];
-      } | null;
+      };
       /** Credential */
       credential?: {
         [key: string]: components["schemas"]["JsonValue"];
       } | null;
       /** Enabled */
-      enabled?: boolean | null;
+      enabled?: boolean;
       /** Extra Headers */
       extra_headers?: {
         [key: string]: string | null;
       };
       /** Name */
-      name?: string | null;
+      name?: string;
     };
     /** PublicDestinations */
     PublicDestinations: {
@@ -15117,6 +15212,96 @@ export interface components {
        */
       view?: "compact";
     };
+    /** RunCompact */
+    RunCompact: {
+      /** Agent Id */
+      agent_id: string;
+      /** Agent Name */
+      agent_name: string | null;
+      /** Agent Revision Id */
+      agent_revision_id: string | null;
+      /** App Id */
+      readonly app_id?: string | null;
+      /** Attempts */
+      attempts: number;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Current Attempt Id */
+      current_attempt_id: string | null;
+      failure: components["schemas"]["FailureSummary"] | null;
+      /** Id */
+      id: string;
+      input: components["schemas"]["Preview"];
+      /**
+       * Lineage
+       * @enum {string}
+       */
+      lineage: "root" | "continue" | "fork";
+      /** Max Attempts */
+      max_attempts: number;
+      /**
+       * Omitted Sections
+       * @default [
+       *       "input",
+       *       "output",
+       *       "resume",
+       *       "pending",
+       *       "options",
+       *       "environment_mounts",
+       *       "browser_binding",
+       *       "browser_bindings",
+       *       "memory_mounts",
+       *       "usage_at_seal",
+       *       "labels"
+       *     ]
+       */
+      omitted_sections?: string[];
+      output: components["schemas"]["Preview"];
+      /** Parent Run Id */
+      parent_run_id: string | null;
+      /** Principal Id */
+      principal_id: string;
+      /**
+       * Revision Selection
+       * @enum {string}
+       */
+      revision_selection: "pinned" | "default" | "inherited" | "snapshot";
+      schedule_origin?: components["schemas"]["ScheduleOrigin"] | null;
+      /** Sealed At */
+      sealed_at: string | null;
+      /** Session Id */
+      session_id: string;
+      /** Source Entry Id */
+      source_entry_id: string | null;
+      /** Started At */
+      started_at: string | null;
+      status: components["schemas"]["RunStatus"];
+      /** Thread Id */
+      thread_id: string;
+      trigger: components["schemas"]["Trigger"];
+      /** Trigger App Id */
+      readonly trigger_app_id?: string | null;
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string;
+      usage: components["schemas"]["Preview"];
+      /** Version */
+      version: number;
+      /**
+       * View
+       * @default compact
+       * @constant
+       */
+      view?: "compact";
+      wait_reason: components["schemas"]["WaitReason"] | null;
+      /** Workspace Id */
+      workspace_id: string;
+    };
     /**
      * RunConfiguration
      * @description An accepted snapshot, independent of Agent definitions and Capability configuration.
@@ -15343,6 +15528,38 @@ export interface components {
     /** @enum {string} */
     RunStatus:
       "accepted" | "running" | "waiting" | "completed" | "failed" | "cancelled";
+    /** RunSummary */
+    RunSummary: {
+      /**
+       * Cancelled
+       * @default 0
+       */
+      cancelled?: number;
+      /**
+       * Completed
+       * @default 0
+       */
+      completed?: number;
+      /**
+       * Failed
+       * @default 0
+       */
+      failed?: number;
+      /** Groups */
+      groups: components["schemas"]["RunSummaryGroup"][];
+      /** Omitted Groups */
+      omitted_groups: number;
+      /**
+       * Retried
+       * @default 0
+       */
+      retried?: number;
+      /**
+       * Total
+       * @default 0
+       */
+      total?: number;
+    };
     /** RunSummaryGroup */
     RunSummaryGroup: {
       /** Agent Id */
@@ -15763,17 +15980,20 @@ export interface components {
     ScheduleUpdate: {
       /** Description */
       description?: string | null;
-      invocation?: components["schemas"]["ScheduleInvocation-Input"] | null;
+      /** Invocation */
+      invocation?: components["schemas"]["ScheduleInvocation-Input"];
       /** Labels */
       labels?: {
         [key: string]: string;
-      } | null;
+      };
       /** Max Lateness Seconds */
-      max_lateness_seconds?: number | null;
+      max_lateness_seconds?: number;
       /** Name */
-      name?: string | null;
-      schedule?: components["schemas"]["ScheduleRule"] | null;
-      target?: components["schemas"]["ScheduleTarget"] | null;
+      name?: string;
+      /** Schedule */
+      schedule?: components["schemas"]["ScheduleRule"];
+      /** Target */
+      target?: components["schemas"]["ScheduleTarget"];
     };
     /** SecretReference */
     SecretReference: {
@@ -15878,11 +16098,14 @@ export interface components {
       /** Description */
       description?: string | null;
       /** Name */
-      name?: string | null;
+      name?: string;
       /** Role */
-      role?: string | null;
-      /** Status */
-      status?: ("active" | "disabled") | null;
+      role?: string;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status?: "active" | "disabled";
     };
     /**
      * SessionApplicationSummary
@@ -16113,8 +16336,10 @@ export interface components {
       /** Labels */
       labels?: {
         [key: string]: string;
-      } | null;
-      memory?: components["schemas"]["SessionMemorySettings"] | null;
+      };
+      /** Memory */
+      memory?: components["schemas"]["SessionMemorySettings"];
+      /** Origin */
       origin?: components["schemas"]["SessionOrigin"] | null;
       /** Title */
       title?: string | null;
@@ -16488,9 +16713,9 @@ export interface components {
       /** Labels */
       labels?: {
         [key: string]: string;
-      } | null;
+      };
       /** Name */
-      name?: string | null;
+      name?: string;
     };
     /**
      * SkillValidate
@@ -16968,16 +17193,20 @@ export interface components {
      */
     SubscriptionUpdate: {
       /** Enabled */
-      enabled?: boolean | null;
-      filter?: components["schemas"]["SubscriptionFilter"] | null;
+      enabled?: boolean;
+      /** Filter */
+      filter?: components["schemas"]["SubscriptionFilter"];
       /** Kinds */
-      kinds?: components["schemas"]["LifecycleKind"][] | null;
+      kinds?: components["schemas"]["LifecycleKind"][];
       /** Name */
-      name?: string | null;
-      /** Signing Secret */
-      signing_secret?: string | null;
+      name?: string;
+      /**
+       * Signing Secret
+       * Format: password
+       */
+      signing_secret?: string;
       /** Url */
-      url?: string | null;
+      url?: string;
     };
     /** SuccessfulResponse */
     SuccessfulResponse: {
@@ -17133,19 +17362,20 @@ export interface components {
      *     refuses new environments, including reserved ones never created; created ones keep working.
      */
     TemplateUpdate: {
-      config?: components["schemas"]["TemplateConfig"] | null;
+      /** Config */
+      config?: components["schemas"]["TemplateConfig"];
       /** Description */
       description?: string | null;
       /** Enabled */
-      enabled?: boolean | null;
+      enabled?: boolean;
       /** Labels */
       labels?: {
         [key: string]: string;
-      } | null;
+      };
       /** Name */
-      name?: string | null;
+      name?: string;
       /** Provider Id */
-      provider_id?: string | null;
+      provider_id?: string;
     };
     /** TextPart */
     TextPart: {
@@ -17457,12 +17687,14 @@ export interface components {
     };
     /** ThreadUpdate */
     ThreadUpdate: {
+      /** Execution */
       execution?: components["schemas"]["ExecutionOverride"] | null;
       /** Labels */
       labels?: {
         [key: string]: string;
-      } | null;
-      mcp_headers?: components["schemas"]["McpHeaders"] | null;
+      };
+      /** Mcp Headers */
+      mcp_headers?: components["schemas"]["McpHeaders"];
     };
     /** ThreadView */
     ThreadView: {
@@ -17870,8 +18102,9 @@ export interface components {
     /** TriggerUpdate */
     TriggerUpdate: {
       /** Name */
-      name?: string | null;
-      target?: components["schemas"]["Target"] | null;
+      name?: string;
+      /** Target */
+      target?: components["schemas"]["Target"];
     };
     /** TypedQuery */
     TypedQuery: {
@@ -18351,7 +18584,7 @@ export interface components {
     /** WorkspaceUpdate */
     WorkspaceUpdate: {
       /** Name */
-      name?: string | null;
+      name?: string;
     };
     /** Write */
     Write: {
@@ -18370,192 +18603,6 @@ export interface components {
       path: string;
       /** Revision */
       revision: string;
-    };
-    /** Takeover */
-    a13n_service__runs__browsers__schemas__Takeover: {
-      /** Lease Seconds */
-      lease_seconds?: number | null;
-      /** Thread Id */
-      thread_id?: string | null;
-    };
-    /**
-     * Viewer
-     * @description Sensitive, authorized control response; excluded from ordinary Browser reads.
-     */
-    a13n_service__runs__browsers__schemas__Viewer: {
-      /** Episode */
-      episode: number;
-      /**
-       * Expires At
-       * Format: date-time
-       */
-      expires_at: string;
-      /** Generation */
-      generation?: number | null;
-      /** Password */
-      password?: string | null;
-      /**
-       * Protocol
-       * @default iframe
-       * @enum {string}
-       */
-      protocol?: "iframe" | "vnc";
-      /** Token */
-      token?: string | null;
-      /** Url */
-      url: string;
-    };
-    /** Takeover */
-    a13n_service__runs__environments__desktop__schemas__Takeover: {
-      /** Lease Seconds */
-      lease_seconds?: number | null;
-      /** Thread Id */
-      thread_id: string;
-    };
-    /** Viewer */
-    a13n_service__runs__environments__desktop__schemas__Viewer: {
-      /** Episode */
-      episode: number;
-      /**
-       * Expires At
-       * Format: date-time
-       */
-      expires_at: string;
-      /** Generation */
-      generation: number;
-      /**
-       * Mode
-       * @enum {string}
-       */
-      mode: "view" | "control";
-      /** Password */
-      password: string;
-      /** Viewer Id */
-      viewer_id?: string | null;
-      /** Websocket Url */
-      websocket_url: string;
-    };
-    /** RunSummary */
-    a13n_service__runs__read_views__RunSummary: {
-      /** Agent Id */
-      agent_id: string;
-      /** Agent Name */
-      agent_name: string | null;
-      /** Agent Revision Id */
-      agent_revision_id: string | null;
-      /** App Id */
-      readonly app_id?: string | null;
-      /** Attempts */
-      attempts: number;
-      /**
-       * Created At
-       * Format: date-time
-       */
-      created_at: string;
-      /** Current Attempt Id */
-      current_attempt_id: string | null;
-      failure: components["schemas"]["FailureSummary"] | null;
-      /** Id */
-      id: string;
-      input: components["schemas"]["Preview"];
-      /**
-       * Lineage
-       * @enum {string}
-       */
-      lineage: "root" | "continue" | "fork";
-      /** Max Attempts */
-      max_attempts: number;
-      /**
-       * Omitted Sections
-       * @default [
-       *       "input",
-       *       "output",
-       *       "resume",
-       *       "pending",
-       *       "options",
-       *       "environment_mounts",
-       *       "browser_binding",
-       *       "browser_bindings",
-       *       "memory_mounts",
-       *       "usage_at_seal",
-       *       "labels"
-       *     ]
-       */
-      omitted_sections?: string[];
-      output: components["schemas"]["Preview"];
-      /** Parent Run Id */
-      parent_run_id: string | null;
-      /** Principal Id */
-      principal_id: string;
-      /**
-       * Revision Selection
-       * @enum {string}
-       */
-      revision_selection: "pinned" | "default" | "inherited" | "snapshot";
-      schedule_origin?: components["schemas"]["ScheduleOrigin"] | null;
-      /** Sealed At */
-      sealed_at: string | null;
-      /** Session Id */
-      session_id: string;
-      /** Source Entry Id */
-      source_entry_id: string | null;
-      /** Started At */
-      started_at: string | null;
-      status: components["schemas"]["RunStatus"];
-      /** Thread Id */
-      thread_id: string;
-      trigger: components["schemas"]["Trigger"];
-      /** Trigger App Id */
-      readonly trigger_app_id?: string | null;
-      /**
-       * Updated At
-       * Format: date-time
-       */
-      updated_at: string;
-      usage: components["schemas"]["Preview"];
-      /** Version */
-      version: number;
-      /**
-       * View
-       * @default compact
-       * @constant
-       */
-      view?: "compact";
-      wait_reason: components["schemas"]["WaitReason"] | null;
-      /** Workspace Id */
-      workspace_id: string;
-    };
-    /** RunSummary */
-    a13n_service__runs__schemas__RunSummary: {
-      /**
-       * Cancelled
-       * @default 0
-       */
-      cancelled?: number;
-      /**
-       * Completed
-       * @default 0
-       */
-      completed?: number;
-      /**
-       * Failed
-       * @default 0
-       */
-      failed?: number;
-      /** Groups */
-      groups: components["schemas"]["RunSummaryGroup"][];
-      /** Omitted Groups */
-      omitted_groups: number;
-      /**
-       * Retried
-       * @default 0
-       */
-      retried?: number;
-      /**
-       * Total
-       * @default 0
-       */
-      total?: number;
     };
   };
   responses: {
@@ -18604,6 +18651,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -18668,6 +18717,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -18722,6 +18773,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -18755,6 +18808,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -18784,6 +18839,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -18848,6 +18905,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -18877,6 +18936,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -18908,6 +18969,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19114,6 +19177,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19143,6 +19208,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19206,6 +19273,8 @@ export interface operations {
       /** @description The asset already created from this upload */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19215,6 +19284,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19242,6 +19313,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19271,6 +19344,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19627,6 +19702,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19654,6 +19731,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19714,6 +19793,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19799,6 +19880,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19828,6 +19911,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19855,6 +19940,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19915,6 +20002,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19942,6 +20031,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19971,6 +20062,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20002,6 +20095,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20031,6 +20126,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20057,15 +20154,15 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        "application/json":
-          | components["schemas"]["a13n_service__runs__browsers__schemas__Takeover"]
-          | null;
+        "application/json": components["schemas"]["BrowserTakeover"] | null;
       };
     };
     responses: {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20096,7 +20193,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["a13n_service__runs__browsers__schemas__Viewer"];
+          "application/json": components["schemas"]["BrowserViewer"];
         };
       };
       400: components["responses"]["Error"];
@@ -20203,6 +20300,8 @@ export interface operations {
       /** @description Existing registration; no token is returned */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20212,6 +20311,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20241,6 +20342,8 @@ export interface operations {
       /** @description Existing registration; no token is returned */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20250,6 +20353,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20444,6 +20549,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20473,6 +20580,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20502,6 +20611,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20535,6 +20646,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20589,6 +20702,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20616,6 +20731,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20645,6 +20762,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20674,6 +20793,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20707,6 +20828,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20740,6 +20863,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20798,6 +20923,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20882,6 +21009,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20915,6 +21044,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -20977,6 +21108,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21190,6 +21323,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21219,6 +21354,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21276,6 +21413,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21303,6 +21442,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21363,6 +21504,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21727,6 +21870,8 @@ export interface operations {
       /** @description Replayed request */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21736,6 +21881,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21763,6 +21910,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21796,6 +21945,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21826,6 +21977,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21906,6 +22059,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21933,6 +22088,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -21993,6 +22150,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22056,6 +22215,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22114,6 +22275,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22141,6 +22304,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22174,6 +22339,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22203,6 +22370,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22260,6 +22429,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22293,6 +22464,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22379,6 +22552,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22406,6 +22581,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22466,6 +22643,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22578,6 +22757,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22605,6 +22786,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22638,6 +22821,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22669,6 +22854,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22731,6 +22918,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22758,6 +22947,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22787,6 +22978,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22820,6 +23013,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22937,6 +23132,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22964,6 +23161,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -22993,6 +23192,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23024,6 +23225,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23050,13 +23253,15 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["a13n_service__runs__environments__desktop__schemas__Takeover"];
+        "application/json": components["schemas"]["DesktopTakeover"];
       };
     };
     responses: {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23119,7 +23324,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["a13n_service__runs__environments__desktop__schemas__Viewer"];
+          "application/json": components["schemas"]["DesktopViewer"];
         };
       };
       400: components["responses"]["Error"];
@@ -23245,6 +23450,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23335,6 +23542,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23364,6 +23573,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23393,6 +23604,8 @@ export interface operations {
       /** @description Successful Response */
       202: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23418,6 +23631,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23537,6 +23752,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23568,6 +23785,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23681,6 +23900,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23708,6 +23929,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23741,6 +23964,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23863,6 +24088,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -23907,6 +24133,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23938,6 +24166,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -23998,6 +24228,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24050,6 +24282,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24110,6 +24344,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24173,6 +24409,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24206,6 +24444,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24234,6 +24474,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24268,6 +24510,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24323,6 +24567,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24356,6 +24602,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24626,6 +24874,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24941,6 +25191,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -24968,6 +25220,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25028,6 +25282,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25115,6 +25371,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25142,6 +25400,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25202,6 +25462,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25373,6 +25635,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25425,6 +25689,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25485,6 +25751,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25542,6 +25810,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25619,6 +25889,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25679,6 +25951,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25814,6 +26088,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25841,6 +26117,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -25901,6 +26179,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26159,6 +26439,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26186,6 +26468,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26219,6 +26503,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26250,6 +26536,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26326,6 +26614,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26357,6 +26647,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26381,6 +26673,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26412,6 +26706,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26444,6 +26740,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26637,6 +26935,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26664,6 +26964,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26775,6 +27077,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26858,6 +27162,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -26990,6 +27296,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -27187,7 +27495,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["a13n_service__runs__schemas__RunSummary"];
+          "application/json": components["schemas"]["RunSummary"];
         };
       };
       400: components["responses"]["Error"];
@@ -27238,12 +27546,14 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "application/json":
             | components["schemas"]["RunView"]
-            | components["schemas"]["a13n_service__runs__read_views__RunSummary"]
+            | components["schemas"]["RunCompact"]
             | components["schemas"]["TextRead"];
         };
       };
@@ -27274,6 +27584,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -27556,6 +27868,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -27629,6 +27943,8 @@ export interface operations {
       /** @description The replayed submission in its current state */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -27638,6 +27954,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -27875,6 +28193,8 @@ export interface operations {
       /** @description The existing successor run in its current state */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -27884,6 +28204,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -27949,6 +28271,8 @@ export interface operations {
       /** @description Replayed request */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -27958,6 +28282,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28015,6 +28341,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28075,6 +28403,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28149,6 +28479,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28183,6 +28515,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28282,6 +28616,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28387,6 +28723,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28414,6 +28752,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28447,6 +28787,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28596,6 +28938,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28654,6 +28998,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28687,6 +29033,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28716,6 +29064,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28747,6 +29097,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28926,6 +29278,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -28955,6 +29309,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29037,6 +29393,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29064,6 +29422,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29124,6 +29484,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29253,6 +29615,8 @@ export interface operations {
       /** @description The replayed submission in its current state */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29262,6 +29626,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29289,6 +29655,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29322,6 +29690,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29351,6 +29721,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29439,6 +29811,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29472,6 +29846,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29499,6 +29875,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29532,6 +29910,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29601,6 +29981,8 @@ export interface operations {
       /** @description Successful Response */
       204: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
@@ -29633,6 +30015,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29701,6 +30085,8 @@ export interface operations {
       /** @description The replayed submission in its current state */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29710,6 +30096,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29744,6 +30132,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29817,6 +30207,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29851,6 +30243,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29879,6 +30273,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29912,6 +30308,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29942,6 +30340,8 @@ export interface operations {
       /** @description Successful Response */
       204: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
@@ -29974,6 +30374,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -30036,6 +30438,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -30071,6 +30475,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -30993,6 +31399,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31021,6 +31429,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31078,6 +31488,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31103,6 +31515,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31207,6 +31621,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31362,6 +31778,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31389,6 +31807,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31449,6 +31869,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31525,6 +31947,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31556,6 +31980,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31583,6 +32009,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31776,6 +32204,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31803,6 +32233,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31914,6 +32346,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -31997,6 +32431,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -32053,6 +32489,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -32108,6 +32546,8 @@ export interface operations {
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -32133,6 +32573,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -32161,6 +32603,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -32193,6 +32637,8 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {

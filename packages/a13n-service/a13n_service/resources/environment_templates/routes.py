@@ -4,8 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Response
 
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
-from a13n_service.infra.platform import platform_operation
+from a13n_service.infra.http import IfMatch, PageLimit, etag_responses, mcp_operation, tagged
 from a13n_service.resources.environment_templates import service
 from a13n_service.resources.environment_templates.schemas import (
     Template,
@@ -21,7 +20,7 @@ router = APIRouter(prefix="/api/v1/environment-templates", tags=["environments"]
 
 
 @router.post(
-    "", response_model=Template, status_code=201, openapi_extra=platform_operation("environment_templates", "write")
+    "", responses=etag_responses(201), response_model=Template, status_code=201, openapi_extra=mcp_operation("write")
 )
 async def create_environment_template(
     response: Response, workspace_id: WorkspaceId, body: TemplateCreate, actor: Actor, runtime: CurrentRuntime
@@ -30,7 +29,7 @@ async def create_environment_template(
     return tagged(response, result)
 
 
-@router.get("", response_model=TemplatePage, openapi_extra=platform_operation("environment_templates", "read"))
+@router.get("", response_model=TemplatePage, openapi_extra=mcp_operation("read"))
 async def list_environment_templates(
     workspace_id: WorkspaceId,
     actor: Actor,
@@ -44,9 +43,7 @@ async def list_environment_templates(
     )
 
 
-@router.get(
-    "/{template_id}", response_model=Template, openapi_extra=platform_operation("environment_templates", "read")
-)
+@router.get("/{template_id}", responses=etag_responses(), response_model=Template, openapi_extra=mcp_operation("read"))
 async def get_environment_template(
     response: Response, workspace_id: WorkspaceId, template_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Template:
@@ -55,9 +52,10 @@ async def get_environment_template(
 
 @router.post(
     "/{template_id}/duplicate",
+    responses=etag_responses(201),
     response_model=Template,
     status_code=201,
-    openapi_extra=platform_operation("environment_templates", "write"),
+    openapi_extra=mcp_operation("write"),
 )
 async def duplicate_environment_template(
     response: Response,
@@ -74,7 +72,7 @@ async def duplicate_environment_template(
 
 
 @router.patch(
-    "/{template_id}", response_model=Template, openapi_extra=platform_operation("environment_templates", "write")
+    "/{template_id}", responses=etag_responses(), response_model=Template, openapi_extra=mcp_operation("write")
 )
 async def update_environment_template(
     response: Response,

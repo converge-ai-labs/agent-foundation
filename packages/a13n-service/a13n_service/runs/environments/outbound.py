@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.crypto import SecretLocation, secret_hash
-from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.errors import ServiceError, invalid
 from a13n_service.providers.environment.websocket import WebSocketBootstrap
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.providers.service import ResolvedProvider, read_provider, resolve_provider
@@ -35,9 +35,10 @@ def freeze(runtime: Runtime, environment: EnvironmentRow) -> OutboundBinding:
     if origin.scheme != "https" and not (
         origin.scheme == "http" and loopback and runtime.settings.client_environments.allow_loopback_ws
     ):
-        raise ServiceError(
-            "invalid_argument",
-            "Managed outbound execution requires an HTTPS server.public_url reachable by the sandbox",
+        raise invalid(
+            "server.public_url",
+            "https_required",
+            message="Managed outbound execution requires an HTTPS server.public_url reachable by the sandbox",
         )
     token = secrets.token_urlsafe(32)
     return OutboundBinding(

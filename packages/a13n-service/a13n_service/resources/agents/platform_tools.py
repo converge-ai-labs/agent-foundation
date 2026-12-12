@@ -70,8 +70,10 @@ async def create_agent(ctx: ToolContext, *, body: AgentCreation) -> Agent:
 
 
 async def validate_agent_configuration(ctx: ToolContext, *, body: AgentValidate) -> None:
-    """No content when creating a revision of the configuration would accept it, else the same `invalid_argument`
-    error with the field's path relative to `config`; nothing is stored."""
+    """Check whether a revision would accept this configuration without storing it.
+
+    Field errors report paths relative to `config`. A selection above the deployment limit returns `invalid_skill_policy`.
+    """
     await service.validate_revision(
         ctx.runtime.storage,
         ctx.actor,

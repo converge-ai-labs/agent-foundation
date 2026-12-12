@@ -17,7 +17,7 @@ from a13n_service.infra.outbox import enqueue_once
 from a13n_service.providers.environment import desktop_access as wire
 from a13n_service.runs.environments import access as environment_access
 from a13n_service.runs.environments.desktop import access, identity
-from a13n_service.runs.environments.desktop.schemas import Control, Renew, Takeover, Viewer, viewer_url
+from a13n_service.runs.environments.desktop.schemas import Control, DesktopTakeover, DesktopViewer, Renew, viewer_url
 from a13n_service.runs.environments.desktop.tables import DesktopBlockedRow, DesktopControlRow
 from a13n_service.runs.environments.mounts import interactive_mounts
 from a13n_service.runs.environments.tables import EnvironmentRow
@@ -62,17 +62,17 @@ def audit(
     )
 
 
-def protect(runtime: Runtime, environment: EnvironmentRow, row: DesktopControlRow, viewer: Viewer) -> dict:
+def protect(runtime: Runtime, environment: EnvironmentRow, row: DesktopControlRow, viewer: DesktopViewer) -> dict:
     return runtime.keys.protect(
         viewer.model_dump_json().encode(),
         SecretLocation(environment.organization_id, "desktop_controls", "viewer", row.id),
     ).model_dump(mode="json")
 
 
-def reveal(runtime: Runtime, environment: EnvironmentRow, row: DesktopControlRow) -> Viewer | None:
+def reveal(runtime: Runtime, environment: EnvironmentRow, row: DesktopControlRow) -> DesktopViewer | None:
     if row.viewer is None:
         return None
-    return Viewer.model_validate(
+    return DesktopViewer.model_validate(
         json.loads(
             runtime.keys.reveal(
                 Envelope.model_validate(row.viewer),
@@ -89,7 +89,13 @@ async def get(runtime: Runtime, actor: Principal, workspace_id: str, environment
 
 
 async def takeover(
-    runtime: Runtime, actor: Principal, workspace_id: str, environment_id: str, body: Takeover, *, if_match: str | None
+    runtime: Runtime,
+    actor: Principal,
+    workspace_id: str,
+    environment_id: str,
+    body: DesktopTakeover,
+    *,
+    if_match: str | None,
 ) -> Control:
     async with transaction(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "run")
@@ -338,7 +344,7 @@ async def reconcile(runtime: Runtime, control_id: str) -> None:
                     or reply.password is None
                 ):
                     raise ValueError("Desktop grant is not active")
-                granted = Viewer(
+                granted = DesktopViewer(
                     mode="control",
                     websocket_url=route + "?token=" + quote(reply.token.get_secret_value(), safe=""),
                     password=reply.password.get_secret_value(),

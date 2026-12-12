@@ -95,7 +95,7 @@ async def test_reference_validation_checks_resource_scope_revocation_and_host_su
             )
         assert missing.value.code == "invalid_argument"
         assert missing.value.details["kind"] == "egress_credential"
-        assert missing.value.details["field"] == "egress.secrets.0"
+        assert missing.value.details["fields"][0]["field"] == "egress.secrets.0"
         reference = config.credential_references[0].model_copy(update={"inject_hosts": ("other.example",)})
         with pytest.raises(ServiceError) as hosts:
             await validate_references(session, actor, scope, [reference])
@@ -108,7 +108,7 @@ async def test_reference_validation_checks_resource_scope_revocation_and_host_su
     async with short_session(service.runtime.storage) as session:
         with pytest.raises(ServiceError) as refused:
             await validate_references(session, actor, scope, config.credential_references)
-        assert refused.value.details["reason"] == "credential_revoked"
+        assert refused.value.details["fields"][0]["reason"] == "credential_revoked"
 
 
 async def test_agent_default_initializes_once_and_unstarted_references_are_discarded(service, runs_kit):

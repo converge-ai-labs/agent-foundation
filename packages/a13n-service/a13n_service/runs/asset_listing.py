@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from a13n_service.infra import cursors
 from a13n_service.infra.db import Storage, short_session
-from a13n_service.infra.http import PageLimit
+from a13n_service.infra.http import PageLimit, mcp_operation
 from a13n_service.infra.ids import ObjectId
 from a13n_service.resources.assets.schemas import Asset, AssetPage, AssetStatus, ListedAsset, SourceKind
 from a13n_service.resources.assets.tables import AssetRow
@@ -21,7 +21,7 @@ from a13n_service.tenancy.tables import PrincipalRow
 router = APIRouter(prefix="/api/v1/assets", tags=["assets"])
 
 
-@router.get("", response_model=AssetPage, openapi_extra={"x-a13n-mcp": True})
+@router.get("", response_model=AssetPage, openapi_extra=mcp_operation("read"))
 async def list_assets(
     workspace_id: WorkspaceId,
     actor: Actor,

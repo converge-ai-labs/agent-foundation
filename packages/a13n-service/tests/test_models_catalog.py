@@ -652,7 +652,7 @@ async def test_filtered_reads_share_full_refreshes_and_preserve_status(catalog_a
             assert [(item["ref"]["provider"], item["ref"]["model"]) for item in body["items"]] == refs
             for item in body["items"]:
                 source = next(entry for entry in catalog.catalog.items if entry.ref.model_dump() == item["ref"])
-                assert item["pricing"] == source.pricing.model_dump(mode="json")
+                assert item["pricing"] == source.pricing.model_dump(mode="json", by_alias=True)
         assert models_dev.requests == 1
         assert len(catalog.catalog.items) == 3
 

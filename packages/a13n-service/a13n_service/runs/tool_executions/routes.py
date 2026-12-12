@@ -3,8 +3,7 @@
 from fastapi import APIRouter
 
 from a13n_service.infra import reads
-from a13n_service.infra.http import PageLimit
-from a13n_service.infra.platform import platform_operation
+from a13n_service.infra.http import PageLimit, mcp_operation
 from a13n_service.runs.requests import CurrentRuntime
 from a13n_service.runs.tool_executions import settlement, views
 from a13n_service.tenancy.requests import Actor, WorkspaceId
@@ -12,7 +11,7 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = APIRouter(prefix="/api/v1/threads/{thread_id}/tool-executions", tags=["runs"])
 
 
-@router.get("", response_model=views.ExecutionPage, openapi_extra=platform_operation("execution", "read"))
+@router.get("", response_model=views.ExecutionPage, openapi_extra=mcp_operation("read"))
 async def list_tool_executions(
     runtime: CurrentRuntime,
     actor: Actor,
@@ -29,9 +28,7 @@ async def list_tool_executions(
     )
 
 
-@router.get(
-    "/{execution_id}", response_model=views.ExecutionView, openapi_extra=platform_operation("execution", "read")
-)
+@router.get("/{execution_id}", response_model=views.ExecutionView, openapi_extra=mcp_operation("read"))
 async def get_tool_execution(
     runtime: CurrentRuntime,
     actor: Actor,
@@ -42,9 +39,7 @@ async def get_tool_execution(
     return await views.get_execution(runtime, actor, workspace_id, thread_id, execution_id)
 
 
-@router.get(
-    "/{execution_id}/result", response_model=reads.TextRead, openapi_extra=platform_operation("execution", "read")
-)
+@router.get("/{execution_id}/result", response_model=reads.TextRead, openapi_extra=mcp_operation("read"))
 async def get_tool_execution_result(
     runtime: CurrentRuntime,
     actor: Actor,

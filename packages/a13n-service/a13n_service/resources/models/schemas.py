@@ -3,11 +3,12 @@
 from datetime import date, datetime
 from typing import Literal, Self
 
-from a13n_harness.pricing import ModelCostQuoteSource, ModelPricingEntry
+from a13n_harness.pricing import ModelCostQuoteSource, ModelPriceRule
+from a13n_harness.pricing import ModelPricingEntry as HarnessModelPricingEntry
 from a13n_harness.providers.model.headers import ExtraHeaders
 from a13n_harness.spec import HarnessModelCharacteristics
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, model_validator
 from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import Key, ObjectId
@@ -61,6 +62,44 @@ type PricingMode = Literal["catalog", "custom", "none"]
 type PricingStatus = Literal["priced", "missing", "off"]
 
 
+class ModelPricingEntry(BaseModel):
+    """Service pricing declaration; the HTTP field names the unit explicitly."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    provider: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=512)
+    context_window_tokens: int | None = Field(default=None, ge=1)
+    rules: tuple[ModelPriceRule, ...] = Field(min_length=1, max_length=128)
+    source: str = Field(min_length=1, max_length=64)
+    source_revision: str = Field(min_length=1, max_length=256)
+    source_url: HttpUrl | None = None
+
+    @model_validator(mode="after")
+    def check_entry(self) -> Self:
+        self.to_pricing()
+        return self
+
+    def to_pricing(self) -> HarnessModelPricingEntry:
+        return HarnessModelPricingEntry.model_validate(
+            {
+                **self.model_dump(exclude={"context_window_tokens"}),
+                "context_window": self.context_window_tokens,
+            }
+        )
+
+    @classmethod
+    def from_pricing(cls, price: HarnessModelPricingEntry | None) -> Self | None:
+        if price is None:
+            return None
+        return cls.model_validate(
+            {
+                **price.model_dump(exclude={"context_window"}),
+                "context_window_tokens": price.context_window,
+            }
+        )
+
+
 def validate_pricing(mode: PricingMode, price: ModelPricingEntry | None) -> None:
     if (mode == "custom") != (price is not None):
         raise ValueError("pricing is required for custom mode and must be null for catalog or none mode")
@@ -97,18 +136,18 @@ class ModelDuplicate(BaseModel):
 
 class ModelUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str | None = Field(default=None, min_length=1, max_length=128)
-    description: str | None = Field(default=None, max_length=2048)
-    config: ModelConfig | None = None
+    name: str | MISSING = Field(default=MISSING, min_length=1, max_length=128)
+    description: str | MISSING | None = Field(default=MISSING, max_length=2048)
+    config: ModelConfig | MISSING = MISSING
     pricing_mode: PricingMode | MISSING = MISSING
     # Omitted fields preserve their settings; explicit modes apply as a single change.
-    pricing: ModelPricingEntry | None = None
-    catalog_ref: CatalogRef | None = None
-    enabled: bool | None = None
+    pricing: ModelPricingEntry | MISSING | None = MISSING
+    catalog_ref: CatalogRef | MISSING | None = MISSING
+    enabled: bool | MISSING = MISSING
 
     @model_validator(mode="after")
     def check_pricing(self) -> Self:
-        if self.pricing_mode is not MISSING and "pricing" in self.model_fields_set:
+        if self.pricing_mode is not MISSING and self.pricing is not MISSING:
             validate_pricing(self.pricing_mode, self.pricing)
         return self
 

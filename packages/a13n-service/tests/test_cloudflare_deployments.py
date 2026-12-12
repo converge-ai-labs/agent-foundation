@@ -48,7 +48,7 @@ async def test_disabled_service_has_no_manual_cloudflare_fallback(service):
         },
     )
     assert external.status_code == 400, external.text
-    assert external.json()["error"]["details"]["field"] == "type"
+    assert external.json()["error"]["details"]["fields"][0]["field"] == "type"
     assert "gateway-only-secret" not in external.text
     assert (await client.get(PROVIDERS)).json()["items"] == []
 

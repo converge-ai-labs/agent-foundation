@@ -389,7 +389,7 @@ async def test_every_connection_expects_the_registered_device(service, daemons, 
     # The device moved and its token rotated: a new endpoint comes with its token, stored once they reach it.
     moved = await daemons.start("device-laptop", token="rotated-token")
     alone = await change(service, environment_id, {"endpoint": moved.endpoint})
-    assert alone.status_code == 400 and details(alone)["field"] == "token"
+    assert alone.status_code == 400 and details(alone)["fields"][0]["field"] == "token"
     # A daemon refusing the token answers no differently from one that cannot be reached.
     refused_token = await change(service, environment_id, {"endpoint": moved.endpoint, "token": TOKEN})
     assert refused_token.status_code == 503, refused_token.text

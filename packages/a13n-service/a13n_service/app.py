@@ -42,7 +42,13 @@ from a13n_service.app_plugins import AppCatalog
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.crypto import FILE_KEY_ID, KeyRing, file_key
 from a13n_service.infra.db import Storage, short_session
-from a13n_service.infra.http import document_errors, document_operation_metadata, install_error_envelope
+from a13n_service.infra.http import (
+    DEVICE_CREDENTIAL_HEADER,
+    LOGIN_SESSION_ONLY_KEY,
+    document_errors,
+    document_operation_metadata,
+    install_error_envelope,
+)
 from a13n_service.infra.ingress import BodyLimit
 from a13n_service.infra.objects.interface import ObjectStore
 from a13n_service.infra.objects.local import LocalObjects
@@ -142,8 +148,23 @@ def contract(app: FastAPI, *, locally_authenticated: Sequence[APIRouter]) -> dic
         raise ValueError(f"Operation names must be unique: {', '.join(duplicates)}")
     document_errors(document)
     document_operation_metadata(document)
+    schemes = document.setdefault("components", {}).setdefault("securitySchemes", {})
     if locally_authenticated:
-        document["components"]["securitySchemes"] = SECURITY_SCHEMES
+        schemes.update(SECURITY_SCHEMES)
+    login_only = set()
+    for operations in document["paths"].values():
+        for operation in operations.values():
+            if operation.pop(LOGIN_SESSION_ONLY_KEY, False):
+                login_only.add(operation["operationId"])
+            if any("deviceCredential" in requirement for requirement in operation.get("security", ())):
+                schemes["deviceCredential"] = {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": DEVICE_CREDENTIAL_HEADER,
+                    "description": "A native device credential, sent as `Bearer <token>` over HTTPS.",
+                }
+    if not schemes:
+        document["components"].pop("securitySchemes")
     for router in locally_authenticated:
         for route in router.routes:
             if (
@@ -155,7 +176,10 @@ def contract(app: FastAPI, *, locally_authenticated: Sequence[APIRouter]) -> dic
                 continue
             for method in route.methods or ():
                 session = {"loginSession": []} if method in SAFE_METHODS else {"loginSession": [], "csrf": []}
-                document["paths"][route.path_format][method.lower()]["security"] = [{"apiKey": []}, session]
+                operation = document["paths"][route.path_format][method.lower()]
+                operation["security"] = (
+                    [session] if operation["operationId"] in login_only else [{"apiKey": []}, session]
+                )
     return document
 
 
@@ -518,7 +542,9 @@ def build_app(
             config.connector_events.body_bytes if connector_callback(scope) else config.server.request_bytes
         ),
     )
-    documented = distribution.routers if serves_api and distribution.authenticator is None else ()
+    from a13n_service.runs.realtime import router as realtime_router
+
+    documented = (*distribution.routers, realtime_router) if serves_api and distribution.authenticator is None else ()
     app.openapi = partial(contract, app, locally_authenticated=documented)
 
     @app.get("/healthz")
@@ -567,7 +593,6 @@ def build_app(
     if serves_api:
         from a13n_service.runs.realtime import CONNECT_PATH
         from a13n_service.runs.realtime import connect as connect_realtime
-        from a13n_service.runs.realtime import router as realtime_router
 
         app.include_router(realtime_router)
         app.add_api_websocket_route(CONNECT_PATH, connect_realtime)

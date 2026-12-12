@@ -12,6 +12,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.providers.metrics import Endpoint
 from a13n_service.resources.connections.headers import normalize_headers
@@ -104,12 +105,12 @@ class DataSourceCreate(BaseModel):
 
 class DataSourceUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Name | None = None
-    config: Configuration | None = None
-    enabled: bool | None = None
+    name: Name | MISSING = MISSING
+    config: Configuration | MISSING = MISSING
+    enabled: bool | MISSING = MISSING
     # Omitted preserves; null clears; an object replaces the whole credential.
-    export_credentials: Credentials | None = None
-    query_credentials: Credentials | None = None
+    export_credentials: Credentials | MISSING | None = MISSING
+    query_credentials: Credentials | MISSING | None = MISSING
 
 
 class DataSource(BaseModel):

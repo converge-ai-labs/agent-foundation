@@ -342,18 +342,18 @@ class Fork(Message):
 
 
 class ThreadUpdate(_Frozen):
-    labels: Labels | None = None
-    mcp_headers: McpHeaders | None = None
-    execution: ExecutionOverride | None = None
+    labels: Labels | MISSING = MISSING
+    mcp_headers: McpHeaders | MISSING = MISSING
+    execution: ExecutionOverride | MISSING | None = MISSING
 
 
 class EntryUpdate(_Frozen):
     """Pending entries only; the original request digest never changes."""
 
-    delivery: Delivery | None = None
-    input: MessagePayload | None = None
-    agent_revision_id: ObjectId | None = None
-    options: RunOptions | None = None
+    delivery: Delivery | MISSING = MISSING
+    input: MessagePayload | MISSING = MISSING
+    agent_revision_id: ObjectId | MISSING | None = MISSING
+    options: RunOptions | MISSING = MISSING
 
 
 class InboxOrder(_Frozen):
@@ -518,10 +518,10 @@ class SpaceOrganizationStatus(_Frozen):
 class SessionUpdate(_Frozen):
     auto_recreate_lost_environment: bool | MISSING = MISSING
     # Omission preserves the value; explicit null clears it.
-    title: SessionTitle | None = None
-    origin: SessionOrigin | None = None
-    labels: Labels | None = None
-    memory: SessionMemorySettings | None = None
+    title: SessionTitle | MISSING | None = MISSING
+    origin: SessionOrigin | MISSING | None = MISSING
+    labels: Labels | MISSING = MISSING
+    memory: SessionMemorySettings | MISSING = MISSING
 
 
 class SessionQuery(_Frozen):

@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Response
 
-from a13n_service.infra.http import IfMatch, tagged
+from a13n_service.infra.http import IfMatch, etag_responses, tagged
 from a13n_service.runs.requests import CurrentRuntime
 from a13n_service.tenancy.requests import Actor, WorkspaceId
 
@@ -19,21 +19,21 @@ async def list_cloudflare_deployments(
     return await service.list_deployments(runtime, actor, workspace_id)
 
 
-@router.get("/{deployment_id}")
+@router.get("/{deployment_id}", responses=etag_responses())
 async def get_cloudflare_deployment(
     response: Response, workspace_id: WorkspaceId, deployment_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Deployment:
     return tagged(response, await service.get_deployment(runtime, actor, workspace_id, deployment_id))
 
 
-@router.post("", status_code=202)
+@router.post("", status_code=202, responses=etag_responses(202))
 async def create_cloudflare_deployment(
     response: Response, workspace_id: WorkspaceId, body: DeploymentCreate, actor: Actor, runtime: CurrentRuntime
 ) -> Deployment:
     return tagged(response, await service.create(runtime, actor, workspace_id, body))
 
 
-@router.post("/{deployment_id}/retry", status_code=202)
+@router.post("/{deployment_id}/retry", status_code=202, responses=etag_responses(202))
 async def retry_cloudflare_deployment(
     response: Response,
     workspace_id: WorkspaceId,
@@ -46,7 +46,7 @@ async def retry_cloudflare_deployment(
     return tagged(response, await service.retry(runtime, actor, workspace_id, deployment_id, body, if_match))
 
 
-@router.post("/{deployment_id}/retire", status_code=202)
+@router.post("/{deployment_id}/retire", status_code=202, responses=etag_responses(202))
 async def retire_cloudflare_deployment(
     response: Response,
     workspace_id: WorkspaceId,
@@ -58,7 +58,7 @@ async def retire_cloudflare_deployment(
     return tagged(response, await service.retire(runtime, actor, workspace_id, deployment_id, if_match))
 
 
-@router.post("/{deployment_id}/upgrade", status_code=202)
+@router.post("/{deployment_id}/upgrade", status_code=202, responses=etag_responses(202))
 async def upgrade_cloudflare_deployment(
     response: Response,
     workspace_id: WorkspaceId,
@@ -71,7 +71,7 @@ async def upgrade_cloudflare_deployment(
     return tagged(response, await service.upgrade(runtime, actor, workspace_id, deployment_id, body, if_match))
 
 
-@router.post("/{deployment_id}/cancel-upgrade", status_code=202)
+@router.post("/{deployment_id}/cancel-upgrade", status_code=202, responses=etag_responses(202))
 async def cancel_cloudflare_deployment_upgrade(
     response: Response,
     workspace_id: WorkspaceId,

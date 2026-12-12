@@ -15,7 +15,7 @@ from a13n_service.providers.browser.definition import ResizableBrowserProvider, 
 from a13n_service.resources.providers.service import resolve_provider
 from a13n_service.resources.providers.tables import BrowserProviderRow
 from a13n_service.runs.browsers import lifecycle, service
-from a13n_service.runs.browsers.schemas import Browser, RenewControl, Takeover, Viewer
+from a13n_service.runs.browsers.schemas import Browser, BrowserTakeover, BrowserViewer, RenewControl
 from a13n_service.runs.browsers.tables import BrowserBlockedRow, BrowserRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tables import ThreadRow
@@ -40,7 +40,13 @@ def lease_seconds(runtime: Runtime, requested: int | None) -> int:
 
 
 async def takeover(
-    runtime: Runtime, actor: Principal, workspace_id: str, browser_id: str, body: Takeover, *, if_match: str | None
+    runtime: Runtime,
+    actor: Principal,
+    workspace_id: str,
+    browser_id: str,
+    body: BrowserTakeover,
+    *,
+    if_match: str | None,
 ) -> Browser:
     async with transaction(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
@@ -128,7 +134,11 @@ async def renew(runtime: Runtime, actor: Principal, workspace_id: str, browser_i
         ):
             raise conflict("browser", browser_id, "browser_control_unavailable")
         if row.control == "human":
-            grant = Viewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer)) if row.viewer else None
+            grant = (
+                BrowserViewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer))
+                if row.viewer
+                else None
+            )
             if grant is None or grant.expires_at <= current:
                 raise conflict("browser", browser_id, "browser_viewer_expired")
         new_deadline = max(
@@ -188,7 +198,7 @@ def renewal_window(runtime: Runtime) -> timedelta:
     return recovery_window(runtime) + timedelta(seconds=2 * maintenance_interval(runtime))
 
 
-async def viewer(runtime: Runtime, actor: Principal, workspace_id: str, browser_id: str) -> Viewer:
+async def viewer(runtime: Runtime, actor: Principal, workspace_id: str, browser_id: str) -> BrowserViewer:
     async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
         row = await lifecycle.find(session, workspace_id, browser_id)
@@ -208,7 +218,7 @@ async def viewer(runtime: Runtime, actor: Principal, workspace_id: str, browser_
             or not await controller_allowed(session, runtime, row)
         ):
             raise conflict("browser", row.id, "browser_viewer_unavailable")
-        value = Viewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer))
+        value = BrowserViewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer))
         value.expires_at = min(value.expires_at, row.control_expires_at)
         if value.expires_at <= current:
             raise conflict("browser", row.id, "browser_viewer_expired")
@@ -254,7 +264,9 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
             return
         if row.control in {"draining", "human"}:
             previous = (
-                Viewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer)) if row.viewer else None
+                BrowserViewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer))
+                if row.viewer
+                else None
             )
             reason = None
             if row.control_expires_at is None or row.control_expires_at <= current:
@@ -356,7 +368,9 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
             assert granted is not None
             # Never replace a newer grant observation with an older URL/expiry.
             previous = (
-                Viewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer)) if row.viewer else None
+                BrowserViewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer))
+                if row.viewer
+                else None
             )
             if previous is not None and previous.expires_at > granted.expires_at:
                 return
@@ -364,7 +378,7 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
                 runtime,
                 row,
                 "viewer",
-                Viewer.model_validate(
+                BrowserViewer.model_validate(
                     {
                         **granted.state,
                         "url": granted.url,

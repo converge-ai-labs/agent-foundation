@@ -460,7 +460,7 @@
       ],
       "pagination": "none",
       "path": "/api/v1/threads/{thread_id}/tool-executions/{execution_id}/cancel",
-      "retry": "none",
+      "retry": "safe_repeat_post",
       "sdk_method": "cancel",
       "success_statuses": [
         202
@@ -625,7 +625,7 @@
       ],
       "pagination": "none",
       "path": "/api/v1/connections/callback",
-      "retry": "safe_read",
+      "retry": "none",
       "sdk_method": "get",
       "success_statuses": [
         200
@@ -1055,7 +1055,7 @@
       ],
       "pagination": "none",
       "path": "/api/v1/findings",
-      "retry": "none",
+      "retry": "safe_repeat_post",
       "sdk_method": "create",
       "success_statuses": [
         201
@@ -6400,7 +6400,7 @@
       ],
       "pagination": "none",
       "path": "/api/v1/threads/{thread_id}/tool-executions/{execution_id}/respond",
-      "retry": "none",
+      "retry": "safe_repeat_post",
       "sdk_method": "respond",
       "success_statuses": [
         200
@@ -6907,7 +6907,7 @@
       ],
       "pagination": "none",
       "path": "/api/v1/sessions/{session_id}/stream",
-      "retry": "safe_read",
+      "retry": "none",
       "sdk_method": "stream",
       "success_statuses": [
         200
@@ -7299,7 +7299,7 @@
       ],
       "pagination": "none",
       "path": "/api/v1/threads/{thread_id}/stream",
-      "retry": "safe_read",
+      "retry": "none",
       "sdk_method": "stream",
       "success_statuses": [
         200

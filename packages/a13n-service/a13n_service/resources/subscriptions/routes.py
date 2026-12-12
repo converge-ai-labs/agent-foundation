@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Response
 
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, etag_responses, mcp_operation, tagged
 from a13n_service.resources.requests import CurrentRuntime
 from a13n_service.resources.subscriptions import service
 from a13n_service.resources.subscriptions.schemas import (
@@ -19,7 +19,13 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = APIRouter(prefix="/api/v1/subscriptions", tags=["subscriptions"])
 
 
-@router.post("", response_model=CreatedSubscription, status_code=201, openapi_extra={"x-a13n-mcp": True})
+@router.post(
+    "",
+    responses=etag_responses(201),
+    response_model=CreatedSubscription,
+    status_code=201,
+    openapi_extra=mcp_operation("write"),
+)
 async def create_subscription(
     response: Response, workspace_id: WorkspaceId, body: SubscriptionCreate, actor: Actor, runtime: CurrentRuntime
 ) -> CreatedSubscription:
@@ -37,7 +43,7 @@ async def create_subscription(
     return tagged(response, result)
 
 
-@router.get("", response_model=SubscriptionPage, openapi_extra={"x-a13n-mcp": True})
+@router.get("", response_model=SubscriptionPage, openapi_extra=mcp_operation("read"))
 async def list_subscriptions(
     workspace_id: WorkspaceId,
     actor: Actor,
@@ -50,7 +56,9 @@ async def list_subscriptions(
     )
 
 
-@router.get("/{subscription_id}", response_model=Subscription, openapi_extra={"x-a13n-mcp": True})
+@router.get(
+    "/{subscription_id}", responses=etag_responses(), response_model=Subscription, openapi_extra=mcp_operation("read")
+)
 async def get_subscription(
     response: Response, workspace_id: WorkspaceId, subscription_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Subscription:
@@ -58,7 +66,9 @@ async def get_subscription(
     return tagged(response, result)
 
 
-@router.patch("/{subscription_id}", response_model=Subscription, openapi_extra={"x-a13n-mcp": True})
+@router.patch(
+    "/{subscription_id}", responses=etag_responses(), response_model=Subscription, openapi_extra=mcp_operation("write")
+)
 async def update_subscription(
     response: Response,
     workspace_id: WorkspaceId,
@@ -82,7 +92,7 @@ async def update_subscription(
     return tagged(response, result)
 
 
-@router.delete("/{subscription_id}", status_code=204, openapi_extra={"x-a13n-mcp": True})
+@router.delete("/{subscription_id}", status_code=204, openapi_extra=mcp_operation("write"))
 async def delete_subscription(
     workspace_id: WorkspaceId, subscription_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> Response:
@@ -92,7 +102,7 @@ async def delete_subscription(
     return Response(status_code=204)
 
 
-@router.get("/{subscription_id}/deliveries", response_model=DeliveryPage, openapi_extra={"x-a13n-mcp": True})
+@router.get("/{subscription_id}/deliveries", response_model=DeliveryPage, openapi_extra=mcp_operation("read"))
 async def list_deliveries(
     workspace_id: WorkspaceId,
     subscription_id: str,
@@ -109,7 +119,7 @@ async def list_deliveries(
 @router.post(
     "/{subscription_id}/deliveries/{delivery_id}/redeliver",
     response_model=WebhookDelivery,
-    openapi_extra={"x-a13n-mcp": True},
+    openapi_extra=mcp_operation("write"),
 )
 async def redeliver(
     workspace_id: WorkspaceId, subscription_id: str, delivery_id: str, actor: Actor, runtime: CurrentRuntime

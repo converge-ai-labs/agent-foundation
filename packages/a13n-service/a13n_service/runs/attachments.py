@@ -39,7 +39,7 @@ from pydantic_ai.profiles import ModelProfile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.errors import ServiceError, invalid
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents import stored
@@ -140,10 +140,11 @@ class Recipient:
             return "text"
         if self.primary:
             return "file"
-        raise ServiceError(
-            "invalid_argument",
-            "The model cannot read this file and the run has no environment to place it in",
-            {"field": field, "reason": "environment_required", "media_type": media_type},
+        raise invalid(
+            field,
+            "environment_required",
+            message="The model cannot read this file and the run has no environment to place it in",
+            details={"media_type": media_type},
         )
 
 
@@ -217,10 +218,11 @@ async def _place(environment: BoundEnvironment, file: Attached, name: str) -> st
                 await placement.write(files, path, await file.read())
     except EnvironmentError as error:
         if error.code in _REFUSED or error.retry_hint == "request_change":
-            raise ServiceError(
-                "invalid_argument",
-                "The environment refused to place this file",
-                {"field": file.field, "reason": "placement_refused", "code": error.code},
+            raise invalid(
+                file.field,
+                "placement_refused",
+                message="The environment refused to place this file",
+                details={"code": error.code},
             ) from None
         raise ServiceError(
             "unavailable",

@@ -3,6 +3,7 @@
 import re
 from collections.abc import Sequence
 
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import ColumnElement, Select, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -341,13 +342,13 @@ async def update_session(
         require_match(if_match, row.id, row.version)
         if isinstance(body.auto_recreate_lost_environment, bool):
             row.auto_recreate_lost_environment = body.auto_recreate_lost_environment
-        if "title" in body.model_fields_set:
+        if body.title is not MISSING:
             row.title = body.title
-        if "origin" in body.model_fields_set:
+        if body.origin is not MISSING:
             row.origin = body.origin.model_dump(mode="json") if body.origin is not None else None
-        if body.labels is not None:
+        if body.labels is not MISSING:
             row.labels = dict(body.labels)
-        if body.memory is not None:
+        if body.memory is not MISSING:
             require_conversation(row)
             await configure(session, row, body.memory)
         await session.flush()

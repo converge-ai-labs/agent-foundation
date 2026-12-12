@@ -91,9 +91,9 @@ async def test_memories_are_configured_with_preconditions_and_guides(service) ->
     assert memory["always_load"] == ["README.md"]
     for always_load, field in ((["../x"], "always_load.0"), (["a.md", "a.md"], "always_load")):
         refused = await service.client.post(base, json={"name": "Bad", "always_load": always_load})
-        assert refused.status_code == 400 and refused.json()["error"]["details"]["field"] == field
+        assert refused.status_code == 400 and refused.json()["error"]["details"]["fields"][0]["field"] == field
     oversized = await service.client.post(base, json={"name": "Big", "guidance": {"custom": "x" * 16385}})
-    assert oversized.status_code == 400 and oversized.json()["error"]["details"]["field"] == "guidance"
+    assert oversized.status_code == 400 and oversized.json()["error"]["details"]["fields"][0]["field"] == "guidance"
 
     item = f"{base}/{memory['id']}"
     rules = {
@@ -160,7 +160,7 @@ async def test_files_change_under_their_etags_and_each_change_is_one_revision(se
     ):
         refused = await service.client.post(base, json=body)
         assert refused.status_code == status, refused.text
-        assert field is None or refused.json()["error"]["details"]["field"] == field
+        assert field is None or refused.json()["error"]["details"]["fields"][0]["field"] == field
 
     item = f"{base}/prefs.md"
     read = await service.client.get(item)

@@ -164,7 +164,10 @@ async def update_credential(
         row = await find_row(session, actor, CredentialRow, scope, credential_id, "write", lock=True)
         require_operator_managed(row)
         require_match(if_match, row.id, row.version)
-        if record_update(session, actor, row, assign(row, given(body, "name", "description"))):
+        values = given(body, "name", "description")
+        if "description" in values and values["description"] is None:
+            values["description"] = ""
+        if record_update(session, actor, row, assign(row, values)):
             await session.flush()
         return Credential.model_validate(row)
 

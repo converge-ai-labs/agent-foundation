@@ -75,8 +75,7 @@ async def test_asset_lifecycle_from_upload_to_retirement(service) -> None:  # ty
             await require_usable(session, service.tenant.workspace_id, {"content.0.asset_id": asset["id"]})
         actions = set((await session.scalars(select(AuditEventRow.action))).all())
     assert refused.value.details == {
-        "field": "content.0.asset_id",
-        "reason": "not_usable",
+        "fields": [{"field": "content.0.asset_id", "reason": "not_usable"}],
         "kind": "asset",
         "id": asset["id"],
     }

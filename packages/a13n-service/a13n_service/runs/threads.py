@@ -4,6 +4,7 @@ and the thread resource's reads and settings."""
 from collections.abc import Sequence
 from typing import Literal
 
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, load_only
@@ -323,13 +324,13 @@ async def update(
         scope = await workspace_scope(session, actor, workspace_id, "run")
         thread = await get_thread(session, scope.workspace_id, thread_id, lock=True)
         require_match(if_match, thread.id, thread.version)
-        if body.labels is not None:
+        if body.labels is not MISSING:
             thread.labels = dict(body.labels)
-        if "execution" in body.model_fields_set:
+        if body.execution is not MISSING:
             require_open(thread)
             current = ExecutionOverride.model_validate(thread.execution or {})
             thread.execution = current.patch(body.execution).model_dump(exclude_none=True) if body.execution else None
-        if body.mcp_headers is not None:
+        if body.mcp_headers is not MISSING:
             require_open(thread)
             await validate_caller_headers(session, scope.workspace_id, body.mcp_headers)
             thread.mcp_headers = dict(body.mcp_headers)

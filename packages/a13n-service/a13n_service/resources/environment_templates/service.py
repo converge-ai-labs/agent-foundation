@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import JsonValue, ValidationError
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import ColumnElement, Integer, SQLColumnExpression, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -203,7 +204,7 @@ async def update_template(
         require_match(if_match, row.id, row.version)
         if config_changes is not None:
             if (
-                body.provider_id is not None
+                body.provider_id is not MISSING
                 and body.provider_id != row.provider_id
                 and "recipe" not in config_changes.model_fields_set
             ):
@@ -214,9 +215,9 @@ async def update_template(
                 )
                 body = body.model_copy(update={"config": config})
         values = given(body, "provider_id", "name", "labels", "enabled")
-        if body.provider_id is not None or body.config is not None:
-            provider_id = body.provider_id or row.provider_id
-            config = body.config or TemplateConfig.model_validate(row.config)
+        if body.provider_id is not MISSING or body.config is not MISSING:
+            provider_id = row.provider_id if body.provider_id is MISSING else body.provider_id
+            config = TemplateConfig.model_validate(row.config) if body.config is MISSING else body.config
             values["config"] = await _validated_config(
                 session, actor, scope, provider_id, config, registry, current=row, recipe_type=recipe_type
             )

@@ -422,7 +422,7 @@ On create, omission of both fields selects the provider's default. For compatibi
 
 On patch, omission of both fields preserves the policy. A `pricing` entry or `null` without a mode selects `custom` or `none`, respectively. Explicit `custom` takes the supplied entry or retains an existing custom entry if `pricing` is omitted; explicit null is invalid. Explicit `catalog` or `none` clears stored pricing and rejects a supplied entry. `pricing_mode` cannot be null.
 
-The pricing read endpoints show the current effective entry, independent of the Model's version. Catalog changes leave saved Model fields and its strong ETag unchanged. Ordinary run attempts and background compaction capture one catalog snapshot at planning; later attempts can select newer prices. The source of the quote is `catalog` or `custom` according to the selected policy. Usage already recorded retains its dispatch-time price snapshot. Alpha native Realtime has its own accounting path.
+A pricing entry exposes its optional context window as `context_window_tokens`. The pricing read endpoints show the current effective entry, independent of the Model's version. Catalog changes leave saved Model fields and its strong ETag unchanged. Ordinary run attempts and background compaction capture one catalog snapshot at planning; later attempts can select newer prices. The source of the quote is `catalog` or `custom` according to the selected policy. Usage already recorded retains its dispatch-time price snapshot. Alpha native Realtime has its own accounting path.
 
 ### Image input policy
 

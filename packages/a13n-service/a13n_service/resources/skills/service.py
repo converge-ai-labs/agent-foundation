@@ -279,7 +279,10 @@ async def update_skill(
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
         head = await revisions.open_head(session, SkillRow, scope.workspace_id, skill_id, if_match)
-        await revisions.update_head(session, actor, head, given(body, "name", "description", "labels"))
+        values = given(body, "name", "description", "labels")
+        if "description" in values and values["description"] is None:
+            values["description"] = ""
+        await revisions.update_head(session, actor, head, values)
         return await _view(session, head)
 
 

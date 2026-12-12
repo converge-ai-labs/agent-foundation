@@ -574,7 +574,7 @@ async def test_inline_creation_shares_the_managed_quota_and_requires_a_valid_rec
     body = {"name": "Custom", "provider_id": env.provider["id"]}
     invalid = await env.client.post(url, json=body | {"recipe": {"unknown": True}})
     assert invalid.status_code == 400, invalid.text
-    assert invalid.json()["error"]["details"]["field"] == "recipe"
+    assert invalid.json()["error"]["details"]["fields"][0]["field"] == "recipe"
     invalid = await env.client.post(url, json=body | {"idle_policy": {}, "reclamation": {}})
     assert invalid.status_code == 400, invalid.text
     created = await env.client.post(url, json=body | {"recipe": {"image": "custom"}})

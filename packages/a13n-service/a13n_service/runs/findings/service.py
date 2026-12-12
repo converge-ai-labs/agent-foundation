@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 
 from a13n_harness.observation import redact_json
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -173,14 +174,14 @@ async def update_finding(
         row = await find_row(session, actor, FindingRow, scope, finding_id, "write", lock=True)
         require_match(if_match, row.id, row.version)
         changes = body.model_dump(exclude_unset=True)
-        if "assessment_note" in changes:
+        if body.assessment_note is not MISSING:
             note = str(redact_json(body.assessment_note or ""))
             if len(note) > 2048:
                 raise invalid("assessment_note", "redacted note exceeds 2048 characters")
             changes["assessment_note"] = note
-        elif body.assessment is not None and body.assessment != row.assessment:
+        elif body.assessment is not MISSING and body.assessment != row.assessment:
             changes["assessment_note"] = ""
-        if body.closed is not None and body.closed != row.closed:
+        if body.closed is not MISSING and body.closed != row.closed:
             changes["closed_at"] = await now(session) if body.closed else None
         changed = assign(row, changes)
         if record_update(session, actor, row, changed):

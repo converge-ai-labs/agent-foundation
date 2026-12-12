@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.db import transaction, violated_constraint
-from a13n_service.infra.errors import IDEMPOTENCY_KEY_REUSED, ServiceError, conflict
+from a13n_service.infra.errors import IDEMPOTENCY_KEY_REUSED, conflict, invalid
 from a13n_service.resources.assets.service import require_usable
 from a13n_service.runs.accept import Source, start_run
 from a13n_service.runs.attachments import asset_fields
@@ -38,20 +38,14 @@ def normalize(pending: Pending, request: Resume, *, output_bytes: int) -> Resume
         if actual != expected:
             missing: list[JsonValue] = list(sorted(expected - actual))
             unexpected: list[JsonValue] = list(sorted(actual - expected))
-            raise ServiceError(
-                "invalid_argument",
-                "Results must exactly cover the pending category",
-                {
-                    "field": category,
-                    "reason": "pending_coverage_mismatch",
-                    "missing": missing,
-                    "unexpected": unexpected,
-                },
+            raise invalid(
+                category,
+                "pending_coverage_mismatch",
+                message="Results must exactly cover the pending category",
+                details={"missing": missing, "unexpected": unexpected},
             )
     if request.input is not None and any(item.terminal for item in pending.calls):
-        raise ServiceError(
-            "invalid_argument", "Send new input separately from a terminal tool result", {"field": "input"}
-        )
+        raise invalid("input", "invalid_argument", message="Send new input separately from a terminal tool result")
     calls = dict(request.calls)
     for item in pending.calls:
         result = calls[item.tool_call_id]
@@ -63,10 +57,11 @@ def normalize(pending: Pending, request: Resume, *, output_bytes: int) -> Resume
             try:
                 value = validate_user_question_result(item.arguments, result.value)
             except ValueError as error:
-                raise ServiceError(
-                    "invalid_argument",
-                    "Question response does not match the pending question",
-                    {"field": "calls", "reason": "invalid_question_response", "id": item.tool_call_id},
+                raise invalid(
+                    "calls",
+                    "invalid_question_response",
+                    message="Question response does not match the pending question",
+                    details={"id": item.tool_call_id},
                 ) from error
             calls[item.tool_call_id] = Returned.model_validate({"status": "returned", "value": value})
     return Resume(approvals=request.approvals, calls=calls, input=request.input)

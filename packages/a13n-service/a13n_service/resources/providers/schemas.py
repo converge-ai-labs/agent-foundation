@@ -7,6 +7,7 @@ from a13n_harness.providers.authentication import Authentication
 from a13n_harness.providers.model.headers import ExtraHeaders, HeaderName, HeaderValue, normalize_header_names
 from a13n_harness.spec import HarnessModelCharacteristics
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.providers.registry import WebOperation
 
@@ -30,13 +31,13 @@ class ProviderCreate(BaseModel):
 
 class ProviderUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str | None = Field(default=None, min_length=1, max_length=128)
+    name: str | MISSING = Field(default=MISSING, min_length=1, max_length=128)
     # Replaces the whole configuration.
-    config: dict[str, JsonValue] | None = None
+    config: dict[str, JsonValue] | MISSING = MISSING
     # Replaced whole when present; `null` removes it; omitted leaves it unchanged.
-    credential: Credential | None = Field(default=None, repr=False, json_schema_extra={"writeOnly": True})
-    extra_headers: HeaderUpdates = Field(default_factory=dict, repr=False, json_schema_extra={"writeOnly": True})
-    enabled: bool | None = None
+    credential: Credential | MISSING | None = Field(default=MISSING, repr=False, json_schema_extra={"writeOnly": True})
+    extra_headers: HeaderUpdates | MISSING = Field(default=MISSING, repr=False, json_schema_extra={"writeOnly": True})
+    enabled: bool | MISSING = MISSING
 
 
 class Provider(BaseModel):

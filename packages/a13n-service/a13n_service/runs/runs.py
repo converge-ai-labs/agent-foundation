@@ -135,7 +135,7 @@ async def agent(storage: Storage, actor: Principal, workspace_id: str, run_id: s
     )
 
 
-async def _summaries(session: AsyncSession, values: Sequence[RunView]) -> list[read_views.RunSummary]:
+async def _summaries(session: AsyncSession, values: Sequence[RunView]) -> list[read_views.RunCompact]:
     ids = {value.agent_id for value in values}
     names = (
         dict((await session.execute(select(AgentRow.id, AgentRow.name).where(AgentRow.id.in_(ids)))).tuples().all())
@@ -145,7 +145,7 @@ async def _summaries(session: AsyncSession, values: Sequence[RunView]) -> list[r
     return [read_views.run_summary(value, names.get(value.agent_id)) for value in values]
 
 
-async def compact_view(storage: Storage, value: RunView) -> read_views.RunSummary:
+async def compact_view(storage: Storage, value: RunView) -> read_views.RunCompact:
     """Project an already-authorized Run, resolving its Agent's current display name in one short read."""
     async with short_session(storage) as session:
         return (await _summaries(session, [value]))[0]

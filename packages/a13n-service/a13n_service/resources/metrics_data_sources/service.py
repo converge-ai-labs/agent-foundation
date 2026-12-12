@@ -4,6 +4,7 @@ import hashlib
 import json
 from typing import Literal
 
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
@@ -231,10 +232,10 @@ def _credentials_update(
             stored, supplied = row.query_credentials, body.query_credentials
         field = f"{channel}_credentials"
         if new is None:
-            if supplied is not None:
+            if supplied is not None and supplied is not MISSING:
                 raise invalid(field, "credentials require their destination")
             changes[field] = None
-        elif field in body.model_fields_set:
+        elif supplied is not MISSING:
             changes[field] = seal(keys, row, channel, supplied)
         elif stored is not None and old is not None and old.endpoint != new.endpoint:
             raise invalid(field, "replace or clear credentials when changing their destination")
@@ -251,7 +252,7 @@ async def update_source(
     if_match: str | None,
 ) -> DataSource:
     action = "metrics_data_source.update"
-    if body.config is not None:
+    if body.config is not MISSING:
         async with administering_workspace(
             runtime.storage, runtime.access, actor, workspace_id, action=action, reading=True
         ) as (session, scope):
@@ -266,7 +267,7 @@ async def update_source(
         require_match(if_match, row.id, row.version)
         if row.builtin:
             raise conflict(row.KIND, row.id, "builtin_data_source")
-        config = body.config or Configuration.model_validate(row.config)
+        config = Configuration.model_validate(row.config) if body.config is MISSING else body.config
         values = given(body, "name", "enabled")
         values["config"] = config.model_dump(mode="json")
         values.update(_credentials_update(runtime.keys, row, body, config))

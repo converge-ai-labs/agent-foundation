@@ -1,7 +1,9 @@
 import { expect, test } from "vitest";
+import { ApiError } from "../../service-client";
 import {
   hasPluginForm,
   instanceNameError,
+  pluginValidationIndex,
   suggestedInstanceName,
   validatePluginSettings,
 } from "./plugins";
@@ -46,4 +48,23 @@ test("suggests distinct valid names and rejects invalid or duplicate instance na
   ).toBeUndefined();
   for (const name of ["", "1name", "with space", "a".repeat(129)])
     expect(instanceNameError(name, [])).toBeDefined();
+});
+
+test("finds the affected plugin even when another field was also rejected", () => {
+  const error = new ApiError(
+    400,
+    "invalid_argument",
+    "Invalid configuration",
+    {
+      fields: [
+        { field: "name", reason: "string_type" },
+        {
+          field: "body.config.plugins.2.settings.value",
+          reason: "string_type",
+        },
+      ],
+    },
+    null,
+  );
+  expect(pluginValidationIndex(error)).toBe(2);
 });

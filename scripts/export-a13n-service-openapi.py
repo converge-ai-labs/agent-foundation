@@ -128,7 +128,7 @@ def validate_overlay(openapi: dict, overlay: object) -> None:
             "pagination": pagination,
             "retry": (
                 "safe_read"
-                if method in {"GET", "HEAD"}
+                if method in {"GET", "HEAD"} and operation.get("x-a13n-retry") != "none"
                 else "idempotent_keyed_post"
                 if keyed
                 else "safe_repeat_post"

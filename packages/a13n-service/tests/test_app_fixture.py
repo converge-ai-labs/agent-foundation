@@ -15,6 +15,7 @@ from a13n_service import mcp as mcp_module
 from a13n_service.app import build_app
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.db import Storage
+from a13n_service.infra.http import mcp_operation
 from a13n_service.mcp import build_mcp
 from a13n_service.runs.claim import claim
 from a13n_service.runs.platform_tokens import issue
@@ -179,7 +180,7 @@ async def test_service_apps_copy_the_contract_without_recompiling_it(
 
     probe = APIRouter(prefix="/api/v1/direct-probe")
 
-    @probe.get("/ok", operation_id="direct_probe_ok", openapi_extra={"x-a13n-mcp": True})
+    @probe.get("/ok", operation_id="direct_probe_ok", openapi_extra=mcp_operation("read"))
     async def direct_probe_ok() -> dict[str, bool]:
         return {"ok": True}
 
@@ -276,7 +277,7 @@ def test_service_apps_compile_extensions_and_preserve_worker_roles(
     service_app(settings=settings)  # Assemble OSS before introducing another API composition.
     router = APIRouter(prefix="/api/v1/fixture")
 
-    @router.get("/extension", operation_id="fixture_extension", openapi_extra={"x-a13n-mcp": True})
+    @router.get("/extension", operation_id="fixture_extension", openapi_extra=mcp_operation("read"))
     async def extension() -> dict[str, str]:
         return {"name": "extension"}
 

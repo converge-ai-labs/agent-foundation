@@ -2,6 +2,7 @@
 
 from a13n_harness.providers.memory import MemoryAccess
 from pydantic import BaseModel, ConfigDict
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.resources.memories.schemas import MemoryMount
 
@@ -31,8 +32,8 @@ class MemoryMountUpdate(BaseModel):
     """Fields left out stay unchanged."""
 
     model_config = ConfigDict(extra="forbid")
-    access: MemoryAccess | None = None
-    recall: bool | None = None
+    access: MemoryAccess | MISSING = MISSING
+    recall: bool | MISSING = MISSING
 
 
 class MemoryMountPage(BaseModel):

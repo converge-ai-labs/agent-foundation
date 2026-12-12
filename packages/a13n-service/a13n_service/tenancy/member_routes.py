@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Response
 
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
+from a13n_service.infra.http import LOGIN_SESSION_ONLY, IfMatch, PageLimit, etag_responses, tagged
 from a13n_service.tenancy import api_keys, grants, invitations, invite_links, service_accounts, users
 from a13n_service.tenancy.access import OrganizationPath, WorkspacePath
 from a13n_service.tenancy.requests import Actor, CurrentRuntime
@@ -54,7 +54,11 @@ async def list_members(
     )
 
 
-@router.post(ORGANIZATION + "/members/{user_id}/password-reset", response_model=PasswordResetReceipt)
+@router.post(
+    ORGANIZATION + "/members/{user_id}/password-reset",
+    response_model=PasswordResetReceipt,
+    openapi_extra=LOGIN_SESSION_ONLY,
+)
 async def reset_member_password(
     organization_id: str, user_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> PasswordResetReceipt:
@@ -129,7 +133,9 @@ async def list_organization_invitations(
     return await invitations.list_invitations(runtime.storage, runtime.access, actor, path, limit=limit, cursor=cursor)
 
 
-@router.post(ORGANIZATION + "/invitations", response_model=InvitationReceipt, status_code=201)
+@router.post(
+    ORGANIZATION + "/invitations", response_model=InvitationReceipt, status_code=201, openapi_extra=LOGIN_SESSION_ONLY
+)
 async def create_organization_invitation(
     organization_id: str, body: InvitationCreate, actor: Actor, runtime: CurrentRuntime
 ) -> InvitationReceipt:
@@ -138,7 +144,11 @@ async def create_organization_invitation(
     )
 
 
-@router.post(ORGANIZATION + "/invitations/{invitation_id}/resend", response_model=InvitationReceipt)
+@router.post(
+    ORGANIZATION + "/invitations/{invitation_id}/resend",
+    response_model=InvitationReceipt,
+    openapi_extra=LOGIN_SESSION_ONLY,
+)
 async def resend_organization_invitation(
     organization_id: str, invitation_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> InvitationReceipt:
@@ -154,7 +164,9 @@ async def resend_organization_invitation(
     )
 
 
-@router.post(ORGANIZATION + "/invitations/{invitation_id}/revoke", response_model=Invitation)
+@router.post(
+    ORGANIZATION + "/invitations/{invitation_id}/revoke", response_model=Invitation, responses=etag_responses()
+)
 async def revoke_organization_invitation(
     response: Response,
     organization_id: str,
@@ -180,7 +192,9 @@ async def list_workspace_invitations(
     return await invitations.list_invitations(runtime.storage, runtime.access, actor, path, limit=limit, cursor=cursor)
 
 
-@router.post(WORKSPACE + "/invitations", response_model=InvitationReceipt, status_code=201)
+@router.post(
+    WORKSPACE + "/invitations", response_model=InvitationReceipt, status_code=201, openapi_extra=LOGIN_SESSION_ONLY
+)
 async def create_workspace_invitation(
     workspace_id: str, body: InvitationCreate, actor: Actor, runtime: CurrentRuntime
 ) -> InvitationReceipt:
@@ -189,7 +203,11 @@ async def create_workspace_invitation(
     )
 
 
-@router.post(WORKSPACE + "/invitations/{invitation_id}/resend", response_model=InvitationReceipt)
+@router.post(
+    WORKSPACE + "/invitations/{invitation_id}/resend",
+    response_model=InvitationReceipt,
+    openapi_extra=LOGIN_SESSION_ONLY,
+)
 async def resend_workspace_invitation(
     workspace_id: str, invitation_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> InvitationReceipt:
@@ -205,7 +223,7 @@ async def resend_workspace_invitation(
     )
 
 
-@router.post(WORKSPACE + "/invitations/{invitation_id}/revoke", response_model=Invitation)
+@router.post(WORKSPACE + "/invitations/{invitation_id}/revoke", response_model=Invitation, responses=etag_responses())
 async def revoke_workspace_invitation(
     response: Response,
     workspace_id: str,
@@ -233,7 +251,9 @@ async def list_organization_invite_links(
     )
 
 
-@router.post(ORGANIZATION + "/invite-links", response_model=InviteLinkReceipt, status_code=201)
+@router.post(
+    ORGANIZATION + "/invite-links", response_model=InviteLinkReceipt, status_code=201, openapi_extra=LOGIN_SESSION_ONLY
+)
 async def create_organization_invite_link(
     organization_id: str, body: InviteLinkCreate, actor: Actor, runtime: CurrentRuntime
 ) -> InviteLinkReceipt:
@@ -242,7 +262,7 @@ async def create_organization_invite_link(
     )
 
 
-@router.post(ORGANIZATION + "/invite-links/{link_id}/revoke", response_model=InviteLink)
+@router.post(ORGANIZATION + "/invite-links/{link_id}/revoke", response_model=InviteLink, responses=etag_responses())
 async def revoke_organization_invite_link(
     response: Response,
     organization_id: str,
@@ -268,7 +288,9 @@ async def list_workspace_invite_links(
     )
 
 
-@router.post(WORKSPACE + "/invite-links", response_model=InviteLinkReceipt, status_code=201)
+@router.post(
+    WORKSPACE + "/invite-links", response_model=InviteLinkReceipt, status_code=201, openapi_extra=LOGIN_SESSION_ONLY
+)
 async def create_workspace_invite_link(
     workspace_id: str, body: InviteLinkCreate, actor: Actor, runtime: CurrentRuntime
 ) -> InviteLinkReceipt:
@@ -277,7 +299,7 @@ async def create_workspace_invite_link(
     )
 
 
-@router.post(WORKSPACE + "/invite-links/{link_id}/revoke", response_model=InviteLink)
+@router.post(WORKSPACE + "/invite-links/{link_id}/revoke", response_model=InviteLink, responses=etag_responses())
 async def revoke_workspace_invite_link(
     response: Response,
     workspace_id: str,
@@ -303,7 +325,9 @@ async def list_service_accounts(
     )
 
 
-@router.post(WORKSPACE + "/service-accounts", response_model=ServiceAccount, status_code=201)
+@router.post(
+    WORKSPACE + "/service-accounts", response_model=ServiceAccount, status_code=201, responses=etag_responses(201)
+)
 async def create_service_account(
     response: Response, workspace_id: str, body: ServiceAccountCreate, actor: Actor, runtime: CurrentRuntime
 ) -> ServiceAccount:
@@ -313,7 +337,7 @@ async def create_service_account(
     )
 
 
-@router.get(WORKSPACE + "/service-accounts/{account_id}", response_model=ServiceAccount)
+@router.get(WORKSPACE + "/service-accounts/{account_id}", response_model=ServiceAccount, responses=etag_responses())
 async def get_service_account(
     response: Response, workspace_id: str, account_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> ServiceAccount:
@@ -323,7 +347,7 @@ async def get_service_account(
     )
 
 
-@router.patch(WORKSPACE + "/service-accounts/{account_id}", response_model=ServiceAccount)
+@router.patch(WORKSPACE + "/service-accounts/{account_id}", response_model=ServiceAccount, responses=etag_responses())
 async def update_service_account(
     response: Response,
     workspace_id: str,
@@ -341,7 +365,7 @@ async def update_service_account(
     )
 
 
-@router.delete(WORKSPACE + "/service-accounts/{account_id}", response_model=ServiceAccount)
+@router.delete(WORKSPACE + "/service-accounts/{account_id}", response_model=ServiceAccount, responses=etag_responses())
 async def delete_service_account(
     response: Response,
     workspace_id: str,
@@ -372,7 +396,12 @@ async def list_service_account_keys(
     )
 
 
-@router.post(WORKSPACE + "/service-accounts/{account_id}/keys", response_model=IssuedKey, status_code=201)
+@router.post(
+    WORKSPACE + "/service-accounts/{account_id}/keys",
+    response_model=IssuedKey,
+    status_code=201,
+    openapi_extra=LOGIN_SESSION_ONLY,
+)
 async def create_service_account_key(
     workspace_id: str, account_id: str, body: KeyCreate, actor: Actor, runtime: CurrentRuntime
 ) -> IssuedKey:
@@ -396,7 +425,7 @@ async def list_workspace_keys(
     )
 
 
-@router.delete(WORKSPACE + "/keys/{key_id}", response_model=ApiKey)
+@router.delete(WORKSPACE + "/keys/{key_id}", response_model=ApiKey, responses=etag_responses())
 async def revoke_workspace_key(
     response: Response, workspace_id: str, key_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
 ) -> ApiKey:

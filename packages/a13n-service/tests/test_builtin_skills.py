@@ -235,4 +235,4 @@ async def test_workspace_skill_cannot_overwrite_selected_builtin_name(service, s
         },
     )
     assert response.status_code == 400, response.text
-    assert response.json()["error"]["details"]["field"] == "skills.0"
+    assert response.json()["error"]["details"]["fields"][0]["field"] == "skills.0"

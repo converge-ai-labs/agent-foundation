@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from typing import cast
 
 from a13n_harness import ModelCapability
-from a13n_harness.pricing import ModelCostQuoteSource, ModelPricingEntry, PricingCatalog
+from a13n_harness.pricing import ModelCostQuoteSource, PricingCatalog
+from a13n_harness.pricing import ModelPricingEntry as HarnessModelPricingEntry
 from a13n_harness.providers.model.definition import ModelProviderDefinition
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from pydantic import BaseModel, JsonValue
@@ -37,6 +38,7 @@ from a13n_service.resources.models.schemas import (
     ModelDuplicate,
     ModelPage,
     ModelPricing,
+    ModelPricingEntry,
     ModelUpdate,
 )
 from a13n_service.resources.models.tables import ModelRow
@@ -59,7 +61,7 @@ class ResolvedModel:
     key: str
     version: int
     config: ModelConfig
-    pricing: ModelPricingEntry | None
+    pricing: HarnessModelPricingEntry | None
     provider: ResolvedProvider
     pricing_source: ModelCostQuoteSource = "custom"
 
@@ -85,7 +87,7 @@ async def resolve_model(
         session, actor, ModelProviderRow, scope, row.provider_id, verb=verb, authority=authority
     )
     config = ModelConfig.model_validate(row.config)
-    price = _pricing(row)
+    price: HarnessModelPricingEntry | None = _pricing(row)
     source: ModelCostQuoteSource = "custom"
     if row.pricing_mode == "catalog" and catalog is not None:
         price = catalog_price(catalog, provider.type, provider.config, config)
@@ -149,7 +151,7 @@ async def duplicate_model(
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
         source = await _find(session, actor, scope, key, "read")
-        original = Model.model_validate(source)
+        original = _view(source)
         copy = ModelCreate(
             key=body.key,
             name=body.name or copy_name(source.name, 128),
@@ -194,7 +196,7 @@ async def _insert_model(
         description=body.description,
         config=body.config.model_dump(mode="json"),
         pricing_mode=mode,
-        pricing=_dump(body.pricing),
+        pricing=_dump_pricing(body.pricing),
         catalog_ref=_dump(body.catalog_ref),
         enabled=body.enabled,
         created_by_id=actor.id,
@@ -207,13 +209,13 @@ async def _insert_model(
         audit_row(session, actor, row, "create", {"key": key})
     else:
         audit_row(session, actor, row, "duplicate", {"key": key, "source_id": source.id})
-    return Model.model_validate(row)
+    return _view(row)
 
 
 async def get_model(storage: Storage, actor: Principal, workspace_id: str, key: str) -> Model:
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
-        return Model.model_validate(await _find(session, actor, scope, key, "read"))
+        return _view(await _find(session, actor, scope, key, "read"))
 
 
 async def list_models(
@@ -260,9 +262,7 @@ async def list_models(
                     statuses[row.key] = pricing_status(row.pricing_mode, price)
                 else:
                     statuses[row.key] = "priced" if row.pricing_mode == "custom" else "off"
-    return ModelPage(
-        items=[Model.model_validate(row) for row in rows], next_cursor=next_cursor, pricing_status_by_key=statuses
-    )
+    return ModelPage(items=[_view(row) for row in rows], next_cursor=next_cursor, pricing_status_by_key=statuses)
 
 
 async def get_model_pricing(storage: Storage, actor: Principal, workspace_id: str, key: str) -> ModelPricing:
@@ -270,7 +270,7 @@ async def get_model_pricing(storage: Storage, actor: Principal, workspace_id: st
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
         row = await _find(session, actor, scope, key, "read")
-        price = _pricing(row)
+        price: HarnessModelPricingEntry | None = _pricing(row)
         mode = row.pricing_mode
         if mode == "catalog":
             provider = await find_row(
@@ -278,7 +278,9 @@ async def get_model_pricing(storage: Storage, actor: Principal, workspace_id: st
             )
             price = catalog_price(catalog, provider.type, provider.config, ModelConfig.model_validate(row.config))
     source = mode if mode != "none" and price is not None else None
-    return ModelPricing(status=pricing_status(mode, price), effective_pricing=price, source=source)
+    return ModelPricing(
+        status=pricing_status(mode, price), effective_pricing=ModelPricingEntry.from_pricing(price), source=source
+    )
 
 
 async def preview_model_catalog_pricing(
@@ -305,7 +307,9 @@ async def preview_model_catalog_pricing(
             _check_api(definition, model)
         price = catalog_price(catalog, provider.type, provider.config, model)
     return ModelPricing(
-        status=pricing_status(mode, price), effective_pricing=price, source="catalog" if price else None
+        status=pricing_status(mode, price),
+        effective_pricing=ModelPricingEntry.from_pricing(price),
+        source="catalog" if price else None,
     )
 
 
@@ -328,29 +332,31 @@ async def update_model(
             merged = {**row.config, **config_changes.model_dump(exclude_unset=True, mode="json")}
             body = body.model_copy(update={"config": ModelConfig.model_validate(merged)})
         values = given(body, "name", "description", "enabled")
-        if body.config is not None and (config := body.config.model_dump(mode="json")) != row.config:
+        if "description" in values and values["description"] is None:
+            values["description"] = ""
+        if body.config is not MISSING and (config := body.config.model_dump(mode="json")) != row.config:
             # The model spends its provider's credential.
             provider = await find_row(session, actor, ModelProviderRow, scope, row.provider_id, "write")
             model_settings(body.config, provider, {}, registry=registry, field="config")
             values["config"] = config
         mode = body.pricing_mode
-        if mode is MISSING and "pricing" in body.model_fields_set:
+        if mode is MISSING and body.pricing is not MISSING:
             mode = "custom" if body.pricing is not None else "none"
         if mode is not MISSING:
             values["pricing_mode"] = mode
             if mode == "custom":
-                price = _dump(body.pricing) if "pricing" in body.model_fields_set else row.pricing
+                price = row.pricing if body.pricing is MISSING else _dump_pricing(body.pricing)
                 if price is None:
                     raise invalid("pricing", "Custom pricing mode requires a price entry")
                 values["pricing"] = price
             else:
                 values["pricing"] = None
-        if "catalog_ref" in body.model_fields_set:
+        if body.catalog_ref is not MISSING:
             values["catalog_ref"] = _dump(body.catalog_ref)
         changed = assign(row, values)
         if record_update(session, actor, row, changed):
             await session.flush()
-        return Model.model_validate(row)
+        return _view(row)
 
 
 async def _find(
@@ -372,8 +378,18 @@ def _dump(value: BaseModel | None) -> dict | None:
     return None if value is None else value.model_dump(mode="json")
 
 
-def _pricing(row: ModelRow) -> ModelPricingEntry | None:
-    return None if row.pricing is None else ModelPricingEntry.model_validate(row.pricing)
+def _view(row: ModelRow) -> Model:
+    fields = {name: getattr(row, name) for name in Model.model_fields if name != "pricing"}
+    return Model.model_validate({**fields, "pricing": ModelPricingEntry.from_pricing(_pricing(row))})
+
+
+def _dump_pricing(value: ModelPricingEntry | None) -> dict | None:
+    # Store the Harness declaration; the public Service DTO has its own wire names.
+    return None if value is None else value.to_pricing().model_dump(mode="json")
+
+
+def _pricing(row: ModelRow) -> HarnessModelPricingEntry | None:
+    return None if row.pricing is None else HarnessModelPricingEntry.model_validate(row.pricing)
 
 
 def model_settings(

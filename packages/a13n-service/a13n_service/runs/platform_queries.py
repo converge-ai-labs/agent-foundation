@@ -219,7 +219,7 @@ async def summarize_runs(ctx: ToolContext, *, filters: Annotated[RunSummaryQuery
     return await listings.summarize_runs(ctx.runtime.storage, ctx.actor, ctx.workspace_id, filters)
 
 
-async def get_run(ctx: ToolContext, *, run_id: str) -> content.ContentView[read_views.RunSummary]:
+async def get_run(ctx: ToolContext, *, run_id: str) -> content.ContentView[read_views.RunCompact]:
     """Read Run status and previews. Pass content.input or content.output to read_content for the full request or answer."""
     value = context_response(await runs.get(ctx.runtime.storage, ctx.actor, ctx.workspace_id, run_id))
     return content.ContentView(

@@ -441,8 +441,9 @@ it("shows the Service's refusal of a recipe beside the recipe", async () => {
       "invalid_argument",
       refusal,
       {
-        field: "config.recipe",
-        reason: "invalid for docker: mounts",
+        fields: [
+          { field: "config.recipe", reason: "invalid for docker: mounts" },
+        ],
       },
       "req_test",
     ),

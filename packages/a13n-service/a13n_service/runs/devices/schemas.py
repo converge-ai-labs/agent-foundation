@@ -5,6 +5,7 @@ from typing import Annotated
 
 from a13n_envd_client.eip.v1.models import Identifier
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import ObjectId
 
@@ -20,9 +21,9 @@ class DeviceCreate(BaseModel):
 
 class DeviceUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Name | None = None
-    enabled: bool | None = None
-    metrics_data_source_id: ObjectId | None = None
+    name: Name | MISSING = MISSING
+    enabled: bool | MISSING = MISSING
+    metrics_data_source_id: ObjectId | MISSING | None = MISSING
 
 
 class Device(BaseModel):

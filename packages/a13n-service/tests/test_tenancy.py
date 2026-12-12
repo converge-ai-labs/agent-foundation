@@ -655,7 +655,7 @@ async def test_identity_mail_is_queued_encrypted(mailing) -> None:  # type: igno
 
     profile = (await client.get("/api/v1/users/me")).json()
     missing = await client.patch("/api/v1/users/me", headers=if_match(profile), json={"email": "boss@example.com"})
-    assert missing.status_code == 400 and missing.json()["error"]["details"]["field"] == "current_password"
+    assert missing.status_code == 400 and missing.json()["error"]["details"]["fields"][0]["field"] == "current_password"
     # Whether an address is taken is decided at confirmation, so requesting a change reveals nothing.
     taken = await client.patch(
         "/api/v1/users/me", headers=if_match(profile), json={"email": "mail@example.com", "current_password": PASSWORD}

@@ -351,7 +351,9 @@ async def pin_skill(runtime: Any, tenant: Any) -> tuple[Any, str]:
         [pinned] = await resolve_skills(session, run_row(tenant), [selection])
         with pytest.raises(ServiceError) as unmounted:
             await resolve_skills(session, run_row(tenant, mounted=False), [selection])
-    assert unmounted.value.details == {"field": "skills", "reason": "skills need the run's primary environment"}
+    assert unmounted.value.details == {
+        "fields": [{"field": "skills", "reason": "skills need the run's primary environment"}]
+    }
     return pinned, f"orgs/{tenant.organization_id}/uploads/{upload.upload_id}"
 
 

@@ -62,12 +62,12 @@ class TemplateUpdate(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
-    name: TemplateName | None = None
-    description: Description | None = None
-    provider_id: ObjectId | None = None
-    config: TemplateConfig | None = None
-    labels: Labels | None = None
-    enabled: bool | None = None
+    name: TemplateName | MISSING = MISSING
+    description: Description | MISSING | None = MISSING
+    provider_id: ObjectId | MISSING = MISSING
+    config: TemplateConfig | MISSING = MISSING
+    labels: Labels | MISSING = MISSING
+    enabled: bool | MISSING = MISSING
 
 
 class Template(BaseModel):
