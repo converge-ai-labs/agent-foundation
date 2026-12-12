@@ -192,10 +192,20 @@ async def test_model_platform_tools_preserve_explicit_pricing_fields(service):
         "off": "off",
         "custom": "priced",
     }
+    expected_version = f'"custom:{result.version}"'
+    with pytest.raises(ServiceError) as implicit_off:
+        await models.update_model(
+            ctx,
+            key="custom",
+            expected_version=expected_version,
+            body=models.ModelEdit.model_validate({"pricing": None}),
+        )
+    assert implicit_off.value.code == "invalid_argument"
+    assert implicit_off.value.details["fields"][0]["field"] == "pricing_mode"
     explicit_off = await models.update_model(
         ctx,
         key="custom",
-        expected_version=f'"custom:{result.version}"',
-        body=models.ModelEdit.model_validate({"pricing": None}),
+        expected_version=expected_version,
+        body=models.ModelEdit.model_validate({"pricing_mode": "none"}),
     )
     assert (explicit_off.pricing_mode, explicit_off.pricing) == ("none", None)

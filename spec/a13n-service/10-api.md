@@ -1,6 +1,6 @@
 # The HTTP API
 
-[Schedule management](13-schedules.md#management-api) adds HTTP configuration, preview, status and paginated trigger history. These routes intentionally have no MCP admission.
+[Schedule management](13-schedules.md#management-api) adds HTTP configuration, preview, status and paginated trigger history. Schedule routes are available over HTTP and the explicitly admitted MCP management surface.
 
 [Browsers](14-browsers.md#api-and-runtime) adds Browser lifecycle, ordered Thread binding and Browser-wide human-control APIs. Binding, metadata and lifecycle management have external MCP admission; takeover, renewal, handback and viewer access remain direct HTTP operations. Renewal requires explicit generation and episode as control-cycle identity preconditions, not `If-Match`; its row-locked monotonic extension does not overwrite a representation. Each accepted renewal is a new keepalive, not keyed replay. Takeover and handback retain their Browser `If-Match` requirements.
 
@@ -98,7 +98,7 @@ Failures on these routes still use the JSON [error envelope](#errors). Stored te
 
 A collection answers `{"items": [...], "next_cursor": "…" | null}`; `null` means there is no next page. `limit` is 1 to 100 and defaults to 50. `cursor` is opaque and at most 2048 characters. A cursor is bound to its collection, to the scope that produced it and to every filter of the query that issued it, so it continues only that query; a malformed cursor, or one presented with another collection, scope or filter set, is 400 `invalid_cursor`. Each list's order and filters are in its owning chapter.
 
-Some reads are bounded catalogues and return all their items with `next_cursor: null`, taking no `limit` or `cursor`: provider types, a connection's tools, a connector app's actions and a thread's mounts. Toolsets and a run's attempts return `{"items": [...]}` only and the model catalog `{"items": [...], "status": ...}`; lineage defaults to 50 and also accepts an explicit `limit`. Trace pages keep the backend's native order, can hold fewer items than the limit, and keep the first page's resolved time window on every later page; their cursor is also bound to the window parameters as given ([07](07-facts-and-delivery.md#trace-query)).
+Bounded catalogs return `{"items": [...]}` with no `limit`, `cursor` or `next_cursor`: provider types, connection tools, connector app actions and event types, Thread environment and memory mounts, browser bindings, toolsets, built-in Skills and Run attempts. The model catalog also reports its `status`. Trace pages keep the backend's native order, can hold fewer items than the limit, and keep the first page's resolved time window on every later page; their cursor is also bound to the window parameters as given ([07](07-facts-and-delivery.md#trace-query)).
 
 ### Bounded read representations
 
@@ -173,7 +173,7 @@ Every failure, including a request no route answers, answers in one envelope; `/
 
 ### Statuses
 
-201 answers a creation, 200 a replay or any other success with a body, and 204 a success without one. A revision publication equal to the current default also answers 201 ([04](04-resources.md#revisioned-heads)), and preparing a managed Agent preset answers 200 whether it creates or updates the agent. 202 answers environment stop and delete, which only begin an operation ([06](06-environments.md#stop-start-and-delete)).
+201 answers a creation, 200 a replay or any other success with a body, and 204 a success without one. A revision publication equal to the current default answers 200 ([04](04-resources.md#revisioned-heads)). Preparing a managed Agent preset answers 200 whether it creates or updates the agent. 202 answers environment stop and delete, which only begin an operation ([06](06-environments.md#stop-start-and-delete)).
 
 ## Route index
 
@@ -198,7 +198,7 @@ Paths are relative to `/api/v1` unless they start at the root. `{org}` is an org
 | POST   | `/finding-automation/run`            | Apply saved policy immediately; `run` + `write`, `Idempotency-Key`; replay preserves the outcome and analysis identity |
 | GET    | `/runs/summary`                      | Bounded PostgreSQL overview of started, ended non-Finding Runs by seal time; `read`                                    |
 
-[Findings and analysis](07-facts-and-delivery.md#findings-and-analysis) owns admission, evidence, closure and automation semantics. Lists use bounded keyset pages. The Run now receipt reports `admitted`, `no_new_runs`, `trace_unavailable` or `admission_failed`; disabled automation or an active analysis returns 409 `conflict`. A scheduled check with an unauthorized policy editor reports `authority_invalid` in automation status. `GET /runs` accepts `agent_revision_id`, exclusive `sealed_after` and inclusive `sealed_before`. Supplying a seal-time filter switches the paging order from creation time to seal time.
+[Findings and analysis](07-facts-and-delivery.md#findings-and-analysis) owns admission, evidence, closure and automation semantics. Lists use bounded keyset pages. The Run now receipt reports `admitted`, `no_new_runs`, `trace_unavailable` or `admission_failed`; disabled automation or an active analysis returns 409 `conflict`. A scheduled check with an unauthorized policy editor reports `authority_invalid` in automation status. `GET /runs` accepts `agent_revision_id`, inclusive `sealed_after` and exclusive `sealed_before`. Supplying a seal-time filter switches the paging order from creation time to seal time.
 
 ### Health
 
@@ -311,7 +311,6 @@ Paths are relative to `/api/v1` unless they start at the root. `{org}` is an org
 | `/browsers/{browser}`                                                                        | GET       | [14](14-browsers.md#resource-and-binding)      |
 | `/browsers/{browser}/prepare`, `/browsers/{browser}/release`                                 | POST      | [14](14-browsers.md#preparation-and-retention) |
 | `/threads/{thread}/browsers`                                                                 | GET, PUT  | [14](14-browsers.md#api-and-runtime)           |
-| `/threads/{thread}/browser`                                                                  | GET, PUT  | [14](14-browsers.md#resource-and-binding)      |
 | `/browsers/{browser}/takeover`, `/browsers/{browser}/handback`, `/browsers/{browser}/viewer` | POST      | [14](14-browsers.md#human-control)             |
 
 ### Agents, skills and toolsets
@@ -367,13 +366,14 @@ Paths are relative to `/api/v1` unless they start at the root. `{org}` is an org
 
 ### Uploads and assets
 
-| Path                      | Methods     | Owner                                    |
-| ------------------------- | ----------- | ---------------------------------------- |
-| `/uploads`                | POST        | [04](04-resources.md#uploads-and-assets) |
-| `/assets`                 | GET, POST   | [04](04-resources.md#uploads-and-assets) |
-| `/assets/{asset}`         | GET, DELETE | [04](04-resources.md#uploads-and-assets) |
-| `/assets/{asset}/content` | GET         | [04](04-resources.md#uploads-and-assets) |
-| `/storage`                | GET         | [04](04-resources.md#uploads-and-assets) |
+| Path                      | Methods   | Owner                                    |
+| ------------------------- | --------- | ---------------------------------------- |
+| `/uploads`                | POST      | [04](04-resources.md#uploads-and-assets) |
+| `/assets`                 | GET, POST | [04](04-resources.md#uploads-and-assets) |
+| `/assets/{asset}`         | GET       | [04](04-resources.md#uploads-and-assets) |
+| `/assets/{asset}/retire`  | POST      | [04](04-resources.md#uploads-and-assets) |
+| `/assets/{asset}/content` | GET       | [04](04-resources.md#uploads-and-assets) |
+| `/storage`                | GET       | [04](04-resources.md#uploads-and-assets) |
 
 ### Subscriptions
 
@@ -382,6 +382,7 @@ Paths are relative to `/api/v1` unless they start at the root. `{org}` is an org
 | `/subscriptions`                                                | GET, POST          | [04](04-resources.md#subscriptions)               |
 | `/subscriptions/{subscription}`                                 | GET, PATCH, DELETE | [04](04-resources.md#subscriptions)               |
 | `/subscriptions/{subscription}/deliveries`                      | GET                | [07](07-facts-and-delivery.md#lifecycle-webhooks) |
+| `/subscriptions/{subscription}/deliveries/{delivery}`           | GET                | [07](07-facts-and-delivery.md#lifecycle-webhooks) |
 | `/subscriptions/{subscription}/deliveries/{delivery}/redeliver` | POST               | [07](07-facts-and-delivery.md#lifecycle-webhooks) |
 
 ### Sessions, threads and runs
@@ -443,16 +444,34 @@ Clients redeem the ticket at `/api/v1/workspaces/{workspace_id}/realtime`. WebSo
 | `/environment-templates`                                                                                       | GET, POST          | [04](04-resources.md#environment-templates)                                                               |
 | `/environment-templates/{template}`                                                                            | GET, PATCH         | [04](04-resources.md#environment-templates)                                                               |
 | `/client-environments`                                                                                         | POST               | [Client registration](06-environments.md#identity-and-credentials)                                        |
+| `/client-environments/pairings`                                                                                | POST               | [06](06-environments.md#client-environments)                                                              |
+| `/client-environments/pairings/{pairing}`                                                                      | GET                | [06](06-environments.md#client-environments)                                                              |
+| `/client-environments/pairings/{pairing}/approve`, `/client-environments/pairings/{pairing}/cancel`            | POST               | [06](06-environments.md#client-environments)                                                              |
+| `/client-environments/pairings/{pairing}/claim`, `/client-environments/pairings/{pairing}/recognize`           | POST               | [06](06-environments.md#client-environments)                                                              |
 | `/client-environments/{environment}`                                                                           | GET                | [Client registration](06-environments.md#identity-and-credentials)                                        |
 | `/client-environments/{environment}/status`                                                                    | PATCH              | [Client status](06-environments.md#identity-and-credentials)                                              |
 | `/client-environments/{environment}/rotate-credential`, `/client-environments/{environment}/revoke-credential` | POST               | [Dedicated credentials](06-environments.md#identity-and-credentials)                                      |
+| `/egress-credentials/{credential}/sync`                                                                        | POST               | [06](06-environments.md#session-credentials)                                                              |
 | `/environments`                                                                                                | GET, POST          | [06](06-environments.md#templates-and-instances), [external targets](06-environments.md#external-targets) |
 | `/environments/{environment}`                                                                                  | GET, PATCH, DELETE | [06](06-environments.md#stop-start-and-delete), [external targets](06-environments.md#external-targets)   |
 | `/environments/{environment}/stop`                                                                             | POST               | [06](06-environments.md#stop-start-and-delete)                                                            |
 | `/environments/{environment}/start`                                                                            | POST               | [06](06-environments.md#stop-start-and-delete)                                                            |
 | `/environments/{environment}/files`                                                                            | POST               | [Paired device files](06-environments.md#instance-file-access)                                            |
 | `/threads/{thread}/environments`                                                                               | GET, POST          | [06](06-environments.md#mounts)                                                                           |
-| `/threads/{thread}/environments/{name}`                                                                        | PATCH, DELETE      | [06](06-environments.md#mounts)                                                                           |
+| `/threads/{thread}/environments/{mount_name}`                                                                  | PATCH, DELETE      | [06](06-environments.md#mounts)                                                                           |
+| `/threads/{thread}/environments/{mount_name}/files`                                                            | POST               | [06](06-environments.md#client-environments)                                                              |
+
+### Schedules
+
+See [Schedule management](13-schedules.md#management-api) for preview, commands and trigger history. `POST /schedules/{schedule}/archive` returns the archived Schedule and its ETag.
+
+### Cloudflare deployments
+
+| Path                                                                                                                                                                                               | Methods   | Owner                                                   |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------- |
+| `/cloudflare-deployments`                                                                                                                                                                          | GET, POST | [08](08-providers.md#cloudflare-containers-deployments) |
+| `/cloudflare-deployments/{deployment}`                                                                                                                                                             | GET       | [08](08-providers.md#cloudflare-containers-deployments) |
+| `/cloudflare-deployments/{deployment}/retry`, `/cloudflare-deployments/{deployment}/upgrade`, `/cloudflare-deployments/{deployment}/cancel-upgrade`, `/cloudflare-deployments/{deployment}/retire` | POST      | [08](08-providers.md#cloudflare-containers-deployments) |
 
 ### Memories
 
@@ -528,4 +547,4 @@ Keyed POSTs document their replay responses, including 200 when the initial succ
 
 ## Connector event routes
 
-[Connector events](16-connector-events.md#http-surface) owns event directory, callback setup, subscriptions and history routes. Only the exact `POST /connector-webhooks/{provider_id}` uses provider signatures in place of Service credentials; other paths keep ordinary authentication.
+[Connector events](16-connector-events.md#http-surface) owns the event directory, callback binding, triggers and history. Webhook management uses `GET`, `POST` and `DELETE /connector-providers/{provider}/event-webhook`. Trigger lifecycle commands are separate `POST` routes ending in `/enable`, `/pause`, `/retire` and `/reconcile`. Only the exact `POST /connector-webhooks/{provider_id}` uses provider signatures in place of Service credentials; other paths keep ordinary authentication.

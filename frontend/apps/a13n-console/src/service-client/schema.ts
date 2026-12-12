@@ -258,8 +258,7 @@ export interface paths {
     get: operations["get_asset"];
     put?: never;
     post?: never;
-    /** Retire Asset */
-    delete: operations["retire_asset"];
+    delete?: never;
     options?: never;
     head?: never;
     patch?: never;
@@ -276,6 +275,26 @@ export interface paths {
     get: operations["read_asset_content"];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/assets/{asset_id}/retire": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Retire Asset
+     * @description Retire the asset while keeping its content available for existing references.
+     */
+    post: operations["retire_asset"];
     delete?: never;
     options?: never;
     head?: never;
@@ -1006,7 +1025,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List Cloudflare Deployments */
+    /**
+     * List Cloudflare Deployments
+     * @description List non-retired deployments and report whether managed provisioning is available.
+     */
     get: operations["list_cloudflare_deployments"];
     put?: never;
     /** Create Cloudflare Deployment */
@@ -1094,7 +1116,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Upgrade Cloudflare Deployment */
+    /**
+     * Upgrade Cloudflare Deployment
+     * @description Queue an upgrade for the selected components and check the observed target fingerprint when supplied.
+     */
     post: operations["upgrade_cloudflare_deployment"];
     delete?: never;
     options?: never;
@@ -1541,7 +1566,11 @@ export interface paths {
     put?: never;
     /** Configure Connector Event Webhook */
     post: operations["configure_connector_event_webhook"];
-    delete?: never;
+    /**
+     * Delete Connector Event Webhook
+     * @description Clear the local callback binding and signing secret without modifying the upstream project.
+     */
+    delete: operations["delete_connector_event_webhook"];
     options?: never;
     head?: never;
     patch?: never;
@@ -1600,7 +1629,7 @@ export interface paths {
     patch: operations["update_connector_trigger"];
     trace?: never;
   };
-  "/api/v1/connector-triggers/{trigger_id}/{command}": {
+  "/api/v1/connector-triggers/{trigger_id}/enable": {
     parameters: {
       query?: never;
       header?: never;
@@ -1609,8 +1638,71 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Transition Connector Trigger */
-    post: operations["transition_connector_trigger"];
+    /**
+     * Enable Connector Trigger
+     * @description Enable the trigger to accept matching provider events.
+     */
+    post: operations["enable_connector_trigger"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/connector-triggers/{trigger_id}/pause": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Pause Connector Trigger
+     * @description Pause future event acceptance without withdrawing accepted events.
+     */
+    post: operations["pause_connector_trigger"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/connector-triggers/{trigger_id}/reconcile": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Reconcile Connector Trigger
+     * @description Retry an eligible trigger reconciliation.
+     */
+    post: operations["reconcile_connector_trigger"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/connector-triggers/{trigger_id}/retire": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Retire Connector Trigger
+     * @description Retire the trigger and remove its remote subscription.
+     */
+    post: operations["retire_connector_trigger"];
     delete?: never;
     options?: never;
     head?: never;
@@ -4348,12 +4440,31 @@ export interface paths {
     get: operations["get_schedule"];
     put?: never;
     post?: never;
-    /** Archive Schedule */
-    delete: operations["archive_schedule"];
+    delete?: never;
     options?: never;
     head?: never;
     /** Update Schedule */
     patch: operations["update_schedule"];
+    trace?: never;
+  };
+  "/api/v1/schedules/{schedule_id}/archive": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Archive Schedule
+     * @description Archive the schedule and return its retained configuration.
+     */
+    post: operations["archive_schedule"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   "/api/v1/schedules/{schedule_id}/dispatch": {
@@ -4866,6 +4977,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Delivery
+     * @description Read one delivery belonging to this subscription.
+     */
+    get: operations["get_delivery"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/redeliver": {
     parameters: {
       query?: never;
@@ -4875,7 +5006,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Redeliver */
+    /**
+     * Redeliver
+     * @description Queue one dead delivery for retry with the same delivery ID.
+     */
     post: operations["redeliver"];
     delete?: never;
     options?: never;
@@ -4939,24 +5073,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/api/v1/threads/{thread_id}/browser": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /** Get Binding */
-    get: operations["get_binding"];
-    /** Bind Browser */
-    put: operations["bind_browser"];
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/api/v1/threads/{thread_id}/browsers": {
     parameters: {
       query?: never;
@@ -4999,24 +5115,7 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/api/v1/threads/{thread_id}/environments/{mount_name}/files": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Access Mounted Files */
-    post: operations["access_mounted_files"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/api/v1/threads/{thread_id}/environments/{name}": {
+  "/api/v1/threads/{thread_id}/environments/{mount_name}": {
     parameters: {
       query?: never;
       header?: never;
@@ -5032,6 +5131,23 @@ export interface paths {
     head?: never;
     /** Update Environment Mount */
     patch: operations["update_environment_mount"];
+    trace?: never;
+  };
+  "/api/v1/threads/{thread_id}/environments/{mount_name}/files": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Access Mounted Files */
+    post: operations["access_mounted_files"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   "/api/v1/threads/{thread_id}/inbox": {
@@ -5490,8 +5606,7 @@ export interface paths {
     };
     /**
      * Read Span Content
-     * @description Read a fragment of one span's content. The backend is queried for that span alone; items is empty when the
-     *     trace has no such span. Continue fragments with version and next_offset.
+     * @description Read a fragment of one span's content. Continue fragments with version and next_offset.
      */
     get: operations["read_span_content"];
     put?: never;
@@ -8555,8 +8670,6 @@ export interface components {
     ConnectorActionPage: {
       /** Items */
       items: components["schemas"]["ToolInfo"][];
-      /** Next Cursor */
-      next_cursor: string | null;
     };
     /** ConnectorApp */
     ConnectorApp: {
@@ -9316,6 +9429,11 @@ export interface components {
         | "retired";
       /** Target Envd Version */
       target_envd_version: string | null;
+      /**
+       * Target Fingerprint
+       * @description Opaque fingerprint of the current upgrade target.
+       */
+      target_fingerprint: string;
       /** Target Gateway Revision */
       target_gateway_revision: number;
       /**
@@ -9355,6 +9473,8 @@ export interface components {
       available: boolean;
       /** Items */
       items: components["schemas"]["Deployment"][];
+      /** Next Cursor */
+      next_cursor: string | null;
     };
     /** DeploymentPreset */
     DeploymentPreset: {
@@ -9380,6 +9500,11 @@ export interface components {
        * @enum {string}
        */
       target: "worker" | "envd" | "all";
+      /**
+       * Target Fingerprint
+       * @description The upgrade target fingerprint from the deployment view.
+       */
+      target_fingerprint?: string;
     };
     Description: string;
     /** DesktopTakeover */
@@ -10397,8 +10522,6 @@ export interface components {
     EventTypePage: {
       /** Items */
       items: components["schemas"]["EventType"][];
-      /** Next Cursor */
-      next_cursor?: null;
     };
     /** Evidence */
     Evidence: {
@@ -12479,8 +12602,6 @@ export interface components {
     MemoryMountPage: {
       /** Items */
       items: components["schemas"]["MemoryMount"][];
-      /** Next Cursor */
-      next_cursor?: string | null;
     };
     /**
      * MemoryMountUpdate
@@ -13208,6 +13329,8 @@ export interface components {
       pricing?: components["schemas"]["ModelPricingEntry-Input"] | null;
       /** Pricing Mode */
       pricing_mode?: components["schemas"]["PricingMode"];
+      /** Provider Id */
+      provider_id?: string;
     };
     /** ModelUsage */
     ModelUsage: {
@@ -13305,8 +13428,6 @@ export interface components {
     MountPage: {
       /** Items */
       items: components["schemas"]["MountView"][];
-      /** Next Cursor */
-      next_cursor?: string | null;
     };
     /** MountUpdate */
     MountUpdate: {
@@ -14574,8 +14695,6 @@ export interface components {
     ProviderTypePage: {
       /** Items */
       items: components["schemas"]["ProviderType"][];
-      /** Next Cursor */
-      next_cursor: string | null;
     };
     /** ProviderUpdate */
     ProviderUpdate: {
@@ -16836,16 +16955,6 @@ export interface components {
       };
     };
     /**
-     * SpanContentPage
-     * @description A matching span's selected content, or no items when the trace has no such span.
-     */
-    SpanContentPage: {
-      /** Items */
-      items: components["schemas"]["TextRead"][];
-      /** Next Cursor */
-      next_cursor: string | null;
-    };
-    /**
      * SpanEvent
      * @description Something the span recorded at one moment, such as an exception.
      */
@@ -17837,8 +17946,6 @@ export interface components {
     ToolPage: {
       /** Items */
       items: components["schemas"]["ToolInfo"][];
-      /** Next Cursor */
-      next_cursor: string | null;
     };
     /** @enum {string} */
     ToolPermissionMode: "allow" | "deny" | "ask" | "review";
@@ -19035,9 +19142,22 @@ export interface operations {
       };
     };
     responses: {
+      /** @description The unchanged default revision */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentRevision"];
+        };
+      };
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -19325,6 +19445,33 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  read_asset_content: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        asset_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The asset bytes, with their stored content type */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "*/*": Binary;
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
   retire_asset: {
     parameters: {
       query?: never;
@@ -19350,33 +19497,6 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Asset"];
-        };
-      };
-      400: components["responses"]["Error"];
-      default: components["responses"]["Error"];
-    };
-  };
-  read_asset_content: {
-    parameters: {
-      query?: never;
-      header?: {
-        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
-        "X-Workspace-ID"?: string | null;
-      };
-      path: {
-        asset_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description The asset bytes, with their stored content type */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "*/*": Binary;
         };
       };
       400: components["responses"]["Error"];
@@ -20378,7 +20498,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Successful Response */
-      200: {
+      201: {
         headers: {
           [name: string]: unknown;
         };
@@ -20660,7 +20780,10 @@ export interface operations {
   };
   list_cloudflare_deployments: {
     parameters: {
-      query?: never;
+      query?: {
+        limit?: number;
+        cursor?: string | null;
+      };
       header?: {
         /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
         "X-Workspace-ID"?: string | null;
@@ -21794,6 +21917,35 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  delete_connector_event_webhook: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        provider_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
   test_connector_provider: {
     parameters: {
       query?: never;
@@ -21957,7 +22109,7 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
-  transition_connector_trigger: {
+  enable_connector_trigger: {
     parameters: {
       query?: never;
       header?: {
@@ -21968,7 +22120,99 @@ export interface operations {
       };
       path: {
         trigger_id: string;
-        command: "enable" | "pause" | "retire" | "reconcile";
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConnectorTrigger"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  pause_connector_trigger: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        trigger_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConnectorTrigger"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  reconcile_connector_trigger: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        trigger_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConnectorTrigger"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  retire_connector_trigger: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        trigger_id: string;
       };
       cookie?: never;
     };
@@ -22427,7 +22671,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Successful Response */
-      202: {
+      200: {
         headers: {
           /** @description Strong entity tag for the resource version. */
           ETag?: string;
@@ -27439,9 +27683,9 @@ export interface operations {
           | null;
         created_after?: string | null;
         created_before?: string | null;
-        /** @description Exclusive lower bound on Run seal time. */
+        /** @description Inclusive lower bound on Run seal time. */
         sealed_after?: string | null;
-        /** @description Inclusive upper bound on Run seal time. */
+        /** @description Exclusive upper bound on Run seal time. */
         sealed_before?: string | null;
         agent_revision_id?: string | null;
         limit?: number;
@@ -28353,33 +28597,6 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
-  archive_schedule: {
-    parameters: {
-      query?: never;
-      header?: {
-        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
-        "If-Match"?: string | null;
-        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
-        "X-Workspace-ID"?: string | null;
-      };
-      path: {
-        schedule_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      204: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      400: components["responses"]["Error"];
-      default: components["responses"]["Error"];
-    };
-  };
   update_schedule: {
     parameters: {
       query?: never;
@@ -28399,6 +28616,37 @@ export interface operations {
         "application/json": components["schemas"]["ScheduleUpdate"];
       };
     };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Schedule"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  archive_schedule: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        schedule_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
     responses: {
       /** @description Successful Response */
       200: {
@@ -29159,9 +29407,22 @@ export interface operations {
       };
     };
     responses: {
+      /** @description The unchanged default revision */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SkillRevision"];
+        };
+      };
       /** @description Successful Response */
       201: {
         headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -29526,7 +29787,7 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
-  redeliver: {
+  get_delivery: {
     parameters: {
       query?: never;
       header?: {
@@ -29543,6 +29804,34 @@ export interface operations {
     responses: {
       /** @description Successful Response */
       200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebhookDelivery"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  redeliver: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        subscription_id: string;
+        delivery_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -29733,67 +30022,6 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
-  get_binding: {
-    parameters: {
-      query?: never;
-      header?: {
-        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
-        "X-Workspace-ID"?: string | null;
-      };
-      path: {
-        thread_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["BrowserBinding"] | null;
-        };
-      };
-      400: components["responses"]["Error"];
-      default: components["responses"]["Error"];
-    };
-  };
-  bind_browser: {
-    parameters: {
-      query?: never;
-      header?: {
-        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
-        "If-Match"?: string | null;
-        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
-        "X-Workspace-ID"?: string | null;
-      };
-      path: {
-        thread_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        "application/json":
-          components["schemas"]["BrowserBindingInput-Input"] | null;
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["BrowserBinding"] | null;
-        };
-      };
-      400: components["responses"]["Error"];
-      default: components["responses"]["Error"];
-    };
-  };
   get_browser_bindings: {
     parameters: {
       query?: never;
@@ -29922,6 +30150,72 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  remove_environment_mount: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        thread_id: string;
+        mount_name: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  update_environment_mount: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        thread_id: string;
+        mount_name: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["MountUpdate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MountView"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
   access_mounted_files: {
     parameters: {
       query?: never;
@@ -29955,72 +30249,6 @@ export interface operations {
             | components["schemas"]["Directory"]
             | components["schemas"]["Document"]
             | components["schemas"]["FileLocation"];
-        };
-      };
-      400: components["responses"]["Error"];
-      default: components["responses"]["Error"];
-    };
-  };
-  remove_environment_mount: {
-    parameters: {
-      query?: never;
-      header?: {
-        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
-        "If-Match"?: string | null;
-        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
-        "X-Workspace-ID"?: string | null;
-      };
-      path: {
-        thread_id: string;
-        name: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      204: {
-        headers: {
-          /** @description Strong entity tag for the resource version. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      400: components["responses"]["Error"];
-      default: components["responses"]["Error"];
-    };
-  };
-  update_environment_mount: {
-    parameters: {
-      query?: never;
-      header?: {
-        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
-        "If-Match"?: string | null;
-        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
-        "X-Workspace-ID"?: string | null;
-      };
-      path: {
-        thread_id: string;
-        name: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["MountUpdate"];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          /** @description Strong entity tag for the resource version. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["MountView"];
         };
       };
       400: components["responses"]["Error"];
@@ -31067,7 +31295,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["SpanContentPage"];
+          "application/json": components["schemas"]["TextRead"];
         };
       };
       400: components["responses"]["Error"];
@@ -31091,8 +31319,17 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Replayed request */
       200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Upload"];
+        };
+      };
+      /** @description Successful Response */
+      201: {
         headers: {
           [name: string]: unknown;
         };

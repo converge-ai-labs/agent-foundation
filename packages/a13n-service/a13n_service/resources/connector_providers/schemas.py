@@ -28,4 +28,3 @@ class ConnectorAppPage(BaseModel):
 
 class ConnectorActionPage(BaseModel):
     items: list[ToolInfo]
-    next_cursor: str | None

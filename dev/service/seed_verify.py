@@ -88,14 +88,14 @@ def _providers(api: Api) -> Iterator[Check]:
     for kind in KINDS:
         seedable = {
             item["type"]
-            for item in api.items(f"/api/v1/provider-types/{kind}")
+            for item in api.get(f"/api/v1/provider-types/{kind}")["items"]
             if (kind, item["type"]) not in DEPLOYMENT_ONLY_TYPES
         }
         accounts = {item["type"] for item in api.items(f"/api/v1/{kind}-providers")}
         yield f"Every seedable {kind} provider type has an account", seedable <= accounts
     models = {model["key"]: model for model in api.items("/api/v1/models")}
     fictional = [model for key, model in models.items() if key.startswith("fictional-")]
-    offered_models = len(api.items("/api/v1/provider-types/model"))
+    offered_models = len(api.get("/api/v1/provider-types/model")["items"])
     yield (
         "Every fictional model provider serves a disabled model, mostly with a catalog reference",
         len(fictional) == offered_models
@@ -269,7 +269,7 @@ def _memories(api: Api, index: dict[str, str]) -> Iterator[Check]:
         and api.get(preferences)["file_count"] > 0,
     )
     edited = api.get(f"/api/v1/runs/{index['memory_edit']}")
-    mounts = api.items(f"/api/v1/threads/{edited['thread_id']}/memories")
+    mounts = api.get(f"/api/v1/threads/{edited['thread_id']}/memories")["items"]
     yield (
         "The agent's default memory mounts joined its conversation",
         [(mount["name"], mount["access"]) for mount in mounts]

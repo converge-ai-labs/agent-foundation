@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Response
 
-from a13n_service.infra.http import IfMatch, etag_responses, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, etag_responses, tagged
 from a13n_service.runs.requests import CurrentRuntime
 from a13n_service.tenancy.requests import Actor, WorkspaceId
 
@@ -14,9 +14,10 @@ router = APIRouter(prefix="/api/v1/cloudflare-deployments", tags=["cloudflare-de
 
 @router.get("")
 async def list_cloudflare_deployments(
-    workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime
+    workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime, limit: PageLimit = 50, cursor: str | None = None
 ) -> DeploymentList:
-    return await service.list_deployments(runtime, actor, workspace_id)
+    """List non-retired deployments and report whether managed provisioning is available."""
+    return await service.list_deployments(runtime, actor, workspace_id, limit=limit, cursor=cursor)
 
 
 @router.get("/{deployment_id}", responses=etag_responses())
@@ -68,6 +69,7 @@ async def upgrade_cloudflare_deployment(
     runtime: CurrentRuntime,
     if_match: IfMatch = None,
 ) -> Deployment:
+    """Queue an upgrade for the selected components and check the observed target fingerprint when supplied."""
     return tagged(response, await service.upgrade(runtime, actor, workspace_id, deployment_id, body, if_match))
 
 

@@ -8,7 +8,7 @@ import { WorkspaceFiles } from "./page";
 
 const mock = vi.hoisted(() => ({
   GET: vi.fn(),
-  DELETE: vi.fn(),
+  POST: vi.fn(),
   write: false,
 }));
 vi.mock("../../../auth/context", () => ({
@@ -135,17 +135,17 @@ it("confirms retirement with the row's version and refreshes storage and the fil
           next_cursor: null,
         }),
   );
-  mock.DELETE.mockImplementation(async () => {
+  mock.POST.mockImplementation(async () => {
     retired = true;
     return response(asset);
   });
   const user = showFiles();
   await user.click(await screen.findByRole("button", { name: "Actions" }));
   await user.click(await screen.findByRole("menuitem", { name: "Retire" }));
-  expect(mock.DELETE).not.toHaveBeenCalled();
+  expect(mock.POST).not.toHaveBeenCalled();
   const dialog = await screen.findByRole("dialog", { name: "Retire file" });
   await user.click(within(dialog).getByRole("button", { name: "Retire" }));
-  expect(mock.DELETE).toHaveBeenCalledWith("/api/v1/assets/{asset_id}", {
+  expect(mock.POST).toHaveBeenCalledWith("/api/v1/assets/{asset_id}/retire", {
     params: {
       path: { asset_id: asset.id },
       header: { "If-Match": '"ast_report:1"' },

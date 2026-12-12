@@ -3,6 +3,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic.experimental.missing_sentinel import MISSING
 
 
 class DeploymentCreate(BaseModel):
@@ -27,6 +28,11 @@ DeploymentOperation = Literal["deploy", "upgrade", "retire"]
 
 class DeploymentUpgrade(DeploymentRetry):
     target: UpgradeTarget
+    target_fingerprint: str | MISSING = Field(
+        default=MISSING,
+        pattern=r"^[a-f0-9]{64}$",
+        description="The upgrade target fingerprint from the deployment view.",
+    )
 
 
 class Deployment(BaseModel):
@@ -50,6 +56,7 @@ class Deployment(BaseModel):
     envd_update_available: bool
     gateway_revision: int
     target_gateway_revision: int
+    target_fingerprint: str = Field(description="Opaque fingerprint of the current upgrade target.")
     worker_update_available: bool
     upgrade_target: UpgradeTarget | None
     cancel_requested: bool
@@ -62,3 +69,4 @@ class Deployment(BaseModel):
 class DeploymentList(BaseModel):
     available: bool
     items: list[Deployment]
+    next_cursor: str | None

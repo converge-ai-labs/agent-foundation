@@ -54,7 +54,7 @@ def seed_providers(api: Api) -> dict[str, dict[str, Json]]:
     """The fictional accounts by kind and type; `local` environments are seeded for real (seed_local.py)."""
     accounts: dict[str, dict[str, Json]] = {kind: {} for kind in KINDS}
     for kind in KINDS:
-        for described in api.items(f"/api/v1/provider-types/{kind}"):
+        for described in api.get(f"/api/v1/provider-types/{kind}")["items"]:
             key = (kind, described["type"])
             if key == ("environment", "local") or key in DEPLOYMENT_ONLY_TYPES:
                 continue

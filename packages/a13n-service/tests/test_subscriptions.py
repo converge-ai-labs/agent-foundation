@@ -6,16 +6,17 @@ import secrets
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_service.infra import outbox
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.crypto import Envelope, SecretLocation
-from a13n_service.infra.db import short_session, transaction
+from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.outbox import Delivery, OutboxRow, Policy, enqueue, enqueue_batch, secret_location
@@ -321,6 +322,57 @@ async def subscribe(service: SimpleNamespace, url: str, kinds: list[str], **fiel
 async def webhook_rows(service: SimpleNamespace) -> list[OutboxRow]:
     async with short_session(service.runtime.storage) as session:
         return list(await session.scalars(select(OutboxRow).where(OutboxRow.kind == "webhook").order_by(OutboxRow.id)))
+
+
+async def test_delivery_details_redelivery_and_deletion_revoke_pending_claims(service, runs_kit):
+    await runs_kit.pause_sweeps(service)
+    runtime, storage = service.runtime, service.runtime.storage
+    with receiver([204]) as (url, received):
+        subscription = await subscribe(service, url, ["run.completed"])
+        other = await subscribe(service, url, ["run.completed"])
+        path = f"{service.api}/subscriptions/{subscription['id']}"
+        delivery_id = await queue(runtime, subscription["id"], 1)
+        (first,) = await outbox.claim(storage, "webhook", owner="test", limit=1, lease_seconds=30, max_attempts=1)
+        async with transaction(storage) as session:
+            assert await outbox.settle(session, first, "dead", error="failed")
+        detail = f"{path}/deliveries/{delivery_id}"
+        visible = await service.client.get(detail)
+        assert visible.status_code == 200 and visible.json()["status"] == "dead"
+        assert visible.json() == (await service.client.get(f"{path}/deliveries")).json()["items"][0]
+        cross = await service.client.get(f"{service.api}/subscriptions/{other['id']}/deliveries/{delivery_id}")
+        assert cross.status_code == 404
+        retry = await service.client.post(f"{detail}/redeliver")
+        assert retry.status_code == 202 and retry.json()["status"] == "pending", retry.text
+        (leased,) = await outbox.claim(storage, "webhook", owner="test", limit=1, lease_seconds=30, max_attempts=1)
+        settled = await queue(runtime, subscription["id"], 2)
+        (second,) = await outbox.claim(storage, "webhook", owner="test", limit=1, lease_seconds=30, max_attempts=1)
+        async with transaction(storage) as session:
+            assert await outbox.settle(session, second, "delivered")
+        unrelated = await queue(runtime, other["id"], 3)
+        assert (await service.client.delete(path, headers={"if-match": etag(subscription)})).status_code == 204
+        assert (await service.client.get(detail)).status_code == 404
+        sender = WebhookSender(storage, runtime.keys, runtime.endpoint_policy, timeout=5)
+        await sender(leased)
+        assert not received
+        async with short_session(storage) as session:
+            assert await session.get(OutboxRow, delivery_id) is None
+            assert (await session.get_one(OutboxRow, settled)).status == "delivered"
+            assert (await session.get_one(OutboxRow, unrelated)).status == "pending"
+
+
+async def test_an_expired_unreclaimed_webhook_claim_does_not_dispatch(service, runs_kit, monkeypatch):
+    await runs_kit.pause_sweeps(service)
+    runtime = service.runtime
+    subscription = await subscribe(service, "http://127.0.0.1:9/hook", ["run.completed"])
+    delivery_id = await queue(runtime, subscription["id"], 1)
+    (leased,) = await outbox.claim(runtime.storage, "webhook", owner="test", limit=1, lease_seconds=30, max_attempts=2)
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(OutboxRow, delivery_id)
+        row.lease_expires_at = await now(session) - timedelta(seconds=1)
+    post = AsyncMock()
+    monkeypatch.setattr(WebhookSender, "_post", post)
+    await WebhookSender(runtime.storage, runtime.keys, runtime.endpoint_policy, timeout=5)(leased)
+    post.assert_not_awaited()
 
 
 async def test_staging_selects_matching_subscriptions_and_binds_each_secret(service: SimpleNamespace) -> None:

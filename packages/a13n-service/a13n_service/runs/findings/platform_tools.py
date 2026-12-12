@@ -25,7 +25,7 @@ from a13n_service.runs.runtime import Runtime
 type ToolContext = PlatformContext[Runtime]
 
 
-async def list_finding_analyses(ctx: ToolContext, *, limit: PageLimit = 20, cursor: str | None = None) -> AnalysisPage:
+async def list_finding_analyses(ctx: ToolContext, *, limit: PageLimit = 50, cursor: str | None = None) -> AnalysisPage:
     """List recent finding-analysis runs and their investigation scope; continue with the returned cursor."""
     return await analysis.list_analyses(ctx.runtime, ctx.actor, ctx.workspace_id, limit=limit, cursor=cursor)
 

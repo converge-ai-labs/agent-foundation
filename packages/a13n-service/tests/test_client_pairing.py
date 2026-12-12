@@ -33,7 +33,7 @@ DEVICE = {"device_id": "dev-laptop", "name": "My laptop", "default_working_direc
 
 async def create(service):
     response = await service.client.post(f"{service.api}/client-environments/pairings")
-    assert response.status_code == 200, response.text
+    assert response.status_code == 201, response.text
     assert response.headers["cache-control"] == "no-store"
     return response.json(), f"{service.api}/client-environments/pairings/{response.json()['id']}"
 

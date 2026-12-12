@@ -10,7 +10,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
-import { data, ifMatch, type Schema } from "../../shared/api";
+import { allPages, data, ifMatch, rowTag, type Schema } from "../../shared/api";
 import { Confirm } from "../../shared/dialogs";
 import { ErrorNotice, StatePill } from "../../shared/feedback";
 import { FormActions, FormSection } from "../../shared/forms";
@@ -26,7 +26,7 @@ const running = (item: Deployment) =>
   ["deploying", "upgrading", "retiring"].includes(item.status);
 export const activeDeployment = (item: Deployment) =>
   running(item) || item.status === "needs_attention";
-const header = (item: Deployment) => ifMatch(`"${item.id}:${item.version}"`);
+const header = (item: Deployment) => ifMatch(rowTag(item));
 
 export function useCloudflareDeployments(enabled: boolean) {
   const client = useClient();
@@ -36,7 +36,17 @@ export function useCloudflareDeployments(enabled: boolean) {
   const http = client.workspace(workspace.id);
   const query = useQuery({
     queryKey: key,
-    queryFn: ({ signal }) => http.GET(collection, { signal }).then(data),
+    queryFn: async ({ signal }) => {
+      const read = (cursor?: string) =>
+        http
+          .GET(collection, { params: { query: { cursor } }, signal })
+          .then(data);
+      const first = await read();
+      const items = await allPages((cursor) =>
+        cursor ? read(cursor) : Promise.resolve(first),
+      );
+      return { available: first.available, items };
+    },
     enabled: enabled && can("admin"),
     refetchInterval: (state) =>
       state.state.data?.items.some(running) ? 2000 : false,
@@ -469,6 +479,7 @@ export function CloudflareDeploymentDetails({
           headers: header(item),
           body: {
             target,
+            target_fingerprint: item.target_fingerprint,
             ...(token.trim() ? { api_token: token.trim() } : {}),
           },
         })

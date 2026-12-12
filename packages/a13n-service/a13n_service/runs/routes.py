@@ -773,7 +773,7 @@ async def get_run_lineage(
     run_id: str,
     actor: Actor,
     cursor: str | None = None,
-    limit: Annotated[int, Query(ge=1, le=50)] = 50,
+    limit: PageLimit = 50,
 ) -> RunPage:
     """The run and its ancestors, nearest first, across fork origins."""
     return await listings.lineage(runtime.storage, actor, workspace_id, run_id, cursor=cursor, limit=limit)

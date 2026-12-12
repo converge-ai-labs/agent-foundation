@@ -222,7 +222,7 @@ async def get_trace_backend(runtime: CurrentRuntime, workspace_id: WorkspaceId, 
 
 @router.get(
     "/traces/{trace_id}/spans/{span_id}/content",
-    response_model=trace_reads.SpanContentPage,
+    response_model=reads.TextRead,
     openapi_extra=mcp_operation("read"),
 )
 async def read_span_content(
@@ -237,24 +237,15 @@ async def read_span_content(
     limit: reads.TextLimit = 4000,
     version: reads.Version = None,
     query: reads.Search = None,
-) -> trace_reads.SpanContentPage:
-    """Read a fragment of one span's content. The backend is queried for that span alone; items is empty when the
-    trace has no such span. Continue fragments with version and next_offset."""
-    # Full span is needed only internally; projection happens after the original tenancy and redaction checks.
-    span = await traces.find_trace_span(runtime.storage, runtime.traces, actor, workspace_id, trace_id, span_id)
-    if span is None:
-        return trace_reads.SpanContentPage(items=[], next_cursor=None)
+) -> reads.TextRead:
+    """Read a fragment of one span's content. Continue fragments with version and next_offset."""
+    span = await traces.get_trace_span(runtime.storage, runtime.traces, actor, workspace_id, trace_id, span_id)
     await analysis.record_read(runtime, actor, workspace_id, origin, trace_id)
-    return trace_reads.SpanContentPage(
-        items=[
-            reads.read_value(
-                span if section == "all" else getattr(span, section),
-                source=f"traces/{trace_id}/{span_id}/{section}",
-                offset=offset,
-                limit=limit,
-                version=version,
-                query=query,
-            )
-        ],
-        next_cursor=None,
+    return reads.read_value(
+        span if section == "all" else getattr(span, section),
+        source=f"traces/{trace_id}/{span_id}/{section}",
+        offset=offset,
+        limit=limit,
+        version=version,
+        query=query,
     )

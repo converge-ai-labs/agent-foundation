@@ -758,8 +758,8 @@ class RunQuery(_Frozen):
     status: Literal["accepted", "running", "waiting", "completed", "failed", "cancelled"] | None = None
     created_after: AwareDatetime | None = None
     created_before: AwareDatetime | None = None
-    sealed_after: AwareDatetime | None = Field(default=None, description="Exclusive lower bound on Run seal time.")
-    sealed_before: AwareDatetime | None = Field(default=None, description="Inclusive upper bound on Run seal time.")
+    sealed_after: AwareDatetime | None = Field(default=None, description="Inclusive lower bound on Run seal time.")
+    sealed_before: AwareDatetime | None = Field(default=None, description="Exclusive upper bound on Run seal time.")
     agent_revision_id: ObjectId | None = None
     limit: PageLimit = 50
     cursor: str | None = None

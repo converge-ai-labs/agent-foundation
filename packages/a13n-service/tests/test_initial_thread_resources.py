@@ -46,7 +46,7 @@ def assert_snapshot(run, fields):
 
 async def assert_desired(service, thread_id, fields):
     path = f"{service.api}/threads/{thread_id}"
-    assert (await service.client.get(f"{path}/browser")).json() == fields["browser_binding"]
+    assert (await service.client.get(f"{path}/browsers")).json() == {"items": [fields["browser_binding"]]}
     [mount] = (await service.client.get(f"{path}/environments")).json()["items"]
     assert {key: mount[key] for key in ("name", "environment_id")} == fields["environments"][0]
 
@@ -334,7 +334,7 @@ async def test_initial_browser_catalog_and_atomic_replacement(service, runs_kit,
     tag = current.headers["ETag"]
     for method in ("GET", "PUT"):
         legacy = await service.client.request(method, path[:-1], json=second_id, headers={"If-Match": tag})
-        assert legacy.status_code == 409 and "browser_multiple_bindings" in legacy.text, legacy.text
+        assert legacy.status_code == 404, legacy.text
     duplicate = await service.client.put(path, json={"items": [second_id, second]}, headers={"If-Match": tag})
     assert duplicate.status_code == 400, duplicate.text
     updated = await service.client.put(path, json={"items": list(reversed(expected))}, headers={"If-Match": tag})
@@ -344,8 +344,8 @@ async def test_initial_browser_catalog_and_atomic_replacement(service, runs_kit,
     assert stale.status_code == 412, stale.text
     cleared = await service.client.put(path, json={"items": []}, headers={"If-Match": updated.headers["ETag"]})
     assert cleared.json() == {"items": []}
-    legacy = await service.client.put(path[:-1], json=second_id, headers={"If-Match": cleared.headers["ETag"]})
-    assert legacy.status_code == 200 and legacy.json()["browser_id"] == second_id, legacy.text
+    rebound = await service.client.put(path, json={"items": [second]}, headers={"If-Match": cleared.headers["ETag"]})
+    assert rebound.status_code == 200 and rebound.json() == {"items": [second]}, rebound.text
     frozen = await runs_kit.get_run(service, run["id"])
     assert frozen["browser_bindings"] == expected and frozen["browser_binding"] == second
 

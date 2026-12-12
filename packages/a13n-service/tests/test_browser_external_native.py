@@ -142,11 +142,11 @@ async def test_external_attach_native_tools_and_cross_run_reconnect(
         await finish(service, runs_kit, scripted_model, global_run)
         thread = await runs_kit.get_thread(service, global_run.thread_id)
         detached = await service.client.put(
-            f"{service.api}/threads/{global_run.thread_id}/browser",
-            content="null",
-            headers={**runs_kit.if_match(thread), "content-type": "application/json"},
+            f"{service.api}/threads/{global_run.thread_id}/browsers",
+            json={"items": []},
+            headers=runs_kit.if_match(thread),
         )
-        assert detached.status_code == 200 and detached.json() is None, detached.text
+        assert detached.status_code == 200 and detached.json() == {"items": []}, detached.text
         current = await command(service, runs_kit, browser["id"], "release")
         assert current["status"] == "deleted" and process.returncode is None
         assert {

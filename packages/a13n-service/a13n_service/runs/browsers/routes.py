@@ -1,8 +1,6 @@
 """Managed Browser metadata and explicit human control."""
 
-from typing import Annotated
-
-from fastapi import APIRouter, Body, Request, Response
+from fastapi import APIRouter, Request, Response
 
 from a13n_service.app_provenance import AppIdFilter
 from a13n_service.infra.http import IfMatch, PageLimit, etag, etag_responses, mcp_operation, tagged
@@ -10,8 +8,6 @@ from a13n_service.runs.browsers import control, geometry, service, viewer
 from a13n_service.runs.browsers.schemas import (
     Browser,
     BrowserAttach,
-    BrowserBinding,
-    BrowserBindingInput,
     BrowserBindingsUpdate,
     BrowserBindingsView,
     BrowserCreate,
@@ -90,29 +86,6 @@ async def release_browser(
     if_match: IfMatch = None,
 ) -> Browser:
     return tagged(response, await service.release(runtime, actor, workspace_id, browser_id, if_match=if_match))
-
-
-@router.get("/threads/{thread_id}/browser", openapi_extra=mcp_operation("read"))
-async def get_binding(
-    runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, thread_id: str
-) -> BrowserBinding | None:
-    items, _ = await service.bindings(runtime, actor, workspace_id, thread_id)
-    return service.single_binding(thread_id, items)
-
-
-@router.put("/threads/{thread_id}/browser", openapi_extra=mcp_operation("write"))
-async def bind_browser(
-    runtime: CurrentRuntime,
-    workspace_id: WorkspaceId,
-    actor: Actor,
-    thread_id: str,
-    body: Annotated[BrowserBindingInput | None, Body()] = None,
-    if_match: IfMatch = None,
-) -> BrowserBinding | None:
-    await service.bind(
-        runtime, actor, workspace_id, thread_id, [body] if body else [], if_match=if_match, singular=True
-    )
-    return body
 
 
 @router.get("/threads/{thread_id}/browsers", openapi_extra=mcp_operation("read"), responses=etag_responses())

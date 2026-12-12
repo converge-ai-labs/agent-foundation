@@ -213,7 +213,9 @@ async def test_pause_cancels_pending_and_replay_survives_archive(service, script
         stored = await session.get_one(OccurrenceRow, item["id"])
         assert stored.status == "cancelled" and stored.reason == "schedule_paused"
         assert await session.scalar(select(func.count()).select_from(ThreadRow)) == 0
-    assert (await service.client.delete(url, headers=runs_kit.if_match(paused.json()))).status_code == 204
+    archived = await service.client.post(f"{url}/archive", headers=runs_kit.if_match(paused.json()))
+    assert archived.status_code == 200, archived.text
+    assert archived.headers["etag"] == runs_kit.if_match(archived.json())["if-match"]
     replay = await service.client.post(f"{url}/dispatch", json={}, headers={"idempotency-key": "manual"})
     assert replay.status_code == 200 and replay.json()["id"] == item["id"]
 

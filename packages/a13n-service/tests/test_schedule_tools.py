@@ -196,9 +196,15 @@ async def test_external_schedule_mcp_management(service, scripted_model, runs_ki
         assert occurrence["body"]["snapshot"]["invocation"] == schedule["invocation"]
         assert occurrence["body"]["execution"]["initial_run"] is None
         archived = await call(
-            http, service, "DELETE", "/schedules/{schedule_id}", **args, expected_version=paused["headers"]["etag"]
+            http,
+            service,
+            "POST",
+            "/schedules/{schedule_id}/archive",
+            **args,
+            expected_version=paused["headers"]["etag"],
         )
-        assert archived["status"] == 204 and archived["body"] is None
+        assert archived["status"] == 200 and archived["body"]["state"] == "archived"
+        assert archived["headers"]["etag"] != paused["headers"]["etag"]
         replay = await call(http, service, "POST", "/schedules/{schedule_id}/dispatch", **dispatch_args)
         assert replay["status"] == 200 and replay["body"]["status"] == "cancelled"
 

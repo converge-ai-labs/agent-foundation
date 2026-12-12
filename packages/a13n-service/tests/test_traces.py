@@ -911,9 +911,8 @@ async def test_span_content_reads_one_span_from_a_trace_whose_pages_exceed_the_b
     path = f"{api.api}/traces/{TRACE}/spans/{identity}/content"
     response = await api.client.get(path, params={"section": "attributes", "limit": 100})
     assert response.status_code == 200, response.text[:1000]
-    body = response.json()
-    (fragment,) = body["items"]
-    assert body["next_cursor"] is None and fragment["has_more"] and "private" not in response.text
+    fragment = response.json()
+    assert fragment["has_more"] and "private" not in response.text
     following = await api.client.get(
         path,
         params={
@@ -924,14 +923,14 @@ async def test_span_content_reads_one_span_from_a_trace_whose_pages_exceed_the_b
         },
     )
     assert following.status_code == 200, following.text[:1000]
-    assert following.json()["items"][0]["offset"] == fragment["next_offset"]
+    assert following.json()["offset"] == fragment["next_offset"]
     assert len(backend.requests) == 2
     assert all(selects_only(request, provider, identity) for request in backend.requests)
 
     # A trace without that span is answered without paging through the trace.
     backend.answer(httpx2.Response(200, json={"data": [], "meta": {}}))
     missing = await api.client.get(f"{api.api}/traces/{TRACE}/spans/{'e' * 16}/content")
-    assert missing.status_code == 200 and missing.json() == {"items": [], "next_cursor": None}
+    assert missing.status_code == 404 and missing.json()["error"]["details"]["kind"] == "span"
     assert len(backend.requests) == 3
 
 

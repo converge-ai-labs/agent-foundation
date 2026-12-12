@@ -390,7 +390,7 @@ async def test_docker_scripted_model_browser_tools(service, runs_kit, scripted_m
         # Desired changes cannot rewrite an accepted Run's serialized binding.
         thread = await runs_kit.get_thread(service, lease.thread_id)
         response = await service.client.put(
-            f"{service.api}/threads/{lease.thread_id}/browser", json=None, headers=runs_kit.if_match(thread)
+            f"{service.api}/threads/{lease.thread_id}/browsers", json={"items": []}, headers=runs_kit.if_match(thread)
         )
         assert response.status_code == 200, response.text
         scripted_model.call(

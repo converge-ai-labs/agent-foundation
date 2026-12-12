@@ -100,7 +100,7 @@ async def test_egress_app_ownership_and_live_version(service, app_runtime, runne
     ]:
         refused = await service.client.request(method, path + suffix, headers=headers, json=body)
         assert refused.status_code == 409 and "app_managed_credential" in refused.text
-    assert (await service.client.post(f"{path}/sync")).status_code == 202
+    assert (await service.client.post(f"{path}/sync")).status_code == 200
     owner = {"app_id": "claw", "actor_id": runner, "credential_id": created.id}
     async with runtime.redis.pubsub() as subscriber:
         await subscriber.subscribe(CHANNEL)

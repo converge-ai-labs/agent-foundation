@@ -176,7 +176,6 @@ class ConnectionTest(ConnectionTestOutcome):
 
 class ToolPage(BaseModel):
     items: list[ToolInfo]
-    next_cursor: str | None
 
 
 class AuthorizationRequest(BaseModel):

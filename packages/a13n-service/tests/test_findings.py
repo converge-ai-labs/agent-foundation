@@ -662,6 +662,14 @@ async def test_seal_window_summary_and_keyset(service, scripted_model, runs_kit)
     assert [one["items"][0]["id"], two["items"][0]["id"]] == [second["id"], first["id"]]
     assert two["next_cursor"] is None
 
+    first_seal = (await runs_kit.get_run(service, first["id"]))["sealed_at"]
+    second_seal = (await runs_kit.get_run(service, second["id"]))["sealed_at"]
+    exact = {"sealed_after": first_seal, "sealed_before": second_seal}
+    listed = await service.client.get("/api/v1/runs", params=exact)
+    assert [run["id"] for run in listed.json()["items"]] == [first["id"]]
+    summarized = await service.client.get("/api/v1/runs/summary", params=exact)
+    assert summarized.json()["groups"][0]["samples"] == [{"run_id": second["id"], "kind": "completed"}]
+
 
 async def test_summary_caps_groups_but_counts_all_runs_and_prioritizes_failures_and_retries(
     service, scripted_model, runs_kit

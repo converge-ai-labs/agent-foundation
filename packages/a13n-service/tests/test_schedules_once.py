@@ -221,7 +221,7 @@ async def test_completed_once_is_read_only_except_archive(service, scripted_mode
         assert result.json()["error"]["details"]["reason"] == "completed"
     result = await service.client.patch(url, json={"name": "Again"}, headers=runs_kit.if_match(completed))
     assert result.status_code == 409
-    assert (await service.client.delete(url, headers=runs_kit.if_match(completed))).status_code == 204
+    assert (await service.client.post(f"{url}/archive", headers=runs_kit.if_match(completed))).status_code == 200
     async with short_session(service.runtime.storage) as session:
         row = await session.get_one(ScheduleRow, schedule["id"])
         assert row.state == "archived"

@@ -698,7 +698,7 @@ async def create_skill(service) -> dict:  # type: ignore[no-untyped-def]
         files={"file": ("skill.zip", data.getvalue(), "application/zip")},
         headers={"idempotency-key": uuid4().hex},
     )
-    assert upload.status_code == 200, upload.text
+    assert upload.status_code == 201, upload.text
     skill = await service.client.post(
         f"{service.api}/skills", json={"source": {"kind": "upload", "upload_id": upload.json()["upload_id"]}}
     )
@@ -1248,7 +1248,7 @@ async def test_publishing_the_default_configuration_again_changes_nothing(servic
         again = await service.client.post(
             f"{item}/revisions", json={"config": same, "make_default": make_default}, headers={"if-match": etag(agent)}
         )
-        assert again.status_code == 201, again.text
+        assert again.status_code == 200 and again.headers["etag"] == etag(agent), again.text
         assert (again.json()["id"], again.json()["number"]) == (agent["default_revision_id"], 1)
     assert (await service.client.get(item)).json()["version"] == agent["version"]
 
@@ -1259,6 +1259,7 @@ async def test_publishing_the_default_configuration_again_changes_nothing(servic
     )
     assert kept.status_code == 201 and kept.json()["number"] == 2, kept.text
     head = (await service.client.get(item)).json()
+    assert kept.headers["etag"] == etag(head)
     assert head["default_revision_id"] == agent["default_revision_id"] and head["version"] > agent["version"]
     async with short_session(service.runtime.storage) as session:
         events = (

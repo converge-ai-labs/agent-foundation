@@ -20,7 +20,7 @@ The first successful test has three parts: create a subscription, verify a notif
 5. Submit a message to a matching agent and let the run reach one of the selected outcomes.
 6. Open the webhook's **Deliveries**, refresh the list, and inspect its status and payload. In your receiver, confirm the same `webhook-id` was verified and accepted.
 
-Use **Configuration → Edit** to change the endpoint, events, conditions or signing secret. Leave the secret field empty to retain the current value. You can also enable, disable or delete the subscription. Changes affect future notifications; queued deliveries keep their saved URL, payload and secret. If another administrator edits the subscription first, load the current version and review your preserved edits before saving.
+Use **Configuration → Edit** to change the endpoint, events, conditions or signing secret. Leave the secret field empty to retain the current value. You can also enable, disable or delete the subscription. Edits affect future notifications; queued deliveries keep their saved URL, payload and secret. Deleting a subscription discards its pending deliveries. Requests already sent can still reach the receiver. If another administrator edits the subscription first, load the current version and review your preserved edits before saving.
 
 ### Create through the API
 
@@ -101,7 +101,9 @@ Service stages matching deliveries durably with the transition and retries failu
 
 Failed requests retry with exponential backoff of up to 2, 4, 8, … seconds, with 20% jitter and a one-hour cap. The attempt budget comes from `outbox.by_kind.webhook.max_attempts`, falling back to `outbox.defaults.max_attempts` (12 by default). Exhausted deliveries become `dead`.
 
-Inspect `GET /api/v1/subscriptions/{subscription_id}/deliveries` or Console's **Deliveries**. Records are newest first and include status (`pending`, `delivered`, `dead`), attempts, last error and payload. Correct the receiver problem, then select **Retry delivery** or call `POST /api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/redeliver` for an eligible dead delivery. Redelivery gives it a fresh attempt budget while retaining the original ID, URL, payload and secret. Queued redeliveries dispatch asynchronously in the background; refresh the delivery history to confirm the target endpoint's final status.
+Inspect `GET /api/v1/subscriptions/{subscription_id}/deliveries` or Console's **Deliveries**. Records are newest first and include status (`pending`, `delivered`, `dead`), attempts, last error and payload. Append `/{delivery_id}` to the list path to read one delivery.
+
+Correct the receiver problem, then select **Retry delivery** or call `POST /api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/redeliver` for an eligible dead delivery. The `202` response confirms that the retry is queued with a fresh attempt budget and the original ID, URL, payload and secret. Read the delivery again to check its outcome.
 
 Settled delivery records are retained for one day after success or fourteen days after becoming dead by default. The webhook outbox policy controls these periods.
 

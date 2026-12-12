@@ -46,7 +46,9 @@ async def get_asset(
     return tagged(response, await service.get_asset(runtime.storage, actor, workspace_id, asset_id))
 
 
-@router.delete("/{asset_id}", responses=etag_responses(), response_model=Asset, openapi_extra=mcp_operation("write"))
+@router.post(
+    "/{asset_id}/retire", responses=etag_responses(), response_model=Asset, openapi_extra=mcp_operation("write")
+)
 async def retire_asset(
     response: Response,
     workspace_id: WorkspaceId,
@@ -55,6 +57,7 @@ async def retire_asset(
     runtime: CurrentRuntime,
     if_match: IfMatch = None,
 ) -> Asset:
+    """Retire the asset while keeping its content available for existing references."""
     return tagged(
         response, await service.retire_asset(runtime.storage, actor, workspace_id, asset_id, if_match=if_match)
     )

@@ -136,6 +136,7 @@ class ModelDuplicate(BaseModel):
 
 class ModelUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    provider_id: ObjectId | MISSING = MISSING
     name: str | MISSING = Field(default=MISSING, min_length=1, max_length=128)
     description: str | MISSING | None = Field(default=MISSING, max_length=2048)
     config: ModelConfig | MISSING = MISSING

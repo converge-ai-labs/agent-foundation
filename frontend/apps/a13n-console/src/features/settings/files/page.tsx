@@ -154,7 +154,7 @@ export function WorkspaceFiles() {
   const retire = useMutation({
     mutationFn: async (asset: Asset) =>
       data(
-        await client.DELETE("/api/v1/assets/{asset_id}", {
+        await client.POST("/api/v1/assets/{asset_id}/retire", {
           params: {
             path: { asset_id: asset.id },
             header: ifMatch(rowTag(asset)),

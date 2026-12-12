@@ -110,8 +110,9 @@ async def test_schedule_state_changes_cancel_pending_once_and_filter_missing_thr
     assert paused.status_code == 200
     again = await service.client.post(url + "/pause", json={}, headers=runs_kit.if_match(paused.json()))
     assert again.status_code == 200
-    archived = await service.client.delete(url, headers=runs_kit.if_match(again.json()))
-    assert archived.status_code == 204
+    archived = await service.client.post(f"{url}/archive", headers=runs_kit.if_match(again.json()))
+    assert archived.status_code == 200, archived.text
+    assert archived.headers["etag"] == runs_kit.if_match(archived.json())["if-match"]
     events = await deliveries(service, sub)
     assert sorted(e["type"] for e in events) == sorted(
         [

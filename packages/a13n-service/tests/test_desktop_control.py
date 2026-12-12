@@ -898,8 +898,8 @@ async def test_notice_locks_browser_before_desktop_targets(service, desktop, run
     first = desktop[0]["run"]
     thread = await runs_kit.get_thread(service, first["thread_id"])
     response = await service.client.put(
-        f"{service.api}/threads/{thread['id']}/browser",
-        json=binding.model_dump(mode="json"),
+        f"{service.api}/threads/{thread['id']}/browsers",
+        json={"items": [binding.model_dump(mode="json")]},
         headers=runs_kit.if_match(thread),
     )
     assert response.status_code == 200, response.text

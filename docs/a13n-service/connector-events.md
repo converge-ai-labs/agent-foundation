@@ -62,17 +62,20 @@ Event payloads remain for seven days by default, while event identities and rece
 
 Use a workspace API key and the usual workspace selection. Paths below start with `/api/v1`; list endpoints use cursor pagination.
 
-| Task                              | Method and path                                                         |
-| --------------------------------- | ----------------------------------------------------------------------- |
-| Discover event types              | `GET /connector-providers/{provider_id}/apps/{app}/event-types`         |
-| Inspect/configure shared callback | `GET` / `POST /connector-providers/{provider_id}/event-webhook`         |
-| List/create subscriptions         | `GET` / `POST /connector-triggers`                                      |
-| Read/edit target                  | `GET` / `PATCH /connector-triggers/{trigger_id}`                        |
-| Change subscription state         | `POST /connector-triggers/{trigger_id}/{enable,pause,retire,reconcile}` |
-| Read events                       | `GET /connector-events?trigger_id={trigger_id}`                         |
-| Retry delivery                    | `POST /connector-events/{event_id}/retry`                               |
+| Task                              | Method and path                                                 |
+| --------------------------------- | --------------------------------------------------------------- |
+| Discover event types              | `GET /connector-providers/{provider_id}/apps/{app}/event-types` |
+| Inspect/configure shared callback | `GET` / `POST /connector-providers/{provider_id}/event-webhook` |
+| List/create subscriptions         | `GET` / `POST /connector-triggers`                              |
+| Read/edit target                  | `GET` / `PATCH /connector-triggers/{trigger_id}`                |
+| Enable subscription               | `POST /connector-triggers/{trigger_id}/enable`                  |
+| Pause subscription                | `POST /connector-triggers/{trigger_id}/pause`                   |
+| Retire subscription               | `POST /connector-triggers/{trigger_id}/retire`                  |
+| Reconcile subscription            | `POST /connector-triggers/{trigger_id}/reconcile`               |
+| Read events                       | `GET /connector-events?trigger_id={trigger_id}`                 |
+| Retry delivery                    | `POST /connector-events/{event_id}/retry`                       |
 
-Creation requires `Idempotency-Key`; updates and commands require the current `If-Match` ETag. Callback setup uses the Provider's ETag. See the [API reference](api-reference/index.md) for request schemas. HTTP 204 on the signed callback confirms saved receipt; execution results are available through the returned event's Inbox/Thread references.
+Creation requires `Idempotency-Key`; updates and commands require the current `If-Match` ETag. Callback setup uses the Provider's ETag. Once all trigger retirements have finished, an admin can clear the shared callback with `DELETE /connector-providers/{provider_id}/event-webhook` and the current Provider `If-Match`. See the [API reference](api-reference/index.md) for request schemas. HTTP 204 on the signed callback confirms saved receipt; execution results are available through the returned event's Inbox/Thread references.
 
 Pausing or retiring during creation takes effect at the local database state update, without waiting for the remote operation. Earlier events continue; later events become `ignored` when associated with the subscription.
 

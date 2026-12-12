@@ -44,13 +44,17 @@ Create a provider via `POST /api/v1/browser-providers` (`type: "docker"`, `brows
 ## Reserve, attach, and bind via API
 
 1. **Create a managed browser:** `POST /api/v1/browsers` with `{"provider_id": "...", "name": "Ops browser", "recipe": {}}` (or attach an existing browser-level `ws(s)://` debugger via `POST /api/v1/browsers/attach` with `{"name": "...", "cdp_url": "...", "headers": {}}`).
-2. **Bind to a thread:** Pass `browser_binding` on `POST /api/v1/threads` or `PUT /api/v1/threads/{thread_id}/browser` (with thread `If-Match`; pass `null` to detach):
+2. **Bind to a thread:** For a new thread, pass an ordered `browser_bindings` array on `POST /api/v1/threads`. For an existing thread, read `GET /api/v1/threads/{thread_id}/browsers`, then send `PUT` to the same path with the returned `ETag` in `If-Match`. The first item is the default. Replace `items` with `[]` to clear the bindings.
 
 ```json
 {
-  "browser_id": "browser_0123456789abcdef01234567",
-  "tab_access": "thread",
-  "preparation": "first_use"
+  "items": [
+    {
+      "browser_id": "browser_0123456789abcdef01234567",
+      "tab_access": "thread",
+      "preparation": "first_use"
+    }
+  ]
 }
 ```
 

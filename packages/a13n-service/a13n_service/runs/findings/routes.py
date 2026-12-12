@@ -65,7 +65,7 @@ async def start_analysis(
 
 @router.get("/finding-analyses", response_model=AnalysisPage, openapi_extra=mcp_operation("read"))
 async def list_finding_analyses(
-    runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, limit: PageLimit = 20, cursor: str | None = None
+    runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, limit: PageLimit = 50, cursor: str | None = None
 ) -> AnalysisPage:
     return await analysis.list_analyses(runtime, actor, workspace_id, limit=limit, cursor=cursor)
 
@@ -208,7 +208,7 @@ async def list_finding_recurrences(
     workspace_id: WorkspaceId,
     actor: Actor,
     finding_id: str,
-    limit: PageLimit = 20,
+    limit: PageLimit = 50,
     cursor: str | None = None,
 ) -> RecurrencePage:
     """List independently verified subsequent Runs for a Finding, newest first."""

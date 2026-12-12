@@ -74,9 +74,9 @@ export function ConnectorEvents({
       command: "enable" | "pause" | "retire" | "reconcile";
     }) =>
       data(
-        await api.POST("/api/v1/connector-triggers/{trigger_id}/{command}", {
+        await api.POST(`/api/v1/connector-triggers/{trigger_id}/${command}`, {
           params: {
-            path: { trigger_id: trigger.id, command },
+            path: { trigger_id: trigger.id },
             header: ifMatch(rowTag(trigger)),
           },
         }),

@@ -35,7 +35,7 @@ INPUT = {"name": "Workspace sandbox", "account_id": "a" * 32, "api_token": "depl
 
 async def test_disabled_service_has_no_manual_cloudflare_fallback(service):
     client = service.client
-    assert (await client.get(COLLECTION)).json() == {"available": False, "items": []}
+    assert (await client.get(COLLECTION)).json() == {"available": False, "items": [], "next_cursor": None}
     create = await client.post(COLLECTION, json={**INPUT, "request_id": str(uuid4())})
     assert create.status_code == 503
     external = await client.post(
@@ -489,6 +489,76 @@ async def test_workspace_writer_can_edit_published_cloudflare_provider_until_ret
         assert response.json()["error"]["details"]["reason"] == "managed_cloudflare_provider"
 
 
+async def test_deployment_inventory_pages_nonretired_rows(managed_service, monkeypatch):
+    runtime, client = managed_service.runtime, managed_service.client
+
+    async def no_claim(_runtime):
+        return None
+
+    monkeypatch.setattr(reconcile, "claim", no_claim)
+    ids = []
+    for i in range(3):
+        created = await client.post(COLLECTION, json={**INPUT, "name": f"Provider {i}", "request_id": str(uuid4())})
+        assert created.status_code == 202, created.text
+        ids.append(created.json()["id"])
+    async with transaction(runtime.storage) as session:
+        retired = await session.get_one(DeploymentRow, ids[1])
+        retired.operation, retired.status = "retire", "retired"
+        retired.deployment_token = retired.gateway_token = None
+    first = (await client.get(COLLECTION, params={"limit": 1})).json()
+    assert first["available"] and first["next_cursor"] and [item["id"] for item in first["items"]] == [ids[2]]
+    next_page = (await client.get(COLLECTION, params={"limit": 1, "cursor": first["next_cursor"]})).json()
+    assert next_page["available"] and next_page["next_cursor"] is None
+    assert [item["id"] for item in next_page["items"]] == [ids[0]]
+
+
+async def test_upgrade_refuses_a_different_replica_image_with_the_same_display_versions(managed_service, monkeypatch):
+    runtime, client = managed_service.runtime, managed_service.client
+
+    async def no_claim(_runtime):
+        return None
+
+    monkeypatch.setattr(reconcile, "claim", no_claim)
+    accepted = await client.post(COLLECTION, json={**INPUT, "request_id": str(uuid4())})
+    assert accepted.status_code == 202, accepted.text
+    deployment = accepted.json()["id"]
+    path = f"{COLLECTION}/{deployment}"
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        row.resources = {"endpoint": "https://gateway.example.com", "image_digest": "old"}
+        row.envd_version = None
+        await reconcile.publish(runtime, session, row)
+
+    def replica(digest: str):
+        cloudflare = CloudflareProvisioning(
+            enabled=True, image=f"ghcr.io/converge-ai-labs/a13n-sandbox@sha256:{digest}"
+        )
+        provisioning = runtime.settings.provisioning.model_copy(update={"cloudflare": cloudflare})
+        return replace(runtime, settings=runtime.settings.model_copy(update={"provisioning": provisioning}))
+
+    monkeypatch.setattr(managed_service.app.state, "runtime", replica("a" * 64))
+    observed = await client.get(path)
+    monkeypatch.setattr(managed_service.app.state, "runtime", replica("b" * 64))
+    current = await client.get(path)
+    assert observed.status_code == current.status_code == 200
+    before, after = observed.json(), current.json()
+    assert before["target_envd_version"] is after["target_envd_version"] is None
+    assert before["target_gateway_revision"] == after["target_gateway_revision"]
+    assert before["target_fingerprint"] != after["target_fingerprint"]
+    assert observed.headers["etag"] == current.headers["etag"]
+    headers = {"If-Match": observed.headers["etag"]}
+    changed = await client.post(
+        path + "/upgrade", headers=headers, json={"target": "envd", "target_fingerprint": before["target_fingerprint"]}
+    )
+    assert changed.status_code == 409, changed.text
+    assert changed.json()["error"]["details"]["reason"] == "target_changed"
+    assert (await client.get(path)).headers["etag"] == observed.headers["etag"]
+    confirmed = await client.post(
+        path + "/upgrade", headers=headers, json={"target": "envd", "target_fingerprint": after["target_fingerprint"]}
+    )
+    assert confirmed.status_code == 202, confirmed.text
+
+
 async def test_cancelled_upgrade_retains_dispatched_digest_and_provider(managed_service, monkeypatch):
     runtime, client = managed_service.runtime, managed_service.client
     real_claim = reconcile.claim
@@ -509,7 +579,12 @@ async def test_cancelled_upgrade_retains_dispatched_digest_and_provider(managed_
         provider = row.provider_id
     ready = await client.get(path)
     assert ready.json()["worker_update_available"] and ready.json()["envd_update_available"]
-    upgraded = await client.post(path + "/upgrade", headers={"If-Match": ready.headers["etag"]}, json={"target": "all"})
+    headers = {"If-Match": ready.headers["etag"]}
+    upgraded = await client.post(
+        path + "/upgrade",
+        headers=headers,
+        json={"target": "all", "target_fingerprint": ready.json()["target_fingerprint"]},
+    )
     assert upgraded.status_code == 202 and upgraded.json()["status"] == "upgrading"
     async with transaction(runtime.storage) as session:
         row = await session.get_one(DeploymentRow, deployment)

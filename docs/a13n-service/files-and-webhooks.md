@@ -22,7 +22,7 @@ curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/uploads" \
 
 Save the response's `upload_id` for the next step. The response also reports the filename, content type, size and SHA-256 `digest`. An upload stages bytes in the workspace; it can become an asset or a [skill package](skills.md#add-a-skill).
 
-A retry returns the same upload when the caller, workspace, key, bytes, filename and content type match. Changing the file or its metadata under that key returns `409 conflict` with reason `idempotency_key_reused`. Uploads also count against the per-principal limit of `objects.upload_limit` requests per `objects.upload_window_seconds`.
+A new upload returns `201`. A retry returns `200` with the same upload when the caller, workspace, key, bytes, filename and content type match. Changing the file or its metadata under that key returns `409 conflict` with reason `idempotency_key_reused`. Uploads also count against the per-principal limit of `objects.upload_limit` requests per `objects.upload_window_seconds`.
 
 ## Assets
 
@@ -50,14 +50,14 @@ Submit the message with an identity authorized to run the agent. The run reads t
 
 To retrieve or retire assets:
 
-| Task                            | Request                                                |
-| ------------------------------- | ------------------------------------------------------ |
-| List assets                     | `GET /api/v1/assets`                                   |
-| Read metadata and its ETag      | `GET /api/v1/assets/{asset_id}`                        |
-| Download bytes as an attachment | `GET /api/v1/assets/{asset_id}/content`                |
-| Retire an asset                 | `DELETE /api/v1/assets/{asset_id}` with its `If-Match` |
+| Task                            | Request                                                     |
+| ------------------------------- | ----------------------------------------------------------- |
+| List assets                     | `GET /api/v1/assets`                                        |
+| Read metadata and its ETag      | `GET /api/v1/assets/{asset_id}`                             |
+| Download bytes as an attachment | `GET /api/v1/assets/{asset_id}/content`                     |
+| Retire an asset                 | `POST /api/v1/assets/{asset_id}/retire` with its `If-Match` |
 
-Retirement prevents new messages from attaching the asset. Its content remains readable for existing history.
+Retirement returns `200` with the retired asset and its new `ETag`. New messages cannot attach it; its content remains readable for existing history.
 
 For agent-produced files, enable the `assets` toolset and give the agent an environment containing the file. The agent calls `publish_asset`; the returned asset records its producing run, attempt and tool call in `source`. Published files are limited by `objects.max_bytes`.
 
@@ -67,4 +67,4 @@ In Console Chat, download an agent-published file from the attachment in the con
 
 <span id="manage-in-console"></span> <span id="create-through-the-api"></span> <span id="payload-and-signature"></span> <span id="delivery-and-retries"></span>
 
-- [Receive lifecycle webhooks](webhooks.md)
+Use `GET /api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}` to inspect one delivery. Append `/redeliver` and send a `POST` to retry an eligible dead delivery; `202` means the retry is queued. See [Receive lifecycle webhooks](webhooks.md#delivery-and-retries) for setup and retry behavior.

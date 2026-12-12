@@ -5,7 +5,8 @@ import secrets
 
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from pydantic.experimental.missing_sentinel import MISSING
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra import cursors
 from a13n_service.infra.audit import record
@@ -178,13 +179,21 @@ async def update_subscription(
 async def delete_subscription(
     storage: Storage, access: Access, actor: Principal, workspace_id: str, subscription_id: str, *, if_match: str | None
 ) -> None:
-    """Queued deliveries remain and are still sent: they copied everything they need."""
+    """Delete the subscription and discard its pending deliveries atomically."""
     async with administering_workspace(storage, access, actor, workspace_id, action="subscription.delete") as (
         session,
         scope,
     ):
         row = await find_row(session, actor, SubscriptionRow, scope, subscription_id, "read", lock=True)
         require_match(if_match, row.id, row.version)
+        await session.execute(
+            delete(OutboxRow).where(
+                OutboxRow.kind == "webhook",
+                OutboxRow.workspace_id == scope.workspace_id,
+                OutboxRow.subscription_id == row.id,
+                OutboxRow.status == "pending",
+            )
+        )
         audit_row(session, actor, row, "delete")
         await session.delete(row)
 
@@ -238,6 +247,31 @@ async def list_deliveries(
         return DeliveryPage(items=[_delivery(row) for row in rows], next_cursor=next_cursor)
 
 
+async def _find_delivery(
+    session: AsyncSession, subscription: SubscriptionRow, delivery_id: str, *, lock: bool = False
+) -> OutboxRow:
+    query = select(OutboxRow).where(
+        OutboxRow.id == delivery_id,
+        OutboxRow.kind == "webhook",
+        OutboxRow.workspace_id == subscription.workspace_id,
+        OutboxRow.subscription_id == subscription.id,
+    )
+    row = await session.scalar(query.with_for_update() if lock else query)
+    if row is None:
+        raise not_found("webhook_delivery", delivery_id)
+    return row
+
+
+async def get_delivery(
+    storage: Storage, access: Access, actor: Principal, workspace_id: str, subscription_id: str, delivery_id: str
+) -> WebhookDelivery:
+    async with administering_workspace(
+        storage, access, actor, workspace_id, action="subscription.read", reading=True
+    ) as (session, scope):
+        subscription = await find_row(session, actor, SubscriptionRow, scope, subscription_id, "read")
+        return _delivery(await _find_delivery(session, subscription, delivery_id))
+
+
 async def redeliver(
     storage: Storage, access: Access, actor: Principal, workspace_id: str, subscription_id: str, delivery_id: str
 ) -> WebhookDelivery:
@@ -246,19 +280,8 @@ async def redeliver(
         session,
         scope,
     ):
-        subscription = await find_row(session, actor, SubscriptionRow, scope, subscription_id, "read")
-        row = await session.scalar(
-            select(OutboxRow)
-            .where(
-                OutboxRow.id == delivery_id,
-                OutboxRow.kind == "webhook",
-                OutboxRow.workspace_id == scope.workspace_id,
-                OutboxRow.subscription_id == subscription.id,
-            )
-            .with_for_update()
-        )
-        if row is None:
-            raise not_found("webhook_delivery", delivery_id)
+        subscription = await find_row(session, actor, SubscriptionRow, scope, subscription_id, "read", lock=True)
+        row = await _find_delivery(session, subscription, delivery_id, lock=True)
         if row.status != "dead":
             raise conflict("webhook_delivery", row.id, "not_dead")
         # Staged without a signing secret, it can never be sent; a later transition copies a replaced secret.

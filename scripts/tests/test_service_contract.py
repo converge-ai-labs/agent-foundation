@@ -118,7 +118,7 @@ def test_openapi_describes_retry_and_precondition_semantics() -> None:
     }
     for name, row in keyed.items():
         statuses = {status for status in row["responses"] if status.startswith("2")}
-        created = {"create_upload": "200", "run_finding_automation": "200", "dispatch_schedule": "202"}.get(name, "201")
+        created = {"run_finding_automation": "200", "dispatch_schedule": "202"}.get(name, "201")
         assert statuses == {"200", created}
         assert row["responses"]["200"]["content"] == row["responses"][created]["content"]
         assert row["x-a13n-safe-repeat"] is True
@@ -146,6 +146,76 @@ def test_openapi_describes_retry_and_precondition_semantics() -> None:
         assert operations[name]["x-a13n-safe-repeat"] is True
     for name in ("create_realtime_session", "edit_entry", "password_login"):
         assert "x-a13n-safe-repeat" not in operations[name]
+
+
+def test_openapi_exposes_explicit_lifecycle_commands_and_statuses() -> None:
+    paths = json.loads((contract.TARGET / "openapi.json").read_text())["paths"]
+    assert "/api/v1/threads/{thread_id}/browser" not in paths
+    assert "ETag" in paths["/api/v1/threads/{thread_id}/browsers"]["get"]["responses"]["200"]["headers"]
+    assert "/api/v1/connector-triggers/{trigger_id}/{command}" not in paths
+    for command in ("enable", "pause", "retire", "reconcile"):
+        operation = paths[f"/api/v1/connector-triggers/{{trigger_id}}/{command}"]["post"]
+        assert operation["operationId"] == f"{command}_connector_trigger"
+        assert not operation.get("x-a13n-mcp")
+    for item, command in (("schedules/{schedule_id}", "archive"), ("assets/{asset_id}", "retire")):
+        path = f"/api/v1/{item}"
+        assert "delete" not in paths[path]
+        operation = paths[f"{path}/{command}"]["post"]
+        assert operation["x-a13n-mcp"] and "ETag" in operation["responses"]["200"]["headers"]
+
+    delivery = "/api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}"
+    assert paths[delivery]["get"]["operationId"] == "get_delivery" and paths[delivery]["get"]["x-a13n-mcp"]
+    webhook = paths["/api/v1/connector-providers/{provider_id}/event-webhook"]["delete"]
+    assert webhook["x-a13n-if-match"] == {"owner": "connector_provider", "required": True}
+    assert "ETag" in webhook["responses"]["204"]["headers"] and "content" not in webhook["responses"]["204"]
+    statuses = {
+        "/api/v1/client-environments/pairings": {"201"},
+        "/api/v1/uploads": {"200", "201"},
+        f"{delivery}/redeliver": {"202"},
+        "/api/v1/egress-credentials/{credential_id}/sync": {"200"},
+        "/api/v1/agents/{agent_id}/revisions": {"200", "201"},
+        "/api/v1/skills/{skill_id}/revisions": {"200", "201"},
+    }
+    for path, expected in statuses.items():
+        responses = paths[path]["post"]["responses"]
+        assert {status for status in responses if status.startswith("2")} == expected
+        if path.endswith("/revisions"):
+            assert all("ETag" in responses[status]["headers"] for status in expected)
+
+
+def test_openapi_describes_actual_collection_and_read_bounds() -> None:
+    openapi = json.loads((contract.TARGET / "openapi.json").read_text())
+    paths, schemas = openapi["paths"], openapi["components"]["schemas"]
+    span = paths["/api/v1/traces/{trace_id}/spans/{span_id}/content"]["get"]
+    assert span["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/TextRead"
+    }
+    assert not any(parameter["name"] == "cursor" for parameter in span["parameters"])
+    mounts = paths["/api/v1/threads/{thread_id}/environments/{mount_name}"]
+    for method in ("patch", "delete"):
+        assert {p["name"] for p in mounts[method]["parameters"] if p["in"] == "path"} == {"thread_id", "mount_name"}
+    for schema in (
+        "MountPage",
+        "MemoryMountPage",
+        "ProviderTypePage",
+        "ToolPage",
+        "ConnectorActionPage",
+        "EventTypePage",
+    ):
+        assert set(schemas[schema]["properties"]) == {"items"}
+
+    cloudflare = paths["/api/v1/cloudflare-deployments"]["get"]
+    assert {p["name"] for p in cloudflare["parameters"] if p["in"] == "query"} == {"limit", "cursor"}
+    assert not cloudflare.get("x-a13n-mcp")
+    assert set(schemas["DeploymentList"]["properties"]) == {"available", "items", "next_cursor"}
+    upgrade = schemas["DeploymentUpgrade"]
+    assert upgrade["required"] == ["target"]
+    assert set(upgrade["properties"]) == {"api_token", "target", "target_fingerprint"}
+    assert upgrade["properties"]["target_fingerprint"]["type"] == "string"
+    assert "target_fingerprint" in schemas["Deployment"]["required"]
+    for path in ("finding-analyses", "findings/{finding_id}/recurrences", "runs/{run_id}/lineage"):
+        limit = next(p["schema"] for p in paths[f"/api/v1/{path}"]["get"]["parameters"] if p["name"] == "limit")
+        assert (limit["default"], limit["maximum"]) == (50, 100)
 
 
 @pytest.mark.parametrize(

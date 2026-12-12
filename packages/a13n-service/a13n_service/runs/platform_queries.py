@@ -310,7 +310,7 @@ async def get_run_configuration(
 
 
 async def get_run_lineage(
-    ctx: ToolContext, *, run_id: str, cursor: str | None = None, limit: Annotated[int, Query(ge=1, le=50)] = 50
+    ctx: ToolContext, *, run_id: str, cursor: str | None = None, limit: PageLimit = 50
 ) -> RunPage:
     """The run and its ancestors, nearest first, across fork origins."""
     return await listings.lineage(ctx.runtime.storage, ctx.actor, ctx.workspace_id, run_id, cursor=cursor, limit=limit)

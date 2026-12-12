@@ -62,8 +62,8 @@ async def test_unknown_operation_retirement_is_terminal(service, runs_kit, scrip
         await lifecycle.prepare(service.runtime, browser["workspace_id"], browser["id"])
     thread = await runs_kit.get_thread(service, lease.thread_id)
     response = await service.client.put(
-        f"{service.api}/threads/{lease.thread_id}/browser",
-        json=binding.model_dump(mode="json"),
+        f"{service.api}/threads/{lease.thread_id}/browsers",
+        json={"items": [binding.model_dump(mode="json")]},
         headers=runs_kit.if_match(thread),
     )
     assert response.status_code == 409, response.text
@@ -73,7 +73,7 @@ async def test_unknown_operation_retirement_is_terminal(service, runs_kit, scrip
     assert response.json()["entry"]["failure"]["code"] == "browser_deleted"
     thread = await runs_kit.get_thread(service, lease.thread_id)
     response = await service.client.put(
-        f"{service.api}/threads/{lease.thread_id}/browser", json=None, headers=runs_kit.if_match(thread)
+        f"{service.api}/threads/{lease.thread_id}/browsers", json={"items": []}, headers=runs_kit.if_match(thread)
     )
     assert response.status_code == 200, response.text
     response = await runs_kit.submit(service, lease.thread_id, runs_kit.message(agent, "Without browser"))
