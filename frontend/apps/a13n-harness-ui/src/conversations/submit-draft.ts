@@ -12,7 +12,12 @@ import {
   type Transport,
 } from "../transport/client";
 import { SubmissionOfflineError } from "../transport/connectivity";
-import type { DraftCapture, ThreadDraft } from "./draft";
+import {
+  directOutcomeMessage,
+  type ComposerCapture,
+  type DraftCapture,
+  type ThreadDraft,
+} from "./draft";
 import { withReplyAnnotations } from "./reply-quote";
 import { promptSubmitted } from "../app-plugins/host-events";
 import {
@@ -87,7 +92,7 @@ export async function submitDraft(
   signal?: AbortSignal,
   preset?: string,
   prepare?: (
-    captureBeforePromotion: () => void,
+    captureInput: (scope?: "local") => void,
   ) => Promise<{ threadId?: string; skipSubmit?: boolean } | void>,
   captureAppContext?: () => Schema<"AppContextReference">[],
   retryParts?: OrderedInputPart[],
@@ -129,7 +134,7 @@ export async function submitDraft(
     );
   draft.notify();
   let targetThreadId = threadId;
-  let captured: DraftCapture | undefined;
+  let captured: ComposerCapture | DraftCapture | undefined;
   let parts: OrderedInputPart[];
   let references: Schema<"SkillReference">[] = [];
   let skillCatalog: Schema<"SkillCatalogView"> | undefined;
@@ -140,9 +145,9 @@ export async function submitDraft(
     if (action === "send") appContext = captureAppContext?.() ?? [];
     transport.connectivity?.assertCanSubmit();
     if (prepare) {
-      const prepared = await prepare(() => {
+      const prepared = await prepare((scope) => {
         capturing = true;
-        captured = draft.capture();
+        captured = scope === "local" ? draft.captureLocal() : draft.capture();
         capturing = false;
       });
       if (prepared?.threadId) targetThreadId = prepared.threadId;
@@ -210,6 +215,7 @@ export async function submitDraft(
     draft.notify();
     return;
   }
+  const snapshot = "snapshot" in captured ? captured.snapshot : undefined;
   input.parts = previewInput(
     input.id,
     parts,
@@ -240,7 +246,7 @@ export async function submitDraft(
           params: { path: { thread_id: targetThreadId } },
           body: {
             parts,
-            ...(retryParts ? {} : { draft: captured.snapshot }),
+            ...(snapshot && !retryParts ? { draft: snapshot } : {}),
             ...(!transport.shareId ? { mode } : {}),
             source_id: input.id,
             ...(references.length ? { skill_references: references } : {}),
@@ -265,7 +271,7 @@ export async function submitDraft(
           params: { path: { receipt_id: receipt } },
           body: {
             parts,
-            draft: captured.snapshot,
+            draft: snapshot,
             source_id: input.id,
             ...(references.length ? { skill_references: references } : {}),
           },
@@ -308,7 +314,9 @@ export async function submitDraft(
     } else if (
       error instanceof ApiError &&
       error.status >= 400 &&
-      error.status < 500
+      error.status < 500 &&
+      (!captured.localDocument ||
+        (error.status !== 408 && !error.localFallback))
     ) {
       input.state = "rejected";
       draft.submission = {
@@ -323,9 +331,14 @@ export async function submitDraft(
         action,
         receipt,
         sourceId: input.id,
-        message:
-          "Couldn't confirm delivery. Your message may already be sent and removed from the shared draft. Check the chat before sending again.",
+        message: captured.localDocument
+          ? directOutcomeMessage
+          : "Couldn't confirm delivery. Your message may already be sent and removed from the shared draft. Check the chat before sending again.",
       };
+      if (captured.localDocument) {
+        draft.holdUncertainLocalCapture(captured);
+        captured = undefined;
+      }
     }
   } finally {
     captured?.doc.destroy();

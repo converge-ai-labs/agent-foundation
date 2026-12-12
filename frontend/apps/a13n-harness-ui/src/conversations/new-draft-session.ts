@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -21,14 +22,19 @@ import { useConnectivity } from "../shell/connection";
 import {
   clearOfflineDraft,
   clearLegacyDraftStorage,
+  directSubmissionReview,
   offlineDrafts,
   readLegacyDraftSlot,
   readOfflineDraft,
+  restoreDirectSubmission,
   saveOfflineDraft,
   type NewDraftStore,
   type OfflineDraftSnapshot,
 } from "./new-draft";
 import { ComposerDrafts, NewConversationDrafts } from "./composer-drafts";
+import { attachmentSelections } from "./inline-attachments";
+
+const MATERIALIZE_DELAY_MS = 1500;
 
 export type DraftSettings = {
   defaults: Schema<"NewThreadDefaults">;
@@ -131,6 +137,40 @@ function clearAcknowledgedSnapshot(
     clearOfflineDraft(scope, snapshot.draftId);
 }
 
+export function useDirectSubmissionRecovery(
+  threadId: string,
+  composer: ThreadDraft,
+) {
+  const transport = useTransport();
+  const scope = useSetup().data?.draft_scope;
+  useLayoutEffect(() => {
+    if (!scope || transport.shareId || !/^thread_[a-f0-9]{32}$/.test(threadId))
+      return;
+    const draftId = `draft_${threadId.slice("thread_".length)}`;
+    const saved = readOfflineDraft(scope, draftId);
+    if (!saved?.directReview) return;
+    try {
+      restoreDirectSubmission(composer, saved);
+    } catch {
+      // Keep the saved data if it cannot be restored into this composer.
+      return;
+    }
+    return composer.subscribe(() => {
+      const directReview = directSubmissionReview(composer);
+      if (!directReview) {
+        clearOfflineDraft(scope, draftId);
+        return;
+      }
+      saveOfflineDraft(scope, {
+        ...saved,
+        directReview,
+        updateBase64: encode(Y.encodeStateAsUpdate(composer.doc)),
+        optionsUpdateBase64: encode(Y.encodeStateAsUpdate(composer.optionsDoc)),
+      });
+    });
+  }, [composer, scope, threadId, transport]);
+}
+
 export function useRecoverOfflineDrafts() {
   const transport = useTransport();
   const queries = useQueryClient();
@@ -141,8 +181,15 @@ export function useRecoverOfflineDrafts() {
     if (!canSubmit || transport.shareId || !scope) return;
     for (const snapshot of offlineDrafts(scope)) {
       const { draftId } = snapshot;
-      if (snapshot.materialized || store.isEditing(draftId)) continue;
-      void createDraft(transport, snapshot)
+      if (
+        snapshot.materialized ||
+        snapshot.createAttempt === "thread" ||
+        store.isEditing(draftId)
+      )
+        continue;
+      const attempt = { ...snapshot, createAttempt: "draft" as const };
+      saveOfflineDraft(scope, attempt);
+      void createDraft(transport, attempt)
         .then(({ createdNow, sent }) => {
           if (createdNow && !store.isEditing(draftId))
             clearAcknowledgedSnapshot(scope, sent);
@@ -239,7 +286,10 @@ function settingsFrom(detail: Detail): DraftSettings {
   };
 }
 
-function settingsBody(settings: DraftSettings, coordinatorDefault: boolean) {
+export function settingsBody(
+  settings: DraftSettings,
+  coordinatorDefault: boolean,
+) {
   return {
     defaults: settings.defaults,
     coordinator:
@@ -284,26 +334,35 @@ export function useNewDraftSession({
     undefined,
   );
   const creation = useRef<Promise<Detail>>(undefined);
+  const createAttempt = useRef(
+    offline?.createAttempt ?? (offline?.materialized ? "draft" : undefined),
+  );
+  const [directSendReserved, setDirectSendReserved] = useState(
+    createAttempt.current === "thread",
+  );
+  const materializeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const configWrite = useRef<Promise<number>>(undefined);
   const mounted = useRef(false);
+  const handedOff = useRef(false);
   const savedOffline = useRef(!!offline);
   const configDirty = useRef(!!offline?.configDirty);
   const awaitingFirstSync = useRef(!opened || savedOffline.current);
   useLayoutEffect(() => {
     mounted.current = true;
+    createAttempt.current ??= readOfflineDraft(scope, draftId)?.createAttempt;
     const detach = store.attach(draftId);
     return () => {
       mounted.current = false;
       detach();
     };
-  }, [store, draftId]);
+  }, [scope, store, draftId]);
 
   const detail = useNewDraftDetail(draftId, materialized);
   const params = { path: { draft_id: draftId } };
 
   function replaceSettings(next: DraftSettings) {
     current.current = next;
-    setSettings(next);
+    if (mounted.current) setSettings(next);
   }
 
   function snapshot(): OfflineDraftSnapshot {
@@ -317,15 +376,19 @@ export function useNewDraftSession({
       updateBase64: encode(Y.encodeStateAsUpdate(composer.doc)),
       optionsUpdateBase64: encode(Y.encodeStateAsUpdate(composer.optionsDoc)),
       materialized,
+      createAttempt: createAttempt.current,
+      directReview: directSubmissionReview(composer),
       configDirty: configDirty.current,
       configVersion: baseline.current?.version ?? offline?.configVersion,
     };
   }
 
   function updateOffline() {
+    if (handedOff.current) return;
     if (awaitingFirstSync.current && composer.synchronized)
       awaitingFirstSync.current = false;
     if (
+      composer.localCaptureUnderReview ||
       (awaitingFirstSync.current && composer.hasUnsentInput) ||
       (materialized && configDirty.current)
     ) {
@@ -360,7 +423,41 @@ export function useNewDraftSession({
     void queries.invalidateQueries({ queryKey: ["new-drafts"] });
   }
 
+  function cancelMaterialization() {
+    clearTimeout(materializeTimer.current);
+    materializeTimer.current = undefined;
+  }
+
+  function startDirectSend(capture: () => void) {
+    if (
+      materialized ||
+      createAttempt.current !== undefined ||
+      creations.get(transport)?.has(draftId)
+    )
+      return false;
+    capture();
+    cancelMaterialization();
+    createAttempt.current = "thread";
+    setDirectSendReserved(true);
+    setError(null);
+    updateOffline();
+    return true;
+  }
+
+  function releaseDirectSend() {
+    createAttempt.current = undefined;
+    if (mounted.current) setDirectSendReserved(false);
+    updateOffline();
+  }
+
   function ensureMaterialized() {
+    cancelMaterialization();
+    if (createAttempt.current === "thread")
+      return Promise.reject(
+        new Error(
+          "Check the previous chat before sending its recovered draft.",
+        ),
+      );
     if (materialized) {
       if (detail.data) return Promise.resolve(detail.data);
       return detail.refetch({ throwOnError: true }).then(({ data }) => {
@@ -369,6 +466,8 @@ export function useNewDraftSession({
       });
     }
     if (creation.current) return creation.current;
+    createAttempt.current = "draft";
+    updateOffline();
     const sent = current.current;
     const local = snapshot();
     const request = createDraft(transport, local)
@@ -474,13 +573,40 @@ export function useNewDraftSession({
   function changeSettings(patch: Partial<DraftSettings>) {
     configDirty.current = true;
     replaceSettings({ ...current.current, ...patch });
+    updateOffline();
     setError(null);
   }
+
+  const hasStagedFiles = () =>
+    attachmentSelections(composer.doc).some(
+      ({ key }) => composer.uploads.get(key)?.status === "staged",
+    );
+  function flushLocalDraft() {
+    if (
+      !handedOff.current &&
+      !materialized &&
+      canSubmit &&
+      composer.hasUnsentInput &&
+      createAttempt.current !== "thread"
+    )
+      void ensureMaterialized().catch(() => {});
+  }
+  const flush = useEffectEvent(flushLocalDraft);
+  const flushStagedFiles = useEffectEvent(() => {
+    // Once creation has started, the composer uploads the staged files when
+    // its room opens. A failed request retries on connectivity recovery.
+    if (createAttempt.current === undefined && hasStagedFiles())
+      flushLocalDraft();
+  });
 
   const nonempty = composer.hasUnsentInput;
   useEffect(() => {
     updateOffline();
-    const stop = composer.subscribe(updateOffline);
+    const stop = composer.subscribe(() => {
+      updateOffline();
+      if (!composer.hasUnsentInput) cancelMaterialization();
+      else flushStagedFiles();
+    });
     return () => {
       stop();
       if (!composer.hasUnsentInput) store.unregister(draftId);
@@ -514,12 +640,32 @@ export function useNewDraftSession({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail.data]);
 
+  const flushOrSchedule = useEffectEvent(() => {
+    if (hasStagedFiles()) flushLocalDraft();
+    else materializeTimer.current = setTimeout(flush, MATERIALIZE_DELAY_MS);
+  });
   useEffect(() => {
-    if (!materialized && nonempty && canSubmit)
-      void ensureMaterialized().catch(() => {});
-    // A failed request retries on connectivity recovery, not on each keystroke.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [materialized, nonempty, canSubmit, recoveryEpoch]);
+    if (!materialized && nonempty && canSubmit && !directSendReserved)
+      flushOrSchedule();
+    return cancelMaterialization;
+  }, [materialized, nonempty, canSubmit, recoveryEpoch, directSendReserved]);
+
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    const onBlur = () => flush();
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("blur", onBlur);
+      // Check after layout cleanup, and let a StrictMode reattach supersede it.
+      queueMicrotask(() => {
+        if (!mounted.current) flush();
+      });
+    };
+  }, []);
 
   useEffect(() => {
     if (
@@ -547,6 +693,15 @@ export function useNewDraftSession({
     changeSettings,
     materialized,
     ensureMaterialized,
+    directSendReserved,
+    startDirectSend,
+    releaseDirectSend,
+    finishHandoff: () => {
+      // The old route can render again before navigation commits. It no
+      // longer owns the snapshot, including a pending direct Send review.
+      handedOff.current = true;
+      cancelMaterialization();
+    },
     reconcileConflict,
     saveSettings,
     error,

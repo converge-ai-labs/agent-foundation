@@ -20,6 +20,7 @@ import {
 import {
   useContext,
   useEffect,
+  useId,
   useMemo,
   useLayoutEffect,
   useRef,
@@ -34,7 +35,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Folder, NotePencil, Trash } from "@phosphor-icons/react";
+import { CaretDown, Folder, NotePencil, Trash } from "@phosphor-icons/react";
 import { Button, SearchPicker } from "a13n-ui";
 import {
   useProjects,
@@ -54,10 +55,12 @@ import {
   newDraftId,
   offlineDraftForEntry,
   restoreOfflineDraft,
+  threadIdForNewDraft,
 } from "./new-draft";
 import {
   LegacyDraftRecovery,
   newDraftDetailKey,
+  settingsBody,
   useDiscardNewDraft,
   useNewDraftSession,
 } from "./new-draft-session";
@@ -77,6 +80,7 @@ import { refreshThreadLists } from "./queries";
 import { conversationTitle } from "./local-input";
 import { ConversationTranscript } from "./transcript";
 import { ConversationOpening, useInitialReady } from "./opening";
+import conversation from "./conversation.module.css";
 import styles from "./new-conversation.module.css";
 
 export function newConversationPath(
@@ -245,15 +249,19 @@ function NewConversation({
     !!convertedId;
   function handoffComposer(targetThreadId: string) {
     const existing = composers.get(targetThreadId);
-    if (existing) existing.mergeUnacknowledgedFrom(composerDraft);
-    else composers.set(targetThreadId, composerDraft);
+    if (!existing) composers.set(targetThreadId, composerDraft);
+    else if (targetThreadId === threadIdForNewDraft(threadId))
+      existing.mergeLocalInputFrom(composerDraft);
+    else existing.mergeUnacknowledgedFrom(composerDraft);
   }
   function openConversation(targetThreadId?: string | null) {
     if (!active.current || !targetThreadId) return;
+    const reviewing = !!composerDraft.localCaptureUnderReview;
+    session.finishHandoff();
     handoffComposer(targetThreadId);
     composers.delete(threadId);
     drafts.unregister(threadId);
-    clearOfflineDraft(scope, threadId);
+    if (!reviewing) clearOfflineDraft(scope, threadId);
     void queries.invalidateQueries({ queryKey: ["new-drafts"] });
     void refreshThreadLists(queries);
     void navigate(`/threads/${encodeURIComponent(targetThreadId)}?compose=1`, {
@@ -684,29 +692,94 @@ function NewConversation({
     showAvailable ||
       (!selectors.isPending && !projects.isPending && !preview.isPending),
   );
-  // A home page that is handing its first message over to the chat shows that
-  // message where the greeting and Project choice were, so the composer barely
-  // moves before the chat opens.
+  // Match the saved chat while the native agent’s optimistic echo is visible.
   const handingOver = composerDraft.localInputs.some(
     (input) => input.state !== "rejected" && input.state !== "unknown",
   );
+  function submissionSettings(coordinator: boolean) {
+    return {
+      ...session.settings,
+      coordinator,
+      acpOptions:
+        acpAgent && savedAcp?.scope === acp.data?.scope ? savedAcp : undefined,
+    };
+  }
+  function prepareDirectThread(
+    coordinator: boolean,
+    signal: AbortSignal,
+    capture: () => void,
+    hasAttachments: boolean,
+  ) {
+    signal.throwIfAborted();
+    const recovering = session.directSendReserved;
+    if (!recovering && (hasAttachments || !session.startDirectSend(capture)))
+      return;
+    const target = threadIdForNewDraft(threadId);
+    const params = { path: { thread_id: target } };
+    const readThread = () =>
+      result(transport.client.GET("/api/threads/{thread_id}", { params }));
+    return (async () => {
+      if (recovering) {
+        try {
+          await readThread();
+          return { threadId: target, skipSubmit: true };
+        } catch (failure) {
+          if (
+            !(failure instanceof ApiError) ||
+            failure.code !== "thread_missing"
+          )
+            throw failure;
+          // An explicit retry may recover the same create-only identity. Open
+          // it for review before any Send, whether it is new or already exists.
+          signal.throwIfAborted();
+        }
+      }
+      try {
+        const created = await result(
+          transport.client.POST("/api/threads", {
+            body: {
+              thread_id: target,
+              ...settingsBody(submissionSettings(coordinator), false),
+            },
+          }),
+        );
+        if (created.thread_id !== target)
+          throw new Error("Chat creation acknowledgement was incomplete.");
+        return { threadId: target, skipSubmit: recovering };
+      } catch (failure) {
+        if (
+          failure instanceof ApiError &&
+          !failure.localFallback &&
+          failure.status >= 400 &&
+          failure.status < 500 &&
+          failure.status !== 408 &&
+          failure.code !== "thread_exists"
+        ) {
+          if (!recovering) session.releaseDirectSend();
+          throw failure;
+        }
+        // A lost acknowledgement or existing ID permits a read, not a Send.
+        try {
+          await readThread();
+        } catch {
+          throw failure;
+        }
+        return { threadId: target, skipSubmit: true };
+      }
+    })();
+  }
   async function promote(
     coordinator: boolean,
     sourceId: string,
     signal: AbortSignal,
   ) {
     const params = { path: { draft_id: threadId } };
+    const next = submissionSettings(coordinator);
     if (
-      (savedAcp && (!acpAgent || savedAcp.scope !== acp.data?.scope)) ||
+      next.acpOptions !== savedAcp ||
       coordinator !== (session.settings.coordinator ?? coordinatorDefault)
     ) {
-      session.changeSettings({
-        coordinator,
-        acpOptions:
-          acpAgent && savedAcp?.scope === acp.data?.scope
-            ? savedAcp
-            : undefined,
-      });
+      session.changeSettings(next);
     }
     try {
       const version = await session.saveSettings();
@@ -740,32 +813,46 @@ function NewConversation({
     session.error.code === "draft_config_conflict";
   const showStrip =
     !session.materialized &&
-    !composerDraft.doc.getText("text").length &&
+    !composerDraft.hasUnsentInput &&
     matchingDrafts.length > 0;
-  const latest = matchingDrafts[0];
   return (
     <ConversationOpening
       ready={pageReady}
       label={t("Preparing your chat…")}
       onContinue={() => setShowAvailable(true)}
     >
-      <section className={styles.page} aria-label={t("New chat")}>
+      <section
+        className={styles.page}
+        aria-label={t("New chat")}
+        data-handover={handingOver || undefined}
+      >
         <span className={styles.srOnly} role="status">
           {preparing || composerDraft.submission.kind === "pending"
             ? t("Sending…")
             : ""}
         </span>
-        <div
-          className={styles.inputArea}
-          data-handover={handingOver || undefined}
-        >
+        {handingOver && (
+          <div className={conversation.readerFrame}>
+            <div
+              className={`${conversation.reading} a13n-scrollbar`}
+              tabIndex={0}
+            >
+              <div
+                className={conversation.transcript}
+                data-harness-region="transcript"
+              >
+                <ConversationTranscript
+                  entries={[]}
+                  blocks={[]}
+                  localInputs={composerDraft.localInputs}
+                  threadId={threadId}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+        <div className={styles.inputArea}>
           <h1 className={styles.welcome}>{t("What can I help with?")}</h1>
-          <ConversationTranscript
-            entries={[]}
-            blocks={[]}
-            localInputs={composerDraft.localInputs}
-            threadId={threadId}
-          />
           <fieldset className={styles.context} disabled={choicesDisabled}>
             <legend className={styles.srOnly}>{t("Chat settings")}</legend>
             <div className={styles.location}>
@@ -805,7 +892,7 @@ function NewConversation({
             </div>
           </fieldset>
           {!session.materialized && legacyRecovery && (
-            <div className={styles.draftStrip}>
+            <div className={styles.legacyRecovery}>
               <span role="status">
                 {t(
                   "Check the previous chat before sending its recovered draft.",
@@ -825,46 +912,6 @@ function NewConversation({
               </Button>
             </div>
           )}
-          {showStrip && latest && (
-            <div className={styles.draftStrip}>
-              <NotePencil
-                aria-hidden="true"
-                className={styles.draftStripIcon}
-              />
-              {matchingDrafts.length > 1 && (
-                <span className={styles.draftStripCount}>
-                  {t("{{count, number}} drafts", {
-                    count: matchingDrafts.length,
-                  })}
-                </span>
-              )}
-              <span
-                className={styles.draftPreview}
-                title={draftPreview(latest, t)}
-              >
-                {draftPreview(latest, t)}
-              </span>
-              <span className={styles.draftStripActions}>
-                <Link to={draftPath(latest.draft_id)}>{t("Continue")}</Link>
-                {matchingDrafts.length === 1 ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={
-                      discard.isPending && discard.variables === latest.draft_id
-                    }
-                    onClick={() => discard.mutate(latest.draft_id)}
-                  >
-                    {t("Discard")}
-                  </Button>
-                ) : (
-                  <Link to={draftsPath(defaults.project_id)}>
-                    {t("View all")}
-                  </Link>
-                )}
-              </span>
-            </div>
-          )}
           {conflict && (
             <p className={styles.recoveryStatus} role="status">
               {t(
@@ -878,223 +925,6 @@ function NewConversation({
             retry={session.retry}
           />
           <ErrorNotice inline error={discard.error ?? session.detail.error} />
-          <Composer
-            dictation={
-              selectors.data?.dictation
-                ? {
-                    words: selectors.data.dictation.context_words ?? 2000,
-                    projectId: projectScope
-                      ? (effective?.project_id ?? undefined)
-                      : undefined,
-                  }
-                : undefined
-            }
-            autoFocus={pageReady}
-            worktreeAvailable={worktreeAvailable}
-            threadId={threadId}
-            activity={{ state: "inactive" }}
-            owner={
-              ownerId
-                ? {
-                    title: owner.data
-                      ? conversationTitle(owner.data.thread)
-                      : ownerId,
-                    onRemove: clearOwner,
-                    locked: choicesDisabled,
-                  }
-                : undefined
-            }
-            coordinator={
-              ownerId
-                ? undefined
-                : {
-                    active: false,
-                    ...coordinatorAvailability(
-                      effective?.project_id,
-                      Boolean(preview.error),
-                      session.settings.coordinator ?? coordinatorDefault,
-                    ),
-                    locked: choicesDisabled,
-                  }
-            }
-            runBlock={runBlock}
-            profile={profile}
-            unauthorized={unauthorized}
-            reconcile={() => {
-              void refreshThreadLists(queries);
-            }}
-            local={
-              !session.materialized ||
-              !!session.detail.data?.converted_thread_id
-            }
-            preThread
-            onCoordinatorChange={(coordinator) =>
-              session.changeSettings({ coordinator })
-            }
-            acpCommands={acpAgent ? acp.data?.commands : undefined}
-            externalAgent={!!acpAgent}
-            skillDefaults={defaults}
-            skillCoordinator={
-              ownerId
-                ? {
-                    id: ownerId,
-                    configurationVersion:
-                      owner.data?.thread.configuration.version,
-                  }
-                : undefined
-            }
-            materializeDraft={async () => {
-              await session.ensureMaterialized();
-            }}
-            prepareThread={promote}
-            onPreparing={setPreparing}
-            onSubmitted={openConversation}
-            onReviewOutcome={() => openConversation(convertedId)}
-            secondaryAction={
-              session.materialized &&
-              !convertedId && (
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  className={styles.discardAction}
-                  aria-label={t("Discard draft")}
-                  title={t("Discard draft")}
-                  loading={discard.isPending}
-                  disabled={choicesDisabled}
-                  onClick={() =>
-                    discard.mutate(threadId, {
-                      onSuccess: () => {
-                        if (!active.current) return;
-                        void navigate(
-                          newConversationPath(defaults.project_id),
-                          {
-                            replace: true,
-                          },
-                        );
-                      },
-                      onError: (failure) => {
-                        void session.reconcileConflict(failure);
-                      },
-                    })
-                  }
-                >
-                  <Trash aria-hidden="true" />
-                </Button>
-              )
-            }
-            leadingControls={
-              <RunEnvironments
-                catalog={selectors.data}
-                configuration={effective}
-                value={defaults}
-                inheritedDirectories={inheritedDirectories}
-                inheritedProfile={
-                  creationProject?.defaults?.environment_profile ?? undefined
-                }
-                follow={followDirectories}
-                directoriesAvailable={
-                  ownerId
-                    ? !!ownerConfiguration &&
-                      ownerConfiguration.working_directories_available !== false
-                    : !followDirectories ||
-                      !!creationProject ||
-                      !!previewProjectDirectories
-                }
-                localAcp={!!acpAgent}
-                disabled={choicesDisabled}
-                onChange={replaceEnvironment}
-              />
-            }
-            controls={() => {
-              const modelOption = acpModelOption(acp.data?.options);
-              return (
-                <ThreadRunChoices
-                  catalog={selectors.data}
-                  agentId={defaults.agent_id ?? ""}
-                  defaultAgentId={effectiveAgent?.agent_id}
-                  modelId={defaults.default_model_id ?? undefined}
-                  controls={defaults.model_controls ?? {}}
-                  onControlsChange={(controls) =>
-                    change({ model_controls: controls })
-                  }
-                  disabled={choicesDisabled}
-                  onAgentChange={(value) => {
-                    change({
-                      agent_id: value || null,
-                      default_model_id: null,
-                      model_controls: {},
-                    });
-                  }}
-                  onExternalOptionsOpen={() => {
-                    if (
-                      !convertedId &&
-                      !acpUpdating &&
-                      (acp.isError || !hasSelectableAcpModel(acp.data?.options))
-                    )
-                      retryAcpOptions();
-                  }}
-                  externalLoading={acpBlock?.kind === "loading"}
-                  externalModel={acpOptionLabel(
-                    modelOption,
-                    t("No model selected"),
-                  )}
-                  externalModelId={
-                    modelOption && modelOption.value !== ""
-                      ? String(modelOption.value)
-                      : undefined
-                  }
-                  externalThinking={acpOptionLabel(
-                    acpThinkingOption(acp.data?.options),
-                  )}
-                  quotaAlert={acpQuotaAlert ?? codexQuotaAlert}
-                  quota={
-                    antigravityAgentId ? (
-                      <AcpQuotaPanel
-                        agentId={antigravityAgentId}
-                        modelId={acpModelId}
-                      />
-                    ) : codexSubscriptionGroupId ? (
-                      <CodexQuotaPanel
-                        groupId={codexSubscriptionGroupId}
-                        modelId={selectedNativeModel?.model_id}
-                        modelRoute={selectedNativeModel?.route}
-                      />
-                    ) : undefined
-                  }
-                  externalOptions={
-                    acpAgent && (
-                      <AcpOptionFields
-                        key={acpKey}
-                        options={acp.data?.options}
-                        preset={effectiveAgent?.preset}
-                        loading={acpBlock?.kind === "loading"}
-                        disabled={
-                          choicesDisabled || acpUpdating || resettingOverride
-                        }
-                        error={acpUpdateError ?? acpReadError}
-                        onChange={(change) =>
-                          acp.data &&
-                          acpChange.mutate({
-                            change,
-                            data: acp.data,
-                            key: acpKey,
-                            queryKey: acpQueryKey,
-                            params: acpParams,
-                          })
-                        }
-                      />
-                    )
-                  }
-                  onModelChange={(value) =>
-                    change({
-                      default_model_id: value ?? null,
-                      model_controls: {},
-                    })
-                  }
-                />
-              );
-            }}
-          />
           {attachmentSelections(composerDraft.doc).some(
             ({ key, id }) =>
               !isReadyAttachment(id) && !composerDraft.uploads.has(key),
@@ -1124,8 +954,353 @@ function NewConversation({
               {t("Continue setup")}
             </Link>
           )}
+          <div className={styles.composerSlot}>
+            <Composer
+              dictation={
+                selectors.data?.dictation
+                  ? {
+                      words: selectors.data.dictation.context_words ?? 2000,
+                      projectId: projectScope
+                        ? (effective?.project_id ?? undefined)
+                        : undefined,
+                    }
+                  : undefined
+              }
+              autoFocus={pageReady}
+              worktreeAvailable={worktreeAvailable}
+              threadId={threadId}
+              activity={{ state: "inactive" }}
+              owner={
+                ownerId
+                  ? {
+                      title: owner.data
+                        ? conversationTitle(owner.data.thread)
+                        : ownerId,
+                      onRemove: clearOwner,
+                      locked: choicesDisabled,
+                    }
+                  : undefined
+              }
+              coordinator={
+                ownerId
+                  ? undefined
+                  : {
+                      active: false,
+                      ...coordinatorAvailability(
+                        effective?.project_id,
+                        Boolean(preview.error),
+                        session.settings.coordinator ?? coordinatorDefault,
+                      ),
+                      locked: choicesDisabled,
+                    }
+              }
+              runBlock={runBlock}
+              profile={profile}
+              unauthorized={unauthorized}
+              reconcile={() => {
+                void refreshThreadLists(queries);
+              }}
+              local={
+                !session.materialized ||
+                !!session.detail.data?.converted_thread_id
+              }
+              preThread
+              onCoordinatorChange={(coordinator) =>
+                session.changeSettings({ coordinator })
+              }
+              acpCommands={acpAgent ? acp.data?.commands : undefined}
+              externalAgent={!!acpAgent}
+              skillDefaults={defaults}
+              skillCoordinator={
+                ownerId
+                  ? {
+                      id: ownerId,
+                      configurationVersion:
+                        owner.data?.thread.configuration.version,
+                    }
+                  : undefined
+              }
+              materializeDraft={async () => {
+                await session.ensureMaterialized();
+              }}
+              prepareDirectThread={prepareDirectThread}
+              prepareThread={promote}
+              onPreparing={setPreparing}
+              onSubmitted={openConversation}
+              onReviewOutcome={() =>
+                openConversation(
+                  convertedId ??
+                    (composerDraft.localCaptureUnderReview
+                      ? threadIdForNewDraft(threadId)
+                      : undefined),
+                )
+              }
+              secondaryAction={
+                session.materialized &&
+                composerDraft.hasUnsentInput &&
+                !convertedId && (
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className={styles.discardAction}
+                    aria-label={t("Discard draft")}
+                    title={t("Discard draft")}
+                    loading={discard.isPending}
+                    disabled={choicesDisabled}
+                    onClick={() =>
+                      discard.mutate(threadId, {
+                        onSuccess: () => {
+                          if (!active.current) return;
+                          void navigate(
+                            newConversationPath(defaults.project_id),
+                            {
+                              replace: true,
+                            },
+                          );
+                        },
+                        onError: (failure) => {
+                          void session.reconcileConflict(failure);
+                        },
+                      })
+                    }
+                  >
+                    <Trash aria-hidden="true" />
+                  </Button>
+                )
+              }
+              leadingControls={
+                <RunEnvironments
+                  catalog={selectors.data}
+                  configuration={effective}
+                  value={defaults}
+                  inheritedDirectories={inheritedDirectories}
+                  inheritedProfile={
+                    creationProject?.defaults?.environment_profile ?? undefined
+                  }
+                  follow={followDirectories}
+                  directoriesAvailable={
+                    ownerId
+                      ? !!ownerConfiguration &&
+                        ownerConfiguration.working_directories_available !==
+                          false
+                      : !followDirectories ||
+                        !!creationProject ||
+                        !!previewProjectDirectories
+                  }
+                  localAcp={!!acpAgent}
+                  disabled={choicesDisabled}
+                  onChange={replaceEnvironment}
+                />
+              }
+              controls={() => {
+                const modelOption = acpModelOption(acp.data?.options);
+                return (
+                  <ThreadRunChoices
+                    catalog={selectors.data}
+                    agentId={defaults.agent_id ?? ""}
+                    defaultAgentId={effectiveAgent?.agent_id}
+                    modelId={defaults.default_model_id ?? undefined}
+                    controls={defaults.model_controls ?? {}}
+                    onControlsChange={(controls) =>
+                      change({ model_controls: controls })
+                    }
+                    disabled={choicesDisabled}
+                    onAgentChange={(value) => {
+                      change({
+                        agent_id: value || null,
+                        default_model_id: null,
+                        model_controls: {},
+                      });
+                    }}
+                    onExternalOptionsOpen={() => {
+                      if (
+                        !convertedId &&
+                        !acpUpdating &&
+                        (acp.isError ||
+                          !hasSelectableAcpModel(acp.data?.options))
+                      )
+                        retryAcpOptions();
+                    }}
+                    externalLoading={acpBlock?.kind === "loading"}
+                    externalModel={acpOptionLabel(
+                      modelOption,
+                      t("No model selected"),
+                    )}
+                    externalModelId={
+                      modelOption && modelOption.value !== ""
+                        ? String(modelOption.value)
+                        : undefined
+                    }
+                    externalThinking={acpOptionLabel(
+                      acpThinkingOption(acp.data?.options),
+                    )}
+                    quotaAlert={acpQuotaAlert ?? codexQuotaAlert}
+                    quota={
+                      antigravityAgentId ? (
+                        <AcpQuotaPanel
+                          agentId={antigravityAgentId}
+                          modelId={acpModelId}
+                        />
+                      ) : codexSubscriptionGroupId ? (
+                        <CodexQuotaPanel
+                          groupId={codexSubscriptionGroupId}
+                          modelId={selectedNativeModel?.model_id}
+                          modelRoute={selectedNativeModel?.route}
+                        />
+                      ) : undefined
+                    }
+                    externalOptions={
+                      acpAgent && (
+                        <AcpOptionFields
+                          key={acpKey}
+                          options={acp.data?.options}
+                          preset={effectiveAgent?.preset}
+                          loading={acpBlock?.kind === "loading"}
+                          disabled={
+                            choicesDisabled || acpUpdating || resettingOverride
+                          }
+                          error={acpUpdateError ?? acpReadError}
+                          onChange={(change) =>
+                            acp.data &&
+                            acpChange.mutate({
+                              change,
+                              data: acp.data,
+                              key: acpKey,
+                              queryKey: acpQueryKey,
+                              params: acpParams,
+                            })
+                          }
+                        />
+                      )
+                    }
+                    onModelChange={(value) =>
+                      change({
+                        default_model_id: value ?? null,
+                        model_controls: {},
+                      })
+                    }
+                  />
+                );
+              }}
+            />
+            {showStrip && !handingOver && (
+              <DraftStrip
+                drafts={matchingDrafts}
+                projectId={defaults.project_id}
+              />
+            )}
+          </div>
         </div>
       </section>
     </ConversationOpening>
+  );
+}
+
+function DraftStrip({
+  drafts,
+  projectId,
+}: {
+  drafts: readonly Schema<"NewDraftSummary">[];
+  projectId?: string | null;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
+  const discard = useDiscardNewDraft();
+  const latest = drafts[0];
+  if (!latest) return null;
+  const latestPreview = draftPreview(latest, t);
+  const multiple = drafts.length > 1;
+  const discarding = (draftId: string) =>
+    discard.isPending && discard.variables === draftId;
+  return (
+    <div className={styles.draftStrip} role="group" aria-label={t("Drafts")}>
+      <div className={styles.draftStripRow}>
+        <Link
+          className={styles.draftStripLink}
+          to={draftPath(latest.draft_id)}
+          title={latestPreview}
+        >
+          <NotePencil aria-hidden="true" />
+          <span className={styles.draftPreview}>{latestPreview}</span>
+          <span className={styles.draftContinue}>{t("Continue")}</span>
+        </Link>
+        {multiple ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={styles.draftToggle}
+            aria-controls={listId}
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {t("{{count, number}} drafts", { count: drafts.length })}
+            <CaretDown aria-hidden="true" />
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={styles.discardAction}
+            loading={discarding(latest.draft_id)}
+            onClick={() => discard.mutate(latest.draft_id)}
+          >
+            {t("Discard")}
+          </Button>
+        )}
+      </div>
+      {multiple && (
+        <div
+          id={listId}
+          className={styles.draftStripDetails}
+          hidden={!expanded}
+        >
+          <ul>
+            {drafts.slice(0, 5).map((draft) => {
+              const preview = draftPreview(draft, t);
+              return (
+                <li key={draft.draft_id} className={styles.draftStripRow}>
+                  <Link
+                    className={styles.draftStripLink}
+                    to={draftPath(draft.draft_id)}
+                    title={preview}
+                  >
+                    <span className={styles.draftPreview}>{preview}</span>
+                    {!!draft.preview_text?.trim() &&
+                      !!draft.attachment_count && (
+                        <span className={styles.draftAttachmentCount}>
+                          {t("{{count, number}} attachments", {
+                            count: draft.attachment_count,
+                          })}
+                        </span>
+                      )}
+                  </Link>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    className={styles.discardAction}
+                    aria-label={t("Discard draft: {{title}}", {
+                      title: preview,
+                    })}
+                    title={t("Discard draft")}
+                    loading={discarding(draft.draft_id)}
+                    onClick={() => discard.mutate(draft.draft_id)}
+                  >
+                    <Trash aria-hidden="true" />
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+          <Link className={styles.draftViewAll} to={draftsPath(projectId)}>
+            {t("View all")}
+          </Link>
+        </div>
+      )}
+      <ErrorNotice inline error={discard.error} />
+    </div>
   );
 }

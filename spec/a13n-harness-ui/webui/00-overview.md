@@ -19,7 +19,7 @@ The server owns one process-local `HarnessUiApp`. The browser calls its public c
 | Host Files and Changes     | Browse and edit server files and inspect the server checkout's Git state when computer sharing is enabled                   |
 | Host Terminal              | Operate a native terminal on that same server when computer sharing is enabled                                              |
 
-The default work path enters a Project and continues a conversation; execution detail stays inspectable without making raw logs the primary view. A saved browser conversation maps to an existing root Thread, while the [blank entry page](04-workbench-interaction.md#entry-and-navigation) holds local input before first Send. Child Threads stay subordinate inspection context, and projectless Threads keep their existing semantics.
+The default work path enters a Project and continues a conversation; execution detail stays inspectable without making raw logs the primary view. A saved browser conversation maps to an existing root Thread, while the [blank entry page](04-workbench-interaction.md#entry-and-navigation) starts with a local composer that can save or submit its first input. Child Threads stay subordinate inspection context, and projectless Threads keep their existing semantics.
 
 Different Threads run concurrently under App admission rules; switching or closing a view leaves execution running. Project grouping and multiple conversations share the configured local paths without implicit worktree or filesystem isolation.
 

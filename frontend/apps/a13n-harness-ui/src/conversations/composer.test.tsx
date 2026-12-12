@@ -897,6 +897,47 @@ it("continues with the shared draft and attachments and clears only accepted inp
   expect(draft.localInputs[0].state).toBe("accepted");
 });
 
+it("consumes only an uncertain local Send capture when saved input confirms its source", async () => {
+  const draft = new ThreadDraft();
+  const text = draft.doc.getText("text");
+  text.insert(0, "Original prompt");
+  draft.mode = "goal";
+  const post = vi.fn().mockRejectedValue(new Error("Response lost"));
+  const transport = { client: { POST: post } } as unknown as Transport;
+  const pending = submitDraft(
+    draft,
+    transport,
+    "thread-one",
+    "send",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async (capture) => {
+      capture("local");
+    },
+  );
+  text.insert(text.length, " later edit");
+  await pending;
+  const sent = post.mock.calls[0][1].body;
+  expect(sent).toMatchObject({
+    parts: ["Original prompt"],
+    mode: "goal",
+    source_id: expect.any(String),
+  });
+  expect(sent).not.toHaveProperty("draft");
+  expect(draft.submission.kind).toBe("unknown");
+  expect(values(draft.doc).prompt).toBe("Original prompt later edit");
+  draft.confirmSubmission(new Set([sent.source_id]));
+  expect(draft.submission.kind).toBe("idle");
+  expect(values(draft.doc).prompt).toBe(" later edit");
+  expect(draft.mode).toBe("normal");
+  draft.doc.destroy();
+  draft.optionsDoc.destroy();
+});
+
 it("excludes Retry while skills load and retains uncertain acknowledgement ownership", async () => {
   const draft = new ThreadDraft();
   draft.doc.getText("text").insert(0, "$review");

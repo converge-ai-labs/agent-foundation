@@ -70,14 +70,25 @@ export function covers(accepted: Y.Snapshot, local: Y.Snapshot): boolean {
   }
   return true;
 }
-export type DraftCapture = {
+export type ComposerCapture = {
   doc: Y.Doc;
   optionsDoc: Y.Doc;
   options: ReturnType<typeof composerOptions>;
-  draftId: string;
-  snapshot: Schema<"DraftCapture">;
+  draftId?: string;
+  localDocument?: Y.Doc;
   input: ReturnType<typeof values>;
   parts: ReturnType<typeof orderedInput>;
+};
+type CaptureToClear = Pick<
+  ComposerCapture,
+  "doc" | "optionsDoc" | "draftId" | "localDocument"
+>;
+export const directOutcomeMessage =
+  "Your message may already be sent. Open the chat and check before sending again.";
+
+export type DraftCapture = ComposerCapture & {
+  draftId: string;
+  snapshot: Schema<"DraftCapture">;
 };
 export type Submission =
   | { kind: "idle" }
@@ -184,6 +195,32 @@ export class ThreadDraft {
   }
   // Private intent: establish the durable Coordinator role before the next Send.
   coordinator?: boolean;
+  private uncertainLocalCapture?: CaptureToClear;
+
+  get localCaptureUnderReview() {
+    return this.uncertainLocalCapture;
+  }
+
+  holdUncertainLocalCapture(capture: CaptureToClear) {
+    this.uncertainLocalCapture = capture;
+  }
+
+  private resolveUncertainCapture(consume: boolean) {
+    const captured = this.uncertainLocalCapture;
+    this.uncertainLocalCapture = undefined;
+    if (!captured) return;
+    if (consume) this.clear(captured, true);
+    captured.doc.destroy();
+    captured.optionsDoc.destroy();
+    this.send?.();
+  }
+
+  allowNewSubmission() {
+    this.submission = { kind: "idle" };
+    this.resolveUncertainCapture(false);
+    this.notify();
+  }
+
   confirmSubmission(sources: ReadonlySet<string | undefined>) {
     const submission = this.submission;
     if (
@@ -196,8 +233,9 @@ export class ThreadDraft {
       (input) => input.id === submission.sourceId,
     );
     if (input) input.state = "accepted";
-    // The room owns consumption of the submitted snapshot. Keep newer edits.
+    // The room already consumes shared captures. Local captures are ours.
     this.submission = { kind: "idle" };
+    this.resolveUncertainCapture(true);
     this.notify();
   }
 
@@ -302,6 +340,33 @@ export class ThreadDraft {
   capture(): DraftCapture {
     if (!this.synchronized || !this.draftId)
       throw new Error("Synchronize your edits before sending.");
+    const captured = this.captureInput();
+    return {
+      ...captured,
+      draftId: this.draftId,
+      snapshot: {
+        draft_id: this.draftId,
+        update_base64: encode(Y.encodeStateAsUpdate(captured.doc)),
+        ...(this.sharedOptions
+          ? {
+              options_update_base64: encode(
+                Y.encodeStateAsUpdate(captured.optionsDoc),
+              ),
+            }
+          : {}),
+      },
+    };
+  }
+  captureLocal(): ComposerCapture {
+    if (
+      this.draftId ||
+      this.replacement ||
+      attachmentSelections(this.doc).length
+    )
+      throw new Error("Synchronize your edits before sending.");
+    return { ...this.captureInput(), localDocument: this.doc };
+  }
+  private captureInput(): ComposerCapture {
     const doc = replica(Y.encodeStateAsUpdate(this.doc));
     const optionsDoc = optionsReplica(Y.encodeStateAsUpdate(this.optionsDoc));
     try {
@@ -309,18 +374,6 @@ export class ThreadDraft {
         doc,
         optionsDoc,
         options: composerOptions(optionsDoc),
-        draftId: this.draftId,
-        snapshot: {
-          draft_id: this.draftId,
-          update_base64: encode(Y.encodeStateAsUpdate(doc)),
-          ...(this.sharedOptions
-            ? {
-                options_update_base64: encode(
-                  Y.encodeStateAsUpdate(optionsDoc),
-                ),
-              }
-            : {}),
-        },
         input: values(doc),
         parts: orderedInput(doc),
       };
@@ -330,9 +383,15 @@ export class ThreadDraft {
       throw error;
     }
   }
-  clear(captured: DraftCapture, resetMode = false) {
+  clear(captured: CaptureToClear, resetMode = false) {
     // Never apply an old incarnation's deletion to a replacement draft.
-    if (captured.draftId !== this.draftId || this.replacement) return;
+    if (
+      this.replacement ||
+      (captured.localDocument
+        ? captured.localDocument !== this.doc
+        : captured.draftId !== this.draftId)
+    )
+      return;
     captured.doc.transact(() => {
       captured.doc
         .getText("text")
@@ -354,6 +413,27 @@ export class ThreadDraft {
     for (const key of this.uploads.keys())
       if (!this.doc.getMap("attachments").has(key)) this.uploads.delete(key);
   }
+  mergeLocalInputFrom(source: ThreadDraft) {
+    if (source === this || source.draftId) return;
+    if (source.uncertainLocalCapture && source.submission.kind === "unknown") {
+      this.uncertainLocalCapture = {
+        ...source.uncertainLocalCapture,
+        localDocument: this.doc,
+      };
+      source.uncertainLocalCapture = undefined;
+      this.submission = source.submission;
+    }
+    for (const [key, upload] of source.uploads) this.uploads.set(key, upload);
+    const known = new Set(this.localInputs.map((input) => input.id));
+    this.localInputs = [
+      ...this.localInputs,
+      ...source.localInputs.filter((input) => !known.has(input.id)),
+    ];
+    Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(source.doc));
+    Y.applyUpdate(this.optionsDoc, Y.encodeStateAsUpdate(source.optionsDoc));
+    this.notify();
+  }
+
   mergeUnacknowledgedFrom(source: ThreadDraft) {
     if (this === source || !this.draftId || this.draftId !== source.draftId)
       return;
@@ -540,6 +620,7 @@ export class ThreadDraft {
         this.status !== "Connected" ||
         this.synchronized ||
         this.replacement ||
+        this.uncertainLocalCapture ||
         !this.draftId ||
         socket?.readyState !== WebSocket.OPEN
       )

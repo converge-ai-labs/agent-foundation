@@ -121,6 +121,7 @@ import {
   type ReadingAnchor,
 } from "./reading-anchor";
 import { AsyncQuestions } from "./async-questions";
+import { useDirectSubmissionRecovery } from "./new-draft-session";
 import styles from "./conversation.module.css";
 import layout from "../shell/workbench.module.css";
 import { useResultTracker, useThreadReadState } from "./results";
@@ -358,6 +359,7 @@ function ConversationContent({
       { replace: true },
     );
   const draft = useDraft(threadId, true);
+  useDirectSubmissionRecovery(threadId, draft);
   const [selectedTurn, setSelectedTurn] = useState<string>();
   const [historyReset, setHistoryReset] =
     useState<ReturnType<typeof rewindHistory>>();

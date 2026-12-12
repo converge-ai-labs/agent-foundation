@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useMatch } from "react-router";
 import { result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 import type { ThreadDraft } from "./draft";
@@ -18,11 +19,25 @@ import { useThreadOwners } from "./queries";
 const UnsentStoreContext = createContext<UnsentStore | undefined>(undefined);
 export const useUnsentStore = () => useContext(UnsentStoreContext);
 const noSubscribe = () => () => {};
+
+function useActiveDraftId() {
+  const thread = useMatch("/threads/:threadId");
+  const draft = useMatch("/drafts/:draftId");
+  const bot = useMatch("/bot");
+  return (
+    thread?.params.threadId ??
+    draft?.params.draftId ??
+    (bot ? BOT_THREAD_ID : undefined)
+  );
+}
+
 export function useHasUnsent(id: string) {
   const store = useUnsentStore();
+  const activeId = useActiveDraftId();
+  const visible = id !== activeId ? store : undefined;
   return useSyncExternalStore(
-    store?.subscribe ?? noSubscribe,
-    () => !!store?.input(id),
+    visible?.subscribe ?? noSubscribe,
+    () => !!visible?.input(id),
   );
 }
 
@@ -95,15 +110,15 @@ export function useNewDrafts(enabled = true) {
 }
 
 export function useDraftCounts() {
+  const activeId = useActiveDraftId();
   const existing = useExistingUnsentDrafts();
   const newDrafts = useNewDrafts();
-  const newCount = newDrafts.data?.length ?? 0;
-  const existingCount = existing.inputs.size;
-  return {
-    newCount,
-    existingCount,
-    total: newCount + existingCount,
-  };
+  const newCount =
+    newDrafts.data?.filter((draft) => draft.draft_id !== activeId).length ?? 0;
+  const existingCount =
+    existing.inputs.size -
+    Number(activeId !== undefined && existing.inputs.has(activeId));
+  return { otherCount: newCount + existingCount };
 }
 
 export function UnsentProvider({ children }: { children: ReactNode }) {
