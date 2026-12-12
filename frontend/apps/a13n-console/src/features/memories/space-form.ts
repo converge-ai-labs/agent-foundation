@@ -1,4 +1,5 @@
 import type { Schema } from "../../shared/api";
+import { validMountName } from "../../shared/mount-name";
 import { policyDraft, policyValue, validPolicy } from "./organization-form";
 import { defaultGuidance, validGuidance } from "./guidance";
 
@@ -11,7 +12,7 @@ export function validSpaceSelection(
 ): boolean {
   const spaces = value.spaces ?? [];
   return (
-    spaces.every((item) => /^[a-z][a-z0-9-]{0,62}$/.test(item.name)) &&
+    spaces.every((item) => validMountName(item.name)) &&
     new Set(spaces.map((item) => item.name)).size === spaces.length
   );
 }

@@ -150,9 +150,10 @@ def test_readable_and_legacy_local_defaults_resolve_to_the_same_root():
             validate_environment_selection((), default, local_roots=roots)
 
 
-def test_remote_alias_grammar_rejects_underscores():
+@pytest.mark.parametrize("alias", ALIAS_CASES["invalid"])
+def test_remote_alias_rejects_invalid_or_reserved_names(alias):
     with pytest.raises(ValidationError):
-        EnvironmentBindingSelection(device_id="device-build", working_directory="/work", alias="my_repo")
+        EnvironmentBindingSelection(device_id="device-build", working_directory="/work", alias=alias)
 
 
 async def test_legacy_mixed_project_and_thread_reserve_the_persisted_remote_alias(tmp_path):

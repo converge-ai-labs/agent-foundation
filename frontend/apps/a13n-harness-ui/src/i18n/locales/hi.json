@@ -2500,7 +2500,7 @@
   "{{name}} - Not configured": "{{name}} - कॉन्फ़िगर नहीं है",
   "Working directory {{number}}": "वर्किंग डायरेक्टरी {{number}}",
   "Directory alias {{number}}": "डायरेक्टरी उपनाम {{number}}",
-  "Use a unique alias with lowercase letters, numbers, and hyphens. Built-in names and local directory aliases are reserved.": "छोटे अंग्रेज़ी अक्षरों, अंकों और हाइफ़न वाला कोई अनोखा नाम इस्तेमाल करें। बिल्ट-इन नाम और लोकल डायरेक्टरी के दूसरे नाम आरक्षित हैं।",
+  "Use a unique alias with lowercase letters, digits, hyphens, underscores, and dots. Start and end with a letter or digit. Built-in names and local directory aliases are reserved.": "एक अलग उपनाम चुनें। छोटे अंग्रेज़ी अक्षर, अंक, हाइफ़न, अंडरस्कोर और बिंदु इस्तेमाल करें। शुरुआत और अंत अक्षर या अंक से करें। बिल्ट-इन नाम और स्थानीय डायरेक्ट्री के उपनाम आरक्षित हैं।",
   "{{count}} allowed action_one": "{{count}} अनुमत कार्रवाई",
   "{{count}} allowed action_other": "{{count}} अनुमत कार्रवाइयाँ",
   "Device directory": "डिवाइस डायरेक्टरी",

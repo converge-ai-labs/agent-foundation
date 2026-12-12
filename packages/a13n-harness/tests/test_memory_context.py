@@ -897,6 +897,7 @@ def test_instructions_list_each_memory_with_its_guide() -> None:
     ("build", "error"),
     [
         (lambda: FileMount("User", FakeFileStore(), "write"), ValueError),
+        (lambda: FileMount("user-", FakeFileStore(), "write"), ValueError),
         (lambda: FileMount("user", FakeFileStore(), "admin"), ValueError),  # type: ignore[arg-type]
         (lambda: FileMount("user", object(), "write"), TypeError),  # type: ignore[arg-type]
         (lambda: FileMemoryCapability([FileMount("a", FakeFileStore(), "read")] * 2), ValueError),

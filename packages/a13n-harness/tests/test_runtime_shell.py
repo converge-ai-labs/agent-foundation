@@ -186,9 +186,9 @@ async def test_inline_foreground_only_target_does_not_handoff(tmp_path, selectio
     foreground = tmp_path / "foreground"
     foreground.mkdir()
     mounts = {
-        "foreground": EnvironmentMount(
+        "3d_engine.v2": EnvironmentMount(
             source=source(foreground),
-            mount_path="/foreground",
+            mount_path="/environment/3d_engine.v2",
             permission_ceiling=EnvironmentPermissionSet(operations=frozenset({EnvironmentAction.SHELL_EXEC})),
         )
     }
@@ -197,13 +197,13 @@ async def test_inline_foreground_only_target_does_not_handoff(tmp_path, selectio
         process.mkdir()
         mounts["process"] = EnvironmentMount(source=source(process))
     environment = create_environment_runtime(
-        mounts=mounts, default_mount="process" if selection in {"alias", "cwd"} else "foreground"
+        mounts=mounts, default_mount="process" if selection in {"alias", "cwd"} else "3d_engine.v2"
     )
     arguments = {"command": "sleep 0.05; printf finished"}
     if selection == "alias":
-        arguments["alias"] = "foreground"
+        arguments["alias"] = "3d_engine.v2"
     elif selection == "cwd":
-        arguments["cwd"] = "/foreground"
+        arguments["cwd"] = "/environment/3d_engine.v2"
     runtime = ToolExecutionRuntime()
     results = []
     try:

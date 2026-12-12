@@ -2576,7 +2576,7 @@
           "type": "string"
         },
         "name": {
-          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$",
           "title": "Name",
           "type": "string"
         },
@@ -3599,7 +3599,7 @@
           "type": "string"
         },
         "name": {
-          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$",
           "title": "Name",
           "type": "string"
         },

@@ -593,7 +593,7 @@ function DeviceEnvironmentEditor({
           invalidAlias
             ? new Error(
                 t(
-                  "Use a unique alias with lowercase letters, numbers, and hyphens. Built-in names and local directory aliases are reserved.",
+                  "Use a unique alias with lowercase letters, digits, hyphens, underscores, and dots. Start and end with a letter or digit. Built-in names and local directory aliases are reserved.",
                 ),
               )
             : undefined

@@ -39,8 +39,8 @@ from a13n_service.runs.environments.schemas import (
     DEFAULT_MOUNT_PERMISSIONS,
     MAX_MOUNTS,
     MountCreate,
-    MountName,
     MountView,
+    SessionBindingName,
     SessionConfiguration,
     WorkingDirectory,
 )
@@ -184,7 +184,7 @@ class RequestContext(_Frozen):
 
 
 class _RunEnvironment(_Frozen):
-    session_binding: MountName = "default"
+    session_binding: SessionBindingName = "default"
     session_configuration: SessionConfiguration | None = None
     working_directory: WorkingDirectory | None = None
     permission_ceiling: EnvironmentPermissionSet = DEFAULT_MOUNT_PERMISSIONS

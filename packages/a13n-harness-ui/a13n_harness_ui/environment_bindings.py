@@ -10,6 +10,7 @@ from typing import Annotated, Self
 from a13n_envd_client.eip.v1.models import AbsoluteEIPPath
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement, EnvdSessionConfiguration
 from a13n_harness.environment.models import FILE_EXECUTION_ACTIONS, EnvironmentPermissionSet
+from a13n_harness.mount_names import MOUNT_NAME_PATTERN
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from a13n_harness_ui.directory_aliases import (
@@ -54,7 +55,7 @@ class EnvironmentBindingSelection(BaseModel):
     working_directory: AbsoluteEIPPath
     session: EnvdSessionConfiguration = Field(default_factory=EnvdSessionConfiguration)
     expected_boundary: EnvdBoundaryRequirement | None = None
-    alias: str = Field(min_length=1, max_length=63, pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+    alias: str = Field(min_length=1, max_length=63, pattern=MOUNT_NAME_PATTERN)
     permission_ceiling: EnvironmentPermissionSet = Field(
         default_factory=lambda: EnvironmentPermissionSet(operations=FILE_EXECUTION_ACTIONS)
     )

@@ -2465,7 +2465,7 @@
   "{{name}} - Not configured": "{{name}} - 未配置",
   "Working directory {{number}}": "工作目录 {{number}}",
   "Directory alias {{number}}": "目录别名 {{number}}",
-  "Use a unique alias with lowercase letters, numbers, and hyphens. Built-in names and local directory aliases are reserved.": "别名需唯一，仅支持小写字母、数字和连字符（-），不能与内置名称或本地目录别名冲突。",
+  "Use a unique alias with lowercase letters, digits, hyphens, underscores, and dots. Start and end with a letter or digit. Built-in names and local directory aliases are reserved.": "请使用唯一的别名。允许使用小写英文字母、数字、连字符、下划线和点，且首尾必须为字母或数字。内置名称和本地目录别名为保留名称。",
   "{{count}} allowed action_one": "{{count}} 个允许的操作",
   "{{count}} allowed action_other": "{{count}} 个允许的操作",
   "Device directory": "设备目录",

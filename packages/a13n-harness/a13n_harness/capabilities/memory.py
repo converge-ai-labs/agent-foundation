@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -35,6 +34,7 @@ from a13n_harness.model_context import (
     ModelContextRequestKind,
     user_prompt_content,
 )
+from a13n_harness.mount_names import MOUNT_NAME_PATTERN, valid_mount_name
 from a13n_harness.providers.memory import (
     Changes,
     FileEntry,
@@ -69,7 +69,6 @@ DEFAULT_RECORD_GUIDE = (
     "statement, and update or delete a record that became wrong rather than adding one that contradicts it."
 )
 
-_MOUNT_NAME = re.compile(r"[a-z][a-z0-9-]{0,62}")
 _INTRODUCTION = (
     "These memories are mounted in this conversation. Address one with its name as the `memory` argument of the "
     "memory_file_* tools. A memory's guide comes from its owner and says what belongs in it and how it is organized."
@@ -995,8 +994,8 @@ class _FirstInput:
 
 
 def _check_mount(name: str, access: MemoryAccess) -> None:
-    if not _MOUNT_NAME.fullmatch(name):
-        raise ValueError("A memory mount name matches ^[a-z][a-z0-9-]{0,62}$.")
+    if not valid_mount_name(name):
+        raise ValueError(f"Memory mount name must match {MOUNT_NAME_PATTERN}")
     if access not in ("read", "write"):
         raise ValueError("A memory mount's access is read or write.")
 

@@ -65,24 +65,24 @@ def _user(store: FakeFileStore | DirectoryFileStore) -> MemoryFileToolset:
 
 async def test_view_lists_a_directory_level_and_reads_files() -> None:
     store = FakeFileStore({"README.md": "# Team\n", "prefs/tea.md": "likes tea\n", "prefs/deep/x.md": "x\n"})
-    tools = _user(store)
+    tools = _tools(FileMount("3d_team.v2", store, "write"))
 
-    assert await tools.view(_ctx(), "user") == {
-        "memory": "user",
+    assert await tools.view(_ctx(), "3d_team.v2") == {
+        "memory": "3d_team.v2",
         "path": "",
         "entries": [
             {"path": "README.md", "description": "# Team", "size": 7, "version": "v1"},
             {"path": "prefs/", "files": 2},
         ],
     }
-    listed = await tools.view(_ctx(), "user", "prefs/")
+    listed = await tools.view(_ctx(), "3d_team.v2", "prefs/")
     assert listed["entries"] == [
         {"path": "prefs/deep/", "files": 1},
         {"path": "prefs/tea.md", "description": "likes tea", "size": 10, "version": "v2"},
     ]
-    assert await tools.view(_ctx(), "user", "prefs") == listed
-    assert await tools.view(_ctx(), "user", "prefs/tea.md") == {
-        "memory": "user",
+    assert await tools.view(_ctx(), "3d_team.v2", "prefs") == listed
+    assert await tools.view(_ctx(), "3d_team.v2", "prefs/tea.md") == {
+        "memory": "3d_team.v2",
         "path": "prefs/tea.md",
         "version": "v2",
         "size": 10,

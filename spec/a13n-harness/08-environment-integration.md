@@ -138,6 +138,8 @@ Provider denial always narrows Harness access. Mount names, mount IDs, paths, pr
 | Provider generation      | Entered operation fence when a backend exposes one      | Trusted operation and stale-handle checks        |
 | Run ID                   | One process-local logical Harness Run                   | Host and entry correlation                       |
 
+Mount names match `^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$`. They contain 1–63 lowercase ASCII letters, digits, hyphens, underscores, or dots, and start and end with a letter or digit.
+
 A replacement keeps the mount name and allocates a fresh mount ID. An old path, process handle, output cursor, or operation receipt never retargets to the replacement.
 
 Harness-bound immutable values include:

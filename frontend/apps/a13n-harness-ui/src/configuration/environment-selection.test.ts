@@ -7,6 +7,7 @@ import {
   localAliases,
   selectedWorkingDirectory,
   suggestAlias,
+  validDirectoryAlias,
   replaceDeviceEnvironment,
   remapLocalDefault,
   selectedLocalDirectory,
@@ -169,8 +170,13 @@ it.each(aliases.cases)(
   "generates the shared directory alias: $name",
   ({ path, used, options, expected }) => {
     expect(suggestAlias(path, new Set(used), options)).toBe(expected);
+    expect(validDirectoryAlias(expected)).toBe(true);
   },
 );
+
+it.each(aliases.invalid)("rejects invalid or reserved alias %j", (alias) => {
+  expect(validDirectoryAlias(alias)).toBe(false);
+});
 
 it.each(aliases.local)(
   "derives shared local aliases for $roots",

@@ -5,6 +5,9 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from a13n_service.runs.environments.schemas import MountCreate
+from a13n_service.runs.schemas import ExistingRunEnvironment
+from pydantic import ValidationError
 
 from .environments_support import act, environment, interrupt, reserve, start, with_fake_providers
 
@@ -18,6 +21,24 @@ async def env(service) -> SimpleNamespace:  # type: ignore[no-untyped-def]
 
 def primary(run: dict) -> str:
     return next(mount["environment_id"] for mount in run["environment_mounts"] if mount["name"] == "workspace")
+
+
+def test_mount_names_and_session_binding_names_are_independent() -> None:
+    environment_id = "env_" + "0" * 20
+    alias = "3d_engine.v2"
+    assert MountCreate(name=alias, environment_id=environment_id, session_binding="existing-").name == alias
+    assert (
+        ExistingRunEnvironment(
+            mode="existing", environment_id=environment_id, session_binding="existing-"
+        ).session_binding
+        == "existing-"
+    )
+    with pytest.raises(ValidationError, match="session_binding"):
+        MountCreate(name=alias, environment_id=environment_id, session_binding=alias)
+    with pytest.raises(ValidationError, match="session_binding"):
+        ExistingRunEnvironment(mode="existing", environment_id=environment_id, session_binding=alias)
+    with pytest.raises(ValidationError, match="name"):
+        MountCreate(name="data-", environment_id=environment_id)
 
 
 async def test_run_allocation_preserves_desired_mounts_and_allocates_for_each_new_input(env) -> None:  # type: ignore[no-untyped-def]
@@ -49,9 +70,10 @@ async def test_run_allocation_preserves_desired_mounts_and_allocates_for_each_ne
 
 async def test_skip_primary_preserves_named_mounts_and_returns_to_thread_default(env, runs_kit):
     named = await reserve(env, env.template["id"])
+    alias = "3d_engine.v2"
     skip = {"environment": {"mode": "none"}}
-    first = await start(env, environments=[{"name": "data", "environment_id": named["id"]}], options=skip)
-    assert [m["name"] for m in first["run"]["environment_mounts"]] == ["data"]
+    first = await start(env, environments=[{"name": alias, "environment_id": named["id"]}], options=skip)
+    assert [m["name"] for m in first["run"]["environment_mounts"]] == [alias]
     assert len((await env.client.get(f"{env.api}/environments")).json()["items"]) == 1
     thread = first["thread"]["id"]
     await interrupt(env, first["run"]["id"])
@@ -61,7 +83,7 @@ async def test_skip_primary_preserves_named_mounts_and_returns_to_thread_default
     omitted = (await runs_kit.submit(env, thread, runs_kit.message(env.agent, "Skip again", options=skip))).json()[
         "run"
     ]
-    assert [m["name"] for m in omitted["environment_mounts"]] == ["data"]
+    assert [m["name"] for m in omitted["environment_mounts"]] == [alias]
     desired = (await env.client.get(f"{env.api}/threads/{thread}/environments")).json()["items"]
     assert {m["environment_id"] for m in desired} == {primary(inherited), named["id"]}
 
