@@ -493,6 +493,31 @@ models:
         - {price_key: cache_read_mtok, price: 0.02, tiers: [{start: 272000, price: 0.04}]}
         - {price_key: cache_write_mtok, price: 0.25, tiers: [{start: 272000, price: 0.5}]}
         - {price_key: output_mtok, price: 1.0, tiers: [{start: 272000, price: 1.5}]}
+  openai:gpt-6.3-astra:
+    characteristics:
+      capabilities:
+      - image_understanding
+      context_window_tokens: 1050000
+    source_url: https://developers.openai.com/api/docs/models/gpt-6.3-astra
+    pricing:
+      source: harness_overlay
+      source_revision: official-2026-12-11
+      source_url: https://developers.openai.com/api/docs/models/gpt-6.3-astra#pricing
+      rules:
+      # Cache-write prices apply to the default 30-minute retention. Usage is not split by TTL.
+      - rule_id: standard
+        prices:
+        - {price_key: input_mtok, price: 8, tiers: [{start: 272000, price: 16}]}
+        - {price_key: cache_read_mtok, price: 0.4, tiers: [{start: 272000, price: 0.8}]}
+        - {price_key: cache_write_mtok, price: 10, tiers: [{start: 272000, price: 20}]}
+        - {price_key: output_mtok, price: 40, tiers: [{start: 272000, price: 60}]}
+      - rule_id: priority
+        service_tier: priority
+        prices:
+        - {price_key: input_mtok, price: 16, tiers: [{start: 272000, price: 32}]}
+        - {price_key: cache_read_mtok, price: 0.8, tiers: [{start: 272000, price: 1.6}]}
+        - {price_key: cache_write_mtok, price: 20, tiers: [{start: 272000, price: 40}]}
+        - {price_key: output_mtok, price: 80, tiers: [{start: 272000, price: 120}]}
   openai:gpt-6-astra:
     characteristics:
       capabilities:

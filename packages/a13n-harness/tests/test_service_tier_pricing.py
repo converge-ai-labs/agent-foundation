@@ -308,6 +308,32 @@ def test_literal_vendor_prices_and_context_boundaries():
             assert quote.cost_usd == Decimal(expected), (model, tier)
 
 
+@pytest.mark.parametrize(
+    "tier,input_tokens,expected",
+    [
+        (None, 272000, "1.496"),
+        (None, 272001, "2.972016"),
+        ("priority", 272000, "2.992"),
+        ("fast", 272001, "5.944032"),
+        ("flex", 272000, None),
+        ("ultrafast", 272000, None),
+    ],
+)
+def test_astra_prices_entire_request_at_the_served_context_and_speed(tier, input_tokens, expected):
+    entry = get_default_pricing_catalog()["openai:gpt-6.3-astra"]
+    value = replace(
+        cost_input(
+            tier, input_tokens=input_tokens, cache_read_tokens=100000, cache_write_tokens=20000, output_tokens=1000
+        ),
+        model_name="gpt-6.3-astra",
+    )
+    quote = entry.quote(value, source="catalog", revision="test")
+    if expected is None:
+        assert quote is None
+    else:
+        assert quote is not None and quote.cost_usd == Decimal(expected)
+
+
 def test_gemini_promotional_dates_are_independent_of_tiers():
     catalog = get_default_pricing_catalog()
     for model in ("gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"):

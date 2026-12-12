@@ -1273,6 +1273,7 @@ export class FocusDisplay {
                   "failed",
                   "denied",
                   "interrupted",
+                  "skipped",
                 ].includes(string(part.outcome))
                   ? (part.outcome as ToolView["outcome"])
                   : undefined,
@@ -1398,6 +1399,7 @@ export class FocusDisplay {
             part.outcome === "denied" ||
             part.outcome === "interrupted" ||
             part.outcome === "retried" ||
+            part.outcome === "skipped" ||
             part.outcome === "success"
               ? part.outcome
               : undefined,

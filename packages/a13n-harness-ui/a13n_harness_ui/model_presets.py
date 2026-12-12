@@ -56,6 +56,22 @@ API_PROVIDERS = (
 )
 API_PROVIDER_BY_ROUTE = {provider.route: provider for provider in API_PROVIDERS}
 
+GPT_63_ASTRA = "gpt-6.3-astra"
+OPENAI_FIXED_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Keep the existing starter order while the composer presents increasing effort.
+OPENAI_STARTER_EFFORTS = OPENAI_FIXED_EFFORTS[2::-1] + OPENAI_FIXED_EFFORTS[3:]
+
+
+def has_openai_fixed_efforts(provider: str, model_id: str) -> bool:
+    if model_id == GPT_63_ASTRA:
+        return provider in {"openai", "openai-responses", "openai-codex"}
+    return provider in {"openai", "openai-chat", "openai-responses", "openai-codex"} and model_id in {
+        "gpt-6.1-sol",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+    }
+
+
 # Starter suggestions, not a live inventory or an account entitlement claim.
 # Model IDs are case-sensitive and custom endpoints can use other identifiers.
 _OPENAI_MODELS = (
@@ -72,7 +88,7 @@ _OPENAI_MODELS = (
     "gpt-5.4-mini",
 )
 API_MODEL_SUGGESTIONS: dict[str, tuple[str, ...]] = {
-    "openai-responses": _OPENAI_MODELS,
+    "openai-responses": (*_OPENAI_MODELS[:2], GPT_63_ASTRA, *_OPENAI_MODELS[2:]),
     "openai-chat": _OPENAI_MODELS,
     "anthropic": (
         "claude-sonnet-5-5",
@@ -323,11 +339,9 @@ def settings_presets(provider: str, model_id: str) -> tuple[SettingsPreset, ...]
     """Materialize paired thinking/output recommendations as editable native settings."""
     if provider == "openai-chatgpt":
         provider = "openai-responses"
-    if provider in {"openai", "openai-responses", "openai-chat"} and model_id in {
-        "gpt-6.1-sol",
-        "gpt-6.2-sol",
-        "gpt-6.2-astra",
-    }:
+    if model_id == GPT_63_ASTRA and not has_openai_fixed_efforts(provider, model_id):
+        return (SettingsPreset("default", "Provider defaults", "Use native settings for this model", {}),)
+    if provider in {"openai", "openai-responses", "openai-chat"} and has_openai_fixed_efforts(provider, model_id):
         defaults: dict[str, JsonValue] = (
             {"openai_reasoning_summary": "detailed", "openai_store": False} if provider != "openai-chat" else {}
         )
@@ -339,7 +353,7 @@ def settings_presets(provider: str, model_id: str) -> tuple[SettingsPreset, ...]
                     "Reasoning effort; provider output limit",
                     {**defaults, "openai_reasoning_effort": effort},
                 )
-                for effort in ("high", "medium", "low", "xhigh", "max")
+                for effort in OPENAI_STARTER_EFFORTS
             ),
             SettingsPreset("default", "Provider defaults", "Do not force a reasoning effort", defaults),
         )

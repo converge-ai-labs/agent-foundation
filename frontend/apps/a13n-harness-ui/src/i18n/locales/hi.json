@@ -2249,6 +2249,7 @@
   "Resume subagent": "Subagent फिर से शुरू करें",
   "Retry requested": "फिर से कोशिश का अनुरोध किया गया",
   "Interrupted": "बाधित",
+  "Skipped": "छोड़ दिया गया",
   "Denied": "अस्वीकृत",
   "Result received": "परिणाम मिला",
   "No result recorded": "कोई परिणाम दर्ज नहीं",

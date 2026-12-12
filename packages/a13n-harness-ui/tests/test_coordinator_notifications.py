@@ -20,6 +20,7 @@ from a13n_harness_ui.surfaces import (
 )
 from a13n_harness_ui.web_push import WebPush
 from anyio import Event, create_task_group, fail_after
+from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .test_app import _settings
@@ -241,7 +242,13 @@ async def test_coordinator_reconciles_worker_settlement_without_repeating_report
             elif lead_calls == 4 and scenario == "interrupted_text":
                 yield tool("finish_silently", "finish-first")
             elif lead_calls == 4:
-                assert "Handle the pending input before finishing this turn." in str(messages)
+                assert any(
+                    isinstance(part, ToolReturnPart)
+                    and part.tool_name == "finish_silently"
+                    and part.tool_call_id == "finish-first"
+                    and part.outcome == "retried"
+                    for part in messages[-1].parts
+                )
                 if scenario == "steering":
                     assert "What changed?" in latest
                     yield answer

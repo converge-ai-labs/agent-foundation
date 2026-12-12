@@ -128,11 +128,18 @@ it("keeps immediate activity beside the response as tools arrive, outside collap
           result: "read",
         },
         { ...tool, id: "tool-three", result: "checked again" },
+        {
+          ...tool,
+          id: "tool-skipped",
+          result: "Tool not executed because a final result was reached.",
+          outcome: "skipped",
+        },
         { id: "thought", kind: "thinking", text: "Next step" },
       ]}
     />,
   );
   expect(trigger.textContent).toContain("Run 2 commands, Read 1 file");
+  expect(trigger.textContent).toContain("Skipped");
   view.rerender(
     <ConversationTranscript
       {...base}

@@ -2302,6 +2302,10 @@ function executionSummary(
     const row = grouped[index];
     if (row.kind === "tools") {
       for (const tool of row.tools) {
+        if (tool.outcome === "skipped") {
+          otherActivities.add(t("Skipped"));
+          continue;
+        }
         const info = describeTool(tool);
         if (info.running)
           activeStep = [toolLabel(info, t), toolSummary(info, t)]

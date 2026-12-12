@@ -23,10 +23,11 @@ from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
         ("denied", {"ok": False}),
         ("interrupted", None),
         ("retried", "try again"),
+        ("skipped", "Tool not executed because a final result was reached."),
     ],
 )
 def test_saved_tool_result_preserves_native_outcome(
-    outcome: Literal["success", "failed", "denied", "interrupted", "retried"], content: object
+    outcome: Literal["success", "failed", "denied", "interrupted", "retried", "skipped"], content: object
 ) -> None:
     (part,) = _request_parts(
         ToolReturnPart(tool_name="view", tool_call_id="call-one", content=content, outcome=outcome)
