@@ -23,8 +23,8 @@ from a13n_service.infra.sweeps import Sweep, item
 from a13n_service.resources.environment_instances.access import superseded
 from a13n_service.resources.environment_templates.service import idle_past
 from a13n_service.resources.providers.service import MANUAL_CLOUDFLARE_UNSUPPORTED, manual_cloudflare_provider
-from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.environments import bootstrap_snapshots, vercel_snapshots
+from a13n_service.runs.environments.adapters import registered_provider
 from a13n_service.runs.environments.egress.storage import retire_environment
 from a13n_service.runs.environments.events import publish_after_commit as publish_event
 from a13n_service.runs.environments.lifecycle import (
@@ -39,6 +39,7 @@ from a13n_service.runs.environments.lifecycle import (
     settled,
     settled_clause,
     supports,
+    terminal_preparation_clause,
 )
 from a13n_service.runs.environments.mounts import PRIMARY
 from a13n_service.runs.environments.renewal import renew
@@ -49,17 +50,6 @@ from a13n_service.settings import PUBLISH_SECONDS
 from a13n_service.tenancy.authorize import WorkspaceScope
 
 logger = get_logger(__name__)
-
-
-def _has_registered_provider(runtime: Runtime) -> ColumnElement[bool]:
-    return (
-        select(EnvironmentProviderRow.id)
-        .where(
-            EnvironmentProviderRow.id == EnvironmentRow.provider_id,
-            EnvironmentProviderRow.type.in_(tuple(runtime.registry.environments)),
-        )
-        .exists()
-    )
 
 
 async def maintain_environments(runtime: Runtime, *, owner: str) -> None:
@@ -76,22 +66,10 @@ async def maintain_environments(runtime: Runtime, *, owner: str) -> None:
         # Record the initial refusal; revisit the operation when its provider is registered again.
         or_(
             EnvironmentRow.failure["code"].astext.is_distinct_from("environment_provider_unavailable"),
-            _has_registered_provider(runtime),
+            registered_provider(runtime.registry),
         ),
-        # Settled preparation failures wait for retirement, not another dispatch.
-        # Exclude them before LIMIT so retained/debug-held failures cannot starve other work.
-        or_(
-            EnvironmentRow.status.not_in(("creating", "starting")),
-            EnvironmentRow.preparation_failed_at.is_(None),
-            ~settled_clause(),
-        ),
-        # Settled guest startup/upgrade jobs need explicit retry, including instances without
-        # failed-initial-preparation retention. Omit them before the bounded candidate scan.
-        or_(
-            EnvironmentRow.status.not_in(("creating", "starting")),
-            EnvironmentRow.failure["code"].astext.not_in(("envd_upgrade_failed", "envd_startup_failed")).is_not(False),
-            ~settled_clause(),
-        ),
+        # Exclude explicit-retry failures before LIMIT so old rows cannot starve new work.
+        ~terminal_preparation_clause(),
         or_(EnvironmentRow.lease_expires_at.is_(None), EnvironmentRow.lease_expires_at < func.now()),
         or_(EnvironmentRow.next_operation_at.is_(None), EnvironmentRow.next_operation_at <= func.now()),
     )
@@ -108,7 +86,7 @@ async def renew_environments(runtime: Runtime) -> None:
     """One renewal pass: the due renewals, most urgent first."""
     due = (
         select(EnvironmentRow.id)
-        .where(EnvironmentRow.renew_at <= func.now(), _has_registered_provider(runtime))
+        .where(EnvironmentRow.renew_at <= func.now(), registered_provider(runtime.registry))
         .order_by(EnvironmentRow.renew_at)
     )
     await _each(runtime, due, partial(renew, runtime), "renew_environments")

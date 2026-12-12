@@ -310,7 +310,10 @@ async def login(storage: Storage, access: Access, *, email: str, password: str, 
     if principal_id is None or not verified:
         raise ServiceError("unauthenticated", "Invalid email or password")
     async with transaction(storage) as session:
-        # The password may have changed while it was verified outside the transaction.
+        # Match account changes' principal -> password lock order before issuing the session.
+        row = await lock(session, PrincipalRow, principal_id)
+        if row is None or row.status != "active" or row.email != email:
+            raise ServiceError("unauthenticated", "Invalid email or password")
         current = await lock(session, PasswordRow, principal_id)
         if current is None or current.hash != password_hash:
             raise ServiceError("unauthenticated", "Invalid email or password")

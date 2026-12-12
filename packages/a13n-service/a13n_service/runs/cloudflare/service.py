@@ -212,11 +212,13 @@ async def create(runtime: Runtime, actor: Principal, workspace_id: str, body: De
                 service_origin=service_origin(runtime),
                 envd_version=image_envd_version(image),
                 gateway_revision=GATEWAY_REVISION,
-                worker_digest=current_worker_digest(),
                 status="deploying",
                 operation="deploy",
                 stage="preflight",
-                resources={},
+                resources={
+                    "pending_target_fingerprint": target_fingerprint(runtime),
+                    "pending_worker_digest": current_worker_digest(),
+                },
                 due_at=await now(session),
                 attempts=0,
             )

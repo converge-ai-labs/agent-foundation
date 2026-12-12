@@ -374,6 +374,8 @@ class Sessions:
             return await self.open(request)
         if request.method == "transfer.attach":
             return await self.attach_transfer(request)
+        if request.method == "transfer.release":
+            return await self.release_transfer(request)
         if request.method in {"scope.close", "scope.detach"}:
             scope = await self.authorize(request, frozenset())
             async with self._acquisition(request, scope.binding):
@@ -459,7 +461,9 @@ class Sessions:
                 scope.session.requester.unregister_transfer(completed.channel)
         return result.model_dump(mode="json", exclude_none=True)
 
-    async def attach_transfer(self, request: Request) -> dict[str, JsonValue]:
+    def _select_transfer(
+        self, request: Request, *, missing_ok: bool = False
+    ) -> tuple[Scope, streaming.Attach, Transfer | None]:
         try:
             body = streaming.Attach.model_validate(request.params)
         except ValidationError as error:
@@ -472,16 +476,38 @@ class Sessions:
         transfer = scope.transfers.get(body.handle) if scope is not None else None
         if (
             scope is None
-            or transfer is None
-            or transfer.direction != body.direction
+            or (request.environment_id, request.mount_name, request.thread_id, request.scope_owner)
+            != (
+                scope.request.environment_id,
+                scope.request.mount_name,
+                scope.request.thread_id,
+                scope.request.scope_owner,
+            )
             or scope.session.session_id != body.session_id
-            or transfer.caller != request.caller
+            or (transfer is None and not missing_ok)
+            or (transfer is not None and (transfer.direction != body.direction or transfer.caller != request.caller))
         ):
             raise EnvironmentError(
                 "Transfer does not belong to this scope",
                 code="environment_denied",
                 details={"dispatch_stage": "pre_dispatch"},
             )
+        return scope, body, transfer
+
+    async def release_transfer(self, request: Request) -> dict[str, JsonValue]:
+        # Cleanup only: a cancelled caller may relinquish its own already admitted transfer.
+        connection = await self.connection(request)
+        scope, _, transfer = self._select_transfer(request, missing_ok=True)
+        if scope.connection is not connection:
+            raise self._session_lost()
+        if transfer is not None:
+            await streaming.stop(transfer)
+            await streaming.release(scope, transfer)
+        return {"released": True}
+
+    async def attach_transfer(self, request: Request) -> dict[str, JsonValue]:
+        scope, body, transfer = self._select_transfer(request)
+        assert transfer is not None
         await self.authorize(request, transfer.actions)
         if transfer.attached or scope.transfers.get(body.handle) is not transfer:
             raise EnvironmentError(

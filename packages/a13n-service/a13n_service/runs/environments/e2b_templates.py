@@ -108,13 +108,20 @@ class Claim:
     expired: bool
 
 
-async def _claim(runtime: Runtime, key: str, provider: ResolvedProvider) -> Claim | None:
+async def _claim(
+    runtime: Runtime, key: str, provider: ResolvedProvider, *, cleanup_build: Build | None = None
+) -> Claim | None:
     async with transaction(runtime.storage) as session:
         row = await lock(session, E2BDesktopTemplateRow, key)
         if row is None or row.provider_id != provider.id or row.credential_version != credential_version(provider):
             raise failure("e2b", "desktop_build_credential_changed", Category.CONFLICT)
         if row.domain != str(provider.config.get("domain", "e2b.dev")):
             raise failure("e2b", "desktop_build_account_changed", Category.CONFLICT)
+        if cleanup_build is not None and (
+            row.phase != "cleanup"
+            or (row.template_id, row.build_id) != (cleanup_build.template_id, cleanup_build.build_id)
+        ):
+            return None
         current = await now(session)
         if row.lease_expires_at is not None and row.lease_expires_at > current:
             return None
@@ -198,9 +205,9 @@ async def prepare(runtime: Runtime, key: str, provider: ResolvedProvider) -> str
                     return build.template_id
             elif status.status == "error" or claim.expired or phase == "cleanup":
                 # Keep cleanup intent if deletion times out. No secret or arbitrary upstream logs are stored.
-                await _save(runtime, claim, "cleanup", build)
-                # Reclaim rather than deleting after releasing the lease to another worker.
-                cleanup = await _claim(runtime, key, provider)
+                if not await _save(runtime, claim, "cleanup", build):
+                    return None
+                cleanup = await _claim(runtime, key, provider, cleanup_build=build)
                 if cleanup is not None:
                     await api.delete(build.template_id, key)
                     await _save(runtime, cleanup, "failed", build)

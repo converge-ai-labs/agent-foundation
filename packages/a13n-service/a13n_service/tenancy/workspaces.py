@@ -21,6 +21,7 @@ from a13n_service.tenancy.access import (
     WorkspacePath,
     administering,
     administering_workspace,
+    confined_cursor_owner,
     readable_workspaces,
     resolve_organization,
     resolve_workspace,
@@ -114,7 +115,13 @@ async def list_workspaces(
             authorize(actor, Scope(organization.id), "read")
             query, owner = query.where(WorkspaceRow.organization_id == organization.id), organization.id
         rows, next_cursor = await cursors.id_page(
-            session, query, WorkspaceRow.id, kind="workspaces", owner=owner, cursor=cursor, limit=limit
+            session,
+            query,
+            WorkspaceRow.id,
+            kind="workspaces",
+            owner=confined_cursor_owner(actor, owner),
+            cursor=cursor,
+            limit=limit,
         )
     return WorkspacePage(items=[workspace_view(row, actor) for row in rows], next_cursor=next_cursor)
 

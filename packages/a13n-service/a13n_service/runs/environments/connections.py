@@ -19,6 +19,7 @@ from a13n_service.resources.environment_instances.access import lock_environment
 from a13n_service.resources.environment_templates.tables import EnvironmentTemplateRow
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.environments import mounts
+from a13n_service.runs.environments.adapters import registered_provider
 from a13n_service.runs.environments.clients.tables import ClientSettingsRow
 from a13n_service.runs.environments.read_views import environment_view
 from a13n_service.runs.environments.schemas import (
@@ -90,6 +91,7 @@ async def list_connectable(
         scope = await workspace_scope(session, actor, workspace_id, "run")
         query = select(EnvironmentRow).where(
             EnvironmentRow.workspace_id == scope.workspace_id,
+            or_(EnvironmentRow.kind != "managed", registered_provider(runtime.registry)),
             EnvironmentRow.status.not_in(("disabled", "deleting", "deleted")),
             or_(EnvironmentRow.failure.is_(None), EnvironmentRow.failure["permanent"].as_boolean().is_not(True)),
             or_(

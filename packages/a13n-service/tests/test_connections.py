@@ -96,9 +96,11 @@ class RemoteServer:
         extra_tools: int = 0,
         distinct_clients: bool = False,
         instructions: str | None = None,
+        resource_challenge: bool = False,
     ) -> None:
         self.url = ""
         self.distinct_clients = distinct_clients
+        self.resource_challenge = resource_challenge
         # The client IDs token requests may name: the one registered in advance and each one registered since.
         self.clients = {"client-1"}
         self.requests: list[dict[str, str]] = []
@@ -131,7 +133,8 @@ class RemoteServer:
 
         inner = mcp.http_app(path="/mcp")
         app = FastAPI(lifespan=inner.lifespan)
-        app.get("/.well-known/oauth-protected-resource/mcp")(self._resource)
+        path = "/protected/metadata" if resource_challenge else "/.well-known/oauth-protected-resource/mcp"
+        app.get(path)(self._resource)
         app.get("/.well-known/oauth-authorization-server")(self._metadata)
         app.post("/register", status_code=201)(self._register)
         app.post("/token")(self._token)
@@ -144,7 +147,12 @@ class RemoteServer:
             headers = {name.decode(): value.decode() for name, value in scope["headers"]}
             self.requests.append(headers)
             if self.required and headers.get("authorization") not in {f"Bearer {token}" for token in self.tokens}:
-                await JSONResponse({"error": "invalid_token"}, status_code=401)(scope, receive, send)
+                challenge = (
+                    {"WWW-Authenticate": f'Bearer resource_metadata="{self.url}/protected/metadata"'}
+                    if self.resource_challenge
+                    else None
+                )
+                await JSONResponse({"error": "invalid_token"}, status_code=401, headers=challenge)(scope, receive, send)
                 return
         await self.app(scope, receive, send)
 
@@ -642,6 +650,24 @@ async def test_request_context_forwarding_respects_mcp_policy_and_header_priorit
         async with opened(connection_http, [selection], {}, []) as capabilities:
             await run_tool(capabilities, "echo", {"text": "fresh"})
         assert "x-business" not in server.requests[-1] and "x-trace" not in server.requests[-1]
+
+
+async def test_oauth_discovers_protected_resource_from_its_401_challenge(service) -> None:
+    async with remote(oauth=True, resource_challenge=True) as server:
+        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        redirect = await post(
+            service,
+            f"/connections/{created['id']}/authorize",
+            {"return_url": RETURN_URL},
+            **{"If-Match": etag(created)},
+        )
+        assert parse_qs(urlsplit(redirect["redirect_url"]).query)["scope"] == ["tools"]
+        assert server.requests and "authorization" not in server.requests[0]
+        state, code = server.grant(redirect["redirect_url"])
+        response = await service.client.get(
+            "/api/v1/connections/callback", params={"state": state, "code": code, "iss": server.url}
+        )
+        assert response.status_code == 303 and "status=ready" in response.headers["location"]
 
 
 async def test_oauth_authorization_code_flow_with_pkce_refresh_and_revocation(service) -> None:  # type: ignore[no-untyped-def]

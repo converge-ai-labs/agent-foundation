@@ -11,7 +11,14 @@ from a13n_service.infra.audit import record
 from a13n_service.infra.db import Storage, assign, lock, short_session
 from a13n_service.infra.http import require_match
 from a13n_service.infra.objects.interface import ObjectStore
-from a13n_service.tenancy.access import Access, AdminPath, OrganizationPath, administering, resolve_organization
+from a13n_service.tenancy.access import (
+    Access,
+    AdminPath,
+    OrganizationPath,
+    administering,
+    confined_cursor_owner,
+    resolve_organization,
+)
 from a13n_service.tenancy.authorize import Principal, Scope, allowed_verbs, authorize
 from a13n_service.tenancy.schemas import Organization, OrganizationPage, OrganizationUpdate
 from a13n_service.tenancy.tables import OrganizationRow, WorkspaceRow
@@ -42,7 +49,7 @@ async def list_organizations(storage: Storage, actor: Principal, *, limit: int, 
             select(OrganizationRow).where(OrganizationRow.id.in_(member_of)),
             OrganizationRow.id,
             kind="organizations",
-            owner=actor.id,
+            owner=confined_cursor_owner(actor, actor.id),
             cursor=cursor,
             limit=limit,
         )

@@ -292,6 +292,47 @@ def settled_clause() -> ColumnElement[bool]:
     )
 
 
+def terminal_preparation_clause() -> ColumnElement[bool]:
+    """Settled create/start failures that maintenance must leave for explicit retry or retirement."""
+    from a13n_service.runs.environments.daytona_snapshots import DaytonaDesktopSnapshotRow
+    from a13n_service.runs.environments.e2b_templates import E2BDesktopTemplateRow
+    from a13n_service.runs.environments.modal_images import ModalDesktopImageRow
+    from a13n_service.runs.environments.vercel_snapshots import VercelDesktopSnapshotRow
+
+    handle = EnvironmentRow.handle
+    recipe = handle["recipe"]
+    envd = recipe["execution"].astext.in_(("envd_http", "envd_ws"))
+    provider = EnvironmentRow.provider_identity["type"].astext
+    vercel_snapshot = handle["vercel_desktop_snapshot"].astext
+    snapshot = recipe["snapshot"].astext
+    failed_builds = [
+        (recipe[setting].astext == "auto")
+        & exists(select(build.id).where(build.id == handle[key].astext, build.phase == "failed"))
+        for setting, key, build in (
+            ("template", "e2b_desktop_template", E2BDesktopTemplateRow),
+            ("image", "modal_desktop_image", ModalDesktopImageRow),
+            ("snapshot", "daytona_desktop_snapshot", DaytonaDesktopSnapshotRow),
+            ("snapshot", "vercel_desktop_snapshot", VercelDesktopSnapshotRow),
+        )
+    ]
+    return (
+        EnvironmentRow.status.in_(("creating", "starting"))
+        & settled_clause()
+        & or_(
+            EnvironmentRow.preparation_failed_at.is_not(None),
+            EnvironmentRow.failure["code"].astext.in_(("envd_upgrade_failed", "envd_startup_failed")),
+            (EnvironmentRow.status == "creating")
+            & EnvironmentRow.failure["permanent"].as_boolean()
+            & or_(
+                envd & or_(provider == "sprites", (provider == "e2b") & (recipe["preparation"].astext == "headless")),
+                envd & (provider == "vercel") & or_(snapshot.is_(None), snapshot == "auto") & vercel_snapshot.is_(None),
+                vercel_snapshot.is_not(None) & snapshot.is_distinct_from("auto"),
+                *failed_builds,
+            ),
+        )
+    ).is_(True)
+
+
 async def lock_reservations(session: AsyncSession, workspace_id: str) -> None:
     """The workspace's reservation lock. It serializes reservations, so concurrent ones cannot pass the managed
     count together or choose different successors. No transaction that locks an instance exclusively reserves, so
@@ -813,67 +854,20 @@ async def claim_locked(
         return None
     if preparation_expired(environment, current):
         return None
-    if environment.preparation_failed_at is not None and phase in {"creating", "starting"} and settled(environment):
+    failure = environment.failure or {}
+    if (
+        phase in {"creating", "starting"}
+        and (failure or environment.preparation_failed_at is not None)
+        and settled(environment)
+        and await session.scalar(select(terminal_preparation_clause()).where(EnvironmentRow.id == environment.id))
+    ):
         return None
     assert environment.provider_id is not None, "only managed instances have operations"
-    failure = environment.failure or {}
     if failure.get("code") == MANUAL_CLOUDFLARE_UNSUPPORTED:
         return None
     pre_hook = phase in {"stopping", "deleting"}
     pre_hook_only = progress.hook_active and pre_hook
     unresolved = not settled(environment) and not pre_hook_only
-    if (
-        phase in {"creating", "starting"}
-        and failure.get("code") in {"envd_upgrade_failed", "envd_startup_failed"}
-        and not unresolved
-    ):
-        # A terminal guest attempt needs an explicit new operation ID to retry.
-        return None
-    if phase == "creating" and failure.get("permanent") and settled(environment) and environment.handle:
-        handle = Handle.model_validate(environment.handle)
-        if environment.provider_identity:
-            provider_type = environment.provider_identity.get("type")
-            if (
-                provider_type == "sprites"
-                or (provider_type == "e2b" and handle.recipe.get("preparation") == "headless")
-            ) and handle.recipe.get("execution") in {"envd_http", "envd_ws"}:
-                return None
-            if (
-                provider_type == "vercel"
-                and handle.recipe.get("execution") in {"envd_http", "envd_ws"}
-                and handle.recipe.get("snapshot") in {None, "auto"}
-                and not handle.vercel_desktop_snapshot
-            ):
-                # Keep an actionable terminal preparation error until explicit retry/deletion.
-                return None
-        if handle.recipe.get("template") == "auto" and handle.e2b_desktop_template:
-            from a13n_service.runs.environments.e2b_templates import E2BDesktopTemplateRow
-
-            build = await session.get(E2BDesktopTemplateRow, handle.e2b_desktop_template)
-            if build is not None and build.phase == "failed":
-                # Preserve the original actionable failure until explicit retry. Cleanup still advances.
-                return None
-        if handle.recipe.get("image") == "auto" and handle.modal_desktop_image:
-            from a13n_service.runs.environments.modal_images import ModalDesktopImageRow
-
-            build = await session.get(ModalDesktopImageRow, handle.modal_desktop_image)
-            if build is not None and build.phase == "failed":
-                return None
-        if handle.recipe.get("snapshot") == "auto" and handle.daytona_desktop_snapshot:
-            from a13n_service.runs.environments.daytona_snapshots import DaytonaDesktopSnapshotRow
-
-            build = await session.get(DaytonaDesktopSnapshotRow, handle.daytona_desktop_snapshot)
-            if build is not None and build.phase == "failed":
-                return None
-        if handle.vercel_desktop_snapshot and handle.recipe.get("snapshot") != "auto":
-            # A known startup rejection needs an explicit retry, not repeated allocations.
-            return None
-        if handle.recipe.get("snapshot") == "auto" and handle.vercel_desktop_snapshot:
-            from a13n_service.runs.environments.vercel_snapshots import VercelDesktopSnapshotRow
-
-            build = await session.get(VercelDesktopSnapshotRow, handle.vercel_desktop_snapshot)
-            if build is not None and build.phase == "failed":
-                return None
     # Maintenance acts for no principal and must still stop and destroy instances of a disabled provider.
     try:
         if provider is None:

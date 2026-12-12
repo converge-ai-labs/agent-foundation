@@ -1455,3 +1455,28 @@ async def test_unsupported_event_webhook_never_claims_configuration(source, monk
     async with short_session(runtime.storage) as db:
         row = await db.get_one(ConnectorProviderRow, source.provider_id)
         assert row.event_operation is None and row.version == source.provider_version
+
+
+@pytest.mark.parametrize("retention", ["payload_days", "retention_days"])
+async def test_event_retention_skips_a_failed_event_locked_for_retry(source, monkeypatch, retention):
+    trigger = await create(source)
+    runtime = source.service.runtime
+    await perform(runtime, trigger["id"])
+    event_id = await receive(source)
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(EventRow, event_id)
+        row.state = "failed"
+        row.failure = "test retry"
+    age = timedelta(days=getattr(runtime.settings.connector_events, retention), seconds=1)
+    monkeypatch.setattr(maintenance, "now", AsyncMock(return_value=datetime.now(UTC) + age))
+    # Emulate the retry transaction after it locks and updates the row but before it commits.
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(EventRow, event_id, with_for_update=True)
+        payload = row.payload
+        assert payload is not None
+        row.state, row.failure = "pending", None
+        await session.flush()
+        await asyncio.wait_for(maintenance.cleanup(runtime), 3)
+    async with short_session(runtime.storage) as session:
+        row = await session.get_one(EventRow, event_id)
+        assert row.state == "pending" and row.payload == payload

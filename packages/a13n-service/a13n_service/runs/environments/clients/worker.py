@@ -31,7 +31,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from a13n_service.infra.db import transaction
-from a13n_service.runs.attempts import AuthorityRevoked, Lease, LeaseLost
+from a13n_service.runs.attempts import AuthorityRevoked, Lease, LeaseLost, lock_lease
 from a13n_service.runs.environments.clients.connections import Presence, owner_key
 from a13n_service.runs.environments.clients.observations import Incarnation
 from a13n_service.runs.environments.clients.observations import current as tool_observation
@@ -133,7 +133,16 @@ class Calls:
             params=_PARAMS.validate_python(params),
             expires_at=datetime.now(UTC) + timedelta(seconds=self.runtime.settings.client_environments.request_seconds),
         )
-        await self.prove(request.caller.execution_id, cleanup=request.retained_cleanup)
+        if method == "transfer.release" and isinstance(self.lease, Lease):
+            # Cleanup of an admitted handle needs the original lease, even after cancellation.
+            # Control matches the caller against the transfer before acting.
+            async with transaction(self.runtime.storage) as session:
+                if request.caller.execution_id is None:
+                    await lock_lease(session, self.lease)
+                else:
+                    await lock_execution(session, self.lease, request.caller.execution_id, cleanup=True)
+        else:
+            await self.prove(request.caller.execution_id, cleanup=request.retained_cleanup)
         observed = tool_observation.get()
         try:
             # The environment channel survives reconnects, but this Session does
@@ -347,11 +356,15 @@ class SessionTransport:
         async def attach(params: dict[str, object]) -> dict[str, JsonValue]:
             return await calls.call("transfer.attach", params)
 
+        async def release(params: dict[str, object]) -> None:
+            await calls.call("transfer.release", params)
+
         self.streams = WorkerStreams(
             calls.runtime.client_routing.redis,
             calls.target.environment_id,
             calls.online.epoch,
             attach,
+            release,
             opened.descriptor.limits.max_transfer_frame_bytes,
             self.incoming.put,
         )

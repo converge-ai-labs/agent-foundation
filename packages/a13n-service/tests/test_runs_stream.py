@@ -1164,3 +1164,22 @@ async def test_large_live_fragment_fits_envelope_without_losing_the_patch(
     [base] = apply_item_patch({}, ItemPatch.model_validate_json(initial["item"]))
     [live] = apply_item_patch({base.id: base}, ItemPatch.model_validate_json(fragment["item"]))
     assert live.content[field] == value
+
+
+async def test_session_reader_revocation_drops_queued_frames_without_reading_a_base(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    reader = _connection()[0].reader
+    hub = SimpleNamespace(join=AsyncMock(return_value=({}, {}, ["snapshot"])), base=AsyncMock(), leave=Mock())
+    follow = AsyncMock()
+    monkeypatch.setattr(stream_module._Connection, "follow", follow)
+    frames = stream_module.frames(hub, reader)
+    assert await anext(frames) == "snapshot"
+    reader.send(_refresh("run_a", 1, 1))
+    reader.send(stream_module.StateFrame("metadata"))
+    reader.revoke()
+    assert [frame async for frame in frames] == []
+    hub.base.assert_not_awaited()
+    follow.assert_not_awaited()
+    hub.leave.assert_called_once_with(reader)

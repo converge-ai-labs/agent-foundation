@@ -18,6 +18,7 @@ from a13n_service.infra.ids import new_object_id
 from a13n_service.tenancy.access import (
     Access,
     administering_workspace,
+    confined_cursor_owner,
     principal_for,
     refuse_archived,
     require_login_session,
@@ -134,7 +135,8 @@ async def list_user_keys(
     if workspace_id is not None:
         query = query.where(ApiKeyRow.workspace_id == workspace_id)
     async with short_session(storage) as session:
-        return await _page(session, query, cursors.query_owner(actor.id, workspace_id), limit=limit, cursor=cursor)
+        owner = confined_cursor_owner(actor, cursors.query_owner(actor.id, workspace_id))
+        return await _page(session, query, owner, limit=limit, cursor=cursor)
 
 
 async def list_workspace_keys(
@@ -157,7 +159,7 @@ async def list_workspace_keys(
         query = select(ApiKeyRow).where(ApiKeyRow.workspace_id == scope.workspace_id)
         if principal_id is not None:
             query = query.where(ApiKeyRow.principal_id == principal_id)
-        owner = cursors.query_owner(scope.workspace_id, principal_id)
+        owner = confined_cursor_owner(actor, cursors.query_owner(scope.workspace_id, principal_id))
         return await _page(session, query, owner, limit=limit, cursor=cursor)
 
 

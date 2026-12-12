@@ -407,3 +407,175 @@ async def test_scope_cannot_be_readdressed_to_another_view(monkeypatch):
         await sessions.authorize(call.model_copy(update={"mount_name": "other"}), frozenset())
     assert failed.value.code == "environment_denied"
     resolve.assert_not_awaited()
+
+
+async def test_reset_without_attachment_releases_the_fenced_control_handle(monkeypatch):
+    from a13n_envd_client.eip.v1 import DataFrame, DataFrameKind, DataResetStatus
+    from a13n_service.runs.environments.clients.sessions import Transfer
+    from a13n_service.runs.environments.clients.streaming import WorkerStreams
+
+    sessions = Sessions(SimpleNamespace())
+    call = request("transfer.release")
+    native = SimpleNamespace(
+        session_id="session", requester=SimpleNamespace(retire_transfer=Mock(), wait_transfer_retired=AsyncMock())
+    )
+    scope = Scope(call, SimpleNamespace(), native, None)
+    sessions.scopes[call.scope_id] = scope
+    monkeypatch.setattr(sessions, "connection", AsyncMock(return_value=scope.connection))
+    attach = AsyncMock()
+
+    async def release(params):
+        return await sessions.dispatch(call.model_copy(update={"params": params}))
+
+    worker = WorkerStreams(None, call.environment_id, call.epoch, attach, release, 100, AsyncMock())
+    for handle in ("first", "second", "third"):
+        channel = SimpleNamespace(handle=handle, peer_reset_received=False)
+        scope.transfers[handle] = Transfer(channel, "read", frozenset(), call.caller)
+        worker.register("session", handle, "read")
+        await worker.send(
+            DataFrame(
+                kind=DataFrameKind.RESET, session_id="session", handle=handle, reset_status=DataResetStatus.CANCELLED
+            )
+        )
+        worker.unregister("session", handle)
+        assert not scope.transfers and not worker.bodies
+        native.requester.wait_transfer_retired.assert_awaited_with(channel)
+    assert native.requester.retire_transfer.call_count == 3
+    attach.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cancel", ["execution", "run", "run_without_execution"])
+async def test_cancelled_unattached_transfer_can_release_through_worker_calls(
+    service, runs_kit, scripted_model, redis_url, monkeypatch, cancel
+):
+    from dataclasses import replace
+
+    from a13n_envd_client.eip.v1 import DataFrame, DataFrameKind, DataResetStatus, EIPLimits, SessionDescriptor
+    from a13n_harness.tool_execution import _CURRENT_TOOL_EXECUTION, StoredToolExecution
+    from a13n_service.infra.db import now, transaction
+    from a13n_service.runs.attempts import LeaseLost
+    from a13n_service.runs.environments.clients.connections import Presence, owner_key
+    from a13n_service.runs.environments.clients.sessions import Transfer
+    from a13n_service.runs.environments.clients.worker import Calls, Opened, SessionTransport, Target
+    from a13n_service.runs.tables import RunRow, ToolExecutionRow
+    from a13n_service.runs.tool_executions.routing import Caller
+    from a13n_service.runs.tool_executions.store import Store
+
+    from .test_client_routing import routers
+    from .test_tool_execution_store import _origin, _record, _save
+
+    _, lease = await _origin(service, scripted_model, runs_kit)
+    record = _record(lease)
+    healthy = _record(lease, "exec-healthy")
+    for execution in (record, healthy):
+        await _save(Store(service.runtime), lease, StoredToolExecution(execution))
+    request_template = request("transfer.attach")
+    caller = Caller(
+        run_id=lease.run_id,
+        attempt_id=lease.attempt_id,
+        worker_id=lease.worker_id,
+        execution_id=record.execution_id if cancel != "run_without_execution" else None,
+    )
+    other = caller.model_copy(update={"execution_id": healthy.execution_id})
+    original = request_template.model_copy(update={"caller": caller, "thread_id": lease.thread_id})
+    requester = SimpleNamespace(retire_transfer=Mock(), wait_transfer_retired=AsyncMock())
+    connection = SimpleNamespace(disconnect=AsyncMock())
+    native = SimpleNamespace(session_id="session", requester=requester)
+    sessions = Sessions(service.runtime)
+    scope = Scope(original, connection, native, None)
+    scope.remember(caller)
+    scope.remember(other)
+    sessions.scopes[original.scope_id] = scope
+    lost_handle = SimpleNamespace(handle="cancelled", peer_reset_received=False)
+    safe_handle = SimpleNamespace(handle="healthy", peer_reset_received=False)
+    safe_transfer = Transfer(safe_handle, "read", frozenset(), other)
+    scope.transfers.update(cancelled=Transfer(lost_handle, "read", frozenset(), caller), healthy=safe_transfer)
+    monkeypatch.setattr(sessions, "connection", AsyncMock(return_value=connection))
+    dispatched = []
+
+    async def dispatch(call):
+        dispatched.append(call.method)
+        return await sessions.dispatch(call)
+
+    async with transaction(service.runtime.storage) as session:
+        if cancel == "execution":
+            row = await session.get_one(ToolExecutionRow, record.execution_id)
+        else:
+            row = await session.get_one(RunRow, lease.run_id)
+        row.cancel_requested_at = await now(session)
+
+    async with routers(redis_url, dispatch) as (routing, _, _):
+        runtime = replace(service.runtime, redis=routing.redis, client_routing=routing)
+        await routing.redis.set(owner_key(original.environment_id), original.epoch, ex=30)
+        online = Presence.model_construct(epoch=original.epoch)
+        calls = Calls(
+            runtime, lease, Target(original.environment_id, "device", "/work", "pc"), online, original.scope_id
+        )
+        limits = EIPLimits.model_construct(max_transfer_frame_bytes=1024)
+        opened = Opened.model_construct(
+            descriptor=SessionDescriptor.model_construct(session_id="session", limits=limits)
+        )
+        transport = SessionTransport(calls, opened)
+        transport.register_transfer("session", "cancelled", "read")
+        token = _CURRENT_TOOL_EXECUTION.set(record if caller.execution_id is not None else None)
+        try:
+            with pytest.raises(LeaseLost):
+                await calls.call(
+                    "transfer.attach", {"session_id": "session", "handle": "cancelled", "direction": "read"}
+                )
+            await transport.streams.send(
+                DataFrame(
+                    kind=DataFrameKind.RESET,
+                    session_id="session",
+                    handle="cancelled",
+                    reset_status=DataResetStatus.CANCELLED,
+                )
+            )
+        finally:
+            _CURRENT_TOOL_EXECUTION.reset(token)
+            await transport.streams.close()
+            await routing.redis.delete(owner_key(original.environment_id))
+        assert dispatched == ["transfer.release"]
+        assert scope.transfers == {"healthy": safe_transfer}
+        assert other in scope.callers.values()
+        requester.retire_transfer.assert_called_once()
+        requester.wait_transfer_retired.assert_awaited_once_with(lost_handle)
+        connection.disconnect.assert_not_awaited()
+        if cancel == "execution":
+            token = _CURRENT_TOOL_EXECUTION.set(healthy)
+            try:
+                await calls.prove(healthy.execution_id, cleanup=False)
+            finally:
+                _CURRENT_TOOL_EXECUTION.reset(token)
+
+
+async def test_cancelled_attached_relays_remove_only_their_own_registrations():
+    from a13n_service.runs.environments.clients import streaming
+    from a13n_service.runs.environments.clients.sessions import Transfer
+
+    call = request("transfer.attach")
+    requester = SimpleNamespace(retire_transfer=Mock(), wait_transfer_retired=AsyncMock())
+    connection = SimpleNamespace(disconnect=AsyncMock())
+    native = SimpleNamespace(
+        session_id="session", requester=requester, descriptor=SimpleNamespace(limits=SimpleNamespace())
+    )
+    scope = Scope(call, connection, native, None)
+    for handle in ("first", "second", "third"):
+        reading = asyncio.Event()
+
+        async def receive(reading=reading):
+            reading.set()
+            await asyncio.Future()
+
+        carrier = SimpleNamespace(receive=receive, close=AsyncMock(), deadline=asyncio.get_running_loop().time() + 5)
+        channel = SimpleNamespace(handle=handle, peer_reset_received=False, receive=receive)
+        transfer = Transfer(channel, "read", frozenset(), call.caller, attached=True)
+        scope.transfers[handle] = transfer
+        transfer.task = asyncio.create_task(streaming.relay(None, scope, transfer, carrier))
+        await asyncio.wait_for(reading.wait(), 2)
+        await streaming.stop(transfer)
+        assert not scope.transfers
+        carrier.close.assert_awaited_once()
+    await Sessions.stop_transfers(scope)
+    assert requester.wait_transfer_retired.await_count == 3
+    connection.disconnect.assert_not_awaited()

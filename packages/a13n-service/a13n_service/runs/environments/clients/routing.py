@@ -38,6 +38,7 @@ _RESERVED_METHODS = frozenset(
         "file.close_reader",
         "file.abort_writer",
         "computer.close_observation",
+        "transfer.release",
     }
 )
 

@@ -403,6 +403,35 @@ async def test_github_import_records_the_resolved_commit(service) -> None:  # ty
     assert traversal.status_code == 400
 
 
+async def test_github_validate_and_create_limit_the_repacked_archive(service, monkeypatch) -> None:
+    limit = 2048
+    compressed = archive({**REPOSITORY, "acme-skills-0123456/skills/review/blob.bin": b"0" * 4096})
+    assert len(compressed) < limit
+    runtime = service.runtime
+    monkeypatch.setattr(runtime.objects, "max_bytes", limit)
+    with github_server(compressed) as (url, _):
+        github = importer(service, url, max_bytes=limit)
+        validation = await refused(
+            validate_package(
+                runtime.storage,
+                runtime.objects,
+                github,
+                admin(service),
+                service.tenant.workspace_id,
+                GitHubSource.model_validate(SOURCE),
+            )
+        )
+        creation = await refused(import_skill(service, github, SOURCE))
+    assert (
+        (validation.code, validation.details)
+        == (creation.code, creation.details)
+        == (
+            "payload_too_large",
+            {"limit": limit},
+        )
+    )
+
+
 async def test_github_imports_are_bounded_and_preconditions_come_first(service) -> None:  # type: ignore[no-untyped-def]
     # The archive host GitHub redirects to is checked like any other destination.
     with github_server(archive(REPOSITORY), download="http://127.0.0.1:9") as (url, requests):

@@ -482,3 +482,59 @@ async def test_outbound_instance_disables_preview_even_if_template_changes(setup
     response = await client.get(f"/api/v1/environments/{op.environment_id}/desktop-preview")
     assert response.status_code == 409 and "desktop_preview_unsupported" in response.text
     connector.assert_not_awaited()
+
+
+async def test_terminal_build_without_reclamation_does_not_take_the_maintenance_batch(setup, runs_kit):
+    await runs_kit.pause_sweeps(setup.service)
+    runtime, cloud = setup.service.runtime, setup.cloud
+    failed = await setup.create()
+    for _ in range(2):
+        await builds.prepare(runtime, failed.e2b_desktop_template, failed.target.account)
+    cloud.status_value = "error"
+    outcome = await lifecycle.perform(runtime, failed)
+    assert outcome.fault is not None and outcome.fault.permanent
+    await lifecycle.publish(runtime, failed, outcome)
+    newer = await setup.create()
+    async with transaction(runtime.storage) as session:
+        old_row = await session.get_one(EnvironmentRow, failed.environment_id)
+        assert old_row.status == "creating" and old_row.preparation_failed_at is None
+        old_row.next_operation_at = None
+        new_row = await session.get_one(EnvironmentRow, newer.environment_id)
+        new_row.lease_owner = new_row.lease_expires_at = new_row.lease_token_hash = None
+    assert await lifecycle.claim(runtime, failed.environment_id, owner="maintenance") is None
+    settings = runtime.settings.model_copy(
+        update={"environments": runtime.settings.environments.model_copy(update={"batch": 1})}
+    )
+    value = replace(runtime, settings=settings)
+    maintenance.advance.reset_mock()
+    await maintenance.maintain_environments(value, owner="maintenance")
+    maintenance.advance.assert_awaited_once_with(value, newer.environment_id, owner="maintenance")
+
+
+async def test_stale_cleanup_cannot_delete_shared_ready_template(setup, monkeypatch):
+    runtime, cloud = setup.service.runtime, setup.cloud
+    operation = await setup.create()
+    key, account = operation.e2b_desktop_template, operation.target.account
+    await builds.prepare(runtime, key, account)
+    await builds.prepare(runtime, key, account)
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def stale_status(build):
+        started.set()
+        await finish.wait()
+        return BuildStatus(**build.model_dump(by_alias=True), status="error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud, "status", stale_status)
+        stale = asyncio.create_task(builds.prepare(runtime, key, account))
+        await asyncio.wait_for(started.wait(), 2)
+    try:
+        await expire(runtime, key)
+        cloud.status_value = "ready"
+        assert await builds.prepare(runtime, key, account) == cloud.build.template_id
+    finally:
+        finish.set()
+        assert await stale is None
+    async with transaction(runtime.storage) as session:
+        assert (await session.get_one(builds.E2BDesktopTemplateRow, key)).phase == "ready"
+    assert cloud.delete_count == 0

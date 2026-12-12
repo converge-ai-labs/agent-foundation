@@ -389,7 +389,18 @@ async def _read(
     if selection is not None and selection.view == "overview":
         query = replace(query, include_content=False)
     while True:
-        page = await provider.query(query)
+        try:
+            page = await provider.query(query)
+        except ServiceError as error:
+            if (
+                error.code != "payload_too_large"
+                or selection is None
+                or selection.view != "compact"
+                or query.limit <= 1
+            ):
+                raise
+            query = replace(query, limit=query.limit // 2)
+            continue
         items = [_redact(span) for span in page.items if _matches(span, query)]
         if selection is None:
             break

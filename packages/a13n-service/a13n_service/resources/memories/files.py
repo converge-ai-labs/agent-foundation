@@ -10,9 +10,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from a13n_harness.providers.memory import MemoryStoreError, Origin, validate_directory, validate_path
-from sqlalchemy import select
+from sqlalchemy import case, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import aliased, defer
 
 from a13n_service.infra import cursors
 from a13n_service.infra.db import Storage, short_session, transaction
@@ -266,24 +266,6 @@ async def _revision(session: AsyncSession, memory_id: str, seq: int) -> MemoryFi
     return row
 
 
-async def _content_after(session: AsyncSession, revision: MemoryFileRevisionRow) -> str | None:
-    """The path's content right after the change: what the path's next change replaced, else what is there now.
-
-    Pruning removes a path's revisions oldest first, so the next one is retained whenever this one is.
-    """
-    revisions = MemoryFileRevisionRow
-    later = await session.execute(
-        select(revisions.previous_content)
-        .where(revisions.memory_id == revision.memory_id, revisions.path == revision.path, revisions.seq > revision.seq)
-        .order_by(revisions.seq)
-        .limit(1)
-    )
-    if (row := later.first()) is not None:
-        return row[0]
-    current = await store.find_file(session, revision.memory_id, revision.path)
-    return None if current is None else current.content
-
-
 def diff_hunks(before: str | None, after: str | None) -> list[str]:
     """Unified diff hunks with three lines of context, without the file header."""
     hunks: list[list[str]] = []
@@ -300,8 +282,34 @@ async def get_revision(
 ) -> MemoryRevisionDetail:
     async with short_session(storage) as session:
         memory = await _memory(session, actor, workspace_id, memory_id, "read")
-        revision = await _revision(session, memory.id, seq)
-        after = await _content_after(session, revision)
+        revision_row = MemoryFileRevisionRow
+        later = aliased(MemoryFileRevisionRow)
+        # One statement observes both history and the live file. A later creation has NULL previous_content,
+        # which means the path was absent, not that we should fall back to the live file.
+        successor = (
+            select(later.seq, later.previous_content)
+            .where(later.memory_id == revision_row.memory_id, later.path == revision_row.path, later.seq > seq)
+            .order_by(later.seq)
+            .limit(1)
+            .correlate(revision_row)
+            .lateral()
+        )
+        after_content = case((successor.c.seq.is_not(None), successor.c.previous_content), else_=MemoryFileRow.content)
+        record = (
+            await session.execute(
+                select(revision_row, after_content)
+                .select_from(revision_row)
+                .outerjoin(successor, true())
+                .outerjoin(
+                    MemoryFileRow,
+                    (MemoryFileRow.memory_id == revision_row.memory_id) & (MemoryFileRow.path == revision_row.path),
+                )
+                .where(revision_row.memory_id == memory.id, revision_row.seq == seq)
+            )
+        ).one_or_none()
+        if record is None:
+            raise not_found(REVISION_KIND, str(seq))
+        revision, after = record
     return MemoryRevisionDetail(
         **MemoryRevision.model_validate(revision).model_dump(),
         previous_content=revision.previous_content,
