@@ -970,72 +970,138 @@ it("owns continuation preparation and does not repeat an uncertain acknowledgeme
   expect(values(draft.doc).prompt).toBe("Untouched");
 });
 
-it("keeps repeated sends responsive and handles preparation focus (rejected)", async () => {
+it.each([
+  { mode: "collapsed", externalAgent: false },
+  { mode: "muted", externalAgent: true },
+])(
+  "keeps the draft locked in $mode mode until a rejected send restores it",
+  async ({ mode, externalAgent }) => {
+    const draft = new ThreadDraft();
+    const prompt = Array.from(
+      { length: 20 },
+      (_, index) => `Line ${index + 1}`,
+    ).join("\n");
+    vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
+    draft.doc.getText("text").insert(0, prompt);
+    draft.receive({
+      draft_id: "draft",
+      participant_id: "person",
+      participants: {},
+      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+    });
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const post = vi.fn(async () => {
+      await wait;
+      throw new ApiError("Chat busy", 409);
+    });
+    const query = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={query}>
+        <TransportContext
+          value={{ client: { POST: post } } as unknown as Transport}
+        >
+          <ComposerDrafts value={new Map([["thread-one", draft]])}>
+            <MessageStream />
+            <Composer
+              threadId="thread-one"
+              activity={{ state: "inactive" }}
+              externalAgent={externalAgent}
+              profile={{ display_name: "Test", color: "#000000" }}
+              unauthorized={() => {}}
+              reconcile={() => {}}
+            />
+          </ComposerDrafts>
+        </TransportContext>
+      </QueryClientProvider>,
+    );
+    const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
+    const editor = EditorView.findFromDOM(textbox);
+    expect(editor).not.toBeNull();
+    act(() => textbox.focus());
+    fireEvent.keyDown(textbox, { key: "Enter" });
+    const send = await screen.findByRole("button", { name: "Submitting" });
+    const input = send.closest("[data-submitting]");
+    expect(input?.getAttribute("data-submitting")).toBe(mode);
+    expect(textbox.closest("[inert]")).not.toBeNull();
+    expect(screen.queryByText("Sending…")).toBeNull();
+    expect(EditorView.findFromDOM(textbox)).toBe(editor);
+    expect(editor?.state.doc.toString()).toBe(prompt);
+    expect(values(draft.doc).prompt).toBe(prompt);
+    const stream = screen.getByLabelText("Message stream");
+    if (externalAgent) expect(stream.textContent).toBe("");
+    else expect(stream.textContent).toContain("Line 1");
+
+    // jsdom does not implement inert's native blur, so simulate it explicitly.
+    act(() => textbox.blur());
+    fireEvent.keyDown(textbox, { key: "Enter" });
+    expect(post).toHaveBeenCalledOnce();
+    await act(async () => release());
+    await waitFor(() => expect(draft.submission.kind).toBe("rejected"));
+    expect(input?.hasAttribute("data-submitting")).toBe(false);
+    expect(textbox.closest("[inert]")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Shared prompt" })).toBe(
+      textbox,
+    );
+    expect(EditorView.findFromDOM(textbox)).toBe(editor);
+    expect(document.activeElement).toBe(textbox);
+    expect(values(draft.doc).prompt).toBe(prompt);
+    expect(screen.getByText("Chat busy")).toBeTruthy();
+    expect(stream.textContent).toBe("");
+    cleanup();
+    query.clear();
+  },
+);
+
+it("keeps the unsent draft visible and locked while saving a transcript edit", () => {
   const draft = new ThreadDraft();
+  const prompt = "My unsent follow-up\nKeep this draft in the composer.";
   vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
-  draft.doc.getText("text").insert(0, "Follow up");
+  draft.doc.getText("text").insert(0, prompt);
   draft.receive({
     draft_id: "draft",
     participant_id: "person",
     participants: {},
     update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
   });
-  let release!: () => void;
-  const wait = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const post = vi.fn(async () => {
-    await wait;
-    throw new ApiError("Chat busy", 409);
-    return { data: { receipt_id: "receipt", thread_id: "thread-one" } };
-  });
-  const query = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  render(
+  const drafts = new Map([["thread-one", draft]]);
+  const query = new QueryClient();
+  const transport = { client: {} } as Transport;
+  const composer = (editingMessage: boolean) => (
     <QueryClientProvider client={query}>
-      <TransportContext
-        value={{ client: { POST: post } } as unknown as Transport}
-      >
-        <ComposerDrafts value={new Map([["thread-one", draft]])}>
-          <input aria-label="Other field" />
-          <MessageStream />
+      <TransportContext value={transport}>
+        <ComposerDrafts value={drafts}>
           <Composer
             threadId="thread-one"
             activity={{ state: "inactive" }}
+            editingMessage={editingMessage}
             profile={{ display_name: "Test", color: "#000000" }}
             unauthorized={() => {}}
             reconcile={() => {}}
           />
         </ComposerDrafts>
       </TransportContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(composer(false));
   const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
-  act(() => textbox.focus());
-  fireEvent.keyDown(textbox, { key: "Enter" });
-  await screen.findByRole("button", { name: "Submitting" });
-  // The authored text echoes into the transcript at once and the editor stops
-  // showing it, so the same message is never read twice.
-  expect(screen.getByLabelText("Message stream").textContent).toBe("Follow up");
-  expect(values(draft.doc).prompt).toBe("Follow up");
-  // jsdom does not implement inert's native blur, so simulate it explicitly.
-  act(() => textbox.blur());
-  const other = screen.getByRole("textbox", { name: "Other field" });
+  view.rerender(composer(true));
 
-  fireEvent.keyDown(textbox, { key: "Enter" });
-  expect(post).toHaveBeenCalledOnce();
-  await act(async () => release());
-  await waitFor(() => expect(draft.submission.kind).toBe("rejected"));
+  const input = textbox.closest("[data-submitting]");
+  expect(input?.getAttribute("data-submitting")).toBe("muted");
+  expect(textbox.closest("[inert]")).not.toBeNull();
+  expect(EditorView.findFromDOM(textbox)?.state.doc.toString()).toBe(prompt);
+  expect(values(draft.doc).prompt).toBe(prompt);
+
+  view.rerender(composer(false));
+  expect(input?.hasAttribute("data-submitting")).toBe(false);
+  expect(textbox.closest("[inert]")).toBeNull();
   expect(screen.getByRole("textbox", { name: "Shared prompt" })).toBe(textbox);
-  expect(document.activeElement).toBe(textbox);
-  expect(values(draft.doc).prompt).toBe("Follow up");
-  expect(screen.queryByText("Sending…")).toBeNull();
-  {
-    expect(screen.getByText("Chat busy")).toBeTruthy();
-    expect(screen.getByLabelText("Message stream").textContent).toBe("");
-  }
-  cleanup();
+  view.unmount();
   query.clear();
 });
 

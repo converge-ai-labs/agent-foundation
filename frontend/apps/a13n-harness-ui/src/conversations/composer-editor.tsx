@@ -68,8 +68,9 @@ const composerTheme = EditorView.theme({
   ".cm-content": {
     fontFamily: "inherit",
     minHeight: "var(--composer-content-height, 28px)",
-    padding: "4px var(--composer-text-inset, 0px)",
-    lineHeight: "1.5",
+    padding:
+      "var(--composer-text-block-inset, 4px) var(--composer-text-inset, 0px)",
+    lineHeight: "var(--composer-line-height, 1.5)",
   },
   ".cm-line": { padding: "0" },
   ".cm-scroller": {
@@ -79,6 +80,15 @@ const composerTheme = EditorView.theme({
     fontFamily: "inherit",
   },
   ".cm-placeholder": { color: "var(--harness-placeholder)" },
+  // CodeMirror sets aria-placeholder for the ordinary hint, not the prediction.
+  "[aria-placeholder] .cm-placeholder": {
+    contain: "inline-size",
+    width: "100%",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    verticalAlign: "top",
+    whiteSpace: "nowrap",
+  },
   ".cm-cursor": { borderLeftColor: "var(--a13n-text)" },
   ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
     {
