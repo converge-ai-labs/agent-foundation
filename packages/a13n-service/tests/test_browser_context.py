@@ -104,3 +104,31 @@ async def test_binding_change_is_not_reported_as_restoration(service, runs_kit, 
         await admission.availability(service.runtime, lease, stale, notify=True)
     async with short_session(service.runtime.storage) as session:
         assert await session.scalar(select(func.count()).select_from(BrowserBlockedRow)) == 0
+
+
+async def test_cancel_replay_preserves_later_run_handback(service, runs_kit, scripted_model):
+    from a13n_service.runs.claim import claim
+    from a13n_service.runs.schemas import Outcome
+    from a13n_service.runs.seal import seal_attempt
+
+    _, browser = await setup(service, runs_kit)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    first, binding = await bound_run(service, runs_kit, scripted_model, browser, agent=agent)
+    cancel = f"{service.api}/runs/{first.run_id}/cancel"
+    stopped = await service.client.post(cancel)
+    assert stopped.status_code == 200, stopped.text
+    await seal_attempt(service.runtime, first, Outcome.cancelled())
+
+    submitted = await runs_kit.submit(service, first.thread_id, runs_kit.message(agent, "Next"))
+    assert submitted.status_code == 201, submitted.text
+    (second,) = await claim(service.runtime, worker_id="browser-worker", worker_build="test", limit=1)
+    assert second.run_id != first.run_id and second.thread_id == first.thread_id
+    await command(service, runs_kit, browser["id"], "takeover", thread_id=second.thread_id)
+    context = BrowserContextCapability(service.runtime, second, (binding,))
+    assert (await context.notify_on_handback())["status"] == "registered"
+
+    replay = await service.client.post(cancel)
+    assert replay.status_code == 200 and replay.json()["status"] == "cancelled"
+    async with short_session(service.runtime.storage) as session:
+        registration = await session.scalar(select(BrowserBlockedRow).where(BrowserBlockedRow.run_id == second.run_id))
+        assert registration is not None and not registration.suppressed

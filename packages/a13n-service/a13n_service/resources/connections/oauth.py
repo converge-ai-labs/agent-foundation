@@ -91,6 +91,7 @@ class McpAuthentication:
         self, connection: McpConnection, *, storage: Storage, keys: KeyRing, policy: EndpointPolicy, settings: Providers
     ):
         self._connection_id = connection.id
+        self._version = connection.version
         self._url = connection.config.url
         self._storage, self._keys, self._policy, self._settings = storage, keys, policy, settings
         self._lock = anyio.Lock()
@@ -108,10 +109,8 @@ class McpAuthentication:
     async def prepare(self) -> None:
         await self._policy.validate(self._url)
         async with self._lock:
-            if self._grant is not None and _due(self._grant, datetime.now(UTC)):
-                self._grant = await refresh_oauth(
-                    self._storage, self._connection_id, keys=self._keys, policy=self._policy, settings=self._settings
-                )
+            if self._grant is not None:
+                self._grant = await self._refresh()
 
     @asynccontextmanager
     async def open_client(self) -> AsyncGenerator[httpx2.AsyncClient]:
@@ -130,10 +129,18 @@ class McpAuthentication:
             return
         async with self._lock:
             if _due(self._grant, datetime.now(UTC)):
-                self._grant = await refresh_oauth(
-                    self._storage, self._connection_id, keys=self._keys, policy=self._policy, settings=self._settings
-                )
+                self._grant = await self._refresh()
             request.headers["authorization"] = f"Bearer {self._grant.tokens.access_token}"
+
+    async def _refresh(self) -> Grant:
+        return await refresh_oauth(
+            self._storage,
+            self._connection_id,
+            expected_version=self._version,
+            keys=self._keys,
+            policy=self._policy,
+            settings=self._settings,
+        )
 
 
 @asynccontextmanager
@@ -149,7 +156,13 @@ async def open_mcp_client(
 
 
 async def refresh_oauth(
-    storage: Storage, connection_id: str, *, keys: KeyRing, policy: EndpointPolicy, settings: Providers
+    storage: Storage,
+    connection_id: str,
+    *,
+    expected_version: int,
+    keys: KeyRing,
+    policy: EndpointPolicy,
+    settings: Providers,
 ) -> Grant:
     """The connection's current grant, renewed first when its access token is about to expire.
 
@@ -161,6 +174,10 @@ async def refresh_oauth(
             row = await lock(session, ConnectionRow, connection_id)
             if row is None or not row.enabled or row.auth != "oauth":
                 raise disabled("connection", connection_id)
+            if row.version != expected_version:
+                raise conflict("connection", connection_id, "connection_changed")
+            if row.status != "ready":
+                raise conflict("connection", connection_id, "reauthorization_required")
             current = await now(session)
             if row.operation_deadline is not None and row.operation_deadline <= current:
                 expire_operation(session, row)
@@ -335,7 +352,7 @@ async def _obtain(
         row.credential = protect(keys, row.organization_id, row.id, "credential", grant.client)
         row.tokens = protect(keys, row.organization_id, row.id, "tokens", grant.tokens)
         row.expires_at = grant.expires_at
-        authorized(session, row, initiator)
+        authorized(session, row, initiator, operation_id=operation.id)
 
     await perform(storage, operation, send, publish, seconds=settings.operation_seconds)
     for grant in replaced:

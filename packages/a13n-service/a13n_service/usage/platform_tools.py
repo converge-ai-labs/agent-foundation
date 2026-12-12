@@ -26,6 +26,10 @@ from a13n_service.usage.schemas import (
 type ToolContext = PlatformContext[Runtime]
 
 
+class ToolUsageOverview(UsageOverview):
+    omitted_days: int
+
+
 async def summarize_usage(ctx: ToolContext, *, filters: UsageFilter) -> UsageSummary:
     """Read current per-model usage for a Run, Thread, Session or ingestion window. Costs are known USD subtotals; check unpriced_requests."""
     return await service.summarize(ctx.runtime.storage, ctx.actor, ctx.workspace_id, filters)
@@ -36,9 +40,21 @@ async def list_run_usage(ctx: ToolContext, *, filters: RunUsageQuery) -> RunUsag
     return await service.run_usage(ctx.runtime.storage, ctx.actor, ctx.workspace_id, filters)
 
 
-async def usage_overview(ctx: ToolContext, *, filters: OverviewQuery) -> UsageOverview:
-    """Read totals and daily usage in an explicit bounded window and timezone. Consumption follows first ingestion; Run metrics follow start time."""
-    return await service.overview(ctx.runtime.storage, ctx.actor, ctx.workspace_id, filters)
+async def usage_overview(ctx: ToolContext, *, filters: OverviewQuery) -> ToolUsageOverview:
+    """Read full-window totals and the latest 14 daily buckets (4 when grouped); use a narrower window for earlier days."""
+    overview = await service.overview(ctx.runtime.storage, ctx.actor, ctx.workspace_id, filters)
+    daily = overview.daily[-(4 if filters.group_by else 14) :]
+    dates = {day.date for day in daily}
+    return ToolUsageOverview(
+        usage=overview.usage,
+        runs=overview.runs,
+        daily=daily,
+        series=[
+            item.model_copy(update={"daily": [day for day in item.daily if day.date in dates]})
+            for item in overview.series
+        ],
+        omitted_days=len(overview.daily) - len(daily),
+    )
 
 
 async def usage_agents(ctx: ToolContext, *, filters: BreakdownQuery) -> AgentUsagePage:

@@ -18,6 +18,7 @@ from a13n_service.infra.ids import new_object_id
 from a13n_service.providers.tools.discovery import unavailable
 from a13n_service.resources.connections.access import ConnectorConnection, resolve_connection
 from a13n_service.resources.connections.credentials import AccountSecret, reveal
+from a13n_service.resources.connections.tables import ConnectionRow
 from a13n_service.resources.connector_providers.events import open_events
 from a13n_service.resources.providers.tables import ConnectorProviderRow
 from a13n_service.resources.rows import audit_row, find_row
@@ -118,6 +119,21 @@ def account(runtime: Runtime, connection: ConnectorConnection) -> AccountSecret:
     return reveal(
         runtime.keys, connection.organization_id, connection.id, "credential", connection.credential, AccountSecret
     )
+
+
+def binding_usable(runtime: Runtime, trigger: TriggerRow, connection: ConnectionRow | None) -> bool:
+    if (
+        connection is None
+        or not connection.enabled
+        or connection.status != "ready"
+        or connection.credential is None
+        or connection.connector_provider_id != trigger.provider_id
+    ):
+        return False
+    bound = reveal(
+        runtime.keys, connection.organization_id, connection.id, "credential", connection.credential, AccountSecret
+    )
+    return (bound.account_ref, bound.correlation) == (trigger.account_id, trigger.user_id)
 
 
 async def create(
@@ -291,6 +307,8 @@ async def transition(
         if row.state == "retired" and state != "retired":
             raise conflict(row.KIND, row.id, "subscription_retired")
         if state == "enabled":
+            if row.remote_id is None:
+                raise conflict(row.KIND, row.id, "subscription_not_provisioned", next_action="retire_and_recreate")
             await target_snapshot(session, runtime, actor, scope, TARGET.validate_python(row.target))
             connection = await resolve_connection(session, actor, scope, row.connection_id, verb="run")
             if (
@@ -301,7 +319,9 @@ async def transition(
         if state != "enabled" and row.provisioned_at is None and row.provisioning_stopped_at is None:
             row.provisioning_stopped_at = await now(session)
         row.state = state
-        if row.operation_id is None:
+        if row.operation_id is None or (
+            state != "enabled" and row.failure in {"provider_disabled", "connection_changed"}
+        ):
             row.operation_id, row.operation_kind = new_object_id("ctop"), state
             row.operation_due_at, row.operation_attempts, row.failure = await now(session), 0, None
         elif row.failure in UNOWNED and state == "retired":

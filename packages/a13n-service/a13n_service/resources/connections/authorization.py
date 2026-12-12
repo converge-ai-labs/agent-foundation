@@ -21,9 +21,10 @@ from datetime import datetime
 from typing import Literal
 
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.crypto import KeyRing, secret_hash
 from a13n_service.infra.db import Storage, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid
@@ -162,6 +163,8 @@ class _Join:
     """A duplicate callback: the completion another callback claimed decides the outcome."""
 
     operation_id: str
+    joined_version: int
+    legacy_audit_counts: tuple[int, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,12 +216,13 @@ async def complete_authorization(
     match step:
         case _Join():
             await wait_for(storage, row.id, step.operation_id, timeout=2 * providers.operation_seconds)
-            return CallbackResult(flow.return_url, await _current_outcome(storage, row.id))
+            outcome = await _joined_outcome(storage, row.id, step.operation_id, join=step)
+            return CallbackResult(flow.return_url, outcome)
         case _Claim():
             try:
                 await step.complete(step.operation)
             except Exception as error:
-                outcome = await _current_outcome(storage, row.id)
+                outcome = await _joined_outcome(storage, row.id, step.operation.id)
                 error_code = failure_of(error)[1] or "failed"
                 return CallbackResult(flow.return_url, outcome.model_copy(update={"error": error_code}))
             return CallbackResult(flow.return_url, CallbackOutcome(connection_id=row.id, status="ready", error=None))
@@ -296,14 +300,18 @@ async def _begin(
     A refused callback records its failure and drops the flow; an in-flight refresh continues. A claimed
     completion ends an in-flight refresh as lost, since the completed flow replaces the credential.
     """
-    if row.operation_kind == "complete" and row.operation_id is not None:
-        return _Join(row.operation_id)
     current = await now(session)
-    refusal = callback.error
-    if refusal is None and expires_at <= current:
+    refusal = None
+    if expires_at <= current:
         refusal = "authorization_expired"
-    if refusal is None and (browser is None or secret_hash(browser) != flow.browser):
+    elif browser is None or secret_hash(browser) != flow.browser:
         refusal = "browser_mismatch"
+    if row.operation_kind == "complete" and row.operation_id is not None:
+        # Refuse an invalid duplicate without affecting the callback that owns the claim.
+        if refusal is not None:
+            return _outcome(row, refusal)
+        return _Join(row.operation_id, row.version, await _legacy_audit_counts(session, row.id))
+    refusal = refusal or callback.error
     complete: Callable[[Operation], Awaitable[None]] | None = None
     if refusal is None:
         try:
@@ -377,11 +385,50 @@ async def _revocable(
     return connection
 
 
-async def _current_outcome(storage: Storage, connection_id: str) -> CallbackOutcome:
+async def _legacy_audit_counts(session: AsyncSession, connection_id: str) -> tuple[int, int]:
+    started, completed = (
+        await session.execute(
+            select(
+                func.count().filter(AuditEventRow.action == "connection.authorize"),
+                func.count().filter(
+                    AuditEventRow.action == "connection.authorization.complete",
+                    AuditEventRow.details["operation_id"].astext.is_(None),
+                ),
+            ).where(
+                AuditEventRow.target_id == connection_id,
+                AuditEventRow.action.in_(("connection.authorize", "connection.authorization.complete")),
+            )
+        )
+    ).one()
+    return started, completed
+
+
+async def _joined_outcome(
+    storage: Storage, connection_id: str, operation_id: str, *, join: _Join | None = None
+) -> CallbackOutcome:
     async with short_session(storage) as session:
-        row = await session.get(ConnectionRow, connection_id)
-    assert row is not None
-    return _outcome(row, None if row.status == "ready" else "not_completed")
+        row = await session.get_one(ConnectionRow, connection_id)
+        completed = await session.scalar(
+            select(AuditEventRow.id)
+            .where(
+                AuditEventRow.target_id == connection_id,
+                AuditEventRow.action == "connection.authorization.complete",
+                AuditEventRow.details["operation_id"].astext == operation_id,
+            )
+            .limit(1)
+        )
+        if completed is not None:
+            return CallbackOutcome(connection_id=connection_id, status="ready", error=None)
+        failure = row.failure or {}
+        if failure.get("operation_id") == operation_id:
+            return _outcome(row, failure.get("code") or "not_completed")
+        # A legacy writer omits the operation ID. Require a completion without a replacement flow;
+        # a version bump alone could be a PATCH that cancelled the claim.
+        if join is not None and row.version > join.joined_version and row.status == "ready":
+            started, legacy_completed = join.legacy_audit_counts
+            if await _legacy_audit_counts(session, connection_id) == (started, legacy_completed + 1):
+                return CallbackOutcome(connection_id=connection_id, status="ready", error=None)
+        return _outcome(row, "not_completed")
 
 
 def _outcome(row: ConnectionRow, error: str | None) -> CallbackOutcome:

@@ -679,3 +679,12 @@ async def test_invalid_keyset_positions_never_read_backend(backend: Backend, bac
             await getattr(backend, backend_kind)().search_traces(query, "owner")
         assert error.value.code == "invalid_cursor"
     assert backend.requests == []
+
+
+@pytest.mark.parametrize("provider", ["langfuse", "logfire"])
+async def test_search_rejects_an_empty_cursor(service, backend, provider):
+    traces = backend.langfuse() if provider == "langfuse" else backend.logfire()
+    service.app.state.runtime = replace(service.runtime, traces=traces)
+    response = await service.client.get(f"{service.api}/traces/search", params={**PARAMS, "cursor": ""})
+    assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_cursor", response.text
+    assert not backend.requests

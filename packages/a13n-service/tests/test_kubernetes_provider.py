@@ -619,6 +619,14 @@ async def test_service_freezes_private_bootstrap_retries_and_retirement_receipt(
     assert diagnostic.json()["native"]["envd"] == "previously_ready"
     assert token not in diagnostic.text
     assert (await environment(env, identifier))["last_used_at"] == ready["last_used_at"]
+    logs_url = f"{env.api}/environments/{identifier}/kubernetes/logs"
+    missing = await env.client.get(logs_url, params={"container": "does-not-exist"})
+    assert missing.status_code == 400 and missing.json()["error"]["code"] == "invalid_argument"
+    pod = next(value for value in native.objects.values() if value["kind"] == "Pod")
+    with monkeypatch.context() as patch:
+        patch.setitem(pod["metadata"], "uid", "replacement")
+        changed = await env.client.get(logs_url)
+    assert changed.status_code == 409 and changed.json()["error"]["details"]["reason"] == "kubernetes_uid_changed"
     schema = env.app.openapi()["paths"]
     assert schema["/api/v1/environments/{environment_id}/kubernetes/diagnostics"]["get"]["x-a13n-mcp"]
     assert schema["/api/v1/environments/{environment_id}/kubernetes/logs"]["get"]["x-a13n-mcp"]

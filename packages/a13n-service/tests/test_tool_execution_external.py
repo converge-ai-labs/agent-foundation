@@ -217,6 +217,11 @@ async def test_external_response_wakes_idle_thread_and_checkpoint_acknowledges_i
 
         monkeypatch.setattr("a13n_service.runs.tool_executions.delivery.advance", defer_advance)
     assert len(await _deliver(service.runtime)) == 1
+    compact = await service.client.get(
+        f"{service.api}/threads/{thread_id}/inbox", params={"view": "compact", "kind": "tool_result"}
+    )
+    assert compact.status_code == 200, compact.text
+    assert [entry["kind"] for entry in compact.json()["items"]] == ["tool_result"]
     if status == "failed":
         assert (await runs_kit.get_thread(service, thread_id))["current_run_id"] is None
         await ThreadAdvancer(service.runtime, batch=1)()
@@ -321,3 +326,26 @@ async def test_external_client_tool_responds_while_run_stays_active(service, scr
     first = await service.client.post(endpoint, json=body)
     retry = await service.client.post(endpoint, json={"status": "succeeded", "value": {"a": 2, "z": 1}})
     assert first.status_code == 200 and retry.status_code == 200 and retry.json() == first.json()
+
+
+async def test_recovery_restores_silent_cancel_receipt_without_notifying(service, scripted_model, runs_kit):
+    from a13n_harness import HarnessState
+    from a13n_service.runs.tool_executions.recovery import restore
+    from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
+
+    _, lease = await _origin(service, scripted_model, runs_kit)
+    pending = (await _open(service, lease, runs_kit)).record
+    cancelled = await service.client.post(f"{_base(service, lease.thread_id)}/{pending.execution_id}/cancel")
+    assert cancelled.status_code == 202 and cancelled.json()["status"] == "cancelled"
+    state = HarnessState.new(
+        thread_id=lease.thread_id,
+        message_history=[ModelResponse(parts=[ToolCallPart(pending.tool_name, {}, pending.tool_call_id)])],
+    )
+    recovered = await restore(service.runtime, state, thread_id=lease.thread_id, origin_run_id=lease.run_id)
+    last = recovered.message_history[-1]
+    assert isinstance(last, ModelRequest)
+    (part,) = last.parts
+    assert isinstance(part, ToolReturnPart)
+    assert part.tool_call_id == pending.tool_call_id and part.content["status"] == "cancelled"
+    async with transaction(service.runtime.storage) as session:
+        assert await session.scalar(select(OutboxRow.id).where(OutboxRow.dedupe_key == pending.execution_id)) is None

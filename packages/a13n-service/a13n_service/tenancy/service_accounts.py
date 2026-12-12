@@ -145,6 +145,11 @@ async def update_service_account(
         if body.description is not None and body.description != row.description:
             row.description = body.description
             changed.append("description")
+        if body.status is not None and body.status != row.status:
+            if body.status == "active" and grant is None and body.role is None:
+                raise conflict("service_account", row.id, "no_grant")
+            row.status = body.status
+            changed.append("status")
         if body.role is not None and (grant is None or grant.role != body.role):
             grant = (
                 await add_grant(session, row, scope, body.role, actor_id=actor.id)
@@ -152,11 +157,6 @@ async def update_service_account(
                 else await replace_grant(session, access, grant, row, body.role, actor_id=actor.id)
             )
             changed.append("role")
-        if body.status is not None and body.status != row.status:
-            if body.status == "active" and grant is None:
-                raise conflict("service_account", row.id, "no_grant")
-            row.status = body.status
-            changed.append("status")
         if changed:
             await session.flush()
             record(
@@ -179,9 +179,11 @@ async def delete_service_account(
         storage, access, actor, workspace_id, action="service_account.delete", require_active=False
     ) as (session, scope):
         row = await _lock_account(session, scope, account_id, if_match)
-        for grant in (await session.scalars(select(GrantRow).where(GrantRow.principal_id == row.id))).all():
-            await remove_grant(session, access, grant, actor_id=actor.id)
-        await retire_ungranted_account(session, row, actor_id=actor.id)
+        grant = await session.scalar(select(GrantRow).where(GrantRow.principal_id == row.id))
+        if grant is None:
+            await retire_ungranted_account(session, row, actor_id=actor.id)
+        else:
+            await remove_grant(session, access, grant, row, actor_id=actor.id)
         await session.flush()
         return _view(row, scope, None)
 

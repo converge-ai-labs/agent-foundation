@@ -139,7 +139,7 @@ async def test_state_only_rounds_recheck_authority_without_replaying(service, re
             connection["id"],
             prepare,
             tools=None,
-            check=_checked(service.runtime.storage, connection["id"], check),
+            check=_checked(service.runtime.storage, connection["id"], connection["version"], check),
         )
         seen = await run_tool((capability,), "advance", {})
         assert client.is_connected()

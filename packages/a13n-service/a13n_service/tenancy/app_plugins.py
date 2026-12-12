@@ -198,7 +198,7 @@ async def update(
 
 
 async def update_default_theme(
-    runtime: CurrentRuntime, actor: Principal, organization_id: str, default_theme: str | None, if_match: str | None
+    runtime: CurrentRuntime, actor: Principal, organization_id: str, body: AppThemeUpdate, if_match: str | None
 ) -> AppPlugins:
     action = "app_plugin.theme.update"
     async with administering(
@@ -210,7 +210,9 @@ async def update_default_theme(
         row = await lock(session, OrganizationRow, scope.organization_id)
         assert row is not None
         require_match(if_match, row.id, row.version)
-        normalized = None if default_theme in (None, "", "core") else default_theme
+        if "default_theme" not in body.model_fields_set:
+            return view(row, actor, runtime.apps)
+        normalized = None if body.default_theme in (None, "", "core") else body.default_theme
         current = policy(row.settings)
         if normalized is not None and normalized not in _available_themes(set(current.enabled), runtime.apps):
             raise invalid("default_theme", "The requested default theme is not available for this organization")
@@ -258,7 +260,7 @@ async def update_app_plugin_defaults(
     if_match: IfMatch = None,
 ) -> AppPlugins:
     """Update organization-level App plugin preferences (default Console theme); outside MCP."""
-    return tagged(response, await update_default_theme(runtime, actor, organization_id, body.default_theme, if_match))
+    return tagged(response, await update_default_theme(runtime, actor, organization_id, body, if_match))
 
 
 @router.put("/{organization_id}/app-plugins/{app_id}", response_model=AppPlugins)

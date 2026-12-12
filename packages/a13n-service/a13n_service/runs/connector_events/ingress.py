@@ -10,13 +10,14 @@ from a13n_logging import get_logger
 from sqlalchemy import func, select
 
 from a13n_service.infra.db import advisory_lock, now, short_session, transaction
-from a13n_service.infra.errors import ServiceError, conflict, not_found, rate_limited
+from a13n_service.infra.errors import ServiceError, conflict, disabled, not_found, rate_limited
 from a13n_service.infra.ids import new_object_id
+from a13n_service.resources.connections.tables import ConnectionRow
 from a13n_service.resources.connector_providers.webhooks import secret
 from a13n_service.resources.providers.tables import ConnectorProviderRow
 from a13n_service.runs.connector_events import metrics
 from a13n_service.runs.connector_events.tables import EventRow
-from a13n_service.runs.connector_events.triggers.service import digest, schema_valid
+from a13n_service.runs.connector_events.triggers.service import binding_usable, digest, schema_valid
 from a13n_service.runs.connector_events.triggers.tables import TriggerRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.tenancy.access import refuse_archived
@@ -94,12 +95,48 @@ async def accept(runtime: Runtime, provider_id: str, provider_version: int, even
                 raise conflict("connector_event", existing.id, "source_id_reused")
             metrics.duplicates.add(1)
             return existing.id
+        if not provider.enabled:
+            raise disabled(provider.KIND, provider.id)
         refuse_archived(await session.get_one(WorkspaceRow, provider.workspace_id))
         trigger = await session.scalar(
             select(TriggerRow)
             .where(TriggerRow.provider_id == provider_id, TriggerRow.remote_id == event.instance_id)
             .with_for_update(read=True)
         )
+        # Receipts may precede publication of a newly created subscription's remote ID.
+        # In that case check its provisional bindings; events with no local binding remain unmatched.
+        bindings = (
+            [trigger]
+            if trigger is not None
+            else list(
+                await session.scalars(
+                    select(TriggerRow)
+                    .where(
+                        TriggerRow.provider_id == provider_id,
+                        TriggerRow.remote_id.is_(None),
+                        TriggerRow.operation_kind.in_(("create", "create_unconfirmed")),
+                        TriggerRow.account_id == event.account_id,
+                        TriggerRow.user_id == event.user_id,
+                        TriggerRow.event_type == event.event_type,
+                    )
+                    .with_for_update(read=True)
+                )
+            )
+        )
+        if bindings:
+            connections = {
+                connection.id: connection
+                for connection in await session.scalars(
+                    select(ConnectionRow)
+                    .where(ConnectionRow.id.in_({binding.connection_id for binding in bindings}))
+                    .order_by(ConnectionRow.id)
+                    .with_for_update(read=True)
+                )
+            }
+            if not any(
+                binding_usable(runtime, binding, connections.get(binding.connection_id)) for binding in bindings
+            ):
+                raise conflict("connection", bindings[0].connection_id, "connection_changed")
         count = await session.scalar(
             select(func.count())
             .select_from(EventRow)

@@ -228,11 +228,13 @@ async def stop(session: AsyncSession, runtime: Runtime, thread: ThreadRow, run: 
     stop at its next safe boundary. A sealed run is left as it is."""
     from a13n_service.runs.notices import suppress
 
-    await suppress(session, thread.id)
+    if run.status != "accepted" and (run.status != "running" or run.cancel_requested_at is not None):
+        return
+    await suppress(session, thread.id, run_id=run.id)
     current = await now(session)
     if run.status == "accepted":
         await seal(session, runtime, thread, run, None, Outcome.cancelled(), at=current)
-    elif run.status == "running" and run.cancel_requested_at is None:
+    else:
         run.cancel_requested_at = current
     await session.flush()
 

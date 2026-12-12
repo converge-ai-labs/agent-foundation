@@ -22,6 +22,8 @@ class Selection(BaseModel):
 async def select_source(
     session: AsyncSession, actor: Principal, environment: EnvironmentRow, source_id: str | None, labels: dict[str, str]
 ) -> bool:
+    if source_id == environment.metrics_data_source_id and labels == (environment.metrics_labels or {}):
+        return False
     scope = WorkspaceScope(environment.organization_id, environment.workspace_id)
     if source_id is not None:
         authorize(actor, scope, "write")

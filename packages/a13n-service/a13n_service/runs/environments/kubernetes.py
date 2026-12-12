@@ -8,7 +8,7 @@ from a13n_harness.environment.errors import EnvironmentProviderError
 from pydantic import BaseModel
 
 from a13n_service.infra.db import short_session
-from a13n_service.infra.errors import ServiceError, conflict
+from a13n_service.infra.errors import ServiceError, conflict, invalid
 from a13n_service.providers.environment.kubernetes import Diagnostics, KubernetesObserver, LogQuery, Logs
 from a13n_service.resources.providers.service import resolve_provider
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
@@ -56,6 +56,11 @@ async def observation(
                 raise conflict("environment", environment_id, "environment_state_unavailable")
             yield view, manager, target
     except (EnvironmentProviderError, TimeoutError) as error:
+        if isinstance(error, EnvironmentProviderError):
+            if error.code == "kubernetes_container_not_found":
+                raise invalid("container", "Container not found in the Environment's Pod") from None
+            if error.code in {"kubernetes_uid_changed", "kubernetes_ownership_conflict", "kubernetes_recipe_conflict"}:
+                raise conflict("environment", environment_id, error.code) from None
         raise ServiceError(
             "unavailable",
             "Kubernetes observation failed",

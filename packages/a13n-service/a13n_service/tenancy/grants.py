@@ -237,6 +237,9 @@ async def add_grant(
         created_by_id=actor_id,
     )
     session.add(grant)
+    if principal.kind == "service_account":
+        # The home grant's role is part of the account representation.
+        principal.version += 1
     with unique_key("grant", "uq_grants_scope", principal.id):
         await session.flush()
     await session.refresh(grant)
@@ -261,14 +264,14 @@ async def delete_grant(storage: Storage, access: Access, actor: Principal, path:
         grant = await _grant_at(session, scope, grant_id)
         # Principal before grant: the lock order of every membership change.
         principal = await lock_member(session, grant.principal_id)
-        await remove_grant(session, access, grant, actor_id=actor.id)
-        await retire_ungranted_account(session, principal, actor_id=actor.id)
+        await remove_grant(session, access, grant, principal, actor_id=actor.id)
 
 
 async def remove_grant(
     session: AsyncSession,
     access: Access,
     grant: GrantRow,
+    principal: PrincipalRow,
     *,
     actor_id: str,
     details: dict[str, JsonValue] | None = None,
@@ -285,7 +288,8 @@ async def remove_grant(
     ):
         raise conflict("grant", grant.id, "last_organization_admin")
     await session.delete(grant)
-    await session.flush()
+    # Remove the old grant before insertion while keeping any account edits in the same principal update.
+    await session.flush([grant])
     record(
         session,
         Scope(grant.organization_id, grant.workspace_id),
@@ -295,6 +299,11 @@ async def remove_grant(
         target_id=grant.id,
         details={"principal_id": grant.principal_id, "role": grant.role, **(details or {})},
     )
+    if replacement is None and principal.kind == "service_account":
+        status = principal.status
+        await retire_ungranted_account(session, principal, actor_id=actor_id)
+        if principal.status == status:
+            principal.version += 1
 
 
 async def replace_grant(
@@ -309,7 +318,7 @@ async def replace_grant(
 ) -> GrantRow:
     """Change a role by replacing the grant's row in the caller's transaction, so the principal is never observed
     without a grant and never retired; the new grant records the one it replaces."""
-    await remove_grant(session, access, held, actor_id=actor_id, details=details, replacement=role)
+    await remove_grant(session, access, held, principal, actor_id=actor_id, details=details, replacement=role)
     scope = Scope(held.organization_id, held.workspace_id)
     return await add_grant(
         session, principal, scope, role, actor_id=actor_id, details={"replaces": held.id, **(details or {})}

@@ -362,6 +362,18 @@ async def test_external_identity_cannot_self_authorize_a_shared_source(service, 
             )
         assert error.value.code == "forbidden"
         assert victim != impostor and not calls
+        # Replay an existing binding on an Environment this builder owns.
+        previously_bound = await environment(service, source_id, owner.id)
+        current = await environments.get_environment(service.runtime, owner, workspace, previously_bound)
+        unchanged = await environments.select_metrics_source(
+            service.runtime,
+            owner,
+            workspace,
+            previously_bound,
+            Selection(metrics_data_source_id=source_id, metrics_labels=current.metrics_labels),
+            if_match=f'"{current.id}:{current.version}"',
+        )
+        assert unchanged.version == current.version and unchanged.metrics_data_source_id == source_id
         local = next(
             source
             for source in (

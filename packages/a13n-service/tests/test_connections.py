@@ -582,9 +582,16 @@ async def test_mcp_tools_are_discovered_and_called_with_credential_and_caller_he
         assert dispatches == [ToolDispatch(created["id"], None, "echo", "call-1")]
         assert server.requests[-1]["x-trace"] == "t1" and server.requests[-1]["x-api-key"] == SECRET
 
+        # A different version of a still-ready connection stops dispatch as well.
+        async with opened(connection_http, [selection], {}, dispatches) as capabilities:
+            current = await patch(connection_http, created, {"name": "Updated"})
+            seen = await run_tool(capabilities, "echo", {"text": "stale"})
+        assert server.echoed == ["hello"] and len(dispatches) == 1
+        assert "changed" in seen["results"][0]
+
         # A connection disabled during the run refuses the call before it is sent.
         async with opened(connection_http, [selection], {}, dispatches) as capabilities:
-            await patch(connection_http, created, {"enabled": False})
+            await patch(connection_http, current, {"enabled": False})
             seen = await run_tool(capabilities, "echo", {"text": "again"})
         assert server.echoed == ["hello"] and len(dispatches) == 1
         assert "disabled" in seen["results"][0]
@@ -1865,3 +1872,129 @@ async def test_service_account_connected_picker_filters_before_pagination(connec
     assert next_page["next_cursor"] is None
     assert (await service.client.get(choices, params={"cursor": cursor})).status_code == 400
     assert len((await service.client.get(choices)).json()["items"]) == 5
+
+
+async def test_oauth_client_preflight_refuses_a_replaced_grant(connection_http) -> None:
+    from a13n_service.resources.connections.access import McpConnection, resolve_connection
+    from a13n_service.resources.connections.oauth import McpAuthentication
+
+    runtime = connection_http.runtime
+    async with remote(oauth=True) as server:
+        created = await create(connection_http, {"config": {"url": server.url + "/mcp"}, "auth": "oauth"})
+        ready = await authorized(connection_http, server, created)
+        async with short_session(runtime.storage) as session:
+            connection = await resolve_connection(
+                session, admin(connection_http), scope(connection_http), ready["id"], verb="run"
+            )
+        assert isinstance(connection, McpConnection)
+        auth = McpAuthentication(
+            connection,
+            storage=runtime.storage,
+            keys=runtime.keys,
+            policy=runtime.endpoint_policy,
+            settings=runtime.settings.providers,
+        )
+        await auth.prepare()
+        replacement = await authorized(connection_http, server, ready)
+        assert replacement["version"] > ready["version"]
+        with pytest.raises(ServiceError) as error:
+            await auth.prepare()
+        assert error.value.details["reason"] == "connection_changed"
+
+
+async def test_explicit_deny_precedes_any_deployment_grant(connection_http) -> None:
+    service = connection_http
+    accounts = f"{service.workspace}/service-accounts"
+    account = (await service.client.post(accounts, json={"name": "Deny before deployment"})).json()
+    async with remote() as server:
+        connection = await create(service, {"config": {"url": server.url + "/mcp"}, "auth": "none"})
+        choices = f"{accounts}/{account['id']}/connections"
+        denied = await service.client.put(f"{choices}/{connection['id']}", json={"allowed": False})
+        assert denied.status_code == 200 and denied.json()["access"] == "none"
+        service.runtime.settings.providers.direct_tool_grants[account["id"]] = {connection["id"]: ("echo",)}
+        listed = await service.client.get(choices)
+        assert [item["access"] for item in listed.json()["items"]] == ["none"]
+
+
+@pytest.mark.parametrize("completion", ["current", "legacy", "invalid_grant", "superseded"])
+async def test_joined_callback_authenticates_browser_and_reports_that_operation(
+    connection_http, monkeypatch, completion
+):
+    from a13n_service.resources.connections import authorization, oauth
+    from a13n_service.resources.connections import service as connections
+
+    service = connection_http
+    started, release, joined = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    original_wait, original_exchange = authorization.wait_for, oauth.exchange_code
+
+    async def observe_join(*args, **kwargs):
+        joined.set()
+        await original_wait(*args, **kwargs)
+
+    async def gated_exchange(*args, **kwargs):
+        started.set()
+        await release.wait()
+        if completion == "invalid_grant":
+            raise OAuthError("invalid_grant")
+        return await original_exchange(*args, **kwargs)
+
+    async with (
+        remote(oauth=True) as server,
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app=service.app), base_url="https://service.test") as other,
+    ):
+        created = await create(service, {"config": {"url": server.url + "/mcp"}, "auth": "oauth"})
+        ready = await authorized(service, server, created)
+        redirect = await post(
+            service, f"/connections/{ready['id']}/authorize", {"return_url": RETURN_URL}, **{"If-Match": etag(ready)}
+        )
+        version = (await view(service, ready["id"]))["version"]
+        if completion == "legacy":
+            original_audit = connections.audit_row
+
+            def legacy_authorization_audit(session, actor, row, action, details=None):
+                if action == "authorization.complete":
+                    details = None
+                original_audit(session, actor, row, action, details)
+
+            monkeypatch.setattr(connections, "audit_row", legacy_authorization_audit)
+        state, code = server.grant(redirect["redirect_url"])
+        params = {"state": state, "code": code, "iss": server.url}
+        cookie_name = f"a13n_flow_{ready['id']}"
+        first_cookie = f"{cookie_name}={service.client.cookies[cookie_name]}"
+        monkeypatch.setattr(oauth, "exchange_code", gated_exchange)
+        monkeypatch.setattr(authorization, "wait_for", observe_join)
+        async with asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(service.client.get(CALLBACK_PATH, params=params))
+            await asyncio.wait_for(started.wait(), timeout=3)
+            missing = await other.get(CALLBACK_PATH, params=params)
+            assert parse_qs(urlsplit(missing.headers["location"]).query)["error"] == ["browser_mismatch"]
+            async with transaction(service.runtime.storage) as session:
+                locked = await session.get_one(ConnectionRow, ready["id"])
+                locked.authorization_expires_at = await now(session) - timedelta(seconds=1)
+            expired = await service.client.get(CALLBACK_PATH, params=params)
+            assert parse_qs(urlsplit(expired.headers["location"]).query)["error"] == ["authorization_expired"]
+            async with transaction(service.runtime.storage) as session:
+                locked = await session.get_one(ConnectionRow, ready["id"])
+                locked.authorization_expires_at = await now(session) + timedelta(seconds=60)
+            # Reuse the initiating browser cookie; callback responses may clear it from the jar.
+            duplicate = tasks.create_task(
+                service.client.get(CALLBACK_PATH, params=params, headers={"cookie": first_cookie})
+            )
+            await asyncio.wait_for(joined.wait(), timeout=3)
+            if completion == "superseded":
+                await patch(service, await view(service, ready["id"]), {"auth": "none"})
+            release.set()
+        first_outcome = parse_qs(urlsplit(first.result().headers["location"]).query)
+        joined_outcome = parse_qs(urlsplit(duplicate.result().headers["location"]).query)
+        assert joined_outcome["status"] == ["ready"]
+        match completion:
+            case "superseded":
+                assert first_outcome["error"] == ["superseded"]
+                assert joined_outcome["error"] == ["not_completed"]
+            case "invalid_grant":
+                assert first_outcome["error"] == joined_outcome["error"] == ["invalid_grant"]
+            case _:
+                assert "error" not in first_outcome and "error" not in joined_outcome
+        stored = await view(service, ready["id"])
+        assert stored["status"] == "ready"
+        assert stored["version"] == version + (completion != "invalid_grant")

@@ -15,6 +15,7 @@ from a13n_service.resources.agents import stored
 from a13n_service.runs import inbox, read_views
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import (
+    EntryKind,
     EntryPage,
     EntryStatus,
     EntryUpdate,
@@ -41,7 +42,7 @@ async def list_entries(
     limit: int,
     cursor: str | None,
     view: reads.ReadView = "detailed",
-    kind: str | None = None,
+    kind: EntryKind | None = None,
 ) -> EntryPage | read_views.EntrySummaryPage:
     """In inbox order, which is also the order pending entries become runs."""
     async with short_session(storage) as session:

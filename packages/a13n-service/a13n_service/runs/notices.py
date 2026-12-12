@@ -61,9 +61,9 @@ async def require_notice(session: AsyncSession, runtime: Runtime, entry: InboxEn
     await require_notices(session, runtime, [entry])
 
 
-async def suppress(session: AsyncSession, thread_id: str) -> None:
+async def suppress(session: AsyncSession, thread_id: str, *, run_id: str | None = None) -> None:
     from a13n_service.runs.browsers.delivery import suppress as browsers
     from a13n_service.runs.environments.desktop.delivery import suppress as desktops
 
-    await browsers(session, thread_id)
-    await desktops(session, thread_id)
+    await browsers(session, thread_id, run_id=run_id)
+    await desktops(session, thread_id, run_id=run_id)

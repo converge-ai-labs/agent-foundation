@@ -1,13 +1,15 @@
 """Fenced setup and recovery of a Provider's single shared event callback."""
 
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 
+from a13n_harness.providers.connector.events import EventWebhook
 from pydantic import BaseModel
 from sqlalchemy import or_, select
 
 from a13n_service.infra.crypto import Envelope, SecretLocation
 from a13n_service.infra.db import now, short_session, transaction
-from a13n_service.infra.errors import conflict
+from a13n_service.infra.errors import ServiceError, conflict
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.providers.tools.discovery import unavailable
@@ -90,29 +92,52 @@ async def configure(
     rotate: bool = False,
 ) -> Webhook:
     url = callback_url(runtime, provider_id)
-    async with transaction(runtime.storage) as session:
-        # Shared signing configuration and service-account selection require administrative authority.
+    # Validate the adapter before claiming an operation whose upstream outcome may be unknown.
+    async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "admin")
-        await resolve_provider(session, actor, ConnectorProviderRow, scope, provider_id)
-        row = await find_row(session, actor, ConnectorProviderRow, scope, provider_id, "admin", lock=True)
-        require_match(if_match, row.id, row.version)
-        if row.event_operation is not None:
-            if not retryable(row, runtime, await now(session)):
-                raise conflict(row.KIND, row.id, "operation_in_progress")
-            # Unknown rotation outcomes are recovered by reading the current key.
-            rotate = False
-        operation_id = new_object_id("ceop")
-        current = await now(session)
-        row.event_config = {key: value for key, value in (row.event_config or {}).items() if key != "failure"}
-        row.event_operation = {
-            "id": operation_id,
-            "attempts": 1,
-            "kind": "rotate" if rotate else "configure",
-            "url": url,
-            "deadline": (current + timedelta(seconds=2 * runtime.settings.providers.tool_call_seconds)).isoformat(),
-        }
-        audit_row(session, actor, row, "event_webhook.configure")
-    await perform(runtime, provider_id, operation_id, rotate=rotate)
+        provider = await resolve_provider(session, actor, ConnectorProviderRow, scope, provider_id)
+        require_match(if_match, provider.id, provider.version)
+    operation_id = None
+    try:
+        async with AsyncExitStack() as stack:
+            try:
+                adapter = await stack.enter_async_context(open_events(runtime, provider))
+            except ServiceError:
+                raise
+            except Exception as error:
+                raise unavailable(f"connector:{provider.type}", error) from None
+            async with transaction(runtime.storage) as session:
+                scope = await workspace_scope(session, actor, workspace_id, "admin")
+                row = await find_row(session, actor, ConnectorProviderRow, scope, provider_id, "admin", lock=True)
+                require_match(if_match, row.id, row.version)
+                if row.event_operation is not None:
+                    if not retryable(row, runtime, await now(session)):
+                        raise conflict(row.KIND, row.id, "operation_in_progress")
+                    # Unknown rotation outcomes are recovered by reading the current key.
+                    rotate = False
+                claim = new_object_id("ceop")
+                current = await now(session)
+                row.event_config = {key: value for key, value in (row.event_config or {}).items() if key != "failure"}
+                row.event_operation = {
+                    "id": claim,
+                    "attempts": 1,
+                    "kind": "rotate" if rotate else "configure",
+                    "url": url,
+                    "deadline": (
+                        current + timedelta(seconds=2 * runtime.settings.providers.tool_call_seconds)
+                    ).isoformat(),
+                }
+                audit_row(session, actor, row, "event_webhook.configure")
+                await session.flush()
+                version, existing_id = row.version, row.event_webhook_id
+            operation_id = claim
+            result = await adapter.configure_webhook(url, existing_id, rotate=rotate)
+    except Exception as error:
+        if operation_id is None:
+            raise
+        await _unconfirmed(runtime, provider_id, operation_id)
+        raise unavailable(f"connector:{provider.type}", error) from None
+    await _publish(runtime, provider_id, operation_id, version, result)
     return await get(runtime, actor, workspace_id, provider_id)
 
 
@@ -127,14 +152,22 @@ async def perform(runtime: Runtime, provider_id: str, operation_id: str, *, rota
         async with open_events(runtime, provider) as adapter:
             result = await adapter.configure_webhook(operation["url"], existing_id, rotate=rotate)
     except Exception as error:
-        # A timeout may have changed the upstream secret. Recovery reads it instead of rotating again.
-        async with transaction(runtime.storage) as session:
-            row = await session.scalar(
-                select(ConnectorProviderRow).where(ConnectorProviderRow.id == provider_id).with_for_update()
-            )
-            if row is not None and row.event_operation and row.event_operation["id"] == operation_id:
-                row.event_config = {**(row.event_config or {}), "failure": "upstream_operation_unconfirmed"}
+        await _unconfirmed(runtime, provider_id, operation_id)
         raise unavailable(f"connector:{provider.type}", error) from None
+    await _publish(runtime, provider_id, operation_id, version, result)
+
+
+async def _unconfirmed(runtime: Runtime, provider_id: str, operation_id: str) -> None:
+    # A timeout may have changed the upstream secret. Recovery reads it instead of rotating again.
+    async with transaction(runtime.storage) as session:
+        row = await session.scalar(
+            select(ConnectorProviderRow).where(ConnectorProviderRow.id == provider_id).with_for_update()
+        )
+        if row is not None and row.event_operation and row.event_operation["id"] == operation_id:
+            row.event_config = {**(row.event_config or {}), "failure": "upstream_operation_unconfirmed"}
+
+
+async def _publish(runtime: Runtime, provider_id: str, operation_id: str, version: int, result: EventWebhook) -> None:
     async with transaction(runtime.storage) as session:
         row = await session.scalar(
             select(ConnectorProviderRow).where(ConnectorProviderRow.id == provider_id).with_for_update()

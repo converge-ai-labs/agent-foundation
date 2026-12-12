@@ -587,7 +587,7 @@ async def test_broad_admission_freezes_scope_and_prior_success_without_provider_
     await runs_kit.create_agent(service, scripted_model)
     backend = Backend(service, "unused")
     service.app.state.runtime = replace(service.runtime, traces=backend)
-    body = {"attribute": ["deployment:production"], "instructions": "Compare deployments."}
+    body = {"attribute": ["deployment:production", "region:west"], "instructions": "Compare deployments."}
     first = await service.client.post("/api/v1/finding-analyses", json=body, headers={"Idempotency-Key": "first"})
     assert first.status_code == 201, first.text
     assert not backend.requests
@@ -615,7 +615,14 @@ async def test_broad_admission_freezes_scope_and_prior_success_without_provider_
     scripted_model.say("No traces in the focus window.")
     async with runs_kit.platform_runtime(service, service.app.state.runtime) as runtime:
         await (await runs_kit.attempt(service, runtime=runtime))
-    second = await service.client.post("/api/v1/finding-analyses", json=body, headers={"Idempotency-Key": "second"})
+    reordered = {**body, "attribute": list(reversed(body["attribute"]))}
+    conflict = await service.client.post(
+        "/api/v1/finding-analyses", json=reordered, headers={"Idempotency-Key": "first"}
+    )
+    assert conflict.status_code == 409, conflict.text
+    second = await service.client.post(
+        "/api/v1/finding-analyses", json=reordered, headers={"Idempotency-Key": "second"}
+    )
     assert second.status_code == 201, second.text
     assert second.json()["previous_analysis_id"] == original["id"]
     assert second.json()["thread_id"] != original["thread_id"]

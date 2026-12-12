@@ -74,6 +74,13 @@ class Request(MetricQuery):
     revision: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
+def oversized_reply() -> ServiceError:
+    return ServiceError(
+        "payload_too_large",
+        "Temporary metrics reply exceeds the transport limit; reduce the range or omit the snapshot",
+    )
+
+
 class Response(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: Nonce
@@ -430,6 +437,8 @@ class Proxy:
                 node = owner.split(":", 1)[0]
                 if node == self.node:
                     result = await self.local(selection.target_id, selection.revision, query)
+                    if self._encode_reply("0" * 32, result) is None:
+                        raise oversized_reply()
                 else:
                     await self.ready.wait()
                     request = Request(
@@ -456,11 +465,15 @@ class Proxy:
         finally:
             self.query_slots.release()
 
+    def _encode_reply(self, request_id: str, result: LocalResult | None) -> str | None:
+        response = Response(id=request_id, result=result).model_dump_json(exclude={"error"})
+        return response if len(response.encode()) <= self.config.query_bytes else None
+
     async def reply(self, request: Request) -> None:
         try:
             result = await self.local(request.target_id, request.revision, request)
-            response = Response(id=request.id, result=result).model_dump_json(exclude={"error"})
-            if len(response.encode()) > self.config.query_bytes:
+            response = self._encode_reply(request.id, result)
+            if response is None:
                 response = Response(id=request.id, result=None, error="payload_too_large").model_dump_json()
             await self.runtime.redis.publish(channel(request.sender), response)
         except Exception as error:
@@ -495,12 +508,7 @@ class Proxy:
                                 future = self.pending.get(response.id)
                                 if future is not None and not future.done():
                                     if response.error == "payload_too_large":
-                                        future.set_exception(
-                                            ServiceError(
-                                                "payload_too_large",
-                                                "Temporary metrics reply exceeds the transport limit; reduce the range or omit the snapshot",
-                                            )
-                                        )
+                                        future.set_exception(oversized_reply())
                                     else:
                                         future.set_result(response.result)
                         except ValueError:

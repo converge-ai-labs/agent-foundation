@@ -136,6 +136,8 @@ async def test_http_bootstrap_seeds_app_policy_once(settings: Settings, service_
     ):
         await service.state.runtime.redis.flushdb()
         credentials = {"email": EMAIL, "password": PASSWORD}
+        invalid = await client.post("/api/v1/auth/bootstrap", json={**credentials, "unknown": True})
+        assert invalid.status_code == 400 and invalid.json()["error"]["code"] == "invalid_argument"
         created = await client.post("/api/v1/auth/bootstrap", json=credentials)
         assert created.status_code == 200, created.text
         [org] = (await client.get("/api/v1/organizations")).json()["items"]
@@ -779,12 +781,11 @@ async def test_theme_only_app_and_organization_default_theme(serve, monkeypatch,
         assert dracula.json()["default_theme"] == "core:dracula"
         assert dracula.json()["version"] == initial.json()["version"] + 1
 
-        # No-op PATCH leaves version and audit unchanged.
-        noop = await service.client.patch(
-            path, json={"default_theme": "core:dracula"}, headers=if_match(dracula.json())
-        )
-        assert noop.status_code == 200
-        assert noop.json()["version"] == dracula.json()["version"]
+        # Omitting the theme or repeating its current value preserves the resource.
+        for body in ({}, {"default_theme": "core:dracula"}):
+            noop = await service.client.patch(path, json=body, headers=if_match(dracula.json()))
+            assert noop.status_code == 200
+            assert noop.json() == dracula.json()
 
         # Stale ETag rejected.
         stale = await service.client.patch(path, json={"default_theme": "system"}, headers=if_match(initial.json()))

@@ -15,8 +15,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from a13n_stream_protocol.realtime import SpeechTranscript
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
 from redis.exceptions import RedisError
@@ -26,6 +25,7 @@ from starlette.websockets import WebSocketState
 from a13n_service.infra.crypto import secret_hash
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError, invalid
+from a13n_service.infra.http import error_response, request_id
 from a13n_service.infra.ids import Key, ObjectId, new_object_id
 from a13n_service.infra.telemetry import meter
 from a13n_service.infra.websocket import secure
@@ -683,9 +683,14 @@ async def _inspect(
 
 @router.post("/api/v1/realtime/sessions", status_code=201, summary="Create a Realtime session ticket (Alpha)")
 async def create_realtime_session(
-    runtime: CurrentRuntime, credential: Credential, workspace_id: WorkspaceId, body: RealtimeSessionCreate
+    runtime: CurrentRuntime,
+    response: Response,
+    credential: Credential,
+    workspace_id: WorkspaceId,
+    body: RealtimeSessionCreate,
 ) -> RealtimeSessionTicket:
     """Issue a single-use ticket for the Alpha Realtime WebSocket at `/api/v1/workspaces/{workspace_id}/realtime`."""
+    response.headers["Cache-Control"] = "no-store"
     if credential.platform is not None:
         raise ServiceError("forbidden", "Run platform credentials cannot open realtime conversations")
     if type(credential) is not Authenticated:
@@ -971,10 +976,8 @@ async def connect(socket: WebSocket, workspace_id: str) -> None:
         await bridge.start()
         await bridge.redis.ping()
     except (RedisError, ServiceError) as error:
-        status = 401 if isinstance(error, ServiceError) and error.code == "unauthenticated" else 503
-        await socket.send_denial_response(
-            JSONResponse({"error": "Realtime connection unavailable"}, status_code=status)
-        )
+        denial = error if isinstance(error, ServiceError) else unavailable()
+        await socket.send_denial_response(error_response(denial, request_id(socket.scope)))
         return
     reauthorize = partial(_connection_principal, runtime, ticket.credential, workspace_id)
     session = ticket.run_id
