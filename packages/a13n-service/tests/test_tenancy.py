@@ -1337,3 +1337,140 @@ async def test_organization_grants_preserve_membership_and_scope_boundaries(tena
         duplicate = await admin.post(org_grants, json=body)
         assert duplicate.status_code == 409 and duplicate.json()["error"]["code"] == "already_exists"
         assert (await runner.get(org_grants)).status_code == 200
+
+
+async def test_workspace_listing_does_not_promote_workspace_read_to_org_read(serve):
+    roles: dict[str, frozenset[Verb]] = {"runner_only": frozenset({"run"})}
+    async with (
+        serve(distribution=OSS.extend(Distribution(name="custom", roles=roles))) as service,
+        AsyncExitStack() as stack,
+    ):
+        sibling = await service.client.post(f"{service.organization}/workspaces", json={"name": "Hidden sibling"})
+        assert sibling.status_code == 201, sibling.text
+        email = "reader@example.com"
+        member = await join(service, stack, email, "viewer")
+        invitation = await service.client.post(
+            f"{service.organization}/invitations", json={"email": email, "role": "runner_only"}
+        )
+        assert invitation.status_code == 201, invitation.text
+        assert (await accept(member, invitation.json()["invitation_url"], MEMBER_PASSWORD)).status_code == 200
+        for path in ("/api/v1/workspaces", f"{service.organization}/workspaces"):
+            response = await member.get(path)
+            assert response.status_code == 200, response.text
+            assert [row["id"] for row in response.json()["items"]] == [service.tenant.workspace_id]
+
+
+async def test_invitation_existing_account_email_is_rechecked_after_password_verification(service, monkeypatch):
+    from a13n_service.tenancy import invitations
+
+    response = await service.client.post(f"{service.workspace}/invitations", json={"email": ADMIN, "role": "viewer"})
+    assert response.status_code == 201, response.text
+    receipt = response.json()
+    verify = invitations.verify_password
+
+    async def verify_and_change_email(encoded, password):
+        verified = await verify(encoded, password)
+        async with transaction(service.runtime.storage) as session:
+            user = await session.get_one(PrincipalRow, service.tenant.principal_id)
+            user.email = "new-admin@example.com"
+        return verified
+
+    monkeypatch.setattr(invitations, "verify_password", verify_and_change_email)
+    async with new_client(service) as invitee:
+        assert (await accept(invitee, receipt["invitation_url"], PASSWORD)).status_code == 401
+    async with short_session(service.runtime.storage) as session:
+        row = await session.get_one(InvitationRow, receipt["invitation"]["id"])
+        assert row.accepted_at is None and row.principal_id is None
+
+
+async def test_expired_invitation_cannot_be_resent_over_a_live_one(service, runs_kit):
+    await runs_kit.pause_sweeps(service)
+    path = f"{service.workspace}/invitations"
+    body = {"email": "new-user@example.com", "role": "viewer"}
+    old = (await service.client.post(path, json=body)).json()["invitation"]
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(InvitationRow, old["id"])
+        row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    live = await service.client.post(path, json=body)
+    assert live.status_code == 201, live.text
+    invitations = (await service.client.get(path)).json()["items"]
+    current_old = next(item for item in invitations if item["id"] == old["id"])
+    refused = await service.client.post(f"{path}/{old['id']}/resend", headers=if_match(current_old))
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "already_exists"
+
+
+@pytest.mark.parametrize("change", [None, "email", "disable"])
+async def test_password_login_locks_principal_before_password_and_rechecks_identity(service, monkeypatch, change):
+    from a13n_service.tenancy import authenticate
+    from a13n_service.tenancy.tables import PasswordRow
+
+    runtime = service.runtime
+    original_verify, original_lock = authenticate.verify_password, authenticate.lock
+    locked = []
+
+    async def record_lock(session, table, key):
+        locked.append(table)
+        return await original_lock(session, table, key)
+
+    async def verify_and_change(encoded, password):
+        verified = await original_verify(encoded, password)
+        if change is not None:
+            async with transaction(runtime.storage) as session:
+                user = await original_lock(session, PrincipalRow, service.tenant.principal_id)
+                if change == "email":
+                    user.email = "new-admin@example.com"
+                else:
+                    user.status = "disabled"
+        return verified
+
+    monkeypatch.setattr(authenticate, "lock", record_lock)
+    monkeypatch.setattr(authenticate, "verify_password", verify_and_change)
+    if change is None:
+        result = await authenticate.login(
+            runtime.storage, runtime.access, email=ADMIN, password=PASSWORD, session_seconds=60
+        )
+        assert result.principal.email == ADMIN
+        assert locked == [PrincipalRow, PasswordRow]
+    else:
+        with pytest.raises(ServiceError) as error:
+            await authenticate.login(
+                runtime.storage, runtime.access, email=ADMIN, password=PASSWORD, session_seconds=60
+            )
+        assert error.value.code == "unauthenticated"
+        assert locked == [PrincipalRow]
+
+
+async def test_iam_cursors_are_rejected_across_workspace_confinement(service):
+    from dataclasses import replace
+
+    from a13n_service.tenancy.api_keys import list_user_keys
+    from a13n_service.tenancy.authorize import Grant, WorkspaceScope
+    from a13n_service.tenancy.organizations import list_organizations
+    from a13n_service.tenancy.workspaces import list_workspaces
+
+    runtime = service.runtime
+    org, first = service.tenant.organization_id, service.tenant.workspace_id
+    second_response = await service.client.post(f"{service.organization}/workspaces", json={"name": "Other"})
+    assert second_response.status_code == 201, second_response.text
+    second = second_response.json()["id"]
+    for name in ("First key", "Second key"):
+        issued = await service.client.post("/api/v1/users/me/keys", json={"workspace_id": first, "name": name})
+        assert issued.status_code == 201, issued.text
+    async with transaction(runtime.storage) as session:
+        actor = await principal_for(session, runtime.access, service.tenant.principal_id)
+        other_org = new_object_id("org")
+        session.add(OrganizationRow(id=other_org, name="Second organization"))
+    actor = replace(actor, grants=(*actor.grants, Grant(other_org, None, frozenset({"read"}))))
+    restricted = replace(actor, confinement=WorkspaceScope(org, first))
+    other = replace(actor, confinement=WorkspaceScope(org, second))
+    for listing in (list_organizations, list_workspaces, partial(list_user_keys, workspace_id=None)):
+        page = await listing(runtime.storage, actor, limit=1, cursor=None)
+        assert page.next_cursor is not None
+        with pytest.raises(ServiceError) as error:
+            await listing(runtime.storage, restricted, limit=1, cursor=page.next_cursor)
+        assert error.value.code == "invalid_cursor"
+    confined = await list_user_keys(runtime.storage, restricted, workspace_id=None, limit=1, cursor=None)
+    assert confined.next_cursor is not None
+    with pytest.raises(ServiceError) as error:
+        await list_user_keys(runtime.storage, other, workspace_id=None, limit=1, cursor=confined.next_cursor)
+    assert error.value.code == "invalid_cursor"

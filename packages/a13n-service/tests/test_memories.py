@@ -356,6 +356,41 @@ async def test_the_store_checks_each_write_against_the_version_read(service) -> 
     assert kept == list(range(16, 26))
 
 
+async def test_revision_content_stays_consistent_during_a_concurrent_write(service, runs_kit) -> None:
+    await runs_kit.pause_sweeps(service)
+    memory = await create_memory(service)
+    files = store(service, memory)
+    version = await files.write("a.md", "original\n", expected=None, origin=RUN)
+    base = f"{service.api}/memories/{memory['id']}/revisions"
+    interleaved = False
+
+    def interleave(conn, cursor, statement, parameters, context, executemany) -> None:
+        nonlocal interleaved
+        if interleaved or "memory_file_revisions" not in statement or "ORDER BY" not in statement:
+            return
+        # Commit after the successor lookup has seen an empty result, while the reader has yet to return.
+        interleaved = True
+        conn.connection.dbapi_connection.run_async(
+            lambda _: files.write("a.md", "edited\n", expected=version, origin=RUN)
+        )
+
+    engine = service.runtime.storage.engine.sync_engine
+    event.listen(engine, "after_cursor_execute", interleave)
+    try:
+        async with asyncio.timeout(5):
+            original = await service.client.get(f"{base}/1")
+    finally:
+        event.remove(engine, "after_cursor_execute", interleave)
+    assert interleaved and original.status_code == 200, original.text
+    assert original.json()["content"] == "original\n"
+    assert (await service.client.get(f"{base}/2")).json()["content"] == "edited\n"
+    await files.delete("a.md", expected="2", origin=RUN)
+    await files.write("a.md", "recreated\n", expected=None, origin=RUN)
+    deletion = (await service.client.get(f"{base}/3")).json()
+    assert deletion["previous_content"] == "edited\n" and deletion["content"] is None
+    assert (await service.client.get(f"{base}/4")).json()["content"] == "recreated\n"
+
+
 @pytest.mark.parametrize("write_before_read", [True, False])
 async def test_change_feed_uses_one_snapshot_during_quota_pruning(service, runs_kit, write_before_read) -> None:  # type: ignore[no-untyped-def]
     await runs_kit.pause_sweeps(service)

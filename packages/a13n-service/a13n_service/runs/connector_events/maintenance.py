@@ -62,8 +62,9 @@ async def cleanup(runtime: Runtime) -> None:
             select(EventRow.id)
             .where(settled, EventRow.created_at < current - timedelta(days=config.retention_days))
             .limit(config.batch)
+            .with_for_update(skip_locked=True)
         )
-        await session.execute(delete(EventRow).where(EventRow.id.in_(expired)))
+        await session.execute(delete(EventRow).where(settled, EventRow.id.in_(expired)))
         payloads = (
             select(EventRow.id)
             .where(
@@ -72,8 +73,9 @@ async def cleanup(runtime: Runtime) -> None:
                 EventRow.created_at < current - timedelta(days=config.payload_days),
             )
             .limit(config.batch)
+            .with_for_update(skip_locked=True)
         )
-        await session.execute(update(EventRow).where(EventRow.id.in_(payloads)).values(payload=None))
+        await session.execute(update(EventRow).where(settled, EventRow.id.in_(payloads)).values(payload=None))
 
 
 async def deliver_events(runtime: Runtime) -> None:

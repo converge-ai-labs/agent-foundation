@@ -183,6 +183,8 @@ One deployment owns one Worker, Durable Object namespace, Container application 
 | `upgrade` | `upgrading`   | `ready`           |
 | `retire`  | `retiring`    | `retired`         |
 
+An initial deployment pins the accepting replica's target fingerprint. A Control replica must match that target to provision and upload; a different build can complete verification and publication. Service recovers a lost upload receipt only after confirming the deployment-owned Worker, application and enabled route. The published bundle digest comes from the verified upload target. A historical deployment without a known build can select the current build before the Worker stage. If its Worker already exists and the upload target is unknown, Service verifies the deployment and leaves the bundle digest unknown and eligible for a Worker update.
+
 Service publishes the Provider after an authenticated Envd connection to a disposable Environment succeeds and its removal is confirmed. Normal container startup uses a bounded short poll interval. Failures are retried with bounded backoff, then the deployment enters `needs_attention`. Administrators see the stage, failure reason, attempts, retry time, claim state and cancellation progress. `POST /api/v1/cloudflare-deployments/{id}/retry` resumes a suspended operation or advances an unclaimed operation waiting for retry. It resets the attempt count, schedules the next attempt immediately and can replace the API token.
 
 **Inventory.** `GET /api/v1/cloudflare-deployments` pages newest-first through non-retired deployments with `limit`, `cursor` and `next_cursor`. Every page reports `available`, the replica's managed provisioning setting.

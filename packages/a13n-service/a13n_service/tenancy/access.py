@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.responses import Response
 
+from a13n_service.infra import cursors
 from a13n_service.infra.audit import Scoped, record
 from a13n_service.infra.db import Storage, transaction
 from a13n_service.infra.errors import ServiceError, invalid, not_found
@@ -335,10 +336,17 @@ async def require_active_workspace(session: AsyncSession, workspace_id: str) -> 
     refuse_archived(workspace)
 
 
+def confined_cursor_owner(principal: Principal, owner: str) -> str:
+    """A confined credential can continue only a list issued for the same workspace confinement."""
+    if principal.confinement is None:
+        return owner
+    return cursors.query_owner(owner, principal.confinement.workspace_id)
+
+
 def readable_workspaces(principal: Principal) -> Select[tuple[str]]:
     predicates: list[ColumnElement[bool]] = []
     for grant in principal.grants:
-        if "read" not in allowed_verbs(principal, Scope(grant.organization_id, grant.workspace_id)):
+        if "read" not in grant.verbs:
             continue
         clause = WorkspaceRow.organization_id == grant.organization_id
         if grant.workspace_id is not None:
@@ -346,7 +354,10 @@ def readable_workspaces(principal: Principal) -> Select[tuple[str]]:
         predicates.append(clause)
     query = select(WorkspaceRow.id).where(or_(*predicates) if predicates else false())
     if principal.confinement is not None:
-        query = query.where(WorkspaceRow.id == principal.confinement.workspace_id)
+        query = query.where(
+            WorkspaceRow.organization_id == principal.confinement.organization_id,
+            WorkspaceRow.id == principal.confinement.workspace_id,
+        )
     return query
 
 

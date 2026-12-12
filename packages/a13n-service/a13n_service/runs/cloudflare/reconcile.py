@@ -11,7 +11,7 @@ from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_logging import get_logger
 from pydantic import SecretStr
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
 from a13n_service.infra.crypto import Envelope
 from a13n_service.infra.db import now, short_session, transaction
@@ -37,6 +37,7 @@ from .service import (
     finish_upgrade,
     location,
     remove_provider,
+    target_fingerprint,
 )
 
 logger = get_logger(__name__)
@@ -64,6 +65,23 @@ async def claim(runtime: Runtime) -> Claim | None:
                     (DeploymentRow.resources["pending_gateway_revision"].as_integer() == GATEWAY_REVISION)
                     & (DeploymentRow.resources["pending_worker_digest"].as_string() == current_worker_digest()),
                 ),
+                or_(
+                    DeploymentRow.operation != "deploy",
+                    DeploymentRow.stage.in_(("smoke", "remove_smoke", "publish")),
+                    DeploymentRow.cancel_requested,
+                    DeploymentRow.resources["pending_target_fingerprint"].astext == target_fingerprint(runtime),
+                    # Historical in-flight rows stored their accepted build in the row itself,
+                    # or have no digest at all if they predate that column.
+                    and_(
+                        DeploymentRow.resources["pending_target_fingerprint"].astext.is_(None),
+                        or_(
+                            (DeploymentRow.gateway_revision == GATEWAY_REVISION)
+                            & (DeploymentRow.worker_digest == current_worker_digest()),
+                            (DeploymentRow.gateway_revision <= GATEWAY_REVISION)
+                            & DeploymentRow.worker_digest.is_(None),
+                        ),
+                    ),
+                ),
                 DeploymentRow.due_at <= current,
                 or_(DeploymentRow.claim.is_(None), DeploymentRow.claim_until <= current),
             )
@@ -83,6 +101,19 @@ async def claim(runtime: Runtime) -> Claim | None:
                     resources.get("uploaded_envd_version") or row.envd_version
                 )
             row.resources = resources
+        if row.operation == "deploy" and not row.cancel_requested:
+            if row.stage == "worker" and "pending_target_fingerprint" in row.resources:
+                # Since every eligible uploader has the same pinned build, a later claim can recover this
+                # exact identity from the durable intent once it verifies the owned Worker, app and route.
+                row.resources = {**row.resources, "initial_upload_dispatched": True}
+            elif (
+                row.stage in {"preflight", "image"}
+                and row.worker_digest is None
+                and "pending_target_fingerprint" not in row.resources
+            ):
+                # A pre-migration deployment can select a build before Worker upload is possible.
+                # Keep the accepted source image and Service origin. This pin is not an upload receipt.
+                row.gateway_revision, row.worker_digest = GATEWAY_REVISION, current_worker_digest()
         fence = new_object_id("op")
         row.claim, row.claim_until = fence, current + LEASE
         return Claim(row, fence)
@@ -173,6 +204,8 @@ async def provision(runtime: Runtime, row: DeploymentRow, cloud: Cloud, resource
                 application = await cloud.application(namespace) if namespace else None
             if not namespace or not application:
                 raise CloudFailure("application_creation_unconfirmed")
+            if resources.get("initial_upload_dispatched"):
+                resources.update(gateway_revision=GATEWAY_REVISION, worker_digest=resources["pending_worker_digest"])
             resources.update(namespace_id=namespace, application_id=application, smoke_id=new_object_id("env"))
             return "smoke"
         case "smoke":
@@ -287,7 +320,11 @@ async def publish(runtime: Runtime, session, row: DeploymentRow) -> None:
     row.provider_id, row.status, row.stage = provider.id, "ready", "complete"
     resources = dict(row.resources)
     row.gateway_revision = resources.pop("gateway_revision", row.gateway_revision)
-    row.worker_digest = resources.pop("worker_digest", row.worker_digest)
+    # Legacy acceptance metadata cannot identify the Worker after a lost upload receipt.
+    row.worker_digest = resources.pop("worker_digest", None)
+    resources.pop("pending_target_fingerprint", None)
+    resources.pop("pending_worker_digest", None)
+    resources.pop("initial_upload_dispatched", None)
     row.resources = resources
     audit(session, row, "ready")
 

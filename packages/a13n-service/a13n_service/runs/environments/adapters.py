@@ -17,6 +17,7 @@ from a13n_harness.providers.environment.sprites.shared import SpritesConnectionC
 from a13n_harness.providers.environment.vercel.shared import VercelConnectionConfiguration
 from a13n_logging import exception_details, get_logger
 from pydantic import JsonValue, SecretStr
+from sqlalchemy import ColumnElement, select
 
 from a13n_service.infra.crypto import Envelope, KeyRing, SecretLocation
 from a13n_service.providers import envd
@@ -25,6 +26,7 @@ from a13n_service.providers.environment.management import EnvironmentProvider
 from a13n_service.providers.environment.websocket import WebSocketBootstrap
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.providers.service import ResolvedProvider
+from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.environments import bootstrap
 from a13n_service.runs.environments.schemas import Handle
 from a13n_service.runs.environments.tables import EnvironmentRow
@@ -32,6 +34,17 @@ from a13n_service.runs.runtime import Runtime
 
 logger = get_logger(__name__)
 _CLOSE_SECONDS = 10
+
+
+def registered_provider(registry: Registry) -> ColumnElement[bool]:
+    return (
+        select(EnvironmentProviderRow.id)
+        .where(
+            EnvironmentProviderRow.id == EnvironmentRow.provider_id,
+            EnvironmentProviderRow.type.in_(tuple(registry.environments)),
+        )
+        .exists()
+    )
 
 
 @dataclass(frozen=True, slots=True)

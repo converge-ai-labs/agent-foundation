@@ -26,7 +26,7 @@ from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schedules.completion import complete as complete_occurrence
 from a13n_service.runs.schemas import Failure, Outcome, Sealed
 from a13n_service.runs.seal_events import publish_after_commit
-from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow
+from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow, ToolExecutionRow
 from a13n_service.runs.usage import totals
 from a13n_service.runs.webhooks import LifecycleKind, notify_subscribers
 
@@ -142,6 +142,8 @@ async def seal(
     """The terminal transition. The caller holds thread → run → attempt locks and has verified its authority."""
     # Read before the run changes: the query would flush a sealed status, and sealed facts are immutable.
     usage = await totals(session, run.id)
+    if outcome.status == "cancelled" and run.cancel_requested_at is None:
+        await _cancel_mcp_tasks(session, run.id, at)
     if attempt is not None:
         _finish_attempt(session, attempt, _ATTEMPT_STATUS[outcome.status], at=at, failure=outcome.failure)
     _sealed(session, run, outcome, at)
@@ -223,6 +225,20 @@ async def recover(
         runtime.wake_workers(session)
 
 
+async def _cancel_mcp_tasks(session: AsyncSession, run_id: str, at: datetime) -> None:
+    # Parked input-required tasks are otherwise not due until expiry. Keep their execution fences intact.
+    await session.execute(
+        update(ToolExecutionRow)
+        .where(
+            ToolExecutionRow.run_id == run_id,
+            ToolExecutionRow.mcp_task.is_not(None),
+            ToolExecutionRow.completed_at.is_(None),
+            ToolExecutionRow.cancel_requested_at.is_(None),
+        )
+        .values(cancel_requested_at=at)
+    )
+
+
 async def stop(session: AsyncSession, runtime: Runtime, thread: ThreadRow, run: RunRow) -> None:
     """Cancel an active run under its thread and run locks: an accepted run seals now, a running one is asked to
     stop at its next safe boundary. A sealed run is left as it is."""
@@ -236,6 +252,7 @@ async def stop(session: AsyncSession, runtime: Runtime, thread: ThreadRow, run: 
         await seal(session, runtime, thread, run, None, Outcome.cancelled(), at=current)
     else:
         run.cancel_requested_at = current
+        await _cancel_mcp_tasks(session, run.id, current)
     await session.flush()
 
 

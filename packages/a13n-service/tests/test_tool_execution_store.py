@@ -1097,6 +1097,67 @@ async def test_mcp_task_sweep_parks_input_and_notifies_once(service, scripted_mo
     assert await mcp.poll_mcp_tasks(runtime, limit=2) == 0
 
 
+@pytest.mark.parametrize("expired_at_dispatch", [False, True])
+async def test_run_stop_wakes_parked_mcp_task_and_sends_cancel(
+    execution_http, scripted_model, runs_kit, monkeypatch, expired_at_dispatch
+):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from a13n_harness.mcp_task_state import McpTaskExecutionState, McpTaskInputRequest
+    from a13n_service.runs.seal import stop
+    from a13n_service.runs.tables import RunRow, ThreadRow
+    from a13n_service.runs.tool_executions import mcp
+
+    _, lease = await _origin(execution_http, scripted_model, runs_kit)
+    runtime, record = execution_http.runtime, _record(lease)
+    state = McpTaskExecutionState(
+        connection_id="connection",
+        server_id="binding",
+        mcp_task_id="task-42",
+        tool_name="slow_tool",
+        expires_at=datetime.now(UTC) + timedelta(hours=24),
+        next_poll_at=None,
+        status="input_required",
+        input_required={"question": McpTaskInputRequest(mode="form", message="Choose")},
+    )
+    store = Store(runtime)
+    await _save(store, lease, StoredToolExecution(record))
+    await _save(store, lease, StoredToolExecution(record.model_copy(update={"status": "running"}), mcp_task=state))
+    await relinquish_shell(runtime, lease, record.execution_id)
+    assert await mcp._claim(runtime) is None
+    async with transaction(runtime.storage) as session:
+        thread = await session.get_one(ThreadRow, lease.thread_id, with_for_update=True)
+        run = await session.get_one(RunRow, lease.run_id, with_for_update=True)
+        await stop(session, runtime, thread, run)
+    job = await mcp._claim(runtime)
+    assert job is not None
+    owner, pending = job
+    assert pending.record.cancel_requested
+    if expired_at_dispatch:
+        pending = replace(pending, mcp_task=state.model_copy(update={"expires_at": datetime.now(UTC)}))
+
+    @asynccontextmanager
+    async def open_http(*_, **__):
+        yield SimpleNamespace(headers={})
+
+    @asynccontextmanager
+    async def open_remote(*_, **__):
+        yield SimpleNamespace(server_capabilities={}, session=remote_session)
+
+    remote_session = object()
+    cancel = AsyncMock()
+    connection = SimpleNamespace(id=state.connection_id, config=SimpleNamespace(url="https://mcp.test"))
+    monkeypatch.setattr(mcp, "_binding", AsyncMock(return_value=(connection, {}, False)))
+    monkeypatch.setattr(mcp, "open_mcp_client", open_http)
+    monkeypatch.setattr(mcp, "mcp_client", open_remote)
+    monkeypatch.setattr(mcp, "has_tasks", lambda _: True)
+    monkeypatch.setattr(mcp, "cancel_mcp_task", cancel)
+    result = await mcp._poll(runtime, owner, pending)
+    assert result.record.status == "cancelled"
+    cancel.assert_awaited_once_with(remote_session, pending.mcp_task)
+
+
 async def test_durable_mcp_task_hands_off_to_control_over_http(service, scripted_model, runs_kit, monkeypatch):
     from typing import Any
 

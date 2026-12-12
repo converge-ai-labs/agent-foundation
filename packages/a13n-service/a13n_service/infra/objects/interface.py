@@ -26,6 +26,9 @@ class ObjectRef:
 
 
 class ObjectStore(Protocol):
+    @property
+    def max_bytes(self) -> int: ...
+
     async def put(self, key: str, data: bytes, *, content_type: str) -> ObjectRef:
         """Store `data` at `key`, which no other write uses; repeating the same write is harmless."""
         ...

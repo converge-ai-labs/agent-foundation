@@ -47,10 +47,22 @@ async def relay(runtime: Runtime, scope: Scope, transfer: Transfer, carrier: Str
         pass  # Closing the streams fails the peer; never replay the native operation.
     finally:
         try:
-            if scope.transfers.get(transfer.channel.handle) is transfer:
-                retire(scope, transfer)
+            await release(scope, transfer)
         finally:
             await carrier.close()
+
+
+async def release(scope: Scope, transfer: Transfer) -> None:
+    """Remove the registration once the native body is retired."""
+    handle = transfer.channel.handle
+    if scope.transfers.get(handle) is not transfer or not scope.active:
+        return
+    requester = scope.session.requester
+    retire(scope, transfer)
+    if not transfer.channel.peer_reset_received:
+        await requester.wait_transfer_retired(transfer.channel)
+    if scope.transfers.get(handle) is transfer:
+        del scope.transfers[handle]
 
 
 def retire(scope: Scope, transfer: Transfer) -> None:
@@ -139,11 +151,12 @@ class WorkerStreams:
         environment_id: str,
         epoch: str,
         attach: Callable[[dict[str, object]], Awaitable[dict[str, JsonValue]]],
+        release: Callable[[dict[str, object]], Awaitable[None]],
         limit: int,
         deliver: Callable[[DataFrame | EIPTransferTransportError], Awaitable[None]],
     ) -> None:
         self.redis, self.environment_id, self.epoch = redis, environment_id, epoch
-        self.attach, self.limit, self.deliver = attach, limit, deliver
+        self.attach, self.release, self.limit, self.deliver = attach, release, limit, deliver
         self.bodies: dict[tuple[str, str], _Body] = {}
         self.closing: set[asyncio.Task[None]] = set()
 
@@ -175,6 +188,8 @@ class WorkerStreams:
                     # trying to publish RESET there would fail the whole Session.
                     if body.stream is not None:
                         await body.stream.close()
+                    else:
+                        await self.release({"session_id": key[0], "handle": key[1], "direction": body.direction})
                     return
                 if body.stream is None:
                     if frame.kind is not DataFrameKind.ATTACH:

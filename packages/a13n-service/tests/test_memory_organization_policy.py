@@ -370,6 +370,37 @@ async def test_automatic_history_consumes_sealed_runs_in_batches_without_file_ch
                 assert len(set(accepted)) == 2
 
 
+async def test_realtime_model_is_rejected_when_saving_organization_policies(service):
+    from .test_runs_memory import team_memory
+
+    provider = await service.client.post(
+        f"{service.api}/model-providers",
+        json={"type": "openai", "name": "Realtime", "config": {}, "credential": {"api_key": "test-key"}},
+    )
+    assert provider.status_code == 201, provider.text
+    model = await service.client.post(
+        f"{service.api}/models",
+        json={
+            "provider_id": provider.json()["id"],
+            "key": "voice",
+            "name": "Voice",
+            "config": {"model_name": "gpt-realtime-2.1", "model_api": "openai.realtime"},
+        },
+    )
+    assert model.status_code == 201, model.text
+    policy = {"enabled": True, "model": model.json()["key"]}
+    memory = await team_memory(service)
+    standalone_url = f"{service.api}/memories/{memory['id']}/organization"
+    standalone = await service.client.get(standalone_url)
+    for refused in [
+        await service.client.post(f"{service.api}/memory-spaces", json={"name": "Knowledge", "organization": policy}),
+        await service.client.put(standalone_url, headers={"If-Match": standalone.headers["etag"]}, json=policy),
+    ]:
+        assert refused.status_code == 400, refused.text
+        assert refused.json()["error"]["code"] == "invalid_argument"
+        assert "non-realtime" in refused.text
+
+
 async def test_standalone_policy_rechecks_model_and_coalesces_file_rounds(service, scripted_model, runs_kit):
     from a13n_service.runs.memories.organization_tables import FileOrganizationRow
 

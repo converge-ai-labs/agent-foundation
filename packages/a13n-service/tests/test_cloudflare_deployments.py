@@ -202,7 +202,11 @@ async def test_publication_and_retirement_are_durable_and_keep_secrets_separate(
         events.append(row.stage)
         match row.stage:
             case "preflight":
-                resources["endpoint"] = "https://gateway.example.com"
+                resources.update(
+                    endpoint="https://gateway.example.com",
+                    gateway_revision=reconcile.GATEWAY_REVISION,
+                    worker_digest=reconcile.current_worker_digest(),
+                )
                 return "smoke"
             case "smoke":
                 return "remove_smoke"
@@ -274,6 +278,163 @@ async def test_publication_and_retirement_are_durable_and_keep_secrets_separate(
     async with short_session(runtime.storage) as session:
         row = await session.get_one(DeploymentRow, job["id"])
         assert row.deployment_token is row.gateway_token is None
+
+
+async def test_initial_worker_upload_recovers_lost_receipt_without_adopting_new_replica_build(
+    managed_service, monkeypatch
+):
+    runtime, client = managed_service.runtime, managed_service.client
+    real_claim = reconcile.claim
+    old, new = "a" * 64, "b" * 64
+    build = old
+    caller = asyncio.current_task()
+
+    async def claim_for_test(runtime):
+        return await real_claim(runtime) if asyncio.current_task() is caller else None
+
+    monkeypatch.setattr(reconcile, "claim", claim_for_test)
+    monkeypatch.setattr(reconcile, "current_worker_digest", lambda: build)
+    monkeypatch.setattr(cloudflare_service, "current_worker_digest", lambda: build)
+    accepted = await client.post(COLLECTION, json={**INPUT, "request_id": str(uuid4())})
+    assert accepted.status_code == 202, accepted.text
+    deployment = accepted.json()["id"]
+    build = new
+    assert await real_claim(runtime) is None  # Preflight can allocate resources for the pinned build only.
+    build = old
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        assert row.resources["pending_target_fingerprint"] == accepted.json()["target_fingerprint"]
+        row.stage = "worker"
+        row.resources = {**row.resources, "endpoint": "https://gateway.example.com", "image_digest": "sha256:old"}
+
+    installed: list[str] = []
+
+    async def worker_exists(*_):
+        return bool(installed)
+
+    async def namespace(*_):
+        return "owned-namespace" if installed else None
+
+    async def application(*_):
+        return "owned-application" if installed else None
+
+    async def request(_, method, path, **kwargs):
+        assert (method, path.endswith("/subdomain"), kwargs) == ("GET", True, {"optional": True})
+        return {"enabled": True}, {}
+
+    async def upload(*_):
+        assert not installed
+        async with short_session(runtime.storage) as session:
+            saved = await session.get_one(DeploymentRow, deployment)
+            assert saved.resources["initial_upload_dispatched"] is True
+            assert "worker_digest" not in saved.resources
+        installed.append(build)
+        raise CloudFailure("deployment_step_timed_out")
+
+    for name, replacement in {
+        "worker_exists": worker_exists,
+        "namespace": namespace,
+        "application": application,
+        "request": request,
+        "upload": upload,
+    }.items():
+        monkeypatch.setattr(Cloud, name, replacement)
+    await reconcile.reconcile(runtime, lambda *_: None)
+    assert installed == [old]
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        assert row.stage == "worker" and "worker_digest" not in row.resources
+        row.due_at = await now(session)
+    build = new
+    assert await real_claim(runtime) is None
+    build = old
+    await reconcile.reconcile(runtime, lambda *_: None)
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        assert row.stage == "smoke" and row.resources["worker_digest"] == old
+        row.stage, row.due_at = "publish", await now(session)
+    build = new
+    await reconcile.reconcile(runtime, lambda *_: None)
+    response = await client.get(f"{COLLECTION}/{deployment}")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "ready" and response.json()["worker_update_available"]
+    async with short_session(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        assert row.worker_digest == old and not any(key.startswith("pending_") for key in row.resources)
+
+
+@pytest.mark.parametrize("stage", ["preflight", "image", "worker"])
+async def test_pre_migration_deployment_without_worker_digest_can_resume(managed_service, monkeypatch, stage):
+    runtime, client = managed_service.runtime, managed_service.client
+    real_claim = reconcile.claim
+    caller = asyncio.current_task()
+    build = "a" * 64
+
+    async def claim_for_test(runtime):
+        return await real_claim(runtime) if asyncio.current_task() is caller else None
+
+    monkeypatch.setattr(reconcile, "claim", claim_for_test)
+    monkeypatch.setattr(reconcile, "current_worker_digest", lambda: build)
+    monkeypatch.setattr(cloudflare_service, "current_worker_digest", lambda: build)
+    accepted = await client.post(COLLECTION, json={**INPUT, "request_id": str(uuid4())})
+    assert accepted.status_code == 202, accepted.text
+    deployment = accepted.json()["id"]
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        row.stage, row.gateway_revision, row.worker_digest = stage, 1, None
+        row.resources = {"endpoint": "https://gateway.example.com", "image_digest": "sha256:old"}
+        original_target = row.source_image, row.service_origin
+
+    if stage != "worker":
+        job = await real_claim(runtime)
+        assert job is not None and job.row.id == deployment
+        assert job.row.worker_digest == build
+        assert (job.row.source_image, job.row.service_origin) == original_target
+        async with transaction(runtime.storage) as session:
+            row = await session.get_one(DeploymentRow, deployment)
+            row.claim = row.claim_until = None
+            row.stage = "worker"
+        build = "b" * 64
+        assert await real_claim(runtime) is None
+        return
+
+    # The historical Worker may already have been installed, but there is no authoritative receipt for its build.
+    async def worker_exists(*_):
+        return True
+
+    async def namespace(*_):
+        return "owned-namespace"
+
+    async def application(*_):
+        return "owned-application"
+
+    async def request(_, method, path, **kwargs):
+        assert (method, path.endswith("/subdomain"), kwargs) == ("GET", True, {"optional": True})
+        return {"enabled": True}, {}
+
+    async def unexpected_upload(*_):
+        pytest.fail("An already installed and owned Worker must not be uploaded again")
+
+    for name, replacement in {
+        "worker_exists": worker_exists,
+        "namespace": namespace,
+        "application": application,
+        "request": request,
+        "upload": unexpected_upload,
+    }.items():
+        monkeypatch.setattr(Cloud, name, replacement)
+    await reconcile.reconcile(runtime, lambda *_: None)
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        assert row.stage == "smoke"
+        assert row.worker_digest is None and "worker_digest" not in row.resources
+        row.stage = "publish"
+    await reconcile.reconcile(runtime, lambda *_: None)
+    response = await client.get(f"{COLLECTION}/{deployment}")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "ready" and response.json()["worker_update_available"]
+    async with short_session(runtime.storage) as session:
+        assert (await session.get_one(DeploymentRow, deployment)).worker_digest is None
 
 
 @pytest.mark.parametrize("uploaded_version,available", [(None, True), ("0.8.5", True), ("0.8.6", False)])

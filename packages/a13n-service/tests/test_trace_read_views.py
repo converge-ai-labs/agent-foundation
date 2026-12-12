@@ -87,6 +87,36 @@ async def test_compact_trace_budget_never_skips_spans_and_binds_filters(service)
     assert empty.status_code == 200 and empty.json()["items"] == [] and empty.json()["next_cursor"]
 
 
+async def test_compact_trace_retries_oversized_backend_pages_at_the_same_position(service, monkeypatch) -> None:
+    from a13n_service.infra.errors import ServiceError
+
+    own = correlation_attributes(service.tenant.organization_id, service.tenant.workspace_id)
+    values = [span(i, own) for i in range(4)]
+    backend = Backend(values)
+    queries: list[SpanQuery] = []
+    fetch = backend.query
+
+    async def query(request: SpanQuery) -> SpanPage:
+        queries.append(request)
+        if request.limit > 2:
+            raise ServiceError("payload_too_large", "Trace provider response exceeded its byte limit")
+        return await fetch(request)
+
+    monkeypatch.setattr(backend, "query", query)
+    service.app.state.runtime = replace(service.runtime, traces=backend)
+    path = service.api + f"/traces/{TRACE}/spans"
+    first = await service.client.get(path, params={"view": "compact", "limit": 1})
+    assert first.status_code == 200, first.text
+    cursor = first.json()["next_cursor"]
+    assert cursor is not None
+    page = await service.client.get(path, params={"view": "compact", "limit": 8, "cursor": cursor})
+    assert page.status_code == 200, page.text
+    assert [item["id"] for item in page.json()["items"]] == [value.id for value in values[1:3]]
+    assert [request.limit for request in queries] == [1, 8, 4, 2]
+    assert [request.cursor for request in queries] == [None, "1", "1", "1"]
+    assert len({(request.started_after, request.started_before) for request in queries}) == 1
+
+
 async def test_selected_span_fragments_are_redacted_versioned_and_authorized(service) -> None:  # type: ignore[no-untyped-def]
     own = correlation_attributes(service.tenant.organization_id, service.tenant.workspace_id)
     backend = Backend([span(1, own)])

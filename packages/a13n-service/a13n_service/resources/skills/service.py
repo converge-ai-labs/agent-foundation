@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra import cursors
 from a13n_service.infra.db import Storage, short_session, transaction
-from a13n_service.infra.errors import conflict, not_found
+from a13n_service.infra.errors import ServiceError, conflict, not_found
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.labels import label_filter
 from a13n_service.infra.objects.interface import ObjectStore
@@ -67,6 +67,8 @@ async def _read(
     else:
         commit, files = await github.fetch(source)
         archive = await to_thread.run_sync(package.pack, files)
+        if len(archive) > objects.max_bytes:
+            raise ServiceError("payload_too_large", "Object exceeds its byte limit", {"limit": objects.max_bytes})
         recorded = source.model_copy(update={"commit": commit})
     contents = await to_thread.run_sync(package.read_package, archive)
     manifest = SkillManifest(

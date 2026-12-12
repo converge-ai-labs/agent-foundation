@@ -88,22 +88,7 @@ async def create_invitation(
     token = new_secret()
     async with administering(storage, access, actor, path, action="invitation.create") as (session, scope):
         access.check_role(body.role)
-        pending = await session.scalar(
-            select(InvitationRow.id)
-            .where(
-                InvitationRow.organization_id == scope.organization_id,
-                InvitationRow.workspace_id.is_not_distinct_from(scope.workspace_id),
-                InvitationRow.email == body.email,
-                InvitationRow.accepted_at.is_(None),
-                InvitationRow.revoked_at.is_(None),
-                InvitationRow.expires_at > func.clock_timestamp(),
-            )
-            .limit(1)
-        )
-        if pending is not None:
-            raise ServiceError(
-                "already_exists", "A pending invitation exists; resend it", {"kind": "invitation", "key": body.email}
-            )
+        await _require_no_live_invitation(session, scope, body.email)
         row = InvitationRow(
             id=new_object_id("inv"),
             organization_id=scope.organization_id,
@@ -146,6 +131,7 @@ async def resend_invitation(
     token = new_secret()
     async with administering(storage, access, actor, path, action="invitation.resend") as (session, scope):
         row = await _lock_pending(session, scope, invitation_id, if_match)
+        await _require_no_live_invitation(session, scope, row.email, excluding=row.id)
         row.token_hash = secret_hash(token)
         row.expires_at = await now(session) + timedelta(seconds=settings.auth.invitation_seconds)
         await session.flush()
@@ -208,7 +194,12 @@ async def accept_invitation(
             if existing is not None:
                 principal = await lock_member(session, existing.id)
                 stored = await lock(session, PasswordRow, existing.id)
-                if principal.status != "active" or stored is None or stored.hash != existing.hash:
+                if (
+                    principal.status != "active"
+                    or principal.email != row.email
+                    or stored is None
+                    or stored.hash != existing.hash
+                ):
                     raise ServiceError("unauthenticated", _WRONG_PASSWORD)
             else:
                 assert new_hash is not None
@@ -268,6 +259,26 @@ def _verified(row: InvitationRow | None, invitation_id: str, token: str) -> Invi
     if row is None or not hmac.compare_digest(row.token_hash, secret_hash(token)):
         raise not_found("invitation", invitation_id)
     return row
+
+
+async def _require_no_live_invitation(
+    session: AsyncSession, scope: Scoped, email: str, *, excluding: str | None = None
+) -> None:
+    """Called under the organization lock that serializes invite creation and renewal."""
+    query = select(InvitationRow.id).where(
+        InvitationRow.organization_id == scope.organization_id,
+        InvitationRow.workspace_id.is_not_distinct_from(scope.workspace_id),
+        InvitationRow.email == email,
+        InvitationRow.accepted_at.is_(None),
+        InvitationRow.revoked_at.is_(None),
+        InvitationRow.expires_at > func.clock_timestamp(),
+    )
+    if excluding is not None:
+        query = query.where(InvitationRow.id != excluding)
+    if await session.scalar(query.limit(1)) is not None:
+        raise ServiceError(
+            "already_exists", "A pending invitation exists; resend it", {"kind": "invitation", "key": email}
+        )
 
 
 async def _lock_pending(

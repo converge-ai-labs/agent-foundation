@@ -141,3 +141,43 @@ async def test_connection_reference_query_and_delete_are_available_through_mcp(s
             expected_version=etag(provider),
         )
         assert result["status"] == 204
+
+
+async def test_connectable_pages_exclude_unregistered_providers_before_limiting(service):
+    from a13n_service.resources.providers.tables import EnvironmentProviderRow
+    from a13n_service.runs.environments.connections import list_connectable
+    from a13n_service.tenancy.access import principal_for
+
+    env = await with_fake_providers(service)
+    storage = service.runtime.storage
+    async with transaction(storage) as session:
+        old = await session.get_one(EnvironmentProviderRow, env.provider["id"])
+        actor = await principal_for(session, service.runtime.access, service.tenant.principal_id)
+        assert old.type == "fake"
+    healthy = await create(service, "environment", {"type": "fake", "name": "Current"})
+    async with transaction(storage) as session:
+        old = await session.get_one(EnvironmentProviderRow, env.provider["id"])
+        for key, provider in (("env_00", old.id), ("env_01", healthy["id"]), ("env_02", healthy["id"])):
+            session.add(
+                EnvironmentRow(
+                    id=key,
+                    organization_id=old.organization_id,
+                    workspace_id=old.workspace_id,
+                    name=key,
+                    provider_id=provider,
+                    created_by_id=service.tenant.principal_id,
+                    accepted_recipe={},
+                    idle_policy={},
+                    status="ready",
+                    handle={"recipe": {}},
+                )
+            )
+        old.type = "runloop"
+    page = await list_connectable(service.runtime, actor, service.tenant.workspace_id, q=None, limit=1, cursor=None)
+    assert [entry.environment_id for entry in page.items] == ["env_01"]
+    assert page.next_cursor is not None
+    second = await list_connectable(
+        service.runtime, actor, service.tenant.workspace_id, q=None, limit=1, cursor=page.next_cursor
+    )
+    assert [entry.environment_id for entry in second.items] == ["env_02"]
+    assert second.next_cursor is None

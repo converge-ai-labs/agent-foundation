@@ -154,11 +154,11 @@ async def _poll(
     cancelled = record.cancel_requested
     input_rejected = False
     try:
-        if datetime.now(UTC) >= state.expires_at:
-            raise ToolFailed("MCP task expired.")
         async with transaction(runtime.storage) as session:
-            run, row, _ = await lock_execution(session, lease, record.execution_id, cleanup=True)
+            run, row, current = await lock_execution(session, lease, record.execution_id, cleanup=True)
             cancelled = row.cancel_requested_at is not None or run.cancel_requested_at is not None
+            if not cancelled and current >= state.expires_at:
+                raise ToolFailed("MCP task expired.")
             connection, headers, unattended = await _binding(session, runtime, run, state)
             options = RunOptions.model_validate(run.options)
 

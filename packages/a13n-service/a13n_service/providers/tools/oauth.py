@@ -20,6 +20,7 @@ from mcp.client.auth.utils import (
     build_protected_resource_metadata_discovery_urls,
     create_client_registration_request,
     create_oauth_metadata_request,
+    extract_resource_metadata_from_www_auth,
     handle_auth_metadata_response,
     handle_protected_resource_response,
     handle_registration_response,
@@ -27,6 +28,7 @@ from mcp.client.auth.utils import (
 )
 from mcp.shared.auth import OAuthClientMetadata, OAuthMetadata, OAuthToken
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
+from mcp.types.version import LATEST_HANDSHAKE_VERSION
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, ValidationError
 
 from a13n_service.providers.tools.mcp import ClientAuthentication, OAuthGrant, OAuthSettings
@@ -201,7 +203,8 @@ async def _discover(http: httpx2.AsyncClient, server_url: str, settings: OAuthSe
     resource = resource_url_from_server_url(server_url)
     issuer: str | None = None
     scopes = settings.scopes
-    for url in build_protected_resource_metadata_discovery_urls(None, server_url):
+    challenge = await _resource_challenge(http, server_url)
+    for url in build_protected_resource_metadata_discovery_urls(challenge, server_url):
         protected = await handle_protected_resource_response(await _send(http, create_oauth_metadata_request(url)))
         if protected is not None:
             if not check_resource_allowed(server_url, str(protected.resource)):
@@ -211,6 +214,30 @@ async def _discover(http: httpx2.AsyncClient, server_url: str, settings: OAuthSe
             break
     metadata = await _server_metadata(http, issuer, server_url)
     return _AuthorizationServer(metadata, resource, " ".join(scopes) or None)
+
+
+async def _resource_challenge(http: httpx2.AsyncClient, server_url: str) -> str | None:
+    # Streamable HTTP may challenge only POSTs. Use the initial handshake, without credentials or a session.
+    request = http.build_request(
+        "POST",
+        server_url,
+        headers={"accept": "application/json, text/event-stream"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": LATEST_HANDSHAKE_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "a13n Service", "version": "1"},
+            },
+        },
+    )
+    response = await _send(http, request, stream=True)
+    try:
+        return extract_resource_metadata_from_www_auth(response) if response.status_code == 401 else None
+    finally:
+        await response.aclose()
 
 
 async def _server_metadata(http: httpx2.AsyncClient, issuer: str | None, server_url: str) -> OAuthMetadata:
@@ -259,9 +286,9 @@ async def _post(http: httpx2.AsyncClient, client: OAuthClient, url: str, form: d
         raise OAuthError("token_endpoint_unreachable", unknown=not isinstance(error, _NOT_SENT)) from None
 
 
-async def _send(http: httpx2.AsyncClient, request: httpx2.Request) -> httpx2.Response:
+async def _send(http: httpx2.AsyncClient, request: httpx2.Request, *, stream: bool = False) -> httpx2.Response:
     try:
-        return await http.send(request)
+        return await http.send(request, stream=stream)
     except EndpointPolicyError:
         raise OAuthError("authorization_server_denied") from None
     except httpx2.TransportError:

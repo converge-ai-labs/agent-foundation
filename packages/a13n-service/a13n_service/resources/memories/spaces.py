@@ -23,7 +23,7 @@ from a13n_service.resources.memories.schemas import (
 )
 from a13n_service.resources.memories.service import _always_load, insert_memory
 from a13n_service.resources.memories.tables import MemoryFileStoreRow, MemoryRow, MemorySpaceRow
-from a13n_service.resources.models.service import resolve_model
+from a13n_service.resources.models.service import require_request_model, resolve_model
 from a13n_service.resources.rows import audit_row, find_row, given, record_update
 from a13n_service.settings import MemorySettings
 from a13n_service.tenancy.access import workspace_scope
@@ -36,7 +36,8 @@ async def _authority(
     if policy.model is None:
         return None
     authority = execution_authority(actor, scope)
-    await resolve_model(session, actor, scope, policy.model, verb="run", authority=authority)
+    model = await resolve_model(session, actor, scope, policy.model, verb="run", authority=authority)
+    require_request_model(model, field="organization.model")
     return authority.model_dump(mode="json")
 
 

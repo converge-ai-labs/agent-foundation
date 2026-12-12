@@ -317,6 +317,7 @@ class Reader:
     signals: asyncio.Queue[Signal] = field(default_factory=asyncio.Queue)
     size: int = 0
     closed: bool = False
+    revoked: bool = False
 
     @property
     def scope(self) -> Scope:
@@ -334,6 +335,11 @@ class Reader:
             return
         self.size += size
         self.signals.put_nowait(signal)
+
+    def revoke(self) -> None:
+        # Wake an idle reader; unlike overflow, revocation prohibits draining the queued frames.
+        self.revoked = True
+        self.send(Close())
 
     async def receive(self) -> Signal:
         signal = await self.signals.get()
@@ -548,6 +554,9 @@ class SessionHub:
                         readable[key] = await may_read(
                             session, self.runtime.access, reader.credential, reader.workspace_id
                         )
+            for reader in readers:
+                if not readable[(reader.credential.credential_id, reader.workspace_id)]:
+                    reader.revoke()
             new_ids = {
                 version.thread_id
                 for scope, values in scoped.items()
@@ -581,11 +590,8 @@ class SessionHub:
                     if frame is not None or version.progress is not None:
                         updates.append(Update(version.thread_id, frame, version.progress, cursor))
                 for reader in watched.readers:
-                    if not readable[(reader.credential.credential_id, reader.workspace_id)]:
-                        reader.send(Close())
-                    else:
-                        for update in updates:
-                            reader.send(update)
+                    for update in updates:
+                        reader.send(update)
 
     async def base(self, run_id: str, first: int | None) -> _Base:
         """The run's committed items from ordinal `first` on, or its newest ones as a default items read returns them
@@ -772,6 +778,8 @@ class _Connection:
     async def open(self) -> list[str]:
         threads, self.positions, frames = await self.hub.join(self.reader)
         for thread_id, watch in threads.items():
+            if self.reader.revoked:
+                return []
             frames.append(watch.frame)
             if watch.current_run_id is not None:
                 frames += await self.follow(thread_id, watch.current_run_id, None)
@@ -860,7 +868,11 @@ class _Connection:
                 # Sealed: its final display.
                 del self.follows[run_id]
                 self.ended.add(run_id)
+                if self.reader.revoked:
+                    return []
                 frames += _items_frames(await self.hub.base(run_id, follow.first))
+        if self.reader.revoked:
+            return []
         if progress is None or progress.run_id in self.ended:
             return frames
         run_id = progress.run_id
@@ -891,7 +903,11 @@ class _Connection:
 
     async def follow(self, thread_id: str, run_id: str, first: int | None) -> list[str]:
         """Send a fresh base of the run, then the deltas Redis retains after it up to this connection's position."""
+        if self.reader.revoked:
+            return []
         base = await self.hub.base(run_id, first)
+        if self.reader.revoked:
+            return []
         self.asked.difference_update(key for key in self.asked.copy() if key[0] == run_id)
         frames = _items_frames(base)
         if base.snapshot.complete:
@@ -901,7 +917,7 @@ class _Connection:
         follow = self.follows[run_id] = _Follow(thread_id, base.attempt, base.sequence, base.first, base.preview)
         after, until = base.resume_after or "0-0", self.positions.get(thread_id, "0-0")
         try:
-            while _order(after) < _order(until):
+            while not self.reader.revoked and _order(after) < _order(until):
                 batch = await read_range(
                     self.hub.runtime.redis, stream_key(thread_id), after=after, until=until, count=READ_BATCH
                 )
@@ -920,17 +936,25 @@ async def frames(hub: SessionHub, reader: Reader) -> AsyncIterator[str]:
     """SSE for one connection: a snapshot of the session, then live frames until it closes."""
     connection = _Connection(hub, reader)
     try:
+        if reader.revoked:
+            return
         for frame in await connection.open():
+            if reader.revoked:
+                return
             yield frame
-        while True:
+        while not reader.revoked:
             try:
                 signal = await asyncio.wait_for(reader.receive(), timeout=KEEPALIVE_SECONDS)
             except TimeoutError:
+                if reader.revoked:
+                    return
                 yield ": keepalive\n\n"
                 continue
-            if isinstance(signal, Close):
+            if reader.revoked or isinstance(signal, Close):
                 return
             for frame in await connection.handle(signal):
+                if reader.revoked:
+                    return
                 yield frame
     except (ServiceError, OperationalError, InterfaceError, PoolTimeout) as error:
         # The database or object store cannot serve this connection now; the client reconnects with backoff.
