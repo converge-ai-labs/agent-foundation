@@ -95,21 +95,32 @@ def test_app_oauth_model_provider_rejected_at_startup():
         build_app(settings=Settings(), apps=(installed(definition),))
 
 
-def test_v2_owns_disabled_providers_and_v1_grants_no_new_authority():
+def test_activation_preserves_disabled_ownership_and_historical_rows_grant_no_new_authority():
     app = installed(*custom_definitions(None))
     registry = _registry(OSS, Settings(), apps=(app,))
     catalog = AppCatalog((app.manifest,))
     accepted = catalog.capture(AppPolicy(enabled=(APP,)), 3)
     disabled = catalog.capture(AppPolicy(), 4)
-    v1 = AppActivation.model_validate({"schema_version": 1, "apps": [], "organization_version": 2})
-    assert accepted.schema_version == disabled.schema_version == 2
-    assert AppActivation.model_validate(accepted.storage_dump()) == accepted
-    assert v1.storage_dump() == {"schema_version": 1, "apps": [], "organization_version": 2}
-    assert v1.provider_enabled("model", "openai", registry)
+    legacy_catalog = AppCatalog((installed().manifest,))
+    legacy_json = {
+        "schema_version": 1,
+        "organization_version": 2,
+        "apps": [{"app_id": APP, "distribution": APP, "version": "1", "factory_keys": [], "enabled": True}],
+    }
+    legacy = AppActivation.model_validate(legacy_json)
+    assert accepted.schema_version == disabled.schema_version == legacy.schema_version == 1
+    assert AppActivation.model_validate(accepted.model_dump(mode="json")) == accepted
+    disabled = AppActivation.model_validate(disabled.model_dump(mode="json"))
+    assert accepted.has_provider_types and disabled.has_provider_types
+    assert disabled.apps[0].provider_types == app.manifest.provider_types
+    assert not legacy.has_provider_types and legacy.apps[0].provider_types == ()
+    assert legacy.model_dump(mode="json") == legacy_json
+    assert legacy_catalog.capture(AppPolicy(enabled=(APP,)), 2).model_dump(mode="json") == legacy_json
+    assert legacy.provider_enabled("model", "openai", registry)
     for ref in app.manifest.provider_types:
         assert registry.owner_app_id(ref.kind, ref.type) == APP
         require_provider_available(registry, ref.kind, ref.type, accepted)
-        assert not v1.provider_enabled(ref.kind, ref.type, registry)
+        assert not legacy.provider_enabled(ref.kind, ref.type, registry)
         assert not disabled.provider_enabled(ref.kind, ref.type, _registry(OSS, Settings()))
         with pytest.raises(ServiceError) as error:
             require_provider_available(registry, ref.kind, ref.type, disabled)

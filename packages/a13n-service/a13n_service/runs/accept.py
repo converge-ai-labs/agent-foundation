@@ -614,7 +614,7 @@ async def start_run(
         principal_id=principal.id,
         authority=source.authority.model_dump(mode="json"),
         options=options.model_dump(mode="json", exclude_none=True),
-        app_activation=app_activation.storage_dump(),
+        app_activation=app_activation.model_dump(mode="json"),
         options_digest=source.options_digest,
         # Frozen here: the thread's headers apply to this run even if the thread is edited later.
         mcp_headers=thread.mcp_headers,

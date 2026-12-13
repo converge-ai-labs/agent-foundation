@@ -13,7 +13,7 @@ from pathlib import PurePosixPath
 from typing import Literal
 from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from a13n_service.app_provenance import APP_ID_MAX_LENGTH, APP_ID_PATTERN
 from a13n_service.infra.errors import ServiceError, not_found
@@ -162,14 +162,14 @@ class AcceptedApp(BaseModel):
     version: str
     factory_keys: tuple[str, ...]
     enabled: bool
-    provider_types: tuple[ProviderTypeRef, ...] = ()
+    provider_types: tuple[ProviderTypeRef, ...] = Field(default=(), exclude_if=lambda refs: not refs)
 
 
 class AppActivation(BaseModel):
     """Run-owned data, including disabled ownership. Empty legacy rows authorize no App factories."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    schema_version: Literal[1, 2] = 1
+    schema_version: Literal[1] = 1
     organization_version: int | None = None
     apps: tuple[AcceptedApp, ...] = ()
 
@@ -180,10 +180,9 @@ class AppActivation(BaseModel):
         # A newly installed/owned factory cannot acquire authority from an older accepted selection.
         return installed.owner(key) is None
 
-    def storage_dump(self) -> dict:
-        if self.schema_version == 1:
-            return self.model_dump(mode="json", exclude={"apps": {"__all__": {"provider_types"}}})
-        return self.model_dump(mode="json")
+    @property
+    def has_provider_types(self) -> bool:
+        return any(app.provider_types for app in self.apps)
 
     def provider_owner(self, kind: ProviderKind, type_: str, registry: Registry) -> str | None:
         ref = ProviderTypeRef(kind=kind, type=type_)
@@ -249,7 +248,6 @@ class AppCatalog:
 
     def capture(self, policy: AppPolicy, organization_version: int) -> AppActivation:
         return AppActivation(
-            schema_version=2 if any(app.provider_types for app in self.apps) else 1,
             organization_version=organization_version,
             apps=tuple(
                 AcceptedApp(

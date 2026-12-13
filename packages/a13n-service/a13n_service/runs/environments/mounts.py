@@ -232,7 +232,7 @@ async def require_mount_provider(
 ) -> None:
     if (
         registry is not None
-        and (registry.app_owners or (activation and activation.schema_version == 2))
+        and (registry.app_owners or (activation and activation.has_provider_types))
         and environment.provider_id is not None
     ):
         await resolve_provider(

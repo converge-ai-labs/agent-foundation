@@ -369,7 +369,7 @@ async def require_mount_providers(
     if (
         not memory_ids
         or registry is None
-        or (not registry.app_owners and not (activation and activation.schema_version == 2))
+        or (not registry.app_owners and not (activation and activation.has_provider_types))
     ):
         return
     types = await session.scalars(
