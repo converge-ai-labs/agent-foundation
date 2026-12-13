@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import socket
 from collections.abc import AsyncGenerator, Callable
@@ -13,8 +14,10 @@ from typing import Any
 import uvicorn
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+from a13n_harness_ui.shared_drafts import composer_document
 from a13n_harness_ui.webui import create_webui
 from anyio import Event, fail_after
+from pycrdt import Doc
 from websockets.asyncio.client import ClientConnection
 
 
@@ -85,3 +88,20 @@ async def frame_until(client: ClientConnection, predicate: Callable[[dict[str, A
             frame = json.loads(await client.recv())
             if predicate(frame):
                 return frame
+
+
+async def join_draft(connection: ClientConnection, *, api_key: str = "test-only-key") -> dict[str, Any]:
+    await connection.send(json.dumps({"api_key": api_key}))
+    return await frame_until(connection, lambda frame: frame.get("kind") == "draft")
+
+
+def draft_document(frame: dict[str, Any]) -> Doc:
+    result = composer_document()
+    result.apply_update(base64.b64decode(frame["update_base64"]))
+    return result
+
+
+async def sync_draft(connection: ClientConnection, draft_id: str, doc: Doc) -> None:
+    await connection.send(
+        json.dumps({"kind": "sync", "draft_id": draft_id, "update_base64": base64.b64encode(doc.get_update()).decode()})
+    )

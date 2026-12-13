@@ -308,7 +308,7 @@ async def test_browser_lease_routes_parse_and_forward_requests(tmp_path: Path, m
 async def test_reveal_uses_host_manager_only_for_local_shared_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_folder: bool, has_system_root: bool
 ) -> None:
-    import a13n_harness_ui.webui as transport
+    import a13n_harness_ui.host_file_manager as manager
 
     target = tmp_path / "two words"
     if is_folder:
@@ -316,13 +316,13 @@ async def test_reveal_uses_host_manager_only_for_local_shared_files(
     else:
         target.touch()
     async with webui(tmp_path, [PUBLIC], share_computer=True) as (server, _):
-        monkeypatch.setattr(transport, "sys", SimpleNamespace(platform="win32"))
+        monkeypatch.setattr(manager, "sys", SimpleNamespace(platform="win32"))
         if has_system_root:
             monkeypatch.setenv("SystemRoot", str(tmp_path))
         else:
             monkeypatch.delenv("SystemRoot", raising=False)
         launch = AsyncMock()
-        monkeypatch.setattr(transport.asyncio, "create_subprocess_exec", launch)
+        monkeypatch.setattr(manager.asyncio, "create_subprocess_exec", launch)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=server), base_url="http://localhost", headers=AUTH
         ) as client:
@@ -341,7 +341,7 @@ async def test_reveal_uses_host_manager_only_for_local_shared_files(
 
 
 async def test_pick_host_directory_accepts_only_local_shared_requests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    import a13n_harness_ui.webui as transport
+    import a13n_harness_ui.host_file_manager as manager
 
     run = AsyncMock(
         side_effect=[
@@ -349,8 +349,8 @@ async def test_pick_host_directory_accepts_only_local_shared_requests(tmp_path: 
             SimpleNamespace(returncode=0, stdout=b"\n"),
         ]
     )
-    monkeypatch.setattr(transport, "run_process", run)
-    monkeypatch.setattr(transport, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(manager, "run_process", run)
+    monkeypatch.setattr(manager, "sys", SimpleNamespace(platform="darwin"))
     async with webui(tmp_path, [PUBLIC], share_computer=True) as (server, _):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=server), base_url="http://localhost", headers=AUTH
@@ -364,11 +364,11 @@ async def test_pick_host_directory_accepts_only_local_shared_requests(tmp_path: 
 
 
 async def test_windows_folder_picker_has_system_root_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    import a13n_harness_ui.webui as transport
+    import a13n_harness_ui.host_file_manager as manager
 
     run = AsyncMock(return_value=SimpleNamespace(returncode=0, stdout=b"C:/work"))
-    monkeypatch.setattr(transport, "run_process", run)
-    monkeypatch.setattr(transport, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(manager, "run_process", run)
+    monkeypatch.setattr(manager, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.delenv("SystemRoot", raising=False)
     async with webui(tmp_path, [PUBLIC], share_computer=True) as (server, _):
         async with httpx.AsyncClient(

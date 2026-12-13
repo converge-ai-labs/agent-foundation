@@ -9,12 +9,10 @@ from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.host_files import (
     FILE_CHUNK_BYTES,
     MAX_TEXT_BYTES,
-    DirectoryCreateRequest,
     FileCaptureRequest,
     FileDeleteRequest,
     FileMoveRequest,
     FileReadRequest,
-    FileWriteRequest,
     HostFiles,
 )
 from a13n_harness_ui.thread_files import MAX_ATTACHMENT_BYTES
@@ -47,10 +45,10 @@ async def test_disabled_gate_precedes_filesystem_access(tmp_path: Path) -> None:
 async def test_create_browse_edit_conflict_move_delete(tmp_path: Path) -> None:
     files = HostFiles(enabled=True)
     root = tmp_path / "not-a-repository"
-    await files.create_directory(DirectoryCreateRequest(path=str(root)))
+    root.mkdir()
     paths = [root / "a.txt", root / "b.txt", root / "c.txt"]
     for path in paths:
-        await files.write_text(FileWriteRequest(path=str(path), text="first\r\nsecond\n"))
+        await files.write(str(path), b"first\r\nsecond\n", expected_revision=None)
     first = await files.browse(str(root), limit=2)
     assert first.next_offset == 2
     second = await files.browse(str(root), limit=2, offset=2, revision=first.directory.revision)
@@ -62,17 +60,13 @@ async def test_create_browse_edit_conflict_move_delete(tmp_path: Path) -> None:
     assert text.text == "first\r\nsecond\n"
     paths[0].write_text("external edit")
     with pytest.raises(HarnessUiError) as failure:
-        await files.write_text(
-            FileWriteRequest(path=str(paths[0]), text="stale", expected_revision=text.entry.revision)
-        )
+        await files.write(str(paths[0]), b"stale", expected_revision=text.entry.revision)
     assert failure.value.code == "host_files_conflict"
     assert paths[0].read_text() == "external edit"
     current = await files.metadata(str(paths[0]))
     paths[0].chmod(0o640)
     current = await files.metadata(str(paths[0]))
-    saved = await files.write_text(
-        FileWriteRequest(path=str(paths[0]), text="saved", expected_revision=current.revision)
-    )
+    saved = await files.write(str(paths[0]), b"saved", expected_revision=current.revision)
     if os.name == "posix":
         assert paths[0].stat().st_mode & 0o777 == 0o640
     with pytest.raises(HarnessUiError, match="exists"):
@@ -109,7 +103,7 @@ async def test_symlinks_are_visible_read_targets_explicit_and_delete_does_not_fo
     assert Path(text.resolved_path).samefile(target) and text.text == "target"
     assert not Path(text.resolved_path).is_symlink()
     with pytest.raises(HarnessUiError):
-        await files.write_text(FileWriteRequest(path=str(link), expected_revision=entry.revision, text="no"))
+        await files.write(str(link), b"no", expected_revision=entry.revision)
     await files.delete(FileDeleteRequest(path=str(link), expected_revision=entry.revision, recursive=True))
     assert target.read_text() == "target"
     directory = tmp_path / "tree"
@@ -165,8 +159,6 @@ async def test_binary_large_special_and_path_limits(tmp_path: Path) -> None:
         assert (await files.metadata(str(fifo))).kind == "other"
         with pytest.raises(HarnessUiError, match="regular files"):
             await files.open_stream(FileReadRequest(path=str(fifo)))
-    with pytest.raises(ValueError):
-        FileWriteRequest(path=str(binary), text="\ud800")
 
 
 async def test_capture_requires_reviewed_revision_and_keeps_exact_lines(tmp_path: Path) -> None:

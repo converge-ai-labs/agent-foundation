@@ -405,9 +405,12 @@ async def test_transfer_http_scope_ranges_cas_and_capture(tmp_path: Path) -> Non
             assert detached.headers["content-disposition"].startswith("attachment;")
             assert detached.headers["content-type"] == "application/octet-stream"
             assert "sandbox" in detached.headers["content-security-policy"]
-            first = await api.put("/api/host/files/text", json={**html_body, "text": "updated"})
+            content_url = "/api/host/files/content"
+            content_headers = {"Content-Type": "application/octet-stream"}
+            first = await api.put(content_url, params=html_body, headers=content_headers, content=b"updated")
             assert first.status_code == 200, first.text
-            assert (await api.put("/api/host/files/text", json={**html_body, "text": "stale"})).status_code == 409
+            stale = await api.put(content_url, params=html_body, headers=content_headers, content=b"stale")
+            assert stale.status_code == 409, stale.text
             updated = await api.post(capture, json={**html_body, "expected_revision": first.json()["revision"]})
             assert updated.status_code == 200, updated.text
             assert "updated" in updated.json()["prompt_text"]

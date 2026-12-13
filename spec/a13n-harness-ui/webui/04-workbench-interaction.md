@@ -224,7 +224,7 @@ Wide layouts place the side conversation in the temporary right pane and leave t
 
 ### Composer input predictions
 
-When enabled, the WebUI Host runs one background attempt via the [Harness post-run hook](../../a13n-harness/05-plugin-system.md#post-run-hooks-and-forked-inference) after an eligible root Run completes and releases its slot (no native tools; excludes Bot, memory, child, observation-only, and provider-managed stateful requests; usage attributed to `input_prediction`). Published `{continuation_id, text}` is stored in shared composer options and read via `POST /api/threads/{thread_id}/input-prediction`. The WebUI shows ghost text only in an idle, runnable, empty synchronized composer (Tab or accept button inserts as one undoable edit; Escape dismisses; Enter never accepts).
+When enabled, the WebUI Host runs one background attempt via the [Harness post-run hook](../../a13n-harness/05-plugin-system.md#post-run-hooks-and-forked-inference) after an eligible root Run completes and releases its slot (no native tools; excludes Bot, memory, child, observation-only, and provider-managed stateful requests; usage attributed to `input_prediction`). Shared composer options store the published `{continuation_id, text}`. The draft WebSocket delivers it in the initial frame when available and in subsequent updates to owners and guests with prompt access. The WebUI shows ghost text only in an idle, runnable, empty synchronized composer (Tab or accept button inserts as one undoable edit; Escape dismisses; Enter never accepts).
 
 ### Activity
 

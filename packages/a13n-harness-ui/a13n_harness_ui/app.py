@@ -207,7 +207,6 @@ from a13n_harness_ui.file_context import (
 )
 from a13n_harness_ui.goal import GoalMode, GoalView
 from a13n_harness_ui.host_files import (
-    DirectoryCreateRequest,
     DirectoryPage,
     FileCapture,
     FileCaptureRequest,
@@ -219,7 +218,6 @@ from a13n_harness_ui.host_files import (
     FileReadRequest,
     FileStream,
     FileText,
-    FileWriteRequest,
     HostFiles,
 )
 from a13n_harness_ui.host_git import GitCaptureRequest, GitDiff, GitDiffRequest, GitDiscovery, GitStatus, HostGit
@@ -622,6 +620,12 @@ def _bounded_json_preview(value: object, limit: int) -> tuple[str, bool]:
     return "".join(parts), False
 
 
+@dataclass(slots=True)
+class _NewDraftLock:
+    lock: Lock = field(default_factory=Lock)
+    users: int = 0
+
+
 class HarnessUiApp:
     """The only application boundary shared by Harness UI surfaces."""
 
@@ -740,7 +744,7 @@ class HarnessUiApp:
         self._host_terminal = HostTerminal(enabled=share_computer)
         self._shared_drafts: dict[str, SharedDraft] = {}
         self._new_shared_drafts: dict[str, SharedDraft] = {}
-        self._new_draft_locks: dict[str, Lock] = {}
+        self._new_draft_locks: dict[str, _NewDraftLock] = {}
         self._new_draft_summary_state: dict[str, tuple[str, int, bool]] = {}
         self._shared_drafts_lock = Lock()
         self._background_tasks: TaskGroup | None = None
@@ -3095,12 +3099,20 @@ class HarnessUiApp:
                 for thread_id, draft_id, since in await self._store.drafts.unsent()
             )
 
-    def _new_draft_lock(self, draft_id: str) -> Lock:
-        lock = self._new_draft_locks.get(draft_id)
-        if lock is None:
-            lock = Lock()
-            self._new_draft_locks[draft_id] = lock
-        return lock
+    @asynccontextmanager
+    async def _new_draft_lock(self, draft_id: str) -> AsyncGenerator[None]:
+        entry = self._new_draft_locks.get(draft_id)
+        if entry is None:
+            entry = self._new_draft_locks[draft_id] = _NewDraftLock()
+        entry.users += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            # Keep the same lock while any holder or waiter still references it.
+            entry.users -= 1
+            if entry.users == 0 and self._new_draft_locks.get(draft_id) is entry:
+                del self._new_draft_locks[draft_id]
 
     @staticmethod
     def _new_draft_detail(row: Any) -> NewDraftDetail:
@@ -3694,10 +3706,6 @@ class HarnessUiApp:
         async with self._operation():
             return await self.browsers().renew_control(thread_id, request)
 
-    async def browser_setup(self, thread_id: str) -> BrowserSetup:
-        async with self._operation():
-            return await self.browsers().setup(thread_id)
-
     async def start_browser(self, thread_id: str) -> BrowserState:
         async with self._operation():
             return await self.browsers().open(thread_id)
@@ -3783,18 +3791,9 @@ class HarnessUiApp:
         async with self._operation():
             return await self._host_files.read_stream(opened, offset, size)
 
-    async def write_host_file(self, request: FileWriteRequest) -> FileEntry:
-        async with self._operation():
-            self.require_host_files()
-            return await self._host_files.write_text(request)
-
     async def upload_host_file(self, path: str, data: bytes, *, expected_revision: str | None = None) -> FileEntry:
         async with self._operation():
             return await self._host_files.write(path, data, expected_revision=expected_revision)
-
-    async def create_host_directory(self, request: DirectoryCreateRequest) -> FileEntry:
-        async with self._operation():
-            return await self._host_files.create_directory(request)
 
     async def move_host_file(self, request: FileMoveRequest) -> FileEntry:
         async with self._operation():
@@ -6283,14 +6282,33 @@ async def open_harness_ui_app(
             )
 
             async def notify_settled(project_id: str | None, operation: RootOperationView) -> None:
-                await thread_tools.on_operation_settled(project_id, operation)
+                try:
+                    await thread_tools.on_operation_settled(project_id, operation)
+                except Exception:
+                    log_callback_failure(operation, "worker_settled")
                 if app is not None and app._voice is not None:
-                    await app._voice.executor_settled(operation)
+                    try:
+                        await app._voice.executor_settled(operation)
+                    except Exception:
+                        log_callback_failure(operation, "voice_settled")
 
             async def human_admitted(admission: RootRunAdmission, operation: RootOperationView) -> None:
-                await thread_tools.notify_worker_admitted(admission, operation)
+                try:
+                    await thread_tools.notify_worker_admitted(admission, operation)
+                except Exception:
+                    log_callback_failure(operation, "worker_admitted")
                 if app is not None:
-                    await app._title_new_chat(admission)
+                    try:
+                        await app._title_new_chat(admission)
+                    except Exception:
+                        log_callback_failure(operation, "title_admitted")
+
+            def log_callback_failure(operation: RootOperationView, callback: str) -> None:
+                get_logger(__name__).warning(
+                    "Root operation callback failed",
+                    extra={"receipt_id": operation.receipt.receipt_id, "callback": callback},
+                    exc_info=True,
+                )
 
             root_runs = RootRunCoordinator(
                 root_executor,

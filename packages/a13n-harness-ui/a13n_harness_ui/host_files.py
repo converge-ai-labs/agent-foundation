@@ -67,16 +67,6 @@ class FileText(SurfaceModel):
     text: str | None = None
 
 
-class FileWriteRequest(SurfaceModel):
-    path: NativePath
-    expected_revision: Revision | None = None
-    text: str = Field(max_length=MAX_TEXT_BYTES)
-
-
-class DirectoryCreateRequest(SurfaceModel):
-    path: NativePath
-
-
 class FileMoveRequest(SurfaceModel):
     path: NativePath
     destination: NativePath
@@ -430,25 +420,6 @@ class HostFiles:
             return _entry(target)
 
         return await self._run(save)
-
-    async def write_text(self, request: FileWriteRequest) -> FileEntry:
-        try:
-            data = request.text.encode("utf-8")
-        except UnicodeEncodeError:
-            raise _error("text_invalid", "Text must be valid UTF-8.") from None
-        if len(data) > MAX_TEXT_BYTES or b"\x00" in data:
-            raise _error(
-                "text_invalid", "Editable text must be NUL-free UTF-8 within 512 KiB; use upload for binary data."
-            )
-        return await self.write(request.path, data, expected_revision=request.expected_revision)
-
-    async def create_directory(self, request: DirectoryCreateRequest) -> FileEntry:
-        def create() -> FileEntry:
-            path = _path(request.path)
-            path.mkdir()
-            return _entry(path)
-
-        return await self._run(create)
 
     async def move(self, request: FileMoveRequest) -> FileEntry:
         def move() -> FileEntry:

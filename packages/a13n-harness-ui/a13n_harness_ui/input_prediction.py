@@ -3,9 +3,6 @@
 from collections.abc import Awaitable, Callable
 
 from a13n_harness import AbstractHarnessPlugin, PluginPostRunContext
-from pydantic import Field
-
-from a13n_harness_ui.surfaces import SurfaceModel
 
 PREDICTION_PROMPT = (
     "Predict the single most likely next message the user would type in this chat. Match their language, tone, "
@@ -13,15 +10,6 @@ PREDICTION_PROMPT = (
     "Markdown, preamble, or assistant phrasing. Return no text if the conversation is complete or there is no "
     "clear, concrete next step. Never call tools."
 )
-
-
-class InputPredictionRequest(SurfaceModel):
-    continuation_id: str = Field(min_length=1, max_length=128)
-
-
-class InputPredictionResponse(SurfaceModel):
-    continuation_id: str
-    text: str | None
 
 
 class InputPredictionPlugin(AbstractHarnessPlugin):

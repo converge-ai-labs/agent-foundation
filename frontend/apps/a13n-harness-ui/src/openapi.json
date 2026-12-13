@@ -2731,6 +2731,16 @@
                 }
               }
             }
+          },
+          "201": {
+            "description": "Draft created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewDraftDetail"
+                }
+              }
+            }
           }
         }
       }
@@ -3032,6 +3042,16 @@
               }
             }
           },
+          "201": {
+            "description": "Thread created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewDraftPromoted"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3170,45 +3190,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BrowserState"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/threads/{thread_id}/browser/setup": {
-      "get": {
-        "summary": "Browser Setup",
-        "operationId": "browser_setup_api_threads__thread_id__browser_setup_get",
-        "parameters": [
-          {
-            "name": "thread_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Thread Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserSetup"
                 }
               }
             }
@@ -4032,60 +4013,6 @@
             }
           }
         }
-      },
-      "put": {
-        "summary": "Save Host Text",
-        "operationId": "save_host_text_api_host_files_text_put",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FileEntry"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FileWriteRequest"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/host/files/directories": {
-      "post": {
-        "summary": "Create Host Directory",
-        "operationId": "create_host_directory_api_host_files_directories_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DirectoryCreateRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FileEntry"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/api/host/files/move": {
@@ -4806,55 +4733,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/DictationResult"
                 }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/threads/{thread_id}/input-prediction": {
-      "post": {
-        "summary": "Predict Input",
-        "operationId": "predict_input_api_threads__thread_id__input_prediction_post",
-        "parameters": [
-          {
-            "name": "thread_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Thread Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InputPredictionResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/InputPredictionRequest"
               }
             }
           }
@@ -9434,64 +9312,6 @@
         }
       }
     },
-    "/api/threads/{thread_id}/children/{execution_id}/steer": {
-      "post": {
-        "summary": "Steer Child",
-        "operationId": "steer_child_api_threads__thread_id__children__execution_id__steer_post",
-        "parameters": [
-          {
-            "name": "thread_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Thread Id"
-            }
-          },
-          {
-            "name": "execution_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Execution Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChildControlResult"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SteerRequest"
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/threads/{thread_id}/tool-executions": {
       "get": {
         "summary": "Tool Executions",
@@ -11128,64 +10948,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/shared/{share_id}/threads/{thread_id}/input-prediction": {
-      "post": {
-        "summary": "Shared Predict Input",
-        "operationId": "shared_predict_input_api_shared__share_id__threads__thread_id__input_prediction_post",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Share Id"
-            }
-          },
-          {
-            "name": "thread_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Thread Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InputPredictionResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/InputPredictionRequest"
               }
             }
           }
@@ -22877,32 +22639,6 @@
           "updates"
         ],
         "title": "InboxUnreadCounts"
-      },
-      "InputPredictionResponse": {
-        "properties": {
-          "continuation_id": {
-            "type": "string",
-            "title": "Continuation Id"
-          },
-          "text": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Text"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "continuation_id",
-          "text"
-        ],
-        "title": "InputPredictionResponse"
       },
       "Instance": {
         "properties": {
@@ -37785,57 +37521,6 @@
         ],
         "title": "TerminalCreate"
       },
-      "FileWriteRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "path": {
-            "maxLength": 4096,
-            "minLength": 1,
-            "title": "Path",
-            "type": "string"
-          },
-          "expected_revision": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Revision"
-          },
-          "text": {
-            "maxLength": 524288,
-            "title": "Text",
-            "type": "string"
-          }
-        },
-        "required": [
-          "path",
-          "text"
-        ],
-        "title": "FileWriteRequest",
-        "type": "object"
-      },
-      "DirectoryCreateRequest": {
-        "properties": {
-          "path": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "title": "Path"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "path"
-        ],
-        "title": "DirectoryCreateRequest"
-      },
       "FileMoveRequest": {
         "properties": {
           "path": {
@@ -38148,22 +37833,6 @@
           "audio"
         ],
         "title": "DictationInput"
-      },
-      "InputPredictionRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "continuation_id": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Continuation Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "continuation_id"
-        ],
-        "title": "InputPredictionRequest",
-        "type": "object"
       },
       "ModelOptionsRequest": {
         "properties": {
@@ -39608,22 +39277,6 @@
           "thread_ids"
         ],
         "title": "ThreadLookup"
-      },
-      "SteerRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "prompt": {
-            "maxLength": 262144,
-            "minLength": 1,
-            "title": "Prompt",
-            "type": "string"
-          }
-        },
-        "required": [
-          "prompt"
-        ],
-        "title": "SteerRequest",
-        "type": "object"
       },
       "ToolExecutionResponse": {
         "additionalProperties": false,

@@ -121,12 +121,13 @@ it("precisely reviewed Files and Git captures replicate through the existing dra
       new TextEncoder().encode("tree\n"),
     );
     await result(
-      transport.client.PUT("/api/host/files/text", {
-        body: {
-          path: sourcePath,
-          text: "changed after capture\n",
-          expected_revision: source.entry.revision,
+      transport.client.PUT("/api/host/files/content", {
+        params: {
+          query: { path: sourcePath, expected_revision: source.entry.revision },
         },
+        headers: { "Content-Type": "application/octet-stream" },
+        body: "changed after capture\n",
+        bodySerializer: (text) => text,
       }),
     );
     const staleCheck = expect(

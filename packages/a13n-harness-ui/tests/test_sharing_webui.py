@@ -173,12 +173,6 @@ async def test_guest_cannot_read_other_threads_or_call_owner_apis(tmp_path):
         response = await client.get(prefix + f"/threads/{thread.thread_id}", headers=headers)
         assert response.status_code == 200
         assert "run" not in response.json()["available_actions"]
-        prediction = await client.post(
-            prefix + f"/threads/{thread.thread_id}/input-prediction",
-            headers=headers,
-            json={"continuation_id": "stale"},
-        )
-        assert prediction.status_code == 403
         assert (await client.get(prefix + f"/threads/{private.thread_id}", headers=headers)).status_code == 401
         for path in (
             "/api/status",
@@ -201,7 +195,7 @@ async def test_guest_cannot_read_other_threads_or_call_owner_apis(tmp_path):
             ("POST", "/api/browser/macos/settings"),
             ("GET", f"/api/threads/{thread.thread_id}/browser"),
             ("POST", f"/api/threads/{thread.thread_id}/browser/access"),
-            ("GET", f"/api/threads/{thread.thread_id}/browser/setup"),
+            ("GET", f"/api/threads/{thread.thread_id}/tool-executions"),
             *(
                 ("POST", f"/api/threads/{thread.thread_id}/browser/{action}")
                 for action in ("start", "reset", "close", "take-control", "handback", "viewport")
@@ -635,9 +629,36 @@ async def test_acp_fallback_cancels_pending_permission_only_for_owner(tmp_path, 
         assert sum(frame["kind"] == "session/cancel" for frame in frames) == (0 if guest else 1)
 
 
+@pytest.mark.parametrize(
+    ("permission", "in_scope", "code"),
+    [("view", True, "share_forbidden"), ("prompt", False, "share_unavailable")],
+)
+async def test_prompt_draft_socket_rejects_read_only_and_out_of_scope_guests(tmp_path, permission, in_scope, code):
+    import json
+
+    from a13n_harness_ui.share_models import ShareCreate
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosed
+
+    from .protocol_test_support import frame_until, listener_with_app
+
+    async with listener_with_app(tmp_path, configuration_path=_write_configuration(tmp_path)) as (http, ws, app):
+        shared = await app.create_thread()
+        thread = shared if in_scope else await app.create_thread()
+        share = await app.sharing.create(ShareCreate(scope="thread", target_id=shared.thread_id, permission=permission))
+        path = f"/api/shared/{share.grant.share_id}/threads/{thread.thread_id}/draft/connect"
+        async with connect(ws + path, proxy=None, origin=http) as guest:
+            await guest.send(json.dumps({"api_key": share.key}))
+            frame = await frame_until(guest, lambda frame: "error" in frame)
+            assert frame["error"]["code"] == code
+            with pytest.raises(ConnectionClosed) as failure:
+                await guest.recv()
+            assert failure.value.rcvd is not None and failure.value.rcvd.code == 4404
+        assert thread.thread_id not in app._shared_drafts
+
+
 async def test_prompt_guest_can_read_and_receive_a_prediction_only_in_the_shared_thread(tmp_path, monkeypatch):
     import asyncio
-    import json
 
     from a13n_harness_ui.model_runtime import HarnessUiModelResolver
     from a13n_harness_ui.share_models import ShareCreate
@@ -647,7 +668,7 @@ async def test_prompt_guest_can_read_and_receive_a_prediction_only_in_the_shared
     from pydantic_ai.models.function import FunctionModel
     from websockets.asyncio.client import connect
 
-    from .protocol_test_support import frame_until, listener_with_app
+    from .protocol_test_support import frame_until, join_draft, listener_with_app
 
     configuration = _write_configuration(tmp_path)
     with configuration.open("a") as config:
@@ -672,7 +693,6 @@ async def test_prompt_guest_can_read_and_receive_a_prediction_only_in_the_shared
     monkeypatch.setattr(HarnessUiModelResolver, "resolve", prediction_model)
     async with listener_with_app(tmp_path, configuration_path=configuration) as (http, ws, app):
         thread_id = (await app.create_thread()).thread_id
-        other = (await app.create_thread()).thread_id
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Draft a note.")
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         continuation_id = (await app.get_thread(thread_id)).continuation_id
@@ -680,7 +700,6 @@ async def test_prompt_guest_can_read_and_receive_a_prediction_only_in_the_shared
         share = await app.sharing.create(ShareCreate(scope="thread", target_id=thread_id, permission="prompt"))
         prefix = f"/api/shared/{share.grant.share_id}"
         path = f"{prefix}/threads/{thread_id}"
-        request = {"continuation_id": continuation_id}
         async with (
             httpx.AsyncClient(base_url=http, headers={"Authorization": f"Bearer {share.key}"}) as client,
             connect(ws + path + "/draft/connect", proxy=None, origin=http) as guest,
@@ -688,20 +707,16 @@ async def test_prompt_guest_can_read_and_receive_a_prediction_only_in_the_shared
             access = await client.get(prefix + "/access")
             assert access.status_code == 200, access.text
             assert access.json()["input_prediction_enabled"] is True
-            await guest.send(json.dumps({"api_key": share.key}))
-            initial = await frame_until(guest, lambda frame: frame.get("kind") == "draft")
+            initial = await join_draft(guest, api_key=share.key)
             assert DraftFrame.model_validate(initial).prediction is None
-            response = await client.post(path + "/input-prediction", json=request)
-            assert response.status_code == 200, response.text
-            assert response.json() == {**request, "text": None}
             release.set()
-            expected = {**request, "text": "Add an example."}
+            expected = {"continuation_id": continuation_id, "text": "Add an example."}
             frame = DraftFrame.model_validate(await frame_until(guest, lambda frame: frame.get("prediction")))
             assert frame.prediction is not None and frame.prediction.model_dump() == expected
-            response = await client.post(path + "/input-prediction", json=request)
-            assert response.status_code == 200 and response.json() == expected
-            denied = await client.post(f"{prefix}/threads/{other}/input-prediction", json=request)
-            assert denied.status_code == 401, denied.text
+
+        async with connect(ws + path + "/draft/connect", proxy=None, origin=http) as returning_guest:
+            frame = DraftFrame.model_validate(await join_draft(returning_guest, api_key=share.key))
+            assert frame.prediction is not None and frame.prediction.model_dump() == expected
 
 
 async def test_guest_can_read_model_display_and_usage_only_within_scope(tmp_path):
