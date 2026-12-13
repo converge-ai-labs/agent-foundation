@@ -15,18 +15,18 @@
   font-size: var(--a13n-text-body);
   color: var(--a13n-secondary);
 }
-.shortcuts,
-.summary {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
 .shortcuts {
-  gap: 2px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  min-width: 0;
 }
 .shortcuts > button {
   flex-shrink: 0;
+}
+.shortcuts > .goal:first-child {
+  margin-inline-start: -6px;
 }
 .shortcuts .shortcut {
   min-width: 28px;
@@ -348,7 +348,6 @@
   flex-shrink: 0;
 }
 .shortcuts[data-debug] {
-  flex-wrap: wrap;
   row-gap: 0;
 }
 .shortcuts[data-debug] .status {
@@ -361,7 +360,7 @@
   }
 }
 @container activity-strip (max-width: 460px) {
-  .shortcuts > button:not(.more) {
+  .shortcuts > .shortcut {
     display: none;
   }
   .shortcuts .more {

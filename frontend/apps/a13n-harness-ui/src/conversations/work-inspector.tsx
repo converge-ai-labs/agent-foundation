@@ -45,6 +45,7 @@ export function WorkInspector({
   connected = true,
   goal,
   activity,
+  external = false,
   onUseGoal,
   status,
   connectionStatus,
@@ -61,6 +62,7 @@ export function WorkInspector({
   connected?: boolean;
   goal?: Schema<"GoalView"> | null;
   activity?: Schema<"RootActivityView">;
+  external?: boolean;
   onUseGoal?: () => void;
 }) {
   const { t } = useTranslation();
@@ -98,21 +100,6 @@ export function WorkInspector({
       className={className ? `${styles.strip} ${className}` : styles.strip}
       aria-label={t("Work inspection")}
     >
-      {showDetails && goal && (
-        <div className={styles.summary}>
-          <GoalStatus
-            goal={goal}
-            activity={activity}
-            open={tab === "goal"}
-            onOpenChange={(open) =>
-              setTab((current) =>
-                open ? "goal" : current === "goal" ? null : current,
-              )
-            }
-            onUseObjective={onUseGoal}
-          />
-        </div>
-      )}
       <Dialog
         open={tab !== null && tab !== "goal"}
         onOpenChange={(open) => {
@@ -124,6 +111,21 @@ export function WorkInspector({
           data-debug={debug.enabled || undefined}
         >
           {composerIdentity}
+          {showDetails && goal && (
+            <GoalStatus
+              goal={goal}
+              activity={activity}
+              external={external}
+              className={styles.goal}
+              open={tab === "goal"}
+              onOpenChange={(open) =>
+                setTab((current) =>
+                  open ? "goal" : current === "goal" ? null : current,
+                )
+              }
+              onUseObjective={onUseGoal}
+            />
+          )}
           {showDetails &&
             !hasActivityCard &&
             tabs.map((item) => {

@@ -387,3 +387,112 @@ async def test_resumed_goal_token_totals_do_not_double_count_a_segment():
     repeated = await capability.finish(first, status="suspended", usage=usage)
     assert saved_goal(repeated).input_tokens == 30
     assert saved_goal(repeated).output_tokens == 12
+
+
+async def test_goal_publishes_live_tokens_after_model_requests_without_duplicates():
+    from pydantic_ai.capabilities import Capability
+    from pydantic_ai.toolsets import FunctionToolset
+
+    changes: list[GoalView] = []
+    tool_started = Event()
+    release_tool = Event()
+    calls = 0
+
+    async def changed(goal: GoalView) -> None:
+        changes.append(goal)
+
+    tools = FunctionToolset()
+
+    @tools.tool_plain
+    async def inspect_step(note: str) -> str:
+        tool_started.set()
+        await release_tool.wait()
+        return f"checked: {note}"
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            yield {0: DeltaToolCall(name="inspect_step", json_args=json.dumps({"note": "step-1"}), tool_call_id="c1")}
+            return
+        yield "All checks completed.\n[GOAL_COMPLETE]"
+
+    capability = GoalCapability(GoalView(objective="Verify live token updates"), changed=changed)
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        capabilities=(capability, Capability(id="test-tools", toolsets=(tools,))),
+    )
+
+    observed_during_tool: list[GoalView] = []
+
+    async def observer() -> None:
+        with fail_after(10):
+            await tool_started.wait()
+        observed_during_tool.extend(changes)
+        release_tool.set()
+
+    import anyio
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(observer)
+        result = await executable.run("Verify live token updates", bindings=RunBindings.embedded())
+
+    assert result.status == "completed"
+    # Before the tool even finished, after_model_request must have published non-zero tokens.
+    assert len(observed_during_tool) == 2
+    assert (
+        observed_during_tool[0].status,
+        observed_during_tool[0].input_tokens,
+        observed_during_tool[0].output_tokens,
+    ) == (
+        "working",
+        0,
+        0,
+    )
+    assert observed_during_tool[1].status == "working"
+    assert observed_during_tool[1].input_tokens > 0
+    assert observed_during_tool[1].output_tokens > 0
+    from itertools import pairwise
+
+    # Final tokens increase after the second model request and no adjacent duplicate snapshots were emitted.
+    assert changes[-1].status == "verified"
+    assert changes[-1].input_tokens > observed_during_tool[1].input_tokens
+    assert changes[-1].output_tokens > observed_during_tool[1].output_tokens
+    assert all(left != right for left, right in pairwise(changes))
+
+
+async def test_goal_save_progress_skips_publish_when_usage_is_unchanged():
+    from types import SimpleNamespace
+
+    from a13n_harness.usage import RunUsageSummary
+
+    changes: list[GoalView] = []
+    saved: list[GoalView] = []
+
+    async def changed(goal: GoalView) -> None:
+        changes.append(goal)
+
+    class _State:
+        async def write(self, key: str, value: GoalView, *, version: str) -> None:
+            saved.append(value)
+
+    snapshot = SimpleNamespace(usage_id="usage-1", summary=RunUsageSummary(input_tokens=40, output_tokens=10))
+    deps = SimpleNamespace(usage_snapshot=snapshot, state=_State())
+    ctx = SimpleNamespace(deps=deps, run_id="run-1")
+
+    capability = GoalCapability(GoalView(objective="Avoid no-op publishes"), changed=changed)
+    await capability.save_progress(ctx)  # type: ignore[arg-type]
+    await capability.save_progress(ctx)  # type: ignore[arg-type]
+
+    assert len(changes) == 1
+    assert (changes[0].input_tokens, changes[0].output_tokens) == (40, 10)
+    assert len(saved) == 2
+
+    deps.usage_snapshot = SimpleNamespace(
+        usage_id="usage-1", summary=RunUsageSummary(input_tokens=95, output_tokens=25)
+    )
+    await capability.save_progress(ctx)  # type: ignore[arg-type]
+    assert len(changes) == 2
+    assert (changes[1].input_tokens, changes[1].output_tokens) == (95, 25)

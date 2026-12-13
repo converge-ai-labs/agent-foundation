@@ -1,15 +1,35 @@
 .trigger {
   flex-shrink: 0;
-  margin-right: 8px;
+  min-height: 28px;
+  padding: 3px 5px;
+  gap: 6px;
   white-space: nowrap;
+}
+.trigger.trigger {
+  height: auto;
+}
+.trigger svg {
+  margin-inline: 0;
+}
+.trigger[data-popup-open] {
+  background: var(--a13n-hover);
 }
 .name {
   color: var(--a13n-text);
   font-weight: 500;
 }
 .phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--a13n-secondary);
   font-variant-numeric: tabular-nums;
+}
+.sep {
+  color: var(--a13n-tertiary);
+}
+.trigger[data-tone="success"] > svg {
+  color: var(--success-foreground);
 }
 .trigger[data-tone="warning"] > svg {
   color: var(--warning-foreground);
@@ -17,14 +37,17 @@
 .trigger[data-tone="danger"] > svg {
   color: var(--destructive);
 }
+
 .popup {
-  width: min(320px, calc(100vw - 24px));
+  width: min(340px, calc(100vw - 24px));
   max-height: min(600px, calc(100dvh - 40px));
   overflow: hidden;
   font-size: var(--a13n-text-body);
-  line-height: 1.6;
+  line-height: 1.5;
 }
 .popup > [data-slot="popover-viewport"] {
+  --viewport-inline-padding: 14px;
+  padding-block: 12px 14px;
   max-height: min(600px, calc(100dvh - 40px), var(--available-height));
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -33,84 +56,188 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 8px;
 }
-.heading h2 {
-  font-size: var(--a13n-text-body);
-  font-weight: 500;
-  color: var(--a13n-secondary);
-}
-.outcome h3 {
-  margin: 0;
-  font-size: var(--a13n-text-body);
-  font-weight: 500;
-  color: var(--a13n-text);
-}
-.outcome p {
-  margin: 8px 0 0;
-  color: var(--a13n-secondary);
-}
-.objective {
-  margin-top: 12px;
-}
-.objective button {
+.titleGroup {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 0;
-  background: none;
-  border: 0;
-  color: var(--a13n-secondary);
-  font: inherit;
-  font-size: var(--a13n-text-body);
-  cursor: pointer;
+  min-width: 0;
 }
-.objective button:hover {
+.titleGroup h2 {
+  font-size: var(--a13n-text-body);
+  font-weight: 500;
   color: var(--a13n-text);
 }
-.objective button:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 3px;
-  border-radius: 4px;
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--a13n-text-xs);
+  font-weight: 500;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: var(--a13n-surface);
+  color: var(--a13n-secondary);
 }
-.objective button svg {
-  width: 12px;
-  height: 12px;
+.badge[data-tone="success"] {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success-foreground);
 }
-.objective button[aria-expanded="true"] svg {
-  transform: rotate(180deg);
+.badge[data-tone="warning"] {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning-foreground);
 }
-.objective p {
-  margin: 8px 0 0;
+.badge[data-tone="danger"] {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive-foreground);
+}
+.close {
+  flex-shrink: 0;
+  margin-inline-end: -4px;
+  color: var(--a13n-secondary);
+}
+.close:hover {
+  color: var(--a13n-text);
+}
+
+.callout {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--a13n-surface);
+  font-size: var(--a13n-text-sm);
+  line-height: 1.5;
+}
+.callout[data-tone="success"] {
+  background: color-mix(in srgb, var(--success) 8%, transparent);
+}
+.callout[data-tone="warning"] {
+  background: color-mix(in srgb, var(--warning) 9%, transparent);
+}
+.callout[data-tone="danger"] {
+  background: color-mix(in srgb, var(--destructive) 8%, transparent);
+}
+.callout h3 {
+  margin: 0;
+  font-size: var(--a13n-text-sm);
+  font-weight: 500;
+  color: var(--a13n-text);
+}
+.callout[data-tone="success"] h3 {
+  color: var(--success-foreground);
+}
+.callout[data-tone="warning"] h3 {
+  color: var(--warning-foreground);
+}
+.callout[data-tone="danger"] h3 {
+  color: var(--destructive-foreground);
+}
+.callout p {
+  margin: 4px 0 0;
+  color: var(--a13n-secondary);
+}
+.callout > p:first-child {
+  margin-top: 0;
+  color: var(--warning-foreground);
+}
+
+.objective {
+  margin-top: 12px;
+}
+.sectionLabel {
+  display: block;
+  margin-bottom: 6px;
+  font-size: var(--a13n-text-xs);
+  font-weight: 500;
+  color: var(--a13n-secondary);
+}
+.objectiveCard {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--a13n-surface);
+}
+.objectiveCard p {
+  margin: 0;
+  color: var(--a13n-text);
+  font-size: var(--a13n-text-sm);
+  line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.objective p[data-expanded="false"] {
+.objectiveCard p[data-expanded="false"] {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
 }
+.expandToggle {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 6px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--a13n-secondary);
+  font: inherit;
+  font-size: var(--a13n-text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+.expandToggle:hover {
+  color: var(--a13n-text);
+}
+.expandToggle:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .metrics {
   display: grid;
-  gap: 4px;
+  gap: 6px;
   margin: 12px 0 0;
-  font-size: var(--a13n-text-body);
+  padding-top: 12px;
+  border-top: 1px solid var(--a13n-border-soft);
+  font-size: var(--a13n-text-xs);
+  line-height: 1.5;
   color: var(--a13n-secondary);
 }
 .metrics > div {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
   gap: 16px;
 }
 .metrics dd {
   margin: 0;
   text-align: right;
   font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--a13n-text);
+}
+.metrics dd[data-muted="true"] {
+  font-weight: 400;
+  color: var(--a13n-secondary);
+}
+
+.footer {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--a13n-border-soft);
 }
 .reuse {
-  margin: 16px 0 0 -8px;
-  color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  width: 100%;
+  justify-content: center;
+  gap: 6px;
+  font-size: var(--a13n-text-sm);
+}
+
+@media (pointer: coarse) {
+  .expandToggle {
+    min-height: 44px;
+    margin-top: 2px;
+  }
 }

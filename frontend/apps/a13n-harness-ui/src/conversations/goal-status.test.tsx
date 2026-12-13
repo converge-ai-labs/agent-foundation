@@ -30,7 +30,7 @@ it.each([
     expect(screen.queryByText(goal.objective)).toBeNull();
     fireEvent.click(button);
     expect(await screen.findByText("Check all requirements")).toBeTruthy();
-    expect(screen.getByText(/120 in/)).toBeTruthy();
+    expect(screen.getByText("120 in · 30 out")).toBeTruthy();
     expect(screen.getByText("2 / 10")).toBeTruthy();
     expect(screen.getByText(/A fresh review is required/)).toBeTruthy();
     if (status === "blocked") {
@@ -102,3 +102,148 @@ it.each([-1])(
     expect(screen.queryByText(/0 of/)).toBeNull();
   },
 );
+
+it("omits running boilerplate and shows honest token states before usage arrives", async () => {
+  const view = render(
+    <GoalStatus
+      goal={{
+        objective: "Run verification",
+        status: "working",
+        iteration: 0,
+        max_iterations: 10,
+        input_tokens: 0,
+        output_tokens: 0,
+      }}
+      activity={{ state: "running" }}
+      open
+    />,
+  );
+  expect(screen.queryByRole("heading", { level: 3 })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  expect(screen.getByText("Pending")).toBeTruthy();
+  expect(screen.queryByText(/0 in/)).toBeNull();
+
+  view.rerender(
+    <GoalStatus
+      goal={{
+        objective: "Run verification",
+        status: "working",
+        iteration: 0,
+        max_iterations: 10,
+        input_tokens: 0,
+        output_tokens: 0,
+      }}
+      activity={{ state: "running" }}
+      external
+      open
+    />,
+  );
+  const afterTurn = screen.getByText("After turn");
+  expect(afterTurn.getAttribute("title")).toContain("ACP");
+
+  view.rerender(
+    <GoalStatus
+      goal={{
+        objective: "Run verification",
+        status: "suspended",
+        iteration: 0,
+        max_iterations: 10,
+        input_tokens: 0,
+        output_tokens: 0,
+      }}
+      external
+      open
+    />,
+  );
+  expect(screen.getByText("After turn").getAttribute("title")).toContain("ACP");
+
+  view.rerender(
+    <GoalStatus
+      goal={{
+        objective: "Run verification",
+        status: "verified",
+        iteration: 1,
+        max_iterations: 10,
+        input_tokens: 0,
+        output_tokens: 0,
+      }}
+      open
+    />,
+  );
+  expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(
+    "Verified by the Agent",
+  );
+  expect(screen.getByText("Not reported")).toBeTruthy();
+
+  view.rerender(
+    <GoalStatus
+      goal={{
+        objective: "Run verification",
+        status: "verified",
+        iteration: 1,
+        max_iterations: 10,
+        input_tokens: 12420,
+        output_tokens: 1835,
+      }}
+      open
+    />,
+  );
+  const compact = screen.getByText("12.4k in · 1.8k out");
+  expect(compact.getAttribute("title")).toBe("12,420 in · 1,835 out");
+});
+
+it("shows the objective expand toggle only when the clamped text overflows", () => {
+  const scrollHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollHeight",
+  );
+  const clientHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "clientHeight",
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get() {
+      return this.tagName === "P" ? 120 : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.tagName === "P" ? 60 : 0;
+    },
+  });
+  try {
+    render(
+      <GoalStatus
+        goal={{
+          objective: "A very long objective ".repeat(20),
+          status: "working",
+          iteration: 0,
+          max_iterations: 10,
+        }}
+        open
+      />,
+    );
+    const toggle = screen.getByRole("button", { name: "Show more" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    const collapse = screen.getByRole("button", { name: "Show less" });
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+  } finally {
+    if (scrollHeight) {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        "scrollHeight",
+        scrollHeight,
+      );
+    }
+    if (clientHeight) {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        "clientHeight",
+        clientHeight,
+      );
+    }
+  }
+});
