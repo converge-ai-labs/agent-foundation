@@ -4065,6 +4065,8 @@
   "Docs": "文档",
   "Service URL": "Service URL",
   "Agent ID": "Agent ID",
+  "Agent and Skills": "Agent 与 Skill",
+  "Matches recorded Agent identity. Traces without this correlation are excluded.": "匹配记录的 Agent 身份。缺少此关联的 Trace 不会被选中。",
   "Copy API key": "复制 API 密钥",
   "Copy now. This key is shown only once.": "请立即复制，密钥仅显示一次。",
   "Set A13N_API_KEY in your server environment.": "将 A13N_API_KEY 配置在服务端环境变量中。",

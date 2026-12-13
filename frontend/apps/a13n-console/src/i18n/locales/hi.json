@@ -3942,6 +3942,8 @@
   "Docs": "दस्तावेज़",
   "Service URL": "Service URL",
   "Agent ID": "Agent ID",
+  "Agent and Skills": "Agent और Skills",
+  "Matches recorded Agent identity. Traces without this correlation are excluded.": "रिकॉर्ड की गई Agent पहचान से मिलान करता है। इस संबंध के बिना वाले Trace शामिल नहीं होते।",
   "Copy API key": "API कुंजी कॉपी करें",
   "Copy now. This key is shown only once.": "अभी कॉपी करें। यह कुंजी केवल एक बार दिखाई जाती है।",
   "Set A13N_API_KEY in your server environment.": "अपने सर्वर एनवायरनमेंट में A13N_API_KEY सेट करें।",
