@@ -117,13 +117,19 @@ class McpInteraction:
         if self.request.mode == "permission" and self.request.permission is not None:
             options = self.request.permission.options
             stripped = text.strip()
-            for option in options:
-                if stripped == option.option_id:
-                    return McpInputResponse(action="accept", content={"option": option.option_id})
-            chosen = resolve_choice(stripped, tuple(option.name for option in options), multiple=False)
-            assert isinstance(chosen, str)
-            matched = next(option for option in options if option.name == chosen)
-            return McpInputResponse(action="accept", content={"option": matched.option_id})
+            if stripped.isdecimal():
+                index = int(stripped) - 1
+                if not 0 <= index < len(options):
+                    raise ValueError(f"Choose a permission option from 1 to {len(options)}.")
+                option = options[index]
+            else:
+                matches = [option for option in options if stripped in (option.option_id, option.name)]
+                if len(matches) > 1:
+                    raise ValueError("Ambiguous permission option. Use its displayed number.")
+                if not matches:
+                    raise ValueError("Unknown permission option. Use a displayed number, name, or option ID.")
+                option = matches[0]
+            return McpInputResponse(action="accept", content={"option": option.option_id})
         if self.request.mode == "question":
             question = self.request.questions[self.position]
             answer = resolve_choice(

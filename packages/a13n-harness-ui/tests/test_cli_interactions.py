@@ -349,27 +349,39 @@ async def test_rejected_steering_can_be_recovered_without_overwriting_newer_draf
 
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def reject(message, *, skill_references):
+    async def reject(message, *, receipt_id, skill_references):
         entered.set()
         await release.wait()
         raise ValueError("Receipt is no longer running")
 
-    backend = Mock(spec=SessionBackend)
+    backend = Mock(spec=SessionBackend, thread_id="thread-one", receipt_id="receipt-original")
     backend.steer = AsyncMock(side_effect=reject)
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         shell = CliShell(CliRequest(), directory=tmp_path)
         shell.backend = backend
-        task = asyncio.create_task(shell.handle("/steer important guidance"))
-        await asyncio.wait_for(entered.wait(), 3)
-        shell.composer.buffer.document = Document("new draft")
-        release.set()
-        await task
-        assert shell.composer.text == "new draft"
-        await shell.command(shell.registry.parse("/recover"))
-        assert shell.composer.text == "/steer important guidance"
-        from a13n_harness_ui.thread_files import ComposerInput
+        shell.ready = True
+        shell.job_kind = "run"
+        shell.job = asyncio.create_task(asyncio.Event().wait())
+        try:
+            shell.composer.text = "/steer important guidance"
+            shell._submit_composer(shell.composer.buffer)
+            task = shell._input_task
+            assert task is not None
+            await asyncio.wait_for(entered.wait(), 3)
+            shell.composer.buffer.document = Document("new draft")
+            release.set()
+            await task
+            assert shell.composer.text == "new draft"
+            await shell.command(shell.registry.parse("/recover"))
+            assert shell.composer.text == "/steer important guidance"
+            from a13n_harness_ui.thread_files import ComposerInput
 
-        backend.steer.assert_awaited_once_with(ComposerInput(("important guidance",)), skill_references=())
+            backend.steer.assert_awaited_once_with(
+                ComposerInput(("important guidance",)), receipt_id="receipt-original", skill_references=()
+            )
+        finally:
+            shell.job.cancel()
+            await asyncio.gather(shell.job, return_exceptions=True)
 
 
 def _shell_approval(**changes) -> DecisionInteraction:

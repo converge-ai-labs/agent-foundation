@@ -1,4 +1,4 @@
-"""Terminal-only paste folding. The submitted value is always expanded text."""
+"""Terminal-only paste folding, preserving visible draft markers until submission."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ class PendingPastes:
         return marker
 
     def expand(self, text: str) -> str:
+        """Resolve markers as content, after identifying explicit command prefixes."""
         # One pass: pasted data that happens to contain another marker is literal.
         if not self._values:
             return text

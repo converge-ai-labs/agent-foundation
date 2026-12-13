@@ -1191,23 +1191,24 @@ class SessionBackend:
                 self.status.goal = operation.goal
                 self.status.main_account = operation.main_account
             finally:
-                pump.cancel()
-                with suppress(asyncio.CancelledError):
-                    await pump
                 self.receipt_id = None
                 try:
-                    for event in subscription.drain_pending():
-                        usage_changed = ingest(event)
-                        await flush_updates(usage_changed)
-                    if renderer.display_gap:
-                        await restore_display(refresh=True)
-                except HarnessUiError as error:
-                    if recover_delivery(error):
-                        await flush_updates(True)
+                    pump.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await pump
+                    try:
+                        for event in subscription.drain_pending():
+                            usage_changed = ingest(event)
+                            await flush_updates(usage_changed)
+                        if renderer.display_gap:
+                            await restore_display(refresh=True)
+                    except HarnessUiError as error:
+                        if recover_delivery(error):
+                            await flush_updates(True)
                 finally:
-                    # Children can outlive this root subscription. Without live
-                    # observation, a running snapshot is no longer current.
-                    renderer.end_process_observations()
+                    # Detached children may keep running; the terminal no longer
+                    # has a live subscription or needs its item patch baselines.
+                    renderer.end_live_observation()
                 renderer.finish()
                 # The ledger includes terminal/failed/cancelled observations and
                 # repairs live gaps. Replace, rather than add, after draining.

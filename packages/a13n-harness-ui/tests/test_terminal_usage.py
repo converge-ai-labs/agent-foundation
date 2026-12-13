@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,7 +18,16 @@ from a13n_harness_ui.interactive.rendering import Status
 from a13n_harness_ui.interactive.shell import CliShell
 from a13n_harness_ui.interactive.transcript import Transcript
 from a13n_harness_ui.interactive.usage import thread_usage_text
-from a13n_harness_ui.storage.usage import ModelUsageGroup, ModelUsageView, ThreadUsageView, UsageTotals
+from a13n_harness_ui.settings import StorageSettings
+from a13n_harness_ui.storage.database import open_database, transaction
+from a13n_harness_ui.storage.models import ThreadRecord
+from a13n_harness_ui.storage.usage import (
+    ModelUsageGroup,
+    ModelUsageView,
+    ThreadUsageRepository,
+    ThreadUsageView,
+    UsageTotals,
+)
 from a13n_harness_ui.surfaces import AgentSourceView, PeerSessionCost
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
@@ -66,39 +76,67 @@ def _view() -> ThreadUsageView:
     )
 
 
-def test_acp_cache_coverage_survives_live_recording_restore_and_reset():
+@pytest.mark.anyio
+@pytest.mark.usefixtures("migrated_databases")
+async def test_acp_cache_coverage_survives_ledger_projection_and_toolbar_reset(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
     record = ModelUsageRecord(
         record_id="model-legacy",
         run_id="run-acp",
         response_ordinal=1,
         agent_instance_id="agent-acp",
         response_state="complete",
-        response_timestamp=datetime.now(UTC),
+        response_timestamp=now,
         request_usage=BoundedRequestUsage(input_tokens=100, output_tokens=20, cache_read_tokens=60),
         source="acp",
     )
-    status = Status()
-    status.record_usage(record)
-    status.record_usage(record)
-    assert status.requests == 1
-    assert status.cache_rate_text == "50.0%"
-    assert "Cache read 60 · cache write unknown" in status.usage_details()
-
-    status.restore_usage(replace(_totals(1, 100, 20), unknown_cache_reads=1, unknown_cache_writes=1))
-    assert "cache --" in status.line(100)
-    assert "Cache read unknown · cache write unknown" in status.usage_details()
-
-    status.reset_usage()
     explicit_zero = record.request_usage.model_copy(
         update={"cache_read_tokens": 0, "details": {"cached_read_tokens": 0, "cached_write_tokens": 0}}
     )
-    status.record_usage(record.model_copy(update={"request_usage": explicit_zero}))
-    assert status.cache_rate_text == "0.0%"
-    assert "Cache read 0 · cache write 0" in status.usage_details()
-    omitted = explicit_zero.model_copy(update={"details": {"cached_write_tokens": 0}})
-    status.record_usage(record.model_copy(update={"record_id": "model-omitted", "request_usage": omitted}))
-    assert status.cache_rate_text == "--"
-    assert "Cache read unknown · cache write 0" in status.usage_details()
+    status = Status()
+    async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
+        async with transaction(database.sessions) as session:
+            session.add_all(
+                ThreadRecord(
+                    thread_id=thread_id,
+                    created_at=now,
+                    updated_at=now,
+                    initial_state_schema_version="1",
+                    initial_state_digest="a" * 64,
+                )
+                for thread_id in ("legacy", "reported", "empty")
+            )
+        ledger = ThreadUsageRepository(database.sessions)
+        for _ in range(2):
+            await ledger.append(thread_id="legacy", records=(record,))
+        view = await ledger.snapshot(thread_id="legacy")
+        status.restore_usage(view.combined)
+        assert status.requests == 1
+        assert status.cache_rate_text == "50.0%"
+        assert "Cache read 60 (50.0%) · Cache write unknown" in thread_usage_text(view)
+
+        await ledger.append(thread_id="reported", records=(record.model_copy(update={"request_usage": explicit_zero}),))
+        view = await ledger.snapshot(thread_id="reported")
+        status.restore_usage(view.combined)
+        assert status.requests == 1
+        assert status.cache_rate_text == "0.0%"
+        assert "Cache read 0 (0.0%) · Cache write 0" in thread_usage_text(view)
+
+        omitted = explicit_zero.model_copy(update={"details": {"cached_write_tokens": 0}})
+        await ledger.append(
+            thread_id="reported",
+            records=(record.model_copy(update={"record_id": "model-omitted", "request_usage": omitted}),),
+        )
+        view = await ledger.snapshot(thread_id="reported")
+        status.restore_usage(view.combined)
+        assert status.requests == 2
+        assert "cache --" in status.line(100)
+        assert "Cache read unknown · Cache write 0" in thread_usage_text(view)
+
+        view = await ledger.snapshot(thread_id="empty")
+        status.restore_usage(view.combined)
+        assert status.requests == 0 and status.usage is None
+        assert "No recorded usage yet" in thread_usage_text(view)
 
 
 def test_usage_reports_scoped_acp_cache_coverage_and_attribution():

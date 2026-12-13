@@ -73,15 +73,6 @@ def resolve_theme(
     return _resolved_theme("dark", "fallback")
 
 
-def fallback_theme(preference: object) -> ResolvedTheme:
-    """Resolve without terminal I/O, for construction and non-interactive use."""
-    if preference == "light":
-        return _resolved_theme("light", "config")
-    if preference == "dark":
-        return _resolved_theme("dark", "config")
-    return _resolved_theme("dark", "fallback")
-
-
 def activity_colors(theme: ResolvedTheme) -> dict[str, str]:
     """Semantic task/process colors shared by Rich and prompt_toolkit."""
     if theme.source != "config":

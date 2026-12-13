@@ -12,6 +12,7 @@ from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.interactive.history import restore_transcript
 from a13n_harness_ui.interactive.inline_attachments import AttachmentBuffer, InlineAttachments
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
+from a13n_harness_ui.interactive.selection import Choice
 from a13n_harness_ui.interactive.shell import CliShell
 from a13n_harness_ui.surfaces import TranscriptEntry, TranscriptPage, TranscriptPart
 from a13n_harness_ui.thread_files import AttachmentUpload
@@ -224,18 +225,15 @@ async def test_pending_selected_content_survives_interaction_submission(monkeypa
         buffer.document = original
         answers = []
 
-        async def handle(text, **kwargs):
+        async def handle(text):
             answers.append(text)
 
-        monkeypatch.setattr(shell, "handle", handle)
         terminal = asyncio.create_task(shell.app.run_async())
         try:
             await _until(lambda: shell.app.is_running)
             pipe.send_text("\x16")
             assert await asyncio.to_thread(entered.wait, 3)
-            shell._save_draft()
-            # Model an interaction answer through the real Enter/reset/retain path.
-            shell.menu_handler = handle
+            shell.open_menu("Pending interaction", (Choice("answer", "Answer"),), handle, announce=False)
             pipe.send_text("answer\r")
             await _until(lambda: answers == ["answer"])
             assert shell._pending_attachments

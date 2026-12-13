@@ -175,7 +175,7 @@ async def test_root_display_recovers_tool_results_and_keeps_streaming_before_com
             assert _text(renderer).count("Recovered answer, still live.") == 1
             assert "Recovered final answer" not in _text(renderer)
             app.submit_thread.assert_awaited_once()
-            assert not hub._subscribers
+            assert not hub._subscribers and not renderer._display_items
             return
         assert not task.done()
         assert len(hub._subscribers) == 1
@@ -193,7 +193,7 @@ async def test_root_display_recovers_tool_results_and_keeps_streaming_before_com
         assert _text(renderer).count("Recovered answer, still live.") == (2 if loss == "overflow-child" else 1)
         assert ("Recovered final answer" in _text(renderer)) == (loss == "overflow-child")
         app.submit_thread.assert_awaited_once()
-        assert not hub._subscribers
+        assert not hub._subscribers and not renderer._display_items
     finally:
         resume.set()
         finish.set()

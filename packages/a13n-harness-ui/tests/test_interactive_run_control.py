@@ -50,6 +50,7 @@ async def test_cancel_is_receipt_owned_and_session_is_reusable(
         result = await asyncio.wait_for(job, timeout=5)
         assert "cancel" in result.lower()
         assert "Never reached" not in renderer.drain()
+        assert not renderer._display_items
         assert await app.active_root_operation(backend.thread_id) is None
         if mode == "goal":
             assert backend.status.goal.status == "cancelled"

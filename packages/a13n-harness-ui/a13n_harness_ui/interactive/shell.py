@@ -7,9 +7,10 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Coroutine, Generator
 from contextlib import aclosing, suppress
+from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from anyio import CancelScope
@@ -81,6 +82,47 @@ if TYPE_CHECKING:
 
     from .backend import SessionBackend
     from .decisions import DecisionInteraction
+
+
+_LOCAL_COMMANDS = frozenset({"help", "mode", "status", "quit", "cancel", "theme", "mouse"})
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _InputTarget:
+    backend: SessionBackend | None
+    thread_id: str | None
+    receipt: str | None
+    interaction: McpInteraction | DecisionInteraction | None
+    request_id: str | None
+    step: tuple[int | str | None, ...]
+    selection: Selection | None
+    menu: Callable[[str | tuple[str, ...]], Awaitable[None]] | None
+    card: QuestionCard | None
+    busy: bool
+
+    def matches(self, other: _InputTarget) -> bool:
+        return (
+            self.backend is other.backend
+            and self.thread_id == other.thread_id
+            and self.receipt == other.receipt
+            and self.interaction is other.interaction
+            and self.request_id == other.request_id
+            and self.step == other.step
+            and self.selection is other.selection
+            and self.menu is other.menu
+            and self.card is other.card
+            and self.busy == other.busy
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Submission:
+    kind: Literal["shell", "command", "steer", "mcp", "decision", "menu", "prompt"]
+    target: _InputTarget
+    draft: Document
+    text: str
+    invocation: Invocation | None = None
+    unmatched_slash: bool = False
 
 
 class SlashCompleter(Completer):
@@ -909,14 +951,25 @@ class CliShell:
             self._notes_thread = thread_id
 
     async def _activate_decisions(self) -> None:
+        backend = self.backend
         if (
-            self.backend is None
+            backend is None
             or self.closing
             or (self.menu_handler is not None and not self._async_question_picker)
             or self.mcp_input is not None
         ):
             return
-        pending = await self.backend.interaction()
+        thread_id, previous = backend.thread_id, self.interaction
+        pending = await backend.interaction()
+        if (
+            self.backend is not backend
+            or backend.thread_id != thread_id
+            or self.interaction is not previous
+            or self.closing
+            or (self.menu_handler is not None and not self._async_question_picker)
+            or self.mcp_input is not None
+        ):
+            return
         if pending is None:
             if self.interaction is not None:
                 self.interaction = None
@@ -1071,27 +1124,34 @@ class CliShell:
             self.app.layout.focus(self.composer)
         self.bell()
 
-    async def _answer_mcp_input(self, text: str) -> None:
+    async def _answer_mcp_input(self, text: str, *, draft: Document | None = None) -> None:
         interaction, backend = self.mcp_input, self.backend
         if interaction is None or backend is None or backend.thread_id is None:
             return
+        thread_id, request_id = backend.thread_id, interaction.request.request_id
+        generation = self._draft_generation
         try:
             response = interaction.answer(text)
-            if response is None:
-                self._interaction_activity()
-                self.emit(interaction.prompt())
-                return
-            await backend.app.respond_mcp_input(backend.thread_id, interaction.request.request_id, response)
-            if self.mcp_input is interaction:
+        except ValueError as exc:
+            self.emit(f"MCP answer not submitted: {exc}")
+            self._restore_rejected_command(text, generation, draft=draft)
+            return
+        if response is None:
+            self._interaction_activity()
+            self.emit(interaction.prompt())
+            return
+        try:
+            await backend.app.respond_mcp_input(thread_id, request_id, response)
+        except Exception as exc:
+            self.emit(f"MCP response failed: {exc}. Check the pending request before explicitly retrying.")
+            if self.mcp_input is interaction and self.backend is backend and backend.thread_id == thread_id:
+                self._restore_rejected_command(text, generation, draft=draft)
+        else:
+            if self.mcp_input is interaction and self.backend is backend and backend.thread_id == thread_id:
                 self.mcp_input = None
                 self._restore_draft()
             self.emit("MCP response accepted. The active operation remains owned by the App.")
-            await self._activate_mcp_inputs()
-        except Exception as exc:
-            self.emit(f"MCP response failed: {exc}. Check the pending request before explicitly retrying.")
-            if self.mcp_input is interaction:
-                self.composer.buffer.reset(document=Document(text, len(text)))
-            await self._activate_mcp_inputs()
+        await self._activate_mcp_inputs()
 
     def _emit_decision(self) -> None:
         from a13n_harness_ui.surfaces import StructuredQuestionRequestView
@@ -1314,45 +1374,23 @@ class CliShell:
         self.app.create_background_task(self.cancel())
 
     def _submit_async_question_command(self, text: str) -> bool:
-        if not text.startswith("/") or self.registry.lookup(text) is None:
+        command = self.registry.lookup(text) if text.startswith("/") else None
+        if command is None and not text.startswith("!"):
             return False
         self._submit_question(text)
         return True
 
     def _submit_question(self, text: str) -> None:
-        if self.busy and not (text.startswith("/") and self.registry.lookup(text) is not None):
-            if self.question_card is not None:
-                self.question_card.error = "Wait for the current action to finish before confirming an answer."
-            return
-        if self._input_task is None or self._input_task.done():
-            self._input_task = asyncio.create_task(self._answer_question(text))
-
-    async def _answer_question(self, text: str) -> None:
         card = self.question_card
         if card is None:
             return
-        if text.startswith("/") and self.registry.lookup(text) is not None:
-            try:
-                invocation = self.registry.parse(text, busy=self.busy)
-                if invocation.command.name not in {
-                    "help",
-                    "mode",
-                    "status",
-                    "quit",
-                    "cancel",
-                    "theme",
-                    "mouse",
-                    "review",
-                }:
-                    raise ValueError("Finish this interaction or /cancel first. Your input is preserved.")
-                self.emit(f"Command accepted: /{invocation.command.name}")
-                await self.command(invocation)
-            except Exception as exc:
-                card.error = str(exc)
+        try:
+            submission = self._prepare_submission(Document(text), card=True)
+        except ValueError as exc:
+            card.error = str(exc)
             return
-        if text.startswith("/"):
-            self.emit("No matching command; treating the original input as plain text.")
-        await self.decision_answer(text)
+        if submission is not None:
+            self._input_task = asyncio.create_task(self._dispatch_submission(submission, preserve_card=True))
 
     def bell(self) -> None:
         with suppress(OSError):
@@ -1412,6 +1450,118 @@ class CliShell:
                 last_second = second
                 self.app.invalidate()
 
+    def _input_target(self) -> _InputTarget:
+        interaction = self.mcp_input or self.interaction
+        card = self.question_card
+        step: tuple[int | str | None, ...] = ()
+        request_id = None
+        if interaction is not None:
+            request_id = interaction.request.request_id
+            if isinstance(interaction, McpInteraction):
+                step = (interaction.position,)
+            else:
+                step = (interaction.index, interaction.question_index, interaction.editor)
+        elif card is not None and isinstance(card.interaction, AsyncQuestionDraft):
+            request_id = card.interaction.request.execution_id
+            step = (card.interaction.question_index,)
+        backend = self.backend
+        return _InputTarget(
+            backend,
+            backend.thread_id if backend is not None else None,
+            backend.receipt_id if backend is not None else None,
+            interaction,
+            request_id,
+            step,
+            self.selection,
+            self.menu_handler,
+            card,
+            self.busy,
+        )
+
+    def _prepare_submission(self, draft: Document, *, card: bool = False) -> _Submission | None:
+        target = self._input_target()
+        raw = draft.text
+        # Only the visible document can select shell or slash syntax. Expansion
+        # supplies command arguments or literal input, never a command prefix.
+        bang = raw.startswith("!")
+        slash = raw.startswith("/")
+        command = self.registry.lookup(raw) if slash else None
+        text = raw if card else self.pastes.expand(raw)
+        pending_task = self._input_task is not None and not self._input_task.done()
+        if bang:
+            self._validate_local_shell(text)
+        if not card and self.inline.tokens(text):
+            self.inline.compile(text)
+            if bang or (command is not None and command.name != "steer"):
+                raise ValueError("Attachments belong to prompts, not commands. Your draft is preserved.")
+        if bang:
+            return _Submission("shell", target, draft, text)
+        if command is not None:
+            name = command.name
+            if name == "btw" and self._side_entry_blocked():
+                raise ValueError(
+                    "Finish the active interaction before opening a side question. Your draft is preserved."
+                )
+            if (card or target.interaction or target.menu) and name not in _LOCAL_COMMANDS | {"review"}:
+                raise ValueError("Finish this interaction or /cancel first. Your input is preserved.")
+            if not self.ready and name not in _LOCAL_COMMANDS:
+                raise ValueError("Still preparing. Your draft is preserved; /help is available.")
+            if pending_task and (card or name not in _LOCAL_COMMANDS | {"btw"}):
+                raise ValueError("Finishing the previous action. Your input is preserved.")
+            invocation = self.registry.parse(text, busy=target.busy)
+            if name == "steer":
+                if not self.can_steer:
+                    raise ValueError("No running receipt accepts steering. Your draft is preserved.")
+                return _Submission("steer", target, draft, invocation.arguments[0])
+            return _Submission("command", target, draft, text, invocation=invocation)
+        if card and target.busy:
+            raise ValueError("Wait for the current action to finish before confirming an answer.")
+        if pending_task or not self.ready:
+            raise ValueError("Finishing the previous action. Your draft is preserved.")
+        if not card and target.selection is not None and self.selector_focused and not raw.strip():
+            text = target.selection.answer()
+        if isinstance(target.interaction, McpInteraction):
+            kind = "mcp"
+        elif target.menu is not None:
+            kind = "menu"
+        elif target.interaction is not None:
+            if target.busy:
+                raise ValueError("Wait for the current action to finish before confirming an answer.")
+            kind = "decision"
+        elif not text.strip():
+            return None
+        elif target.busy:
+            if not self.can_steer:
+                raise ValueError("Still preparing or working. Your draft is preserved; /cancel stops active work.")
+            kind = "steer"
+        else:
+            kind = "prompt"
+        return _Submission(kind, target, draft, text, unmatched_slash=slash)
+
+    def _submit_composer(self, buffer: Buffer) -> None:
+        try:
+            submission = self._prepare_submission(buffer.document)
+        except ValueError as exc:
+            self.emit(str(exc))
+            return
+        if submission is None:
+            return
+        if submission.invocation is not None and submission.invocation.command.name == "btw":
+            if self._side_action is None or self._side_action.done():
+                self._side_action = self.app.create_background_task(
+                    self._dispatch_submission(submission, side_buffer=buffer)
+                )
+            return
+        if submission.target.interaction is None and submission.target.menu is None:
+            # Plain history recalls labels as text, never resurrects attachments.
+            buffer.text = self.inline.display(submission.text)
+            buffer.append_to_history()
+        buffer.reset()
+        if self._input_task is not None and not self._input_task.done():
+            self.app.create_background_task(self._dispatch_submission(submission))
+        else:
+            self._input_task = asyncio.create_task(self._dispatch_submission(submission))
+
     def _bindings(self) -> KeyBindingsBase:
         keys = KeyBindings()
 
@@ -1428,122 +1578,7 @@ class CliShell:
                     event.current_buffer.complete_state = None
                     return
                 event.current_buffer.complete_state = None
-            text = event.current_buffer.text
-            if text.split(maxsplit=1)[:1] == ["/btw"] and text.startswith("/btw"):
-                if self._side_entry_blocked():
-                    self.emit("Finish the active interaction before opening a side question. Your draft is preserved.")
-                    return
-                if self._side_action is not None and not self._side_action.done():
-                    return
-                buffer = event.current_buffer
-                document = buffer.document
-
-                async def open_question() -> None:
-                    try:
-                        if self.inline.tokens(text):
-                            raise ValueError("Side questions accept text only.")
-                        invocation = self.registry.parse(self.pastes.expand(text), busy=self.busy)
-                        await self.command(invocation)
-                        if buffer.document == document:
-                            buffer.reset()
-                    except Exception as exc:
-                        self.emit(str(exc))
-
-                self._side_action = event.app.create_background_task(open_question())
-                return
-            if self.mcp_input is not None and not (text.startswith("/") and self.registry.lookup(text) is not None):
-                if self._input_task is None or self._input_task.done():
-                    event.current_buffer.reset()
-                    self._input_task = asyncio.create_task(self._answer_mcp_input(self.pastes.expand(text)))
-                return
-            steering_receipt: str | None = None
-            invocation: Invocation | None = None
-            if self.selection is not None and self.selector_focused and not text.strip():
-                try:
-                    text = self.selection.answer()
-                except ValueError as exc:
-                    self.emit(str(exc))
-                    return
-            try:
-                if self.inline.tokens(text):
-                    self.inline.compile(self.pastes.expand(text))
-                    command = self.registry.lookup(text) if text.startswith("/") else None
-                    if text.startswith("!") or (command is not None and command.name != "steer"):
-                        raise ValueError("Attachments belong to prompts, not commands. Your draft is preserved.")
-                if text.startswith("/") and self.registry.lookup(text) is not None:
-                    invocation = self.registry.parse(text, busy=self.busy)
-                    name = invocation.command.name
-                    local = {"help", "mode", "status", "quit", "cancel", "theme", "mouse"}
-                    if not self.ready and name not in local:
-                        raise ValueError("Still preparing. Your draft is preserved; /help is available.")
-                    if (self.interaction or self.menu_handler) and name not in local | {"review"}:
-                        raise ValueError("Finish this interaction or /cancel first. Your input is preserved.")
-                    if self._input_task is not None and not self._input_task.done() and name not in local:
-                        raise ValueError("Finishing the previous action. Your input is preserved.")
-                    if name == "steer":
-                        if not self.can_steer:
-                            raise ValueError("No running receipt accepts steering. Your draft is preserved.")
-                        assert self.backend is not None
-                        steering_receipt = self.backend.receipt_id
-                        text = invocation.arguments[0]
-                elif text.startswith("!"):
-                    self._validate_local_shell(text)
-                elif self._async_question_picker:
-                    pass  # The picker is local even when the Run is streaming.
-                elif (self._input_task is not None and not self._input_task.done()) or not self.ready:
-                    raise ValueError("Finishing the previous action. Your draft is preserved.")
-                elif not text.strip() and not self.images:
-                    return
-                elif self.busy:
-                    if not self.can_steer:
-                        raise ValueError(
-                            "Still preparing or working. Your draft is preserved; /cancel stops active work."
-                        )
-                    assert self.backend is not None
-                    # Freeze at Enter, before scheduling: never retarget a later Run.
-                    steering_receipt = self.backend.receipt_id
-            except ValueError as exc:
-                self.emit(str(exc))
-                return
-            if self._async_question_picker:
-                handler = self.menu_handler
-
-                async def answer_picker() -> None:
-                    # Esc, the watcher, or an earlier Enter can close this menu
-                    # before the task runs. Its input must never become chat input.
-                    if self.menu_handler is handler and self.history_browser is None and self.resume_browser is None:
-                        if invocation is not None:
-                            await self.handle(text)
-                        else:
-                            await self.menu_answer(text)
-
-                event.current_buffer.reset()
-                event.app.create_background_task(answer_picker())
-                return
-            self._submitted_draft = event.current_buffer.document
-            text = self.pastes.expand(text)
-            if self.interaction is None and self.menu_handler is None:
-                # Plain history recalls labels as text, never resurrects attachments.
-                event.current_buffer.text = self.inline.display(text)
-                event.current_buffer.append_to_history()
-            event.current_buffer.reset()
-            # Reset clears undo history, but saved drafts and pending insertions
-            # can still restore selected attachments or folded text.
-            retained_drafts = tuple(
-                document.text
-                for document in (self._saved_draft, self._recoverable, self._submitted_draft, self._sending_draft)
-                if document is not None
-            ) + tuple(
-                text
-                for insertion in self._pending_attachments.values()
-                for text in (insertion.before.text, insertion.after.text)
-            )
-            self.pastes.retain(retained_drafts)
-            self.inline.retain((text, *self.clipboard.texts, *retained_drafts))
-            if self._input_task is not None and not self._input_task.done():
-                self.app.create_background_task(self.handle(text, steering_receipt=steering_receipt))
-            else:
-                self._input_task = asyncio.create_task(self.handle(text, steering_receipt=steering_receipt))
+            self._submit_composer(event.current_buffer)
 
         selecting = Condition(lambda: self.selection is not None and self.selector_focused and not self.composer.text)
 
@@ -2282,7 +2317,13 @@ class CliShell:
         validate_local_shell_support()
         if not text[1:].strip():
             raise ValueError("Usage: !command — run a command on this host, outside the model Sandbox.")
-        if self.busy or self.interaction is not None or self.menu_handler is not None or not self.ready:
+        if (
+            self.busy
+            or not self.ready
+            or any(
+                value is not None for value in (self.interaction, self.mcp_input, self.menu_handler, self.question_card)
+            )
+        ):
             raise ValueError(
                 "Finish active work or /cancel before running a local shell command. Your draft is preserved."
             )
@@ -2297,22 +2338,38 @@ class CliShell:
         await run_local_shell(command, self.directory, self.renderer.local_shell)
         return ""
 
-    async def handle(self, text: str, *, steering_receipt: str | None = None) -> None:
-        slash_command = text.startswith("/") and self.registry.lookup(text) is not None
-        if text.startswith("/") and not slash_command:
+    async def _dispatch_submission(
+        self, submission: _Submission, *, preserve_card: bool = False, side_buffer: Buffer | None = None
+    ) -> None:
+        target, draft, text = submission.target, submission.draft, submission.text
+        if (
+            self.closing
+            or self.history_browser is not None
+            or self.resume_browser is not None
+            or not target.matches(self._input_target())
+            or (side_buffer is not None and self._side_entry_blocked())
+        ):
+            if not preserve_card and side_buffer is None and draft.text:
+                self._recoverable = draft
+                self.emit("The input target changed. Nothing was sent. /recover restores your draft.")
+            else:
+                self.emit("The input target changed. Nothing was sent.")
+            return
+        generation = self._draft_generation
+        if submission.unmatched_slash:
             self.emit("No matching command; treating the original input as plain text.")
-        if steering_receipt is not None:
-            draft = self._submitted_draft or Document(text, len(text))
-            self._submitted_draft = None
+        if submission.kind == "steer":
+            assert target.backend is not None and target.receipt is not None
             self._sending_draft = draft
             self._draft_generation += 1
             generation = self._draft_generation
             try:
-                assert self.backend is not None
+                if not self.can_steer:
+                    raise ValueError("No running receipt accepts steering. Your guidance was not sent.")
                 prompt = self.inline.compile(text)
-                result = await self.backend.steer(
+                result = await target.backend.steer(
                     prompt,
-                    receipt_id=steering_receipt,
+                    receipt_id=target.receipt,
                     skill_references=self.registry.skill_references(prompt),
                 )
                 self.emit(result)
@@ -2324,36 +2381,63 @@ class CliShell:
                 self._restore_rejected_command(text, generation, draft=draft)
             finally:
                 self._sending_draft = None
-            return
-        if text.startswith("!"):
+        elif submission.kind == "shell":
             try:
-                if self.inline.tokens(text):
-                    raise ValueError("Attachments cannot be passed to a local shell command.")
                 self._validate_local_shell(text)
             except ValueError as exc:
                 self.emit(str(exc))
-                self._restore_rejected_command(text, self._draft_generation)
+                self._restore_rejected_command(text, generation, draft=draft)
                 return
             self.launch(self._local_shell(text[1:]), kind="local shell", failure_input=text)
-            return
-        if slash_command:
-            generation = self._draft_generation
+        elif submission.kind == "command":
+            invocation = submission.invocation
+            assert invocation is not None
+            if invocation.command.name == "goal":
+                self._submitted_draft = draft
             try:
-                invocation = self.registry.parse(text, busy=self.busy)
                 self.emit(f"Command accepted: /{invocation.command.name}")
                 await self.command(invocation)
+                if side_buffer is not None and side_buffer.document == draft:
+                    side_buffer.reset()
             except Exception as exc:
-                self.emit(str(exc))
-                self._restore_rejected_command(text, generation)
-            return
-        if self.menu_handler is not None:
-            await self.menu_answer(text)
-        elif self.backend is None:
+                if preserve_card and self.question_card is target.card and target.card is not None:
+                    target.card.error = str(exc)
+                else:
+                    self.emit(str(exc))
+                    if side_buffer is None:
+                        self._restore_rejected_command(text, generation, draft=draft)
+            finally:
+                if self._submitted_draft is draft:
+                    self._submitted_draft = None
+        elif submission.kind == "mcp":
+            await self._answer_mcp_input(text, draft=draft)
+        elif submission.kind == "menu":
+            await self.menu_answer(text, draft=draft)
+        elif submission.kind == "decision":
+            await self.decision_answer(text, draft=draft if not preserve_card else None)
+        elif target.backend is None:
             self.emit("Still preparing. No prompt was sent.")
-        elif self.interaction is not None:
-            await self.decision_answer(text)
-        elif text.strip() or self.images:
-            self.send_prompt(text)
+            self._restore_rejected_command(text, generation, draft=draft)
+        else:
+            self._submitted_draft = draft
+            try:
+                self.send_prompt(text)
+            finally:
+                self._submitted_draft = None
+        self._retain_draft_tokens()
+
+    def _retain_draft_tokens(self) -> None:
+        retained = tuple(
+            document.text
+            for document in (self._saved_draft, self._recoverable, self._submitted_draft, self._sending_draft)
+            if document is not None
+        ) + tuple(
+            text
+            for insertion in self._pending_attachments.values()
+            for text in (insertion.before.text, insertion.after.text)
+        )
+        self.pastes.retain((self.composer.text, *retained))
+        self.inline.retain((self.composer.text, *self.clipboard.texts, *retained))
 
     @property
     def images(self) -> tuple[AttachmentUpload, ...]:
@@ -2534,9 +2618,10 @@ class CliShell:
             self.status.state = "selecting"
             self.emit(title)
 
-    async def menu_answer(self, text: str) -> None:
+    async def menu_answer(self, text: str, *, draft: Document | None = None) -> None:
         selection, handler = self.selection, self.menu_handler
         assert selection is not None and handler is not None
+        generation = self._draft_generation
         try:
             value = resolve_choice(
                 text, tuple(choice.value for choice in selection.choices), multiple=selection.multiple
@@ -2544,19 +2629,39 @@ class CliShell:
             values = (value,) if isinstance(value, str) else value
             if any(item not in {choice.value for choice in selection.choices} for item in values):
                 raise ValueError("Choose one of the listed options, or /cancel.")
-            self.menu_handler = None
-            self.selection = None
+        except ValueError as exc:
+            self.emit(str(exc))
+            self._restore_rejected_command(text, generation, draft=draft)
+            return
+        backend = self.backend
+        self.menu_handler = None
+        self.selection = None
+
+        def still_owns_draft() -> bool:
+            # A valid menu handler may launch work. That does not transfer the
+            # saved draft; a replacement interaction or restoration does.
+            return (
+                self.backend is backend
+                and self._draft_generation == generation
+                and all(
+                    owner is None for owner in (self.menu_handler, self.interaction, self.mcp_input, self.question_card)
+                )
+            )
+
+        try:
             await handler(value)
-            if self.menu_handler is None and self.question_card is None:
-                self._restore_draft()
         except asyncio.CancelledError:
-            self.menu_handler = None
-            self._restore_draft()
+            if still_owns_draft():
+                self._restore_draft()
             raise
         except Exception as exc:
-            self.menu_handler, self.selection = handler, selection
             self.emit(f"Action failed: {exc}. Retry explicitly or /cancel; completed publications are not rolled back.")
-            self.composer.buffer.document = Document(text, len(text))
+            if still_owns_draft():
+                self.menu_handler, self.selection = handler, selection
+                self._restore_rejected_command(text, generation, draft=draft)
+        else:
+            if still_owns_draft():
+                self._restore_draft()
 
     def offer_import(self) -> None:
         async def product(value: str | tuple[str, ...]) -> None:
@@ -2617,9 +2722,10 @@ class CliShell:
             product,
         )
 
-    async def decision_answer(self, text: str) -> None:
+    async def decision_answer(self, text: str, *, draft: Document | None = None) -> None:
         if self.backend is None or self.interaction is None:
             return
+        generation = self._draft_generation
         try:
             response = self.interaction.accept(text)
             if response == "review":
@@ -2633,7 +2739,7 @@ class CliShell:
                 self.question_card.top = len(self.question_card.rows(self.app.output.get_size().columns))
             else:
                 self.emit(f"Answer not submitted: {exc}")
-                self.composer.buffer.reset(document=Document(text, len(text)))
+                self._restore_rejected_command(text, generation, draft=draft)
 
     def _finish_decision(self, response: ThreadDeferredResponse | None) -> None:
         assert self.backend is not None and self.interaction is not None
@@ -2797,11 +2903,6 @@ class CliShell:
                     else show_subscription_usage(self),
                     kind="usage",
                 )
-        elif name == "steer":
-            assert argument is not None
-            prompt = self.inline.compile(argument)
-            result = await self.backend.steer(prompt, skill_references=self.registry.skill_references(prompt))
-            self.emit(result)
         elif name == "resume" and argument is None:
             self.open_resume()
         elif name in {"agent", "model", "thinking", "environment"} and argument is None:

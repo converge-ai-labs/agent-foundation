@@ -160,10 +160,34 @@ async def test_bang_launches_without_backend_and_keeps_images(tmp_path: Path) ->
         shell.ready = True
         shell.directory = tmp_path
         images = shell.images
-        await shell.handle("!printf local")
+        shell.composer.text = "!printf local"
+        shell._submit_composer(shell.composer.buffer)
+        assert shell._input_task is not None
+        await shell._input_task
         assert shell.job_kind == "local shell"
         await shell.job
         assert shell.images == images
         assert any("local" in block.source for block in shell.renderer.transcript.blocks.values())
         assert shell.backend is None
         shell.renderer.transcript.close()
+
+
+async def test_shell_launch_failure_preserves_expanded_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unavailable(command: str) -> str:
+        raise ValueError("Cannot start shell")
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        shell = CliShell(CliRequest(), directory=tmp_path)
+        shell.ready = True
+        monkeypatch.setattr(shell, "_local_shell", unavailable)
+        text = "printf " + "long argument " * 100
+        shell.composer.text = "!" + shell.pastes.insert(text)
+        try:
+            shell._submit_composer(shell.composer.buffer)
+            assert shell._input_task is not None
+            await shell._input_task
+            assert shell.job is not None
+            await shell.job
+            assert shell.composer.text == "!" + text
+        finally:
+            shell.renderer.transcript.close()

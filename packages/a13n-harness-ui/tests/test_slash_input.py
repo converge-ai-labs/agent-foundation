@@ -64,7 +64,9 @@ async def test_known_command_errors_never_fall_back_to_model(text: str, monkeypa
         shell.ready = True
         command = AsyncMock()
         monkeypatch.setattr(shell, "command", command)
-        await shell.handle(text)
+        shell.composer.text = text
+        shell._submit_composer(shell.composer.buffer)
+        assert shell._input_task is None
         assert not command.called
         assert shell.composer.text == text
         assert "plain text" not in _notices(shell)
@@ -133,11 +135,13 @@ async def test_model_control_during_active_work_preserves_draft(command) -> None
         shell = CliShell(CliRequest())
         shell.ready = True
         fast = AsyncMock()
-        shell.backend = SimpleNamespace(thread_id="thread-one", **{command: fast})
+        shell.backend = SimpleNamespace(thread_id="thread-one", receipt_id=None, **{command: fast})
         shell.job_kind = "run"
         shell.job = asyncio.create_task(asyncio.Event().wait())
         try:
-            await shell.handle(f"/{command} off")
+            shell.composer.text = f"/{command} off"
+            shell._submit_composer(shell.composer.buffer)
+            assert shell._input_task is None
             fast.assert_not_called()
             assert shell.composer.text == f"/{command} off"
             assert "plain text" not in _notices(shell)
