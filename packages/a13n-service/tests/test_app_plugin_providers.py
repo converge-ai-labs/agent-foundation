@@ -95,6 +95,13 @@ def test_app_oauth_model_provider_rejected_at_startup():
         build_app(settings=Settings(), apps=(installed(definition),))
 
 
+def test_rolling_upgrade_snapshots_omit_provider_types_for_apps_without_providers():
+    catalog = AppCatalog((installed().manifest, installed(app_id="testing.other").manifest))
+    snapshot = catalog.capture(AppPolicy(enabled=(APP,)), 2).model_dump(mode="json")
+    assert [app["enabled"] for app in snapshot["apps"]] == [True, False]
+    assert all("provider_types" not in app for app in snapshot["apps"])
+
+
 def test_activation_preserves_disabled_ownership_and_historical_rows_grant_no_new_authority():
     app = installed(*custom_definitions(None))
     registry = _registry(OSS, Settings(), apps=(app,))

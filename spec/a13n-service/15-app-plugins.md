@@ -101,6 +101,8 @@ Acceptance projects already loaded metadata and performs no App callback or exte
 
 The snapshot is an immutable accepted field protected by the existing Run guard. Public Run options, steering digests and Harness checkpoint compatibility stay independent. An empty historical snapshot grants no App authority. App entries without `provider_types` record no Provider ownership.
 
+During an ordinary Service rolling upgrade without provider-registering Apps, `Run.app_activation` snapshots remain wire-compatible across mixed Control and Worker builds because serialization omits empty `provider_types`. Upgrade all Control and Worker replicas before installing an App that registers Providers, then follow the coordinated restart for App installation. Before rolling Workers back to an older release, pause Run acceptance, drain Runs accepted with nonempty `provider_types`, and uninstall the provider-registering Apps; older Workers reject unknown fields on `AcceptedApp`.
+
 | Boundary                                                            | Activation                                                            |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | Turns, retry, checkpoint restore or worker takeover of the same Run | Original accepted snapshot                                            |
