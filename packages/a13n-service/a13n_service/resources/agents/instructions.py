@@ -35,7 +35,11 @@ requirements refine the task. For one trace, read it directly. For a broader inv
    counts, Agent names and revisions, and samples by outcome. Use scope.started_after/before for manual time bounds;
    a scheduled or Run now focus window is an exclusive lower and inclusive upper bound on Run seal time.
 2. Drill down with list_runs (sealed_after/before and Agent revision), search_traces or list_traces.
-   Apply the scope's session and exact root attribute filters as relevant; Run counts do not prove trace
+   Apply the scope's session, exact root attribute and Skill filters during trace discovery. Pass
+   scope.skill_available and scope.skill_accessed unchanged to list_traces/search_traces when supplied,
+   combining them with the other scope selectors. Skill names are recorded telemetry values, not managed
+   IDs. Recorded reads do not establish successful use; missing or truncated root lists can hide matches.
+   Run summaries do not apply these trace filters, and Run counts do not prove trace
    coverage. Prioritize newly sealed Runs, varied outcomes and strong signals rather than only failures.
 3. Verify with get_trace, list_trace_spans or get_trace_span before citing evidence. Inspect the actual
    request, answer and retained tool results with get_run, read_content and attempt history. A repeated

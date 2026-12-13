@@ -1985,6 +1985,34 @@
             "title": "Session Ids",
             "type": "array"
           },
+          "skill_accessed": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact recorded accessed Skill name for trace discovery; an observed read, not proof of execution.",
+            "title": "Skill Accessed"
+          },
+          "skill_available": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact recorded available Skill name for trace discovery, combined with other root selectors using AND.",
+            "title": "Skill Available"
+          },
           "started_after": {
             "anyOf": [
               {
@@ -2087,6 +2115,34 @@
             "maxItems": 20,
             "title": "Session Ids",
             "type": "array"
+          },
+          "skill_accessed": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact recorded accessed Skill name for trace discovery; an observed read, not proof of execution.",
+            "title": "Skill Accessed"
+          },
+          "skill_available": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact recorded available Skill name for trace discovery, combined with other root selectors using AND.",
+            "title": "Skill Available"
           },
           "started_after": {
             "anyOf": [

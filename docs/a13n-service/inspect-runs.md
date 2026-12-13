@@ -61,4 +61,6 @@ curl -fsS "${A13N_SERVICE_URL%/}/api/v1/finding-analyses" \
   -d '{"attribute":["run.label.order_id:order:123","deployment:production"]}'
 ```
 
+For a Skill-focused manual API analysis, add `"skill_accessed":"review"`, `"skill_available":"review"`, or both to the request body. These exact recorded names combine with the other root selectors on broad scopes and cannot be combined with a single `trace_id`. The response's `scope` and the analysis Run's input retain the accepted conditions. Only prior successful analyses with the same Skill conditions supply a previous-analysis reference. Omit the fields, or pass null, for the existing unfiltered behavior. The [Trace filters](#traces) describe recorded-name and capture limits; an observed read does not establish successful Skill use.
+
 The Finding Agent queries current runs, traces and reviews as it investigates. A manual request can start an analysis even when no traces match its window. If acceptance is uncertain, retry with the same request key and unchanged body. External producers can submit `POST /findings` with a stable `source_key` and evidence from the named agent revision.

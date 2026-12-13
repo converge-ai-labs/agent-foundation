@@ -61,4 +61,6 @@ curl -fsS "${A13N_SERVICE_URL%/}/api/v1/finding-analyses" \
   -d '{"attribute":["run.label.order_id:order:123","deployment:production"]}'
 ```
 
+通过 API 手动发起 Skill 专项分析时，可在请求体中加入 `"skill_accessed":"review"`、`"skill_available":"review"`，或同时指定两者。它们按记录的名称精确匹配，并与其他根属性条件组合使用；指定单个 `trace_id` 时走直接分析路径，不能再组合 Skill 条件。响应的 `scope` 和分析 Run 输入会保留已接受的条件，只有 Skill 条件相同的成功分析才会成为上次分析引用。省略字段或传入 null 可沿用原有的无 Skill 筛选行为。名称及采集范围的限制见 [Trace 筛选](#traces)；读取记录不代表 Skill 被成功应用。
+
 Finding Agent 会在调查时查询当前运行、trace 和评审记录。即使时间范围内没有匹配 trace，也可以手动启动分析。如果不确定请求是否已受理，请用相同的请求键和请求体重试。外部提交方可调用 `POST /findings`，提供稳定的 `source_key` 和对应 Agent 修订版本的证据。
