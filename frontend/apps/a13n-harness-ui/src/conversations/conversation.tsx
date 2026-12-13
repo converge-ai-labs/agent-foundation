@@ -1573,6 +1573,7 @@ function ConversationContent({
             connected={connection === "Live"}
             goal={showGoal ? goal : null}
             activity={thread?.root_activity}
+            external={!!acpAgent}
             onUseGoal={
               goal &&
               thread?.root_activity.state === "inactive" &&

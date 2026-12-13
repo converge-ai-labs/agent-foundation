@@ -14,6 +14,7 @@ import { GuestAccessContext, TransportContext } from "../transport/context";
 import type { Schema, Transport } from "../transport/client";
 import { FocusDisplay } from "./stream";
 import { WorkInspector } from "./work-inspector";
+import inspectorStyles from "./work-inspector.module.css";
 import { Child } from "./details";
 import { ToolExecutions } from "./tool-executions";
 import { refreshThread } from "./refresh";
@@ -388,4 +389,121 @@ it("inspects retained tools without consuming results and cancels the exact chil
   expect(screen.queryByRole("button", { name: "Cancel execution" })).toBeNull();
   expect(POST).toHaveBeenCalledOnce();
   expect(GET.mock.calls.length).toBeGreaterThan(1);
+});
+
+it("places Goal status after composer identity on the same row and keeps single-open inspection with Activity", async () => {
+  const GET = vi.fn(
+    async (
+      _path: string,
+      options: { params: { query: { include: string[] } } },
+    ) => ({
+      data: _path.endsWith("/tool-executions")
+        ? []
+        : {
+            thread_id: "root",
+            epoch: "epoch",
+            revision: 1,
+            source: "live",
+            tasks: {
+              total: 1,
+              completed: 0,
+              page: options.params.query.include.includes("tasks")
+                ? { tasks: [task] }
+                : null,
+            },
+            notes: { total: 0, page: null },
+            children: { active: 0, succeeded: 0 },
+          },
+    }),
+  );
+  const goal: Schema<"GoalView"> = {
+    objective: "Verify composer strip alignment",
+    status: "working",
+    iteration: 0,
+    max_iterations: 10,
+  };
+  const setup = harness(GET);
+  const view = render(
+    <WorkInspector
+      threadId="root"
+      composerIdentity={<span>Coordinator</span>}
+      goal={goal}
+      activity={{ state: "running" }}
+      status={<span>0.1k $0.01</span>}
+    />,
+    setup,
+  );
+
+  const strip = screen.getByLabelText("Work inspection");
+  expect(strip.children).toHaveLength(1);
+
+  const identity = screen.getByText("Coordinator");
+  const goalButton = screen.getByRole("button", {
+    name: "Inspect Goal: Working",
+  });
+  const tasksButton = screen.getByRole("button", { name: "Inspect tasks" });
+  const status = screen.getByText("0.1k $0.01").parentElement!;
+
+  const row = identity.parentElement!;
+  expect(goalButton.parentElement).toBe(row);
+  expect(tasksButton.parentElement).toBe(row);
+  expect(status.parentElement).toBe(row);
+  expect(
+    Boolean(
+      identity.compareDocumentPosition(goalButton) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    ),
+  ).toBe(true);
+  expect(
+    Boolean(
+      goalButton.compareDocumentPosition(tasksButton) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    ),
+  ).toBe(true);
+  expect(goalButton.classList.contains(inspectorStyles.goal)).toBe(true);
+  expect(goalButton.classList.contains(inspectorStyles.shortcut)).toBe(false);
+  expect(tasksButton.classList.contains(inspectorStyles.shortcut)).toBe(true);
+
+  const user = userEvent.setup();
+  await user.click(goalButton);
+  expect(
+    await screen.findByText("Verify composer strip alignment"),
+  ).toBeTruthy();
+
+  await user.click(tasksButton);
+  await screen.findByRole("dialog");
+  await waitFor(() =>
+    expect(screen.queryByText("Verify composer strip alignment")).toBeNull(),
+  );
+
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(tasksButton));
+
+  await user.click(goalButton);
+  expect(
+    await screen.findByText("Verify composer strip alignment"),
+  ).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(screen.queryByText("Verify composer strip alignment")).toBeNull(),
+  );
+  await waitFor(() => expect(document.activeElement).toBe(goalButton));
+
+  await user.click(goalButton);
+  expect(
+    await screen.findByText("Verify composer strip alignment"),
+  ).toBeTruthy();
+  view.rerender(
+    <WorkInspector
+      threadId="root"
+      composerIdentity={<span>Coordinator</span>}
+      goal={null}
+      status={<span>0.1k $0.01</span>}
+    />,
+  );
+  await waitFor(() =>
+    expect(screen.queryByText("Verify composer strip alignment")).toBeNull(),
+  );
+  expect(screen.getByText("Coordinator").parentElement).toBe(row);
 });

@@ -19,7 +19,7 @@ from anyio import to_thread
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import AgentStreamEvent, ModelRequest, TextContent, UserPromptPart
+from pydantic_ai.messages import AgentStreamEvent, ModelRequest, ModelResponse, TextContent, UserPromptPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 
@@ -125,6 +125,8 @@ class GoalCapability(AbstractCapability[AgentContext]):
             if self.goal is not None and self.goal.active:
                 if self.goal.status == "suspended":
                     self.goal = self.goal.model_copy(update={"status": "working"})
+                snapshot = ctx.deps.usage_snapshot
+                self._usage(snapshot.summary, snapshot.usage_id)
                 await self._publish(ctx)
             result = await handler()
             if self._completion_candidate and self.goal is not None:
@@ -139,6 +141,18 @@ class GoalCapability(AbstractCapability[AgentContext]):
     ) -> ModelRequestContext:
         await self.before_reply(ctx)
         return request_context
+
+    async def after_model_request(
+        self,
+        ctx: RunContext[AgentContext],
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        del request_context
+        if ctx.run_id == self._active_run_id and self.goal is not None and self.goal.active:
+            await self.save_progress(ctx)
+        return response
 
     async def prepare_output_tools(
         self, ctx: RunContext[AgentContext], tool_defs: list[ToolDefinition]
@@ -158,9 +172,13 @@ class GoalCapability(AbstractCapability[AgentContext]):
 
     async def save_progress(self, ctx: RunContext[AgentContext]) -> None:
         """Retain active progress and accrued usage at a continuation boundary."""
+        previous = self.goal
         snapshot = ctx.deps.usage_snapshot
         self._usage(snapshot.summary, snapshot.usage_id)
-        await self._save(ctx)
+        if self.goal != previous:
+            await self._publish(ctx)
+        else:
+            await self._save(ctx)
 
     async def on_event(self, ctx: RunContext[AgentContext], *, event: AgentStreamEvent) -> None:
         if isinstance(event, ContextRestoredEvent):

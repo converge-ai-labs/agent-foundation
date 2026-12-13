@@ -1666,6 +1666,8 @@ class AcpTurn(AbstractHarnessPlugin):
                                 request_started_at=attempt.started_at,
                                 selected_model=attempt.model,
                             )
+                            if self.goal is not None:
+                                await self.goal.save_progress(run_context)
                         if compacted and self.goal is not None:
                             await self.goal.observe_restore(run_context, "acp_compaction")
                         continuation: list[str] = []
