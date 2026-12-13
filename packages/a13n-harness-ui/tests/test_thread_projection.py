@@ -10,8 +10,9 @@ from a13n_harness_ui.storage import LocalStore
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from a13n_harness_ui.surfaces import TranscriptEntry, TranscriptPart
 from a13n_harness_ui.terminal_projection import TerminalProjectionService
-from a13n_harness_ui.thread_projection import ThreadProjectionService, _request_parts
+from a13n_harness_ui.thread_projection import ThreadProjectionService
 from a13n_harness_ui.thread_service import ThreadService
+from a13n_harness_ui.transcript_entries import _request_parts
 from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
 
 
@@ -75,11 +76,11 @@ async def test_retained_review_accepts_transcript_text_and_preserves_truncation(
 
 
 def test_owned_context_summaries_are_not_authored_user_messages() -> None:
-    from a13n_harness_ui.thread_projection import _message_entry
+    from a13n_harness_ui.transcript_entries import message_entry
     from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 
     # Existing saved handoffs are recognized by producer metadata, never headings.
-    entry = _message_entry(
+    entry = message_entry(
         0,
         ModelRequest(
             parts=[UserPromptPart("# Context Summary\n\n**Saved context**"), UserPromptPart("Internal restoration")],
@@ -88,16 +89,16 @@ def test_owned_context_summaries_are_not_authored_user_messages() -> None:
     )
     assert entry.parts[0].metadata.model_extra["a13n.context"] == "handoff"
     assert not entry.parts[1].metadata.display
-    compact = _message_entry(1, ModelResponse(parts=[TextPart("**Compacted**")], metadata={"keep": "compact"}))
+    compact = message_entry(1, ModelResponse(parts=[TextPart("**Compacted**")], metadata={"keep": "compact"}))
     assert compact.parts[0].metadata.model_extra["a13n.context"] == "compaction"
-    authored = _message_entry(2, ModelRequest(parts=[UserPromptPart("# Context Summary\n\nMy own words")]))
+    authored = message_entry(2, ModelRequest(parts=[UserPromptPart("# Context Summary\n\nMy own words")]))
     assert authored.parts[0].metadata.display
     assert not authored.parts[0].metadata.model_extra
 
 
 def test_tool_attachment_visibility_survives_history_roundtrip_without_hiding_user_media() -> None:
     from a13n_harness.content import ContentItem, ContentMetadata, annotate_prompt
-    from a13n_harness_ui.thread_projection import _message_entry
+    from a13n_harness_ui.transcript_entries import message_entry
     from pydantic_ai.messages import BinaryContent, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
 
     image = BinaryContent(data=b"\x89PNG", media_type="image/png")
@@ -119,7 +120,7 @@ def test_tool_attachment_visibility_survives_history_roundtrip_without_hiding_us
             ]
         )
     )
-    entry = _message_entry(0, messages[0])
+    entry = message_entry(0, messages[0])
     tool, attachment, authored = entry.parts
     assert tool.kind == "tool_result"
     assert tool.value == "Image attached."
@@ -243,7 +244,7 @@ async def test_background_input_reads_latest_matching_tool_call() -> None:
 @pytest.mark.parametrize("truncated", [False, True])
 def test_saved_reply_citations_keep_sources_when_anchor_exceeds_visible_text(truncated):
     from a13n_harness_ui.conversation import TRANSCRIPT_PREFIX_LIMIT
-    from a13n_harness_ui.thread_projection import _response_part
+    from a13n_harness_ui.transcript_entries import _response_part
     from pydantic_ai.messages import Citation, ContentCitationAnchor, TextPart, WebCitationSource
 
     end = TRANSCRIPT_PREFIX_LIMIT + 2
@@ -264,7 +265,7 @@ def test_saved_reply_citations_keep_sources_when_anchor_exceeds_visible_text(tru
 
 
 def test_saved_issue_1959_reply_keeps_unresolved_text_without_fabricated_sources():
-    from a13n_harness_ui.thread_projection import _response_part
+    from a13n_harness_ui.transcript_entries import _response_part
     from pydantic_ai.messages import TextPart
 
     answer = "Answer\ue200cite\ue202turn0view0\ue201"

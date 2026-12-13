@@ -503,3 +503,42 @@ async def test_child_deferred_recovery_preserves_new_resume_prompt(recovery: boo
             if isinstance(item, HarnessRunResultEvent):
                 assert item.result.status == "completed"
     assert ("new continuation instruction" in str(observed)) is recovery
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_child_completion_keeps_one_bounded_reply_per_segment(streamed: bool) -> None:
+    from ag_ui.core import TextMessageContentEvent, TextMessageEndEvent, TextMessageStartEvent
+
+    output = "".join(f"{index:05d}|" for index in range(6000))
+    tail = output[-32768:]
+    assert tail != output[:32768]
+
+    def text_events(id: str, *, scope: str | None = None):
+        return (
+            TextMessageStartEvent(message_id=id, role="assistant", subagent_run_id=scope),
+            TextMessageContentEvent(message_id=id, delta=output[:20000], subagent_run_id=scope),
+            TextMessageContentEvent(message_id=id, delta=output[20000:], subagent_run_id=scope),
+            TextMessageEndEvent(message_id=id, subagent_run_id=scope),
+        )
+
+    initial = CompactChildDisplay()
+    first = subagent_module._DisplayCompactor(initial)
+    if streamed:
+        first.observe(text_events("first"))
+    saved = subagent_module._with_completion(first.snapshot(), initial=initial, output=output)
+    assert [(item.kind, item.text) for item in saved.activities] == [("text", tail), ("completion", None)]
+    assert saved.final_answer == output
+
+    second = subagent_module._DisplayCompactor(saved)
+    if streamed:
+        second.observe(text_events("second"))
+    # A matching nested reply is not evidence that the child streamed its own answer.
+    second.observe(text_events("nested", scope="nested-run"))
+    resumed = subagent_module._with_completion(second.snapshot(), initial=saved, output=output)
+    assert resumed.activities[:2] == saved.activities
+    assert [item.text for item in resumed.activities if item.kind == "text" and item.subagent_run_id is None] == [
+        tail,
+        tail,
+    ]
+    assert [item.text for item in resumed.activities if item.subagent_run_id == "nested-run"] == [tail]
+    assert resumed.final_answer == output

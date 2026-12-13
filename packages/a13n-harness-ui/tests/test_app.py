@@ -1118,15 +1118,15 @@ async def test_root_history_worker_is_joined_before_cancellation_settles(
     def restore_history(state):
         return blocked(lambda: restore(state)) if stage == "prepare" else restore(state)
 
-    def capture_history(continuation):
+    def capture_history(continuation, *, messages=None):
         display = continuation.display_history
         assert display is not None
         if captures and started.is_set():
             assert finished.is_set(), "Terminal serialization raced the checkpoint worker"
         captures.append(bool(display.completed))
         if (stage == "checkpoint" and len(captures) == 1) or (stage == "terminal" and display.completed):
-            return blocked(lambda: capture(continuation))
-        return capture(continuation)
+            return blocked(lambda: capture(continuation, messages=messages))
+        return capture(continuation, messages=messages)
 
     async def model(messages, info):
         model_calls.append(messages)
@@ -2726,3 +2726,49 @@ async def test_focused_watch_does_not_pin_consumed_bootstrap(tmp_path: Path) -> 
             assert replay_event() is None
             # TUI overflow recovery still captures the shared current cut.
             assert events.capture_root_stream("run").summary.run_id == "run"
+
+
+async def test_root_revision_comparison_failure_keeps_the_committed_checkpoint(tmp_path, monkeypatch, caplog):
+    from a13n_harness.codeact.state import CodeActStoredValues
+
+    async def model(messages, info):
+        yield "Durably completed"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    root = _write_configuration(tmp_path)
+    settings = _settings(tmp_path / "state")
+    async with open_harness_ui_app(settings, configuration_path=root) as app:
+        thread = await app.create_thread()
+        executions = app._tool_executions
+        owner = executions.state(thread.thread_id)
+        await owner.initialize(thread.thread_id, CodeActStoredValues(values={"kept": 1}))
+        executions._persisted_state_revisions[thread.thread_id] = owner.revision
+        committed_heads = []
+
+        async def compare_revision(checkpoint):
+            committed_heads.append(await app._store.threads.get(thread.thread_id))
+            raise ValueError("injected comparison failure")
+
+        monkeypatch.setattr(owner, "checkpoint_revision", compare_revision)
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Complete the run")
+        settled = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+        assert settled.status is RootOperationStatus.completed
+        assert settled.outcome is not None
+        selected = settled.outcome.continuation
+        assert selected.status == "selected"
+        (committed,) = committed_heads
+        assert committed is not None and committed.continuation is not None
+        assert committed.continuation.logical_digest == selected.continuation_id
+        assert thread.thread_id not in executions._persisted_state_revisions
+        assert executions.state(thread.thread_id) is owner
+        assert "Could not compare tool state with committed checkpoint" in caplog.text
+
+    async with open_harness_ui_app(settings, configuration_path=root) as app:
+        reloaded = await app.get_thread(thread.thread_id)
+        assert reloaded.continuation_id == selected.continuation_id
+        assert reloaded.thread.completion is not None
+        assert reloaded.thread.completion.continuation_id == selected.continuation_id
+        assert reloaded.thread.completion.run_id == settled.run_id

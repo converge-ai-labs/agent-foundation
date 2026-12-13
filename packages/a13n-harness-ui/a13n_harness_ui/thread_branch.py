@@ -7,7 +7,7 @@ from a13n_harness.content import ContentItem, project_input_content, request_inp
 from pydantic_ai.messages import ModelMessage, ModelRequest
 
 from a13n_harness_ui.conversation import TRANSCRIPT_TEXT_LIMIT, ConversationExcerpt, checkpoint_excerpt
-from a13n_harness_ui.thread_projection import _transcript_turns
+from a13n_harness_ui.transcript_entries import transcript_turns
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ def editable_input(content: list[ContentItem]) -> EditableInput | None:
 def boundaries(history: tuple[ModelMessage, ...], continuing_turn: bool) -> dict[str, Boundary]:
     points: dict[str, Boundary] = {}
     ambiguous: set[str] = set()
-    turns = _transcript_turns(history)
+    turns = transcript_turns(history)
     checked = 0
     restored_at = None
     for turn in turns[:-1] if continuing_turn else turns:

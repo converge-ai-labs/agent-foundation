@@ -115,9 +115,6 @@ class ToolExecutions:
             or any(record.thread_id == thread_id for record in self.runtime.active)
         )
 
-    def is_suppressed(self, thread_id: str) -> bool:
-        return thread_id in self._suppressed
-
     @asynccontextmanager
     async def suppress_delivery(self, thread_ids: Iterable[str]) -> AsyncGenerator[set[str]]:
         """Pause background completion delivery for Threads draining toward deletion."""
@@ -179,9 +176,20 @@ class ToolExecutions:
         return self._states.setdefault(thread_id, CodeActStateOwner())
 
     async def mark_state_persisted(self, thread_id: str, state: HarnessState) -> None:
+        """Refresh the eviction hint after the caller commits the native checkpoint."""
         owner = self._states.get(thread_id)
-        if owner is not None:
+        if owner is None:
+            return
+        revision = None
+        try:
             revision = await owner.checkpoint_revision(state.agent_context_state)
+        except Exception as exc:
+            get_logger(__name__).warning(
+                "Could not compare tool state with committed checkpoint: thread_id=%s exception_type=%s",
+                thread_id,
+                type(exc).__name__,
+            )
+        finally:
             if self._states.get(thread_id) is owner:
                 if revision is None:
                     self._persisted_state_revisions.pop(thread_id, None)

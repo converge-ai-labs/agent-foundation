@@ -21,11 +21,13 @@ from sqlalchemy import (
     literal_column,
     or_,
     select,
+    text,
     true,
     tuple_,
     update,
 )
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, defer
 
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
@@ -320,6 +322,24 @@ class DeletionPreviewState:
 class DeletedThreadFamily:
     thread_ids: tuple[str, ...]
     detached_draft_ids: tuple[str, ...]
+
+
+async def _family_members(session: AsyncSession, root_ids: tuple[str, ...]) -> dict[str, str]:
+    """Map each family member to the root it was reached from."""
+    root_by_thread: dict[str, str] = {}
+    for root_chunk in batched(root_ids, 500, strict=False):
+        roots = (
+            select(ThreadRecord.thread_id.label("root_id"), ThreadRecord.thread_id.label("thread_id"))
+            .where(ThreadRecord.thread_id.in_(root_chunk))
+            .cte("thread_families", recursive=True)
+        )
+        child = aliased(ThreadRecord)
+        families = roots.union_all(
+            select(roots.c.root_id, child.thread_id).join(roots, child.parent_thread_id == roots.c.thread_id)
+        )
+        for root_id, member_id in await session.execute(select(families.c.root_id, families.c.thread_id)):
+            root_by_thread[member_id] = root_id
+    return root_by_thread
 
 
 class ThreadRepository:
@@ -1035,22 +1055,8 @@ class ThreadRepository:
         """Return every root and recursive descendant Thread ID for the given roots."""
         if not root_ids:
             return ()
-        seen: dict[str, None] = {}
         async with short_session(self._sessions) as session:
-            for offset in range(0, len(root_ids), 500):
-                chunk = root_ids[offset : offset + 500]
-                roots = (
-                    select(ThreadRecord.thread_id)
-                    .where(ThreadRecord.thread_id.in_(chunk))
-                    .cte("family_roots", recursive=True)
-                )
-                child = aliased(ThreadRecord)
-                families = roots.union_all(
-                    select(child.thread_id).join(roots, child.parent_thread_id == roots.c.thread_id)
-                )
-                for tid in await session.scalars(select(families.c.thread_id)):
-                    seen[tid] = None
-        return tuple(seen)
+            return tuple(await _family_members(session, root_ids))
 
     async def non_terminal_tool_executions(self, thread_ids: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
         """Return (thread_id, execution_id) pairs for non-terminal retained tool executions."""
@@ -1082,6 +1088,8 @@ class ThreadRepository:
     ) -> DeletionPreviewState:
         """Compute owned worker counts, active items, and worker-set digest for deletion confirmation."""
         async with short_session(self._sessions) as session:
+            # SQLite's legacy transaction mode does not begin on SELECT.
+            await session.execute(text("BEGIN"))
             root = await session.get(ThreadRecord, thread_id)
             if root is None:
                 raise StoreConflictError("Thread does not exist.", code="thread_not_found")
@@ -1112,25 +1120,7 @@ class ThreadRepository:
             worker_ids = tuple(row[0] for row in worker_rows)
             archived_worker_count = sum(1 for row in worker_rows if row[3])
             root_ids = (thread_id, *worker_ids)
-            root_by_thread: dict[str, str] = {}
-            for offset in range(0, len(root_ids), 500):
-                root_chunk = root_ids[offset : offset + 500]
-                roots = (
-                    select(
-                        ThreadRecord.thread_id.label("root_id"),
-                        ThreadRecord.thread_id.label("thread_id"),
-                    )
-                    .where(ThreadRecord.thread_id.in_(root_chunk))
-                    .cte("deletion_families", recursive=True)
-                )
-                child = aliased(ThreadRecord)
-                families = roots.union_all(
-                    select(roots.c.root_id, child.thread_id).join(roots, child.parent_thread_id == roots.c.thread_id)
-                )
-                for root_id, member_id in (
-                    await session.execute(select(families.c.root_id, families.c.thread_id))
-                ).all():
-                    root_by_thread[member_id] = root_id
+            root_by_thread = await _family_members(session, root_ids)
             busy_roots = {root_by_thread[mid] for mid in busy_thread_ids if mid in root_by_thread}
             tool_counts: dict[str, int] = {}
             subagent_counts: dict[str, int] = {}
@@ -1379,20 +1369,7 @@ class ThreadRepository:
                     code="thread_workers_conflict",
                 )
             root_ids = (thread_id, *worker_ids)
-            seen_ids: dict[str, None] = {}
-            for offset in range(0, len(root_ids), 500):
-                root_chunk = root_ids[offset : offset + 500]
-                roots = (
-                    select(ThreadRecord.thread_id)
-                    .where(ThreadRecord.thread_id.in_(root_chunk))
-                    .cte("deleted_family", recursive=True)
-                )
-                family = roots.union_all(
-                    select(ThreadRecord.thread_id).join(roots, ThreadRecord.parent_thread_id == roots.c.thread_id)
-                )
-                for tid in await session.scalars(select(family.c.thread_id)):
-                    seen_ids[tid] = None
-            thread_ids = tuple(seen_ids)
+            thread_ids = tuple(await _family_members(session, root_ids))
             all_executions: list[ChildExecutionRecord] = []
             retained_work: str | None = None
             for offset in range(0, len(thread_ids), 500):
@@ -1830,17 +1807,6 @@ class ThreadRepository:
                     .returning(ThreadRecord.thread_id)
                 )
             )
-
-    async def continuation_references(self, thread_ids: tuple[str, ...]) -> dict[str, ObjectRef]:
-        if not thread_ids:
-            return {}
-        async with short_session(self._sessions) as session:
-            records = tuple(
-                (await session.execute(select(ThreadRecord).where(ThreadRecord.thread_id.in_(thread_ids)))).scalars()
-            )
-        return {
-            record.thread_id: reference for record in records if (reference := _continuation_ref(record)) is not None
-        }
 
     async def read_models(self, thread_ids: tuple[str, ...]) -> dict[str, ThreadReadModel]:
         if not thread_ids:
