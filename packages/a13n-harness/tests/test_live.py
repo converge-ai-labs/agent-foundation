@@ -217,6 +217,7 @@ async def test_live_usage_limit_result_includes_settled_usage() -> None:
     result = events[-1].result
     assert result.status == "failed"
     assert result.failure is not None and result.failure.code == "usage_limit_exceeded"
+    assert result.failure.details == {"configured_limits": {"request_limit": 50, "output_tokens_limit": 1}}
     records = [record for record in result.usage_records if isinstance(record, ModelUsageRecord)]
     assert len(records) == 1
     assert records[0].request_usage.input_tokens == 3

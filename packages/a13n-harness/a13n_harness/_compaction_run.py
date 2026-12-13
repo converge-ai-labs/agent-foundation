@@ -8,10 +8,10 @@ from dataclasses import dataclass, replace
 from typing import Any
 from uuid import uuid4
 
-from pydantic import TypeAdapter
+from pydantic import JsonValue, TypeAdapter
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, WrapModelRequestHandler
-from pydantic_ai.exceptions import ModelContextWindowExceededError
+from pydantic_ai.exceptions import ModelContextWindowExceededError, UsageLimitExceeded
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -27,7 +27,7 @@ from pydantic_ai.models._continuation import observe_continuation_segments
 
 from a13n_harness._context_history import _COMPACTION_PROMPT
 from a13n_harness._handoff import _HANDOFF_STATE_VERSION, HANDOFF_CAPABILITY_ID, _HandoffState
-from a13n_harness._run_stream import HarnessRunStream
+from a13n_harness._run_stream import HarnessRunStream, _reconcile_system_prompt, _usage_limit_details
 from a13n_harness.capabilities.context import CompactionSummaryEvent
 from a13n_harness.compaction import (
     COMPACTION_CAPABILITY_ID,
@@ -135,13 +135,14 @@ class _CompactionRunStream(HarnessRunStream[str]):
             raise
         except Exception as exc:
             self._diagnostic_error = exc
-            code = (
-                "model_context_window_exceeded"
-                if isinstance(exc, ModelContextWindowExceededError)
-                else exc.code
-                if isinstance(exc, HarnessError)
-                else "compaction_failed"
-            )
+            details: dict[str, JsonValue] = {"phase": self._phase}
+            if isinstance(exc, UsageLimitExceeded):
+                code = "usage_limit_exceeded"
+                details.update(_usage_limit_details(self._usage_limits))
+            elif isinstance(exc, ModelContextWindowExceededError):
+                code = "model_context_window_exceeded"
+            else:
+                code = exc.code if isinstance(exc, HarnessError) else "compaction_failed"
             await self._emit_failure(operation_id, code)
             # Failed compaction never hands the Host a replacement checkpoint,
             # even when export or notification failed after summary generation.
@@ -159,7 +160,7 @@ class _CompactionRunStream(HarnessRunStream[str]):
                             "message": str(exc)
                             if isinstance(exc, HarnessError)
                             else f"Compaction failed during {self._phase}.",
-                            "details": {"phase": self._phase},
+                            "details": details,
                             "retry_hint": "dependency_change",
                         }
                     ),
@@ -207,6 +208,7 @@ class _CompactionRunStream(HarnessRunStream[str]):
             "Do not call tools, investigate unresolved questions, or continue the task. "
             "Record uncertainties for the resumed Agent.\n\n" + guidance
         )
+        history = list(_reconcile_system_prompt(history, self._executable._system_prompt))
         capture = _SummaryRequestCapability(_merge_consecutive_messages(deepcopy(history)))
         self._phase = "summary"
         with disabled_tool_execution():

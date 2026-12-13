@@ -48,7 +48,7 @@ from pydantic_ai.realtime import (
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDefinition, ToolDenied
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
-from a13n_harness._run_stream import HarnessRunStream
+from a13n_harness._run_stream import HarnessRunStream, _usage_limit_details
 from a13n_harness._usage_pricing import _cost_source, price_response
 from a13n_harness.context import AgentContext, RunBindings
 from a13n_harness.environment.sources import EnvironmentEntry
@@ -735,7 +735,11 @@ class HarnessLiveStream(HarnessRunStream[None]):
             self._refresh_live_messages()
             self._capture_usage(check_limits=False)
         if status == "failed" or (status == "completed" and self._usage_refusal is not None):
-            return await self._failed_candidate(code="usage_limit_exceeded", message="Run usage limit exceeded.")
+            return await self._failed_candidate(
+                code="usage_limit_exceeded",
+                message="Run usage limit exceeded.",
+                details=_usage_limit_details(self._usage_limits),
+            )
         return self._record_inner_candidate(
             HarnessRunResult(
                 thread_id=self.thread_id,

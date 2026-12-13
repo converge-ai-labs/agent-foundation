@@ -18,7 +18,15 @@ from a13n_harness.capabilities import (
 )
 from a13n_harness.events import HarnessExtensionEvent
 from a13n_harness.filters.cold_start import ColdStartFilterCapability
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    SystemPromptPart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
@@ -77,6 +85,39 @@ async def test_compact_returns_resumable_state_without_continuing(instruction):
     assert resumed.status == "completed"
     assert len(calls) == 2
     assert "migration plan" in str(calls[1])
+
+
+async def test_compact_uses_current_static_prompt_and_retains_conversation_nudges():
+    calls = []
+
+    async def stream(messages, info):
+        calls.append(deepcopy(messages))
+        yield "History summary."
+
+    model = FunctionModel(stream_function=stream, profile={"supports_inline_system_prompts": True})
+    old = HarnessBuilder().build(HarnessAgentSpec(system_prompt="OLD"), output_type=str, model=model)
+    new = HarnessBuilder().build(HarnessAgentSpec(system_prompt="NEW"), output_type=str, model=model)
+    first = await old.run("Plan migration")
+    history = first.state.message_history
+    first_request = next(message for message in history if isinstance(message, ModelRequest))
+    first_request.parts.append(SystemPromptPart("Retained nudge"))
+    previous = HarnessState.model_validate({**first.state.model_dump(), "message_history": history})
+    frozen = previous.model_dump_json()
+
+    result = await new.compact(previous_state=previous)
+
+    assert result.status == "completed", result.failure
+    assert len(calls) == 2
+    assert [
+        part.content
+        for message in calls[-1]
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, SystemPromptPart)
+    ] == ["NEW", "Retained nudge"]
+    assert previous.model_dump_json() == frozen
+    old_prompt = previous.message_history[0].parts[0]
+    assert isinstance(old_prompt, SystemPromptPart) and old_prompt.content == "OLD"
 
 
 async def test_compact_preserves_provider_cache_prefixes_and_cold_tool_returns():
@@ -345,11 +386,27 @@ async def test_compact_obeys_request_budget():
 
     agent = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream))
     previous = _previous()
+    observed = []
     result = await agent.compact(
-        previous_state=previous, usage=RunUsage(requests=1), usage_limits=UsageLimits(request_limit=1)
+        previous_state=previous,
+        bindings=RunBindings.embedded(producer_observer=observed.append),
+        usage=RunUsage(requests=1),
+        usage_limits=UsageLimits(request_limit=1, tool_calls_limit=2),
     )
     assert result.status == "failed"
-    assert result.state.message_history == previous.message_history
+    assert result.state == previous
+    assert result.failure.code == "usage_limit_exceeded"
+    assert result.failure.retry_hint == "dependency_change"
+    assert result.failure.details == {
+        "phase": "summary",
+        "configured_limits": {"request_limit": 1, "tool_calls_limit": 2},
+    }
+    failures = [
+        item.event.payload
+        for item in observed
+        if isinstance(item.event, HarnessExtensionEvent) and item.event.payload.get("type") == "compaction_failed"
+    ]
+    assert [failure["error_code"] for failure in failures] == ["usage_limit_exceeded"]
 
 
 async def test_compact_cancellation_preserves_input_state():

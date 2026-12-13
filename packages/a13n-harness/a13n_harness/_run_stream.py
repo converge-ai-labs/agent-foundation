@@ -359,6 +359,19 @@ def _usage_limits_from_spec(agent: AgentSpec) -> UsageLimits:
     return _default_usage_limits()
 
 
+def _usage_limit_details(limits: UsageLimits) -> dict[str, JsonValue]:
+    configured: dict[str, JsonValue] = {
+        "request_limit": limits.request_limit,
+        "tool_calls_limit": limits.tool_calls_limit,
+        "input_tokens_limit": limits.input_tokens_limit,
+        "output_tokens_limit": limits.output_tokens_limit,
+        "total_tokens_limit": limits.total_tokens_limit,
+        "per_request_input_tokens_limit": limits.per_request_input_tokens_limit,
+        "cost_limit": str(limits.cost_limit) if limits.cost_limit is not None else None,
+    }
+    return {"configured_limits": {name: value for name, value in configured.items() if value is not None}}
+
+
 def _reconcile_system_prompt(
     messages: Sequence[ModelMessage],
     system_prompt: Sequence[str],
@@ -388,6 +401,11 @@ def _reconcile_system_prompt(
             reconciled[index] = replace_request_parts(message, parts)
         break
     return tuple(reconciled)
+
+
+def _retains_attempt_tail(messages: Sequence[ModelMessage], attempt_history: Sequence[ModelMessage]) -> bool:
+    """An unchanged tail at the original boundary belongs to the imported history, even after native binding."""
+    return bool(messages) and len(messages) == len(attempt_history) and messages[-1] == attempt_history[-1]
 
 
 class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
@@ -1647,7 +1665,11 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
                             raw_new_message_count = len(exc.new_messages())
                         messages, _ = await self._normalize_interrupted_history(
                             raw_messages,
-                            response_tracker=response_tracker,
+                            response_tracker=(
+                                None
+                                if exc.run_id is None or _retains_attempt_tail(raw_messages, current_history)
+                                else response_tracker
+                            ),
                         )
                         self._attempt_events = None
                         self._latest_messages = messages
@@ -1682,6 +1704,7 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
                         yield await self._failed_candidate(
                             code="usage_limit_exceeded",
                             message="Run usage limit exceeded.",
+                            details=_usage_limit_details(self._usage_limits),
                         )
                         return
                     except ClientOutputRequested as request:
@@ -1831,7 +1854,13 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
                 else:
                     self._refresh_live_messages()
                 self._latest_messages, _ = await self._normalize_interrupted_history(
-                    self._latest_messages, response_tracker=response_tracker
+                    self._latest_messages,
+                    response_tracker=(
+                        None
+                        if isinstance(exc, asyncio.CancelledError)
+                        and _retains_attempt_tail(self._latest_messages, current_history)
+                        else response_tracker
+                    ),
                 )
                 raise
             finally:
