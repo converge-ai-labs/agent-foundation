@@ -1232,3 +1232,89 @@ it("opens the root content tab without substituting child output", async () => {
   expect(await childPanel.findByText("Child only output")).toBeTruthy();
   expect(childPanel.getByRole("heading", { name: "Output" })).toBeTruthy();
 });
+
+it("retains linked Agent and Skill scope through listing, ranking, pagination and edits", async () => {
+  const user = typingUser();
+  http.GET.mockImplementation(async (path, options) => {
+    if (isBackend(path)) return response(descriptor);
+    if (isSpans(path)) return response({ items: [], next_cursor: null });
+    const root = trace();
+    return response({
+      items:
+        path === "/api/v1/traces/search"
+          ? [{ root, cost_usd: "0.25", duration_seconds: "10" }]
+          : [root],
+      next_cursor: options.params.query.cursor ? null : "next",
+      total: 2,
+      collected_at: "2026-09-11T00:00:00Z",
+    });
+  });
+  mount(
+    <TracesPage />,
+    "/?agent_id=ap_target&skill_available=plugin%3Areview&skill_accessed=审查&metadata=order.id%3D123",
+    15000,
+  );
+  await screen.findByRole("link", { name: "root" });
+  const queries = () =>
+    http.GET.mock.calls.filter(
+      ([path]) => path === "/api/v1/traces" || path === "/api/v1/traces/search",
+    );
+  const expected = {
+    agent_id: "ap_target",
+    skill_available: "plugin:review",
+    skill_accessed: "审查",
+    attribute: ["order.id:123"],
+  };
+  expect(queries().at(-1)![1].params.query).toMatchObject(expected);
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await waitFor(() =>
+    expect(queries().at(-1)![1].params.query).toMatchObject({
+      ...expected,
+      cursor: "next",
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: /^Sort by Duration/ }));
+  await waitFor(() => {
+    expect(queries().at(-1)![0]).toBe("/api/v1/traces/search");
+    expect(queries().at(-1)![1].params.query).toMatchObject({
+      ...expected,
+      cursor: undefined,
+      order_by: "duration",
+    });
+  });
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await waitFor(() =>
+    expect(queries().at(-1)![1].params.query).toMatchObject({
+      ...expected,
+      cursor: "next",
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: /Agent and Skills/ }));
+  expect(
+    (screen.getByRole("textbox", { name: "Agent ID" }) as HTMLInputElement)
+      .value,
+  ).toBe("ap_target");
+  fireEvent.change(screen.getByRole("textbox", { name: "Accessed Skill" }), {
+    target: { value: "other" },
+  });
+  await pause();
+  await waitFor(() =>
+    expect(queries().at(-1)![1].params.query).toMatchObject({
+      ...expected,
+      skill_accessed: "other",
+      cursor: undefined,
+    }),
+  );
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Clear" }));
+  await pause();
+  await waitFor(() =>
+    expect(queries().at(-1)![1].params.query).toMatchObject({
+      agent_id: undefined,
+      skill_available: undefined,
+      skill_accessed: undefined,
+      attribute: undefined,
+      cursor: undefined,
+    }),
+  );
+});
