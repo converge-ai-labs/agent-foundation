@@ -7,7 +7,7 @@ over that size is `payload_too_large`; any other backend failure is the one `una
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
@@ -119,6 +119,19 @@ class SpanQuery:
     include_content: bool = True
     # Request a smaller projection where supported; callers must still strip payloads from summaries.
     metrics_only: bool = False
+    # Exact members of bounded root Skill telemetry arrays; never aggregate-input scope.
+    skills: Mapping[str, str] = field(default_factory=dict)
+
+
+MAX_RECORDED_SKILLS = 16
+
+
+def matches_skills(span: Span, query: SpanQuery) -> bool:
+    for key, name in query.skills.items():
+        values = span.attributes.get(key)
+        if not isinstance(values, list) or name not in values[:MAX_RECORDED_SKILLS]:
+            return False
+    return True
 
 
 class TraceProvider(Protocol):

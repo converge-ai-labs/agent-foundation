@@ -267,6 +267,18 @@ class Langfuse:
                     "value": value,
                 }
             )
+        for key, name in query.skills.items():
+            # Harness publishes a canonical JSON string array in this Langfuse alias.
+            # Include the JSON quotes/escapes so a longer name is not a prefix match.
+            filters.append(
+                {
+                    "type": "stringObject",
+                    "column": "metadata",
+                    "key": key.removeprefix("a13n.").replace(".", "_"),
+                    "operator": "contains",
+                    "value": json.dumps(name),
+                }
+            )
         if query.roots:
             filters.append({"type": "boolean", "column": "isRootObservation", "operator": "=", "value": True})
         # Structured filters take precedence over fixed query parameters in v2.

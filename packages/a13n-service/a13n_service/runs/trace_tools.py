@@ -54,6 +54,12 @@ async def list_traces(
     thread_id: IdFilter = None,
     run_id: IdFilter = None,
     agent_id: Annotated[ObjectId | None, Query(description=traces.AGENT_FILTER_DESCRIPTION)] = None,
+    skill_available: Annotated[
+        str | None, Query(min_length=1, max_length=256, description=traces.SKILL_AVAILABLE_DESCRIPTION)
+    ] = None,
+    skill_accessed: Annotated[
+        str | None, Query(min_length=1, max_length=256, description=traces.SKILL_ACCESSED_DESCRIPTION)
+    ] = None,
     attribute: Annotated[list[str] | None, Query(description="key:value, an exact root span attribute")] = None,
     started_after: AwareDatetime | None = None,
     started_before: AwareDatetime | None = None,
@@ -73,6 +79,8 @@ async def list_traces(
         thread_id=thread_id,
         run_id=run_id,
         agent_id=agent_id,
+        skill_available=skill_available,
+        skill_accessed=skill_accessed,
         attributes=attribute or (),
         started_after=started_after,
         started_before=started_before,
