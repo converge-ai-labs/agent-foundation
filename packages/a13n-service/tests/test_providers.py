@@ -22,6 +22,8 @@ from a13n_service.infra.crypto import Envelope, SecretLocation
 from a13n_service.infra.db import Base, short_session, transaction, violated_constraint
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
+from a13n_service.providers.environments.docker import docker as docker_definition
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.connections.tables import ConnectionRow
 from a13n_service.resources.environment_templates.tables import EnvironmentTemplateRow
 from a13n_service.resources.models.tables import ModelRow
@@ -703,6 +705,28 @@ async def test_provider_policy_refuses_http_before_dialing(  # type: ignore[no-u
                 denied = (await strict.client.post(f"{strict.api}/{kind}-providers/{created['id']}/test")).json()
                 assert (denied["status"], denied["message"]) == ("failed", reason)
     assert requests == []
+
+
+def test_docker_account_keeps_explicit_engine_equal_to_operator_default() -> None:
+    original_host = "https://engine-a.example:2376"
+    new_host = "https://engine-b.example:2376"
+    definition = docker_definition(host=original_host, mount_roots=())
+    current = Registry.of((definition,))
+    next_definition = docker_definition(host=new_host, mount_roots=())
+    next_registry = Registry.of((next_definition,))
+
+    for requested, expected_host, endpoint in (
+        ({}, new_host, None),
+        ({"docker_host": original_host}, original_host, original_host),
+        ({"docker_host": new_host}, new_host, new_host),
+    ):
+        saved = providers._validated_config(definition, requested, None, stored_credential=False, header_names=())
+        assert saved == requested
+        assert current.environment_endpoint("docker", saved) == endpoint
+        assert next_registry.environment_endpoint("docker", saved) == endpoint
+        assert next_definition.backend_identity(next_definition.configuration_model.model_validate(saved)) == {
+            "docker_host": expected_host
+        }
 
 
 async def test_docker_accounts_name_only_remote_engines_the_endpoint_policy_allows(  # type: ignore[no-untyped-def]

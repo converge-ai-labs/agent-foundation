@@ -441,7 +441,7 @@ class ThreadToolController:
                 project_id=configuration.project_id if project_id == "current" else project_id,
                 agent_id=selected_agent_id,
             )
-        target = resolve_thread_configuration(current, RootThreadDefaults(**defaults.model_dump(exclude_unset=True)))
+        target = resolve_thread_configuration(current, RootThreadDefaults.from_surface(defaults))
         if not policy.allows_agent(target.agent_source.id):
             allowed = ", ".join(policy.allowed_agents or ())
             raise ThreadError(

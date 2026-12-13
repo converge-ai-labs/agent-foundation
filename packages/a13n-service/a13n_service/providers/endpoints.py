@@ -39,10 +39,17 @@ def engine_endpoint(docker_host: str) -> str:
     return f"{_REMOTE_ENGINE[parts.scheme]}://{parts.netloc}"
 
 
-def dialed_endpoint(configuration: BaseModel) -> str | None:
-    """The URL an account names: a Docker engine other than the operator's."""
+def configured_docker_host(configuration: BaseModel) -> str | None:
+    """The explicitly named engine, even when its address equals the operator default."""
     if isinstance(configuration, DockerConnectionConfiguration) and "docker_host" in configuration.model_fields_set:
-        return engine_endpoint(configuration.docker_host)
+        return configuration.docker_host
+    return None
+
+
+def dialed_endpoint(configuration: BaseModel) -> str | None:
+    """The endpoint named by an account, rather than inherited from the operator."""
+    if (docker_host := configured_docker_host(configuration)) is not None:
+        return engine_endpoint(docker_host)
     if isinstance(configuration, CloudflareAccount):
         return configuration.endpoint
     return None
