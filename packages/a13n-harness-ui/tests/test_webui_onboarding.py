@@ -13,7 +13,8 @@ pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 
 @pytest.mark.anyio
-async def test_first_use_scope_is_stable_but_partial_sources_are_not_fresh(tmp_path: Path) -> None:
+@pytest.mark.parametrize("directory", ["agents", "devices", "subscription_groups", "web_providers"])
+async def test_first_use_scope_is_stable_but_partial_sources_are_not_fresh(tmp_path: Path, directory: str) -> None:
     path = tmp_path / "configuration" / "config.yaml"
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "state"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=path) as app:
@@ -25,10 +26,12 @@ async def test_first_use_scope_is_stable_but_partial_sources_are_not_fresh(tmp_p
         assert await app.active_login() is None
     async with open_harness_ui_app(settings, configuration_path=path) as app:
         assert (await app.setup_status()).draft_scope == scope
-        agents = path.parent / "agents"
-        agents.mkdir(parents=True)
-        (agents / "partial.yaml").write_text("kind: agent\n", encoding="utf-8")
-        assert not (await app.setup_status()).fresh
+        source = path.parent / directory / "partial.yaml"
+        source.parent.mkdir(parents=True)
+        source.write_text('schema_version: "1"\n', encoding="utf-8")
+        assert not path.exists()
+        status = await app.setup_status()
+        assert status.needed and not status.fresh
     other = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "other"), pricing_auto_update=False)
     async with open_harness_ui_app(other, configuration_path=path) as app:
         assert (await app.setup_status()).draft_scope != scope

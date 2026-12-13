@@ -218,11 +218,6 @@ def _resolve_resource_command(
     return argv, availability, resolved
 
 
-def resolve_acp_argv(resource: AcpAgentResource, *, path: str | None = None) -> tuple[str, ...]:
-    search_path = local_environment().get("PATH", os.defpath) if path is None else path
-    return _resolve_resource_command(resource, path=search_path)[0]
-
-
 def acp_presets(*, check_npx: bool = True) -> tuple[AcpPresetView, ...]:
     path = local_environment().get("PATH", os.defpath)
     metadata: dict[AcpAgentPreset, tuple[str, str]] = {

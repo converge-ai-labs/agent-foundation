@@ -427,6 +427,94 @@ class _AcpSteer:
 
 
 @dataclass
+class _AcpPromptAttempt:
+    """One outbound transport offer, with fresh evidence for each dispatch."""
+
+    started_at: datetime | None = None
+    model: str | None = None
+    may_have_run: bool = False
+
+    @property
+    def dispatched(self) -> bool:
+        return self.started_at is not None
+
+
+@dataclass(frozen=True)
+class _AcpPromptSettlement:
+    response: schema.PromptResponse
+    suspended_for_restart: bool
+
+
+@dataclass
+class _AcpPromptTurn:
+    """State retained across the initial prompt and any steering or Goal prompts."""
+
+    session: AcpSessionState
+    persisted_session: AcpSessionState
+    prompt: Sequence[PromptBlock]
+    prior_conversation: tuple[str, ...]
+    pending_user_input: bool
+    first_prompt_pending: bool
+    prompt_settled: bool = False
+    may_have_run: bool = False
+    native_accepted: bool = False
+    restart_paused: bool = False
+    pending_prompt: tuple[PromptBlock, ...] | None = None
+
+    def pause_before_dispatch(self, prompt: Sequence[PromptBlock] | None) -> None:
+        self.restart_paused = True
+        self.pending_prompt = tuple(prompt) if prompt is not None else None
+
+    def runtime_state_changed(self) -> bool:
+        def runtime_state(session: AcpSessionState) -> tuple:
+            return (
+                session.context_window,
+                session.peer_reported_session_cost,
+                session.peer_usage_coverage,
+                session.delivered_context,
+            )
+
+        return runtime_state(self.session) != runtime_state(self.persisted_session)
+
+
+type _DeferredInputDisplay = tuple[RunInputValue, Literal["user", "steering"], str, bool]
+
+
+@dataclass
+class _AcpPromptDisplay:
+    """Keep peer updates behind the displayed inputs that prompted them."""
+
+    context: AgentContext
+    input_ready: Event | None = None
+    deferred: list[_DeferredInputDisplay] = field(default_factory=list)
+    deferred_done: Event | None = None
+
+    async def wait_for_input(self) -> None:
+        while self.input_ready is not None and not self.input_ready.is_set():
+            await self.input_ready.wait()
+
+    async def wait_for_deferred(self) -> None:
+        while self.deferred_done is not None and not self.deferred_done.is_set():
+            await self.deferred_done.wait()
+
+    async def flush_deferred(self, *, include_completions: bool) -> None:
+        await self.wait_for_deferred()
+        if not self.deferred:
+            return
+        queued = self.deferred[:]
+        self.deferred.clear()
+        done = self.deferred_done = Event()
+        try:
+            for value, source, input_id, is_completion in queued:
+                if is_completion and not include_completions:
+                    continue
+                for event in input_events(value, source=source, input_id=input_id):
+                    await self.context.events.emit(event)
+        finally:
+            done.set()
+
+
+@dataclass
 class AcpTurn(AbstractHarnessPlugin):
     """One admitted Run; the session owner keeps connections separate from Run policy."""
 
@@ -732,7 +820,7 @@ class AcpTurn(AbstractHarnessPlugin):
         *,
         restart: GracefulRestart | None,
         thread_id: str,
-    ) -> tuple[schema.PromptResponse, bool]:
+    ) -> _AcpPromptSettlement:
         steer_cancel = Event()
         settled = Event()
         cancel_intent = False
@@ -809,7 +897,10 @@ class AcpTurn(AbstractHarnessPlugin):
             raise prompt_error
         assert response is not None
         restarting = restart is not None and restart.requested and restart.can_pause(thread_id)
-        return response, cancel_intent and restarting and response.stop_reason == "cancelled"
+        return _AcpPromptSettlement(
+            response=response,
+            suspended_for_restart=cancel_intent and restarting and response.stop_reason == "cancelled",
+        )
 
     async def _record_usage(
         self,
@@ -1185,15 +1276,6 @@ class AcpTurn(AbstractHarnessPlugin):
                     await self.persist(active)
                 resident.usage_coverage = active.peer_usage_coverage
 
-                def peer_runtime_state() -> tuple:
-                    return (
-                        active.context_window,
-                        active.peer_reported_session_cost,
-                        active.peer_usage_coverage,
-                        active.delivered_context,
-                    )
-
-                persisted_runtime_state = peer_runtime_state()
                 if self.prewarm:
                     if self.persist is not None and not active.prompted:
                         resident.settled = True
@@ -1216,53 +1298,34 @@ class AcpTurn(AbstractHarnessPlugin):
                     await scope.reset_prompt_memory()
                 binding.host_tools = scope
 
+                pending_user_input = restart_state is not None and restart_state.pending_user_input
+                turn = _AcpPromptTurn(
+                    session=active,
+                    persisted_session=active,
+                    prompt=restart_state.pending_prompt or () if restart_state is not None else blocks,
+                    prior_conversation=_prior_conversation(history[:-1] if pending_user_input else history, active),
+                    pending_user_input=pending_user_input or (user_message is not None and not completion_input),
+                    first_prompt_pending=not active.prompted
+                    or (restart_state is not None and restart_state.first_prompt_pending),
+                )
+                display = _AcpPromptDisplay(context)
+
                 async def apply_compaction() -> bool:
-                    nonlocal active
                     if not runtime.pending_context_reset:
                         return False
                     await scope.reset_prompt_memory()
-                    active = active.model_copy(update={"delivered_context": ()})
+                    turn.session = turn.session.model_copy(update={"delivered_context": ()})
                     runtime.acknowledge_context_reset()
                     return True
-
-                input_display: Event | None = None
-                deferred_display: list[tuple[RunInputValue, Literal["user", "steering"], str, bool]] = []
-                deferred_display_done: Event | None = None
-
-                async def wait_for_input_display() -> None:
-                    while input_display is not None and not input_display.is_set():
-                        await input_display.wait()
-
-                async def wait_for_deferred_display() -> None:
-                    while deferred_display_done is not None and not deferred_display_done.is_set():
-                        await deferred_display_done.wait()
-
-                async def flush_deferred_display(*, include_completions: bool) -> None:
-                    nonlocal deferred_display_done
-                    await wait_for_deferred_display()
-                    if not deferred_display:
-                        return
-                    queued = deferred_display[:]
-                    deferred_display.clear()
-                    done = deferred_display_done = Event()
-                    try:
-                        for value, source, input_id, is_completion in queued:
-                            if is_completion and not include_completions:
-                                continue
-                            for event in input_events(value, source=source, input_id=input_id):
-                                await context.events.emit(event)
-                    finally:
-                        done.set()
 
                 root_tools = PeerToolDisplay()
                 negotiated_profile = profile_enabled(runtime)
 
                 def observe_coverage(payload: object) -> bool:
-                    nonlocal active
-                    coverage = usage_coverage(payload, active.peer_usage_coverage)
-                    if coverage == active.peer_usage_coverage or coverage is None:
+                    coverage = usage_coverage(payload, turn.session.peer_usage_coverage)
+                    if coverage == turn.session.peer_usage_coverage or coverage is None:
                         return False
-                    active = active.model_copy(update={"peer_usage_coverage": coverage})
+                    turn.session = turn.session.model_copy(update={"peer_usage_coverage": coverage})
                     resident.usage_coverage = coverage
                     transcript.usage_metadata(coverage.model_dump(mode="json"))
                     return True
@@ -1274,22 +1337,21 @@ class AcpTurn(AbstractHarnessPlugin):
                         or params["version"] != PROFILE_VERSION
                     ):
                         return
-                    await wait_for_input_display()
-                    await wait_for_deferred_display()
+                    await display.wait_for_input()
+                    await display.wait_for_deferred()
                     if observe_coverage(params):
                         await publish()
 
                 async def observe(update: AcpUpdate) -> None:
-                    nonlocal active
-                    await wait_for_input_display()
+                    await display.wait_for_input()
                     if (
                         runtime.prompt_offered
                         and runtime.prompt_showed_progress
                         and not runtime.prompt_rejected_before_progress
                     ):
-                        await flush_deferred_display(include_completions=True)
+                        await display.flush_deferred(include_completions=True)
                     else:
-                        await wait_for_deferred_display()
+                        await display.wait_for_deferred()
                     if self.silent_exit and isinstance(update, schema.AgentMessageChunk):
                         return
                     if isinstance(update, schema.ToolCallStart):
@@ -1298,16 +1360,17 @@ class AcpTurn(AbstractHarnessPlugin):
                         if not host_quiet_call and update.tool_call_id != quiet_call_id:
                             self.silent_exit = False
                     if isinstance(update, schema.SessionUpdateCompactionUpdate) and update.status == "completed":
-                        active = active.model_copy(update={"context_window": None})
-                        if active.peer_usage_coverage is not None:
+                        turn.session = turn.session.model_copy(update={"context_window": None})
+                        if turn.session.peer_usage_coverage is not None:
                             observe_coverage({"context": {"contextBreakdown": None}})
                     elif isinstance(update, schema.UsageUpdate):
-                        active = active.model_copy(
+                        turn.session = turn.session.model_copy(
                             update={
                                 "context_window": (update.used, update.size)
                                 if update.size > 0
-                                else active.context_window,
-                                "peer_reported_session_cost": peer_cost(runtime) or active.peer_reported_session_cost,
+                                else turn.session.context_window,
+                                "peer_reported_session_cost": peer_cost(runtime)
+                                or turn.session.peer_reported_session_cost,
                             }
                         )
                         if negotiated_profile:
@@ -1325,7 +1388,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     if isinstance(update, schema.AvailableCommandsUpdate):
                         # Publish commands with the live Session view. Durable Session
                         # state is selected at the existing prompt boundaries.
-                        active = active.model_copy(update={"commands": acp_commands(runtime)})
+                        turn.session = turn.session.model_copy(update={"commands": acp_commands(runtime)})
                         if self.update_commands is not None:
                             try:
                                 self.update_commands()
@@ -1337,8 +1400,8 @@ class AcpTurn(AbstractHarnessPlugin):
                 child_tools: dict[str, PeerToolDisplay] = {}
 
                 async def observe_child(session_id: str, update: AcpUpdate) -> None:
-                    await wait_for_input_display()
-                    await wait_for_deferred_display()
+                    await display.wait_for_input()
+                    await display.wait_for_deferred()
                     if (child_transcript := child_transcripts.get(session_id)) is None:
                         child_transcript = child_transcripts[session_id] = AcpRunStream(
                             context.thread_id,
@@ -1358,7 +1421,6 @@ class AcpTurn(AbstractHarnessPlugin):
                         await context.events.emit(event)
                 transcript.start()
                 await publish()
-                native_accepted = False
 
                 def retain_steer(steer: _AcpSteer) -> None:
                     if steer.retained:
@@ -1369,14 +1431,13 @@ class AcpTurn(AbstractHarnessPlugin):
                         await context.events.emit(event)
 
                 async def record_steer(steer: _AcpSteer) -> None:
-                    nonlocal input_display, native_accepted
-                    native_accepted = True
+                    turn.native_accepted = True
                     self.silent_exit = False
                     record_reply()
                     transcript.split_reply()
                     retain_steer(steer)
-                    await wait_for_input_display()
-                    ready = input_display = Event()
+                    await display.wait_for_input()
+                    ready = display.input_ready = Event()
                     try:
                         await publish()
                         await publish_steer(steer)
@@ -1396,130 +1457,110 @@ class AcpTurn(AbstractHarnessPlugin):
                             ModelResponse(parts=[TextPart(content=transcript.last_text)], run_id=context.run_id)
                         )
 
-                pending_user_input = restart_state is not None and restart_state.pending_user_input
-                prior_conversation = _prior_conversation(history[:-1] if pending_user_input else history, active)
-                pending_user_input = pending_user_input or (user_message is not None and not completion_input)
-                prompted_this_turn = prompt_may_have_run = False
-                first_prompt_pending = not active.prompted or (
-                    restart_state is not None and restart_state.first_prompt_pending
-                )
-                restart_paused = False
-                pending_prompt: tuple[PromptBlock, ...] | None = None
-
                 def pause_before_prompt(prompt: Sequence[PromptBlock] | None) -> bool:
-                    nonlocal restart_paused, pending_prompt
                     if self._stop_requested or restart is None or not restart.requested:
                         return False
                     if not restart.can_pause(context.thread_id):
                         return False
-                    restart_paused = True
-                    pending_prompt = tuple(prompt) if prompt is not None else None
+                    turn.pause_before_dispatch(prompt)
                     return True
 
+                async def dispatch(
+                    group: TaskGroup,
+                    *,
+                    attempt: _AcpPromptAttempt,
+                    prompt: Sequence[PromptBlock],
+                    hidden: tuple[str, ...],
+                    epilogue: tuple[str, ...],
+                    continuing: bool,
+                ) -> schema.PromptResponse:
+                    steers = self._pending_steers if continuing else []
+                    # Undispatched completion offers remain in the durable tool store for recovery.
+                    automatic_input = completion_input and not continuing
+                    if self._stop_requested or pause_before_prompt(None if steers or automatic_input else prompt):
+                        return schema.PromptResponse(stop_reason="cancelled")
+                    blocks = prompt
+                    completion_requests: list[tuple[int, list[ContentItem]]] = []
+                    if continuing:
+                        self.silent_exit = False
+                        record_reply()
+                        transcript.reset_reply()
+                    if automatic_input:
+                        completion_requests.append((len(messages), retained_user_items))
+                    leading_steers: list[_AcpSteer] = []
+                    tail_display: list[_DeferredInputDisplay] = []
+                    hold_display = automatic_input and exchange.input.value is not None
+                    if hold_display and exchange.input.value is not None:
+                        tail_display.append((exchange.input.value, "user", context.run_id, True))
+                    if steers:
+                        self._pending_steers = []
+                        blocks = [block for steer in steers for block in steer.blocks]
+                        for steer in steers:
+                            is_completion = any(
+                                item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in steer.retained
+                            )
+                            if is_completion:
+                                completion_requests.append((len(messages), steer.retained))
+                                hold_display = True
+                            else:
+                                retain_steer(steer)
+                            if hold_display:
+                                tail_display.append((steer.value, "steering", f"input_{uuid4().hex}", is_completion))
+                            else:
+                                leading_steers.append(steer)
+                    ids = completion_input_ids(item for _, items in completion_requests for item in items)
+                    try:
+                        if ids and self.mark_completion_uncertain is not None:
+                            # Fence the remote offer before it can outlive this process or checkpoint.
+                            with CancelScope(shield=True):
+                                await self.mark_completion_uncertain(ids)
+                            if self._stop_requested or pause_before_prompt(None):
+                                return schema.PromptResponse(stop_reason="cancelled")
+                        if tail_display:
+                            display.deferred.extend(tail_display)
+                        if leading_steers:
+                            display.input_ready = Event()
+                            group.start_soon(publish_batch, leading_steers, display.input_ready)
+                        if not continuing:
+                            self._accepting_steer = True
+                            if self.on_ready is not None:
+                                group.start_soon(self.on_ready)
+                        attempt.model = acp_current_model_id(runtime)
+                        attempt.started_at = datetime.now(UTC)
+                        return await runtime.prompt(blocks, binding=binding, context=hidden, epilogue=epilogue)
+                    finally:
+                        offered = (
+                            attempt.dispatched
+                            and runtime.prompt_offered
+                            and not runtime.prompt_rejected_before_progress
+                        )
+                        incorporated = offered and runtime.prompt_showed_progress
+                        attempt.may_have_run = offered
+                        # Insert at the original input positions, before any native steer received in flight.
+                        for index, items in reversed(completion_requests):
+                            retained = (
+                                items
+                                if incorporated
+                                else [item for item in items if item.metadata.source_id != TOOL_COMPLETION_SOURCE]
+                            )
+                            if retained:
+                                messages.insert(index, replace(input_request(retained), run_id=context.run_id))
+                        if not offered and ids and self.restore_completion_unoffered is not None:
+                            with CancelScope(shield=True):
+                                await self.restore_completion_unoffered(ids)
+                        await display.wait_for_input()
+                        display.input_ready = None
+                        with CancelScope(shield=True):
+                            await display.flush_deferred(include_completions=incorporated)
+
                 async def prompt_until_settled() -> schema.PromptResponse:
-                    nonlocal active, persisted_runtime_state, prior_conversation
-                    nonlocal prompted_this_turn, restart_paused, pending_user_input, first_prompt_pending, input_display
-                    prompt: Sequence[PromptBlock] = (
-                        restart_state.pending_prompt or () if restart_state is not None else blocks
-                    )
                     self.runtime = runtime
                     self._record_steer = record_steer
-                    steering_next = dispatched = False
-                    request_started_at: datetime | None = None
-                    selected_model: str | None = None
-
-                    async def dispatch(
-                        group: TaskGroup,
-                        *,
-                        prompt: Sequence[PromptBlock],
-                        hidden: tuple[str, ...],
-                        epilogue: tuple[str, ...],
-                        continuing: bool,
-                    ) -> schema.PromptResponse:
-                        nonlocal dispatched, input_display, prompt_may_have_run, request_started_at, selected_model
-                        steers = self._pending_steers if continuing else []
-                        # Undispatched completion offers remain in the durable tool store for recovery.
-                        automatic_input = completion_input and not continuing
-                        if self._stop_requested or pause_before_prompt(None if steers or automatic_input else prompt):
-                            return schema.PromptResponse(stop_reason="cancelled")
-                        blocks = prompt
-                        completion_requests: list[tuple[int, list[ContentItem]]] = []
-                        if continuing:
-                            self.silent_exit = False
-                            record_reply()
-                            transcript.reset_reply()
-                        if automatic_input:
-                            completion_requests.append((len(messages), retained_user_items))
-                        leading_steers: list[_AcpSteer] = []
-                        tail_display: list[tuple[RunInputValue, Literal["user", "steering"], str, bool]] = []
-                        hold_display = automatic_input and exchange.input.value is not None
-                        if hold_display and exchange.input.value is not None:
-                            tail_display.append((exchange.input.value, "user", context.run_id, True))
-                        if steers:
-                            self._pending_steers = []
-                            blocks = [block for steer in steers for block in steer.blocks]
-                            for steer in steers:
-                                is_completion = any(
-                                    item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in steer.retained
-                                )
-                                if is_completion:
-                                    completion_requests.append((len(messages), steer.retained))
-                                    hold_display = True
-                                else:
-                                    retain_steer(steer)
-                                if hold_display:
-                                    tail_display.append(
-                                        (steer.value, "steering", f"input_{uuid4().hex}", is_completion)
-                                    )
-                                else:
-                                    leading_steers.append(steer)
-                        ids = completion_input_ids(item for _, items in completion_requests for item in items)
-                        try:
-                            if ids and self.mark_completion_uncertain is not None:
-                                # Fence the remote offer before it can outlive this process or checkpoint.
-                                with CancelScope(shield=True):
-                                    await self.mark_completion_uncertain(ids)
-                                if self._stop_requested or pause_before_prompt(None):
-                                    return schema.PromptResponse(stop_reason="cancelled")
-                            if tail_display:
-                                deferred_display.extend(tail_display)
-                            if leading_steers:
-                                input_display = Event()
-                                group.start_soon(publish_batch, leading_steers, input_display)
-                            if not continuing:
-                                self._accepting_steer = True
-                                if self.on_ready is not None:
-                                    group.start_soon(self.on_ready)
-                            dispatched = True
-                            request_started_at = datetime.now(UTC)
-                            selected_model = acp_current_model_id(runtime)
-                            return await runtime.prompt(blocks, binding=binding, context=hidden, epilogue=epilogue)
-                        finally:
-                            offered = (
-                                dispatched and runtime.prompt_offered and not runtime.prompt_rejected_before_progress
-                            )
-                            incorporated = offered and runtime.prompt_showed_progress
-                            prompt_may_have_run |= offered
-                            # Insert at the original input positions, before any native steer received in flight.
-                            for index, items in reversed(completion_requests):
-                                retained = (
-                                    items
-                                    if incorporated
-                                    else [item for item in items if item.metadata.source_id != TOOL_COMPLETION_SOURCE]
-                                )
-                                if retained:
-                                    messages.insert(index, replace(input_request(retained), run_id=context.run_id))
-                            if not offered and ids and self.restore_completion_unoffered is not None:
-                                with CancelScope(shield=True):
-                                    await self.restore_completion_unoffered(ids)
-                            await wait_for_input_display()
-                            input_display = None
-                            with CancelScope(shield=True):
-                                await flush_deferred_display(include_completions=incorporated)
+                    steering_next = False
 
                     while True:
                         recovery_prompt = (
-                            None if steering_next or (completion_input and not prompted_this_turn) else prompt
+                            None if steering_next or (completion_input and not turn.prompt_settled) else turn.prompt
                         )
                         if self._stop_requested or pause_before_prompt(recovery_prompt):
                             self._accepting_steer = False
@@ -1528,7 +1569,7 @@ class AcpTurn(AbstractHarnessPlugin):
                             await self.goal.before_reply(run_context)
                         if await apply_compaction() and self.goal is not None:
                             await self.goal.observe_restore(run_context, "acp_compaction")
-                        history = ModelContextHistory(active.delivered_context)
+                        history = ModelContextHistory(turn.session.delivered_context)
                         raw_blocks = await scope.prompt_context_blocks(
                             history=history,
                             exclude_sources=_EXCLUDED_ACP_CONTEXT_SOURCES,
@@ -1549,87 +1590,94 @@ class AcpTurn(AbstractHarnessPlugin):
                             )
                             if not history.matches_latest(goal_block):
                                 context_blocks = (*context_blocks, goal_block)
-                        hidden = (*(block.content for block in context_blocks), *prior_conversation)
-                        if resuming and (not prompted_this_turn or first_prompt_pending):
+                        hidden = (*(block.content for block in context_blocks), *turn.prior_conversation)
+                        if resuming and (not turn.prompt_settled or turn.first_prompt_pending):
                             hidden = (*resume_instructions, *hidden, _RESTART_PROMPT)
                         if self._stop_requested or pause_before_prompt(recovery_prompt):
                             self._accepting_steer = False
                             return schema.PromptResponse(stop_reason="cancelled")
                         # A catalog update during a turn can also unbind the model.
                         require_acp_model(runtime, self.resource.preset)
-                        first = not active.prompted
-                        explicit = active.explicit_options
+                        first = not turn.session.prompted
+                        explicit = turn.session.explicit_options
                         if first or explicit:
                             # Persist before dispatch so an interruption with unknown outcome still recovers.
-                            active = active.model_copy(update={"prompted": True, "explicit_options": frozenset()})
+                            turn.session = turn.session.model_copy(
+                                update={"prompted": True, "explicit_options": frozenset()}
+                            )
                             if self.persist is not None:
-                                await self.persist(active)
-                                persisted_runtime_state = peer_runtime_state()
-                        if prompted_this_turn:
+                                await self.persist(turn.session)
+                                turn.persisted_session = turn.session
+                        if turn.prompt_settled:
                             transcript.settle_prompt()
                             await publish()
-                        dispatched = False
+                        attempt = _AcpPromptAttempt()
 
                         try:
-                            response, interrupted_for_restart = await self._run_prompt(
+                            settlement = await self._run_prompt(
                                 runtime,
                                 partial(
                                     dispatch,
-                                    prompt=prompt,
+                                    attempt=attempt,
+                                    prompt=turn.prompt,
                                     hidden=hidden,
                                     epilogue=epilogue,
-                                    continuing=prompted_this_turn,
+                                    continuing=turn.prompt_settled,
                                 ),
                                 restart=restart,
                                 thread_id=context.thread_id,
                             )
                         except Exception:
-                            if first and runtime.prompt_rejected_before_progress:
-                                active = active.model_copy(update={"prompted": False, "explicit_options": explicit})
+                            if first and not attempt.may_have_run:
+                                turn.session = turn.session.model_copy(
+                                    update={"prompted": False, "explicit_options": explicit}
+                                )
                                 if self.persist is not None:
-                                    await self.persist(active)
-                                    persisted_runtime_state = peer_runtime_state()
+                                    await self.persist(turn.session)
+                                    turn.persisted_session = turn.session
                             raise
                         finally:
+                            turn.may_have_run |= attempt.may_have_run
                             compacted = await apply_compaction()
-                        if not dispatched:
+                        response = settlement.response
+                        if not attempt.dispatched:
                             self._accepting_steer = False
                             return response
-                        restart_paused = interrupted_for_restart
-                        prompted_this_turn = True
-                        pending_user_input = False
+                        turn.restart_paused = settlement.suspended_for_restart
+                        turn.prompt_settled = True
+                        turn.pending_user_input = False
                         if runtime.prompt_context_observed:
-                            first_prompt_pending = False
-                            prior_conversation = ()
+                            turn.first_prompt_pending = False
+                            turn.prior_conversation = ()
                             if not compacted:
-                                active = active.model_copy(
+                                turn.session = turn.session.model_copy(
                                     update={
                                         "delivered_context": _merge_delivered_context(
-                                            active.delivered_context, context_blocks
+                                            turn.session.delivered_context, context_blocks
                                         )
                                     }
                                 )
                         if response.usage is not None:
-                            assert request_started_at is not None
+                            assert attempt.started_at is not None
                             await self._record_usage(
                                 context,
                                 runtime,
                                 response,
-                                request_started_at=request_started_at,
-                                selected_model=selected_model,
+                                request_started_at=attempt.started_at,
+                                selected_model=attempt.model,
                             )
                         if compacted and self.goal is not None:
                             await self.goal.observe_restore(run_context, "acp_compaction")
                         continuation: list[str] = []
                         if (
                             not self._stop_requested
-                            and not restart_paused
+                            and not turn.restart_paused
                             and not self._pending_steers
                             and response.stop_reason != "cancelled"
                             and self.goal is not None
                         ):
                             await self.goal.after_reply(run_context, transcript.last_text, continuation.append)
-                        if self._stop_requested or restart_paused:
+                        if self._stop_requested or turn.restart_paused:
                             self._accepting_steer = False
                             return schema.PromptResponse(stop_reason="cancelled")
                         steering_next = bool(self._pending_steers)
@@ -1638,7 +1686,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         if not continuation:
                             self._accepting_steer = False
                             return response
-                        prompt = [schema.TextContentBlock(text=continuation[0])]
+                        turn.prompt = [schema.TextContentBlock(text=continuation[0])]
 
                 persisted_final = False
                 try:
@@ -1651,7 +1699,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     except BaseException as exc:
                         transcript.finish(error="External ACP turn did not complete.")
                         await publish()
-                        if isinstance(exc, Exception) and (prompt_may_have_run or native_accepted):
+                        if isinstance(exc, Exception) and (turn.may_have_run or turn.native_accepted):
                             # Preserve dispatched input and settled replies even when the
                             # next prompt fails and the session lease is retired.
                             record_reply()
@@ -1667,12 +1715,12 @@ class AcpTurn(AbstractHarnessPlugin):
                         self.runtime = None
                     commands = acp_commands(runtime)
                     final_options = acp_options(runtime)
-                    active = active.model_copy(
+                    turn.session = turn.session.model_copy(
                         update={
                             "options": {option.id: option.value for option in final_options},
                             "option_labels": acp_option_labels(final_options),
                             "display_option_ids": acp_display_option_ids(final_options),
-                            "commands": commands if commands is not None else active.commands,
+                            "commands": commands if commands is not None else turn.session.commands,
                         }
                     )
                     transcript.finish()
@@ -1682,53 +1730,49 @@ class AcpTurn(AbstractHarnessPlugin):
                     if self.silent_exit:
                         self.visible_reply = excerpt_text(transcript.final_text)
                     record_reply()
-                    if prompted_this_turn and messages:
-                        active = active.model_copy(
+                    if turn.prompt_settled and messages:
+                        turn.session = turn.session.model_copy(
                             update={
                                 "synced_messages": len(messages),
                                 "synced_message_key": _message_key(messages[-1]),
                             }
                         )
-                    if restart_paused:
-                        active = active.model_copy(update={"prompted": True})
+                    if turn.restart_paused:
+                        turn.session = turn.session.model_copy(update={"prompted": True})
                     if self.persist is not None:
-                        await self.persist(active)
-                        persisted_runtime_state = peer_runtime_state()
+                        await self.persist(turn.session)
+                        turn.persisted_session = turn.session
                     persisted_final = True
                     checkpoint_session = (
                         _AcpRestartState(
-                            **active.model_dump(),
-                            pending_prompt=pending_prompt,
-                            pending_user_input=pending_user_input,
-                            first_prompt_pending=first_prompt_pending,
+                            **turn.session.model_dump(),
+                            pending_prompt=turn.pending_prompt,
+                            pending_user_input=turn.pending_user_input,
+                            first_prompt_pending=turn.first_prompt_pending,
                         )
-                        if restart_paused
-                        else active
+                        if turn.restart_paused
+                        else turn.session
                     )
                     await context.state.write(_NAMESPACE, checkpoint_session, version="1")
-                    if restart_paused and self.goal is not None:
+                    if turn.restart_paused and self.goal is not None:
                         await self.goal.save_progress(run_context)
                     state = await context.export_state(messages)
                     if (
-                        restart_paused
+                        turn.restart_paused
                         and restart is not None
                         and not self._stop_requested
                         and restart.can_pause(context.thread_id)
                     ):
                         await restart.checkpoint(context.thread_id, state)
                 finally:
-                    if (
-                        not persisted_final
-                        and self.persist is not None
-                        and peer_runtime_state() != persisted_runtime_state
-                    ):
+                    if not persisted_final and self.persist is not None and turn.runtime_state_changed():
                         try:
                             with CancelScope(shield=True):
-                                await self.persist(active)
-                                persisted_runtime_state = peer_runtime_state()
+                                await self.persist(turn.session)
+                                turn.persisted_session = turn.session
                         except Exception:
                             pass
-                resident.settled = self.persist is not None and not cancelled and not restart_paused
+                resident.settled = self.persist is not None and not cancelled and not turn.restart_paused
                 return HarnessRunResult(
                     thread_id=context.thread_id,
                     run_id=context.run_id,

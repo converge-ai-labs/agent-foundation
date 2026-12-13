@@ -23,8 +23,8 @@ from a13n_harness_ui.configuration.models import (
     SubagentsConfiguration,
     SubscriptionGroupResource,
     WebProviderResource,
-    lift_legacy_agent_creation,
     mcp_roots_enabled,
+    normalize_legacy_agent_creation,
     upgrade_web_capabilities,
 )
 from a13n_harness_ui.connectors.models import Capture as ConnectorCapture
@@ -425,7 +425,8 @@ class ResolvedRunComposition(CompositionModel):
             if "webui_sidekick" in value
             else value
         )
-        return lift_legacy_agent_creation(normalized, check_conflicts=False)
+        normalized, _ = normalize_legacy_agent_creation(normalized, mode="snapshot")
+        return normalized
 
     @model_validator(mode="after")
     def _valid_environment_selection(self) -> Self:

@@ -51,7 +51,7 @@ from a13n_harness_ui.composition import ResolvedEnvironmentProfile, ResolvedRunC
 from a13n_harness_ui.composition.models import ResolvedEnvironmentBinding, ResolvedEnvironmentTarget
 from a13n_harness_ui.configuration.models import DeviceResource, HttpDeviceTransport, canonical_digest
 from a13n_harness_ui.devices import DeviceConnections
-from a13n_harness_ui.envd_runtime import EnvdRuntimeManager, EnvdStatus
+from a13n_harness_ui.envd_runtime import EnvdRuntimeManager
 from a13n_harness_ui.envd_sessions import AdmittedSession, SessionBinding
 from a13n_harness_ui.environment_bindings import local_root_aliases, local_root_index, resolve_default_environment
 from a13n_harness_ui.environment_monitoring import MonitoringSource
@@ -224,9 +224,6 @@ class EnvironmentSnapshotReconstructor:
             )
             for item in recipes
         )
-
-    async def envd_status(self) -> EnvdStatus:
-        return await self.envd.status()
 
     async def resolve_sandbox_executable(self) -> Path:
         return await self.envd.resolve_executable()

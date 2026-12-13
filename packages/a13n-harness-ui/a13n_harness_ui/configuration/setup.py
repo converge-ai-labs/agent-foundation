@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -25,7 +24,12 @@ from a13n_harness_ui.model_presets import starter_tool_capabilities
 from a13n_harness_ui.resource_names import coding_agent_name
 from a13n_harness_ui.subagents import BUILTIN_SUBAGENT_NAMES
 
-from .loader import _parse_yaml_mapping, _read_bounded_stable, _scan_directory, load_harness_ui_configuration
+from .loader import (
+    CONFIGURATION_RESOURCE_DIRECTORIES,
+    _capture_tree,
+    _parse_yaml_mapping,
+    load_harness_ui_configuration,
+)
 from .models import (
     AcpAgentCandidate,
     AcpAgentPreset,
@@ -38,7 +42,7 @@ from .models import (
 from .mutation import CandidateValidator, _publish_content
 
 _EMPTY_ROOT = b'schema_version: "1"\n'
-SETUP_DIRECTORIES = ("models", "extensions", "mcp", "agents", "acp_agents", "projects", "subagents")
+SETUP_DIRECTORIES = CONFIGURATION_RESOURCE_DIRECTORIES
 
 
 class SetupSelection(StrictModel):
@@ -119,18 +123,7 @@ class SetupPublication(StrictModel):
 
 
 def _capture(path: Path) -> dict[str, bytes]:
-    entries: dict[str, bytes] = {}
-    for source in (path, path.parent / "AGENTS.md"):
-        if os.path.lexists(source):
-            entries[source.name], _fingerprint = _read_bounded_stable(source, 1024 * 1024)
-    for directory in SETUP_DIRECTORIES:
-        for relative, source, _fingerprint in _scan_directory(
-            path.parent / directory, markdown=directory == "subagents"
-        ):
-            entries[relative], _fingerprint = _read_bounded_stable(source, 1024 * 1024)
-            if len(entries) > 2048 or sum(map(len, entries.values())) > 16 * 1024 * 1024:
-                raise ConfigurationError("Configuration exceeds setup limits.", code="configuration_source_limit")
-    return entries
+    return {relative: content for relative, content, _ in _capture_tree(path, allow_missing_root=True)}
 
 
 def _templates(selection: SetupSelection, *, existing_model: dict[str, object] | None = None) -> dict[str, str]:
