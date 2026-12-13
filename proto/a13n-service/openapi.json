@@ -71104,6 +71104,46 @@
             }
           },
           {
+            "description": "Exact recorded available Skill name on the root span; not a managed Skill ID. Only retained names match.",
+            "in": "query",
+            "name": "skill_available",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exact recorded available Skill name on the root span; not a managed Skill ID. Only retained names match.",
+              "title": "Skill Available"
+            }
+          },
+          {
+            "description": "Exact recorded accessed Skill name on the root span; an observed read, not proof of execution. Only retained names match.",
+            "in": "query",
+            "name": "skill_accessed",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exact recorded accessed Skill name on the root span; an observed read, not proof of execution. Only retained names match.",
+              "title": "Skill Accessed"
+            }
+          },
+          {
             "description": "key:value, an exact root span attribute",
             "in": "query",
             "name": "attribute",
@@ -71399,6 +71439,46 @@
               ],
               "description": "Match the owning Service Run's recorded Agent ID. Traces without Agent correlation are excluded; omit this filter to retain historical lookup behavior.",
               "title": "Agent Id"
+            }
+          },
+          {
+            "description": "Exact recorded available Skill name on the root span; not a managed Skill ID. Only retained names match.",
+            "in": "query",
+            "name": "skill_available",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exact recorded available Skill name on the root span; not a managed Skill ID. Only retained names match.",
+              "title": "Skill Available"
+            }
+          },
+          {
+            "description": "Exact recorded accessed Skill name on the root span; an observed read, not proof of execution. Only retained names match.",
+            "in": "query",
+            "name": "skill_accessed",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exact recorded accessed Skill name on the root span; an observed read, not proof of execution. Only retained names match.",
+              "title": "Skill Accessed"
             }
           },
           {

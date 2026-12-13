@@ -31059,6 +31059,10 @@ export interface operations {
         run_id?: string | null;
         /** @description Match the owning Service Run's recorded Agent ID. Traces without Agent correlation are excluded; omit this filter to retain historical lookup behavior. */
         agent_id?: string | null;
+        /** @description Exact recorded available Skill name on the root span; not a managed Skill ID. Only retained names match. */
+        skill_available?: string | null;
+        /** @description Exact recorded accessed Skill name on the root span; an observed read, not proof of execution. Only retained names match. */
+        skill_accessed?: string | null;
         /** @description key:value, an exact root span attribute */
         attribute?: string[] | null;
         started_after?: string | null;
@@ -31104,6 +31108,10 @@ export interface operations {
         run_id?: string | null;
         /** @description Match the owning Service Run's recorded Agent ID. Traces without Agent correlation are excluded; omit this filter to retain historical lookup behavior. */
         agent_id?: string | null;
+        /** @description Exact recorded available Skill name on the root span; not a managed Skill ID. Only retained names match. */
+        skill_available?: string | null;
+        /** @description Exact recorded accessed Skill name on the root span; an observed read, not proof of execution. Only retained names match. */
+        skill_accessed?: string | null;
         attribute?: string[];
         started_after: string;
         started_before: string;

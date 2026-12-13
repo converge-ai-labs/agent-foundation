@@ -13,7 +13,7 @@ from pydantic import BaseModel, JsonValue
 
 from a13n_service.infra import cursors
 from a13n_service.infra.errors import ServiceError
-from a13n_service.providers.traces import Span, SpanQuery
+from a13n_service.providers.traces import Span, SpanQuery, matches_skills
 
 
 class TraceSearchItem(BaseModel):
@@ -126,6 +126,7 @@ def matches_root(span: Span, query: SpanQuery) -> bool:
 
     return (
         span.parent_id is None
+        and matches_skills(span, query)
         and query.started_after <= span.started_at < query.started_before
         and all(text(span.attributes.get(key)) == value for key, value in query.attributes.items())
     )

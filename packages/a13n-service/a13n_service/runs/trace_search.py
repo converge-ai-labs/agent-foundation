@@ -28,6 +28,12 @@ class TraceSearch(BaseModel):
     thread_id: ObjectId | None = None
     run_id: ObjectId | None = None
     agent_id: ObjectId | None = Field(default=None, description=traces.AGENT_FILTER_DESCRIPTION)
+    skill_available: str | None = Field(
+        default=None, min_length=1, max_length=256, description=traces.SKILL_AVAILABLE_DESCRIPTION
+    )
+    skill_accessed: str | None = Field(
+        default=None, min_length=1, max_length=256, description=traces.SKILL_ACCESSED_DESCRIPTION
+    )
     attribute: list[str] = Field(default_factory=list, max_length=8)
     started_after: datetime
     started_before: datetime
@@ -76,6 +82,7 @@ async def search(runtime: Runtime, actor: Principal, workspace_id: str, query: T
         query.limit,
         roots=True,
         metrics_only=True,
+        skills=traces.parse_skill_selectors(query.skill_available, query.skill_accessed),
     )
     owner = cursors.query_owner(
         "trace-search-v3",
@@ -87,6 +94,8 @@ async def search(runtime: Runtime, actor: Principal, workspace_id: str, query: T
         roots.started_after,
         roots.started_before,
     )
+    if roots.skills:
+        owner = cursors.query_owner(owner, sorted(roots.skills.items()))
     request = SearchQuery(
         roots=roots,
         correlation=correlation,

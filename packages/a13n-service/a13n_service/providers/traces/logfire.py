@@ -16,6 +16,7 @@ from pydantic import BaseModel, JsonValue, SecretStr, ValidationError
 from a13n_service.infra import cursors
 from a13n_service.infra.errors import ServiceError
 from a13n_service.providers.traces import (
+    MAX_RECORDED_SKILLS,
     Span,
     SpanPage,
     SpanQuery,
@@ -172,6 +173,7 @@ class Logfire:
             f"start_timestamp >= {_literal(start)}",
             f"start_timestamp < {_literal(end)}",
             *(f"attributes->>{_literal(key)} = {_literal(value)}" for key, value in query.attributes.items()),
+            *_skill_conditions(query.skills),
         ]
         if query.roots:
             conditions.append("parent_span_id IS NULL")
@@ -279,13 +281,30 @@ def _link(link: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
     return {"trace_id": context.get("trace_id"), "span_id": context.get("span_id"), "attributes": attributes}
 
 
+def _skill_conditions(skills: Mapping[str, str]) -> list[str]:
+    # Logfire's JSON extension decodes string elements by index. This avoids comparing
+    # raw JSON encodings (which can spell the same name with different escapes).
+    return [
+        "("
+        + " OR ".join(
+            f"json_get_str(attributes, {_literal(key)}, {index}) = {_literal(name)}"
+            for index in range(MAX_RECORDED_SKILLS)
+        )
+        + ")"
+        for key, name in skills.items()
+    ]
+
+
 def _search_sql(query: SearchQuery, collected_at: datetime, position: SearchPosition | None) -> str:
     root = query.roots
     scope = " AND ".join(
         f"attributes->>{_literal(key)} = {_literal(value)}" for key, value in query.correlation.items()
     )
     selectors = " AND ".join(
-        f"attributes->>{_literal(key)} = {_literal(value)}" for key, value in root.attributes.items()
+        [
+            *(f"attributes->>{_literal(key)} = {_literal(value)}" for key, value in root.attributes.items()),
+            *_skill_conditions(root.skills),
+        ]
     )
     predicates = []
     for column, minimum, maximum in (

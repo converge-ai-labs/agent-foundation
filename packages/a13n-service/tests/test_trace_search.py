@@ -352,7 +352,10 @@ async def test_logfire_pushes_aggregate_filter_sort_and_paging_without_cache(
     agent_key = "a13n.observation.metadata.agent_id"
 
     def row(number: int, cost: str, remaining: int) -> dict:
-        value = logfire_row(f"{number:016x}", {**scope(service), agent_key: agent_id, "stage": "o'reilly"})
+        value = logfire_row(
+            f"{number:016x}",
+            {**scope(service), agent_key: agent_id, "stage": "o'reilly", "a13n.skills.accessed": ["reviewer's-skill"]},
+        )
         value.update(
             trace_id=f"{number:032x}", duration_seconds_text="10", trace_cost_text=cost, total=2, remaining=remaining
         )
@@ -368,6 +371,7 @@ async def test_logfire_pushes_aggregate_filter_sort_and_paging_without_cache(
         "min_cost_usd": "0.000000000000001",
         "max_duration_seconds": "30",
         "agent_id": agent_id,
+        "skill_accessed": "reviewer's-skill",
     }
     first = await service.client.get(f"{service.api}/traces/search", params=params)
     assert first.status_code == 200, first.text
@@ -399,6 +403,12 @@ async def test_logfire_pushes_aggregate_filter_sort_and_paging_without_cache(
         )
         assert datetime.fromisoformat(body["max_timestamp"]) > START + timedelta(hours=2)
         assert body["limit"] == 1
+        assert "a13n.skills.accessed" not in sql.split("root_candidates AS")[0]
+        assert (
+            "json_get_str(attributes, 'a13n.skills.accessed', 0) = 'reviewer''s-skill'"
+            in sql.split("root_candidates AS")[1]
+        )
+        assert "json_get_str(attributes, 'a13n.skills.accessed', 15)" in sql.split("root_candidates AS")[1]
         assert f"attributes->>'{agent_key}' = '{agent_id}'" in sql.split("root_candidates AS")[0]
         assert f"attributes->>'{agent_key}' = '{agent_id}'" in sql.split("root_candidates AS")[1]
     invalid = await service.client.get(
@@ -414,6 +424,11 @@ async def test_logfire_pushes_aggregate_filter_sort_and_paging_without_cache(
             changed["agent_id"] = selected_agent
         refused = await service.client.get(f"{service.api}/traces/search", params=changed)
         assert (refused.status_code, refused.json()["error"]["code"]) == (400, "invalid_cursor")
+    changed_skill = await service.client.get(
+        f"{service.api}/traces/search",
+        params={**params, "skill_accessed": "other", "cursor": first.json()["next_cursor"]},
+    )
+    assert (changed_skill.status_code, changed_skill.json()["error"]["code"]) == (400, "invalid_cursor")
     assert len(backend.requests) == 2
 
 

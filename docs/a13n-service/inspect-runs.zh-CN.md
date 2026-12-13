@@ -30,6 +30,10 @@ description: 在 Console 中深入分析 Token 消耗、首字延迟（TTFT）�
 
 通过 API 或对应的 MCP 和平台工具调用 `/traces` 或 `/traces/search` 时，可以用 `agent_id` 筛选所属 Service 运行记录的 Agent，并与其他筛选条件一起使用。缺少 Agent 关联信息的 trace（包括旧记录）不会匹配此条件。排查历史 trace 时，可省略 `agent_id`，改用运行、线程或会话筛选。发现分析的筛选规则见下文。
 
+查询已记录的 Skill 访问时，可向 `/traces` 或 `/traces/search` 传入 `skill_accessed=<名称>`；查询可用 Skill 时用 `skill_available=<名称>`，同时传入时必须都匹配。例如，`skill_accessed=review` 匹配根 span 中记录了读取名称 `review` 的 Trace。HTTP MCP 和原生 `list_traces` / `search_traces` 工具也支持这两个参数。请使用遥测中记录的完整名称（含命名空间），而非托管 Skill ID。名称区分大小写，最多 256 个 UTF-8 字节。
+
+筛选只检查根 span 的遥测，每个列表最多保留 16 个名称。读取记录说明发生过访问，Skill 如何被应用需结合后续执行判断。缺失、截断或旧遥测可能使匹配项不可见，子 span 的活动也不会使根 span 命中。Langfuse 还需要 Harness 导出的 Skill 元数据别名。分页时应保持 Skill 条件不变。
+
 要按业务标识查找 trace，可在线程中提交首条消息或后续输入时设置 `options.labels`。例如，提交 `{"options":{"labels":{"order_id":"order:123"}}}` 后，查询 `/traces` 或 `/traces/search` 时传入 `attribute=run.label.order_id:order:123`。筛选条件按原值精确匹配，也可以在「发现」中设置同样的条件。
 
 - Service 在受理运行时保存标签。每次新的执行尝试都会把符合条件的标签以 `run.label.<key>` 的形式写入根 span。会话和线程有各自的标签，不参与导出。

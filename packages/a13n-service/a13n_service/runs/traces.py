@@ -20,7 +20,7 @@ from a13n_service.infra import cursors, reads
 from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.errors import ServiceError, invalid, not_found
 from a13n_service.infra.telemetry import correlation_attributes
-from a13n_service.providers.traces import Span, SpanPage, SpanQuery, TraceBackendType, TraceProvider
+from a13n_service.providers.traces import Span, SpanPage, SpanQuery, TraceBackendType, TraceProvider, matches_skills
 from a13n_service.runs import MAX_READ_WINDOW as MAX_WINDOW
 from a13n_service.runs import trace_reads
 from a13n_service.runs.tables import AttemptRow
@@ -32,6 +32,11 @@ DEFAULT_WINDOW = timedelta(days=1)
 # An attempt's spans start while it runs; the margin absorbs clock skew between workers and the database.
 CLOCK_SKEW = timedelta(minutes=1)
 MAX_ATTRIBUTE_SELECTORS = 8
+SKILL_AVAILABLE_DESCRIPTION = (
+    "Exact recorded available Skill name on the root span; not a managed Skill ID. Only retained names match."
+)
+SKILL_ACCESSED_DESCRIPTION = "Exact recorded accessed Skill name on the root span; an observed read, not proof of execution. Only retained names match."
+
 AGENT_FILTER_DESCRIPTION = (
     "Match the owning Service Run's recorded Agent ID. Traces without Agent correlation are excluded; "
     "omit this filter to retain historical lookup behavior."
@@ -134,6 +139,8 @@ async def list_traces(
     thread_id: str | None,
     run_id: str | None,
     agent_id: str | None = None,
+    skill_available: str | None = None,
+    skill_accessed: str | None = None,
     attributes: Sequence[str],
     started_after: datetime | None,
     started_before: datetime | None,
@@ -154,6 +161,8 @@ async def list_traces(
     thread_id: str | None,
     run_id: str | None,
     agent_id: str | None = None,
+    skill_available: str | None = None,
+    skill_accessed: str | None = None,
     attributes: Sequence[str],
     started_after: datetime | None,
     started_before: datetime | None,
@@ -174,6 +183,8 @@ async def list_traces(
     thread_id: str | None,
     run_id: str | None,
     agent_id: str | None = None,
+    skill_available: str | None = None,
+    skill_accessed: str | None = None,
     attributes: Sequence[str],
     started_after: datetime | None,
     started_before: datetime | None,
@@ -193,6 +204,8 @@ async def list_traces(
     thread_id: str | None,
     run_id: str | None,
     agent_id: str | None = None,
+    skill_available: str | None = None,
+    skill_accessed: str | None = None,
     attributes: Sequence[str],
     started_after: datetime | None,
     started_before: datetime | None,
@@ -218,7 +231,14 @@ async def list_traces(
         run_id=run_id,
         agent_id=agent_id,
     )
-    query = SpanQuery({**selected, **correlation}, after, before, limit, roots=True)
+    query = SpanQuery(
+        {**selected, **correlation},
+        after,
+        before,
+        limit,
+        roots=True,
+        skills=parse_skill_selectors(skill_available, skill_accessed),
+    )
     return await _read(
         _available(traces), query, cursor=cursor, requested=(started_after, started_before), selection=selection
     )
@@ -340,6 +360,23 @@ def _available(traces: TraceProvider | None) -> TraceProvider:
     return traces
 
 
+def parse_skill_selectors(available: str | None, accessed: str | None) -> dict[str, str]:
+    selected = {}
+    for kind, value in (("available", available), ("accessed", accessed)):
+        if value is None:
+            continue
+        try:
+            valid = bool(value) and len(value.encode("utf-8")) <= 256 and "\x00" not in value
+        except UnicodeEncodeError:
+            valid = False
+        if not valid or redact_json(value) != value:
+            raise invalid(
+                f"skill_{kind}", "select a nonempty, non-credential recorded Skill name of at most 256 UTF-8 bytes"
+            )
+        selected[f"a13n.skills.{kind}"] = value
+    return selected
+
+
 def parse_attribute_selectors(selectors: Sequence[str]) -> dict[str, str]:
     """Selectors split at their first colon: OpenTelemetry keys are dotted and hold none, while values may."""
     if len(selectors) > MAX_ATTRIBUTE_SELECTORS:
@@ -380,6 +417,8 @@ async def _read(
     `requested` is the window as given; a cursor continues only the same request, so a changed window is refused.
     """
     owner = cursors.query_owner(sorted(query.attributes.items()), query.trace_id, query.roots, requested)
+    if query.skills:
+        owner = cursors.query_owner(owner, sorted(query.skills.items()))
     if selection is not None:
         owner = cursors.query_owner(owner, selection.model_dump())
     if cursor is not None:
@@ -444,7 +483,8 @@ def _decode(
 
 def _matches(span: Span, query: SpanQuery) -> bool:
     return (
-        all(_text(span.attributes.get(key)) == value for key, value in query.attributes.items())
+        matches_skills(span, query)
+        and all(_text(span.attributes.get(key)) == value for key, value in query.attributes.items())
         and (query.trace_id is None or span.trace_id == query.trace_id)
         and (query.span_id is None or span.id == query.span_id)
         and not (query.roots and span.parent_id is not None)

@@ -30,6 +30,10 @@ Use `/traces/search` with explicit `started_after`, `started_before`, `order_by`
 
 Both `/traces` and `/traces/search` accept an optional `agent_id` through the API and corresponding MCP/platform tools. It matches the agent recorded on the owning Service run and combines with the other filters. Traces without agent correlation, including older records, are excluded when it is set. Omit it and use run, thread or session filters to investigate historical traces. Findings analysis keeps its separate selection rules below.
 
+To find recorded Skill activity, pass `skill_accessed=<name>` to `/traces` or `/traces/search`. Use `skill_available=<name>` for availability; supplying both requires both to match. For example, `skill_accessed=review` selects roots that recorded a read of the exact name `review`. HTTP MCP and native `list_traces` / `search_traces` tools accept the same fields. Use the recorded name, including any namespace, rather than a managed Skill ID. Matching is case-sensitive and names can contain up to 256 UTF-8 bytes.
+
+These filters inspect root-span telemetry, which retains at most 16 names per list. A read is evidence of access; inspect subsequent execution to judge how the Skill was applied. Missing, truncated or older telemetry can hide a match, and child-span activity does not select a root. Langfuse also needs the Harness Skill metadata aliases. Keep the Skill filters unchanged while following cursors.
+
 To find traces for a business ID, set `options.labels` when submitting the first message or a later input in a thread. For example, send `{"options":{"labels":{"order_id":"order:123"}}}` and filter `/traces` or `/traces/search` with `attribute=run.label.order_id:order:123`. The value matches exactly; you can use the same selector in Findings.
 
 - Each new attempt adds eligible labels saved when the run was accepted to its root span as `run.label.<key>`. Session and thread labels are separate.
