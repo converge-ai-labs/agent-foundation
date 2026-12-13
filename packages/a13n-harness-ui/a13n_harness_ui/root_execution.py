@@ -962,6 +962,17 @@ class RootRunExecutor:
             else None,
         )
 
+    async def is_selected_waiting_goal(self, thread_id: str, digest: str) -> bool:
+        thread = await self._threads.get(thread_id)
+        return (
+            not thread.archived
+            and thread.continuation is not None
+            and thread.continuation.logical_digest == digest
+            and thread.read_model is not None
+            and thread.read_model.goal is not None
+            and thread.read_model.goal.status == "waiting"
+        )
+
     async def execute(
         self,
         admission: RootRunAdmission,
@@ -970,6 +981,7 @@ class RootRunExecutor:
         | None = None,
         goal: GoalView | None = None,
         on_goal: Callable[[GoalView], Awaitable[None]] | None = None,
+        should_wait_for_workers: Callable[[], Awaitable[bool]] | None = None,
         on_main_account: Callable[[MainAccountSelection], Awaitable[None]] | None = None,
         on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None,
         on_checkpoint: Callable[[RootContinuationSelection], None] | None = None,
@@ -980,6 +992,7 @@ class RootRunExecutor:
                 on_stream=on_stream,
                 goal=goal,
                 on_goal=on_goal,
+                should_wait_for_workers=should_wait_for_workers,
                 on_main_account=on_main_account,
                 on_skill_catalog=on_skill_catalog,
                 on_checkpoint=on_checkpoint,
@@ -993,6 +1006,7 @@ class RootRunExecutor:
         | None = None,
         goal: GoalView | None = None,
         on_goal: Callable[[GoalView], Awaitable[None]] | None = None,
+        should_wait_for_workers: Callable[[], Awaitable[bool]] | None = None,
         on_main_account: Callable[[MainAccountSelection], Awaitable[None]] | None = None,
         on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None,
         on_checkpoint: Callable[[RootContinuationSelection], None] | None = None,
@@ -1018,8 +1032,8 @@ class RootRunExecutor:
                 archive = await seal_display(self._store.objects, archive)
 
             def prepare_history() -> tuple[HarnessState, GoalView | None, DisplayHistoryCollector]:
-                # Admission without a prompt is an explicit deferred/planned continuation;
-                # an ordinary prompt can never reactivate a checkpointed Goal.
+                # Deferred/planned continuation restores its checkpoint state. For a prompt,
+                # admission already chose a new Goal, a live waiting Goal, or no Goal.
                 selected_goal = saved_goal(previous_state) if admission.prompt is None else goal
                 saved_tail = archive.tail if archive is not None else None
                 history_for_display = (
@@ -1037,7 +1051,7 @@ class RootRunExecutor:
             # These detached snapshots can be large. Join preparation before any
             # stream or Capability hook can access the collector, even on cancellation.
             previous_state, goal, display = await to_thread.run_sync(prepare_history)
-            goal_capability = GoalCapability(goal, changed=on_goal)
+            goal_capability = GoalCapability(goal, changed=on_goal, should_wait_for_workers=should_wait_for_workers)
             base_continuation_id = thread.continuation.logical_digest if thread.continuation is not None else None
 
             strict_inputs = admission.strict_inputs

@@ -39,6 +39,7 @@ export function useTaskOptionsDialog(open: boolean) {
 export function TaskOptions({
   triggerRef,
   goal,
+  goalHint,
   worktree,
   coordinator,
   coordinatorEnabled = false,
@@ -47,6 +48,7 @@ export function TaskOptions({
 }: {
   triggerRef?: Ref<HTMLButtonElement>;
   goal: ReactNode;
+  goalHint?: string;
   worktree?: ReactNode;
   coordinator?: ReactNode;
   coordinatorEnabled?: boolean;
@@ -67,9 +69,12 @@ export function TaskOptions({
         <label
           className={styles.optionRow}
           aria-label={t("Goal")}
-          title={t(
-            "Keep working until the goal is done or the follow-up limit is reached.",
-          )}
+          title={
+            goalHint ??
+            t(
+              "Keep working until the goal is done or the follow-up limit is reached.",
+            )
+          }
         >
           <Target aria-hidden />
           <span>{t("Goal")}</span>

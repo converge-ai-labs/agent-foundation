@@ -47,6 +47,9 @@ export function WorkInspector({
   activity,
   external = false,
   onUseGoal,
+  autoFollowup,
+  onCancelGoal,
+  cancellingGoal,
   status,
   connectionStatus,
   composerIdentity,
@@ -64,6 +67,9 @@ export function WorkInspector({
   activity?: Schema<"RootActivityView">;
   external?: boolean;
   onUseGoal?: () => void;
+  autoFollowup?: boolean | null;
+  onCancelGoal?: () => void;
+  cancellingGoal?: boolean;
 }) {
   const { t } = useTranslation();
   const labels: Record<ActivityView, string> = {
@@ -124,6 +130,9 @@ export function WorkInspector({
                 )
               }
               onUseObjective={onUseGoal}
+              autoFollowup={autoFollowup}
+              onCancelGoal={guest ? undefined : onCancelGoal}
+              cancellingGoal={cancellingGoal}
             />
           )}
           {showDetails &&

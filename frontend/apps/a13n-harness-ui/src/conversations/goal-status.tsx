@@ -55,6 +55,9 @@ export function GoalStatus({
   open,
   onOpenChange,
   onUseObjective,
+  autoFollowup,
+  onCancelGoal,
+  cancellingGoal = false,
 }: {
   goal: Schema<"GoalView">;
   activity?: Schema<"RootActivityView">;
@@ -63,6 +66,9 @@ export function GoalStatus({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onUseObjective?: () => void;
+  autoFollowup?: boolean | null;
+  onCancelGoal?: () => void;
+  cancellingGoal?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const labels: Record<GoalStatusName, string> = {
@@ -70,10 +76,11 @@ export function GoalStatus({
     checking: t("Checking"),
     auditing: t("Reviewing"),
     suspended: t("Needs input"),
+    waiting: t("Waiting for workers"),
     verified: t("Verified"),
     blocked: t("Blocked"),
     max_iterations: t("Not verified"),
-    cancelled: t("Not verified"),
+    cancelled: t("Cancelled"),
     error: t("Not verified"),
     unverified_stop: t("Not verified"),
   };
@@ -81,11 +88,11 @@ export function GoalStatus({
   const iteration = goal.iteration ?? 0;
   const limit = goal.max_iterations ?? 10;
   const executing = ["working", "checking", "auditing"].includes(status);
-  const active = executing || status === "suspended";
+  const waiting = status === "waiting";
+  const active = executing || status === "suspended" || waiting;
   const preparing = executing && activity?.state === "preparing";
   const moving = executing && (preparing || activity?.state === "running");
-  const incomplete =
-    !executing && status !== "suspended" && status !== "verified";
+  const incomplete = !active && status !== "verified";
   const label = preparing ? t("Preparing") : labels[status];
   const phaseLabel =
     status === "checking" && !preparing && iteration > 0
@@ -109,6 +116,17 @@ export function GoalStatus({
   const callouts: Partial<
     Record<GoalStatusName, { title: string; detail: string }>
   > = {
+    waiting: {
+      title: t("Goal stays active"),
+      detail:
+        autoFollowup === false
+          ? t(
+              "Automatic follow-up is paused. Send a message to continue, or wait for a worker report.",
+            )
+          : t(
+              "The Goal will continue when a worker sends an update. You can also send a message.",
+            ),
+    },
     suspended: {
       title: t("Your response is needed"),
       detail: t(
@@ -162,7 +180,7 @@ export function GoalStatus({
         input: formatCompactTokens(inputTokens, i18n.resolvedLanguage),
         output: formatCompactTokens(outputTokens, i18n.resolvedLanguage),
       })
-    : active
+    : active && !waiting
       ? external
         ? t("After turn")
         : t("Pending")
@@ -174,7 +192,7 @@ export function GoalStatus({
           output: outputTokens.toLocaleString(i18n.resolvedLanguage),
         })
       : undefined
-    : active && external
+    : active && !waiting && external
       ? t("External ACP Agents report token usage after a turn finishes.")
       : undefined;
 
@@ -253,6 +271,20 @@ export function GoalStatus({
             </dd>
           </div>
         </dl>
+        {waiting && onCancelGoal && (
+          <div className={styles.footer}>
+            <Button
+              variant="outline"
+              size="sm"
+              className={styles.reuse}
+              disabled={cancellingGoal}
+              loading={cancellingGoal}
+              onClick={onCancelGoal}
+            >
+              {t("End Goal")}
+            </Button>
+          </div>
+        )}
         {incomplete && onUseObjective && (
           <div className={styles.footer}>
             <PopoverClose

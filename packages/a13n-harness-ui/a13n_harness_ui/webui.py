@@ -271,6 +271,7 @@ from a13n_harness_ui.surfaces import (
     ThreadDeletionPreview,
     ThreadDetail,
     ThreadFocusSnapshot,
+    ThreadGoalCancel,
     ThreadLookup,
     ThreadMetadataMutation,
     ThreadPage,
@@ -2534,6 +2535,15 @@ def create_webui(
     async def clear_context(thread_id: str, request: Request) -> ThreadDetail:
         command = await _document(request, ThreadContextClear)
         return await app().clear_thread_context(
+            thread_id=thread_id, expected_continuation_id=command.expected_continuation_id
+        )
+
+    @server.post(
+        "/api/threads/{thread_id}/cancel-goal", response_model=ThreadDetail, openapi_extra=_body(ThreadGoalCancel)
+    )
+    async def cancel_goal(thread_id: str, request: Request) -> ThreadDetail:
+        command = await _document(request, ThreadGoalCancel)
+        return await app().cancel_thread_goal(
             thread_id=thread_id, expected_continuation_id=command.expected_continuation_id
         )
 

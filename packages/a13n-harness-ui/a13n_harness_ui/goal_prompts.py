@@ -14,7 +14,8 @@ _BLOCKED_GUIDANCE = (
     "first complete any independent work. When no further progress is possible, briefly explain "
     f"the blocker and end with {GOAL_BLOCKED_MARKER} on its own line. This ends Goal mode without "
     "claiming completion. If a tool has registered a callback, end this turn and let that "
-    "notification bring you back; do not poll or repeatedly retry.\n"
+    "notification bring you back; do not poll or repeatedly retry. Coordinators waiting on managed workers "
+    "should give a brief status and end the turn normally. Worker waits do not require a blocker marker.\n"
 )
 
 

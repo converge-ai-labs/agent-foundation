@@ -305,6 +305,8 @@ Retained snapshots carry a credential scope identifier without storing the crede
 
 **Worktree** is a one-send draft mode in Chat options when the selected Full Control Git project can use Host Git. It stages a hidden instruction to create and register an isolated worktree using repository conventions. It is an alternative to Goal and leaves Coordinator intent unchanged. Sending consumes the captured choice.
 
+While a Coordinator Goal is waiting, the Goal pill and Chat options switch are checked. Turning either off ends the active Goal for the owner, leaving the shared draft alone. Worktree cannot be selected during the wait. During an active Goal Run, the Goal controls stay disabled and point to Stop. [Goal Submission Mode](01-collaborative-conversations.md#goal-submission-mode) defines the staged-mode conflict and recovery.
+
 ## Reading Code and Changes
 
 - **Resource tabs and layouts:** Supporting pane holds one strip of user-opened tabs (New tab chooser for Files, Changes, Browser, Terminal; at most one Terminal and one Browser tab per workspace; private file buffers survive tab close). Dragging the split separator to the left switches to Tabs layout; dragging right collapses the pane. Narrow windows default to Tabs; phones show one view at a time.

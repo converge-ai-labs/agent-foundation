@@ -341,6 +341,10 @@ export function Composer({
   preThread = local,
   externalAgent = false,
   worktreeAvailable = false,
+  waitingGoal = false,
+  activeGoal = false,
+  cancellingGoal = false,
+  onCancelGoal,
   acpCommands,
   skillDefaults,
   skillCoordinator,
@@ -393,6 +397,10 @@ export function Composer({
   preThread?: boolean;
   externalAgent?: boolean;
   worktreeAvailable?: boolean;
+  waitingGoal?: boolean;
+  activeGoal?: boolean;
+  cancellingGoal?: boolean;
+  onCancelGoal?: () => void;
   acpCommands?: Schema<"AcpCommand">[];
   skillDefaults?: Schema<"NewThreadDefaults">;
   skillCoordinator?: { id: string; configurationVersion?: number };
@@ -781,8 +789,11 @@ export function Composer({
     !transport.shareId &&
     busy &&
     (!hasInput || cancellation.retryable);
+  const stagedModeConflict = waitingGoal && draft.mode !== "normal";
   const canSend =
     canSubmit &&
+    !cancellingGoal &&
+    !stagedModeConflict &&
     canRun &&
     !queuedInput?.locked &&
     !coordinatorBlocked &&
@@ -795,6 +806,8 @@ export function Composer({
     valid;
   const sendDisabled =
     disconnected ||
+    cancellingGoal ||
+    stagedModeConflict ||
     (sideIntent
       ? preparing || pending || unknown
       : stopAction
@@ -881,6 +894,38 @@ export function Composer({
     (hasInput || activeBlock.showWhenEmpty !== false) &&
     !error &&
     draft.submission.kind !== "rejected";
+  const canClearDraftMode = () =>
+    (local || draft.status === "Connected") &&
+    !preparing &&
+    !preparation.current &&
+    draft.submission.kind !== "pending" &&
+    draft.submission.kind !== "unknown" &&
+    !cancellation.request &&
+    !draft.error &&
+    !draft.replacement &&
+    !cancellingGoal;
+  const visibleBlock: ComposerBlock | null = stagedModeConflict
+    ? {
+        kind: "action_required",
+        message:
+          draft.mode === "goal"
+            ? t("Goal staged for next send")
+            : t("Worktree staged for next send"),
+        detail: t("Clear the draft mode or end the waiting Goal to send."),
+        action: canClearDraftMode()
+          ? {
+              label: t("Clear draft mode"),
+              onClick: () => {
+                if (!canClearDraftMode()) return;
+                draft.mode = "normal";
+                draft.notify();
+              },
+            }
+          : undefined,
+      }
+    : showActiveBlock
+      ? activeBlock
+      : null;
   const renderBlockAction = (
     action: ComposerBlockAction,
     variant: "outline" | "ghost",
@@ -901,7 +946,13 @@ export function Composer({
       </Button>
     );
   const submit = async (action: "send" | "steer") => {
-    if (composing.current || editor.current?.composing) return;
+    if (
+      composing.current ||
+      editor.current?.composing ||
+      cancellingGoal ||
+      (waitingGoal && draft.mode !== "normal")
+    )
+      return;
     const doc = draft.doc;
     const text = doc.getText("text");
     const source = text.toString();
@@ -1538,14 +1589,29 @@ export function Composer({
     return editor.current;
   };
   const currentAppEditor = () => appEditor.current(draft, appDoc, transport);
-  const goalDisabled = !canRun || busy || submitting || unknown;
+  const modeDisabled =
+    !canRun || busy || submitting || unknown || cancellingGoal;
+  const goalDisabled =
+    modeDisabled || activeGoal || (waitingGoal && !onCancelGoal);
+  const goalChecked = waitingGoal || activeGoal || draft.mode === "goal";
+  const goalHint = activeGoal
+    ? t("Use Stop to end the active run.")
+    : waitingGoal
+      ? t("End Goal")
+      : undefined;
   const setGoalMode = (enabled: boolean) => {
+    if (goalDisabled) return;
+    if (waitingGoal) {
+      if (!enabled) onCancelGoal?.();
+      return;
+    }
     draft.mode = enabled ? "goal" : "normal";
     draft.notify();
   };
   const coordinatorDisabled =
     draft.coordinatorUncertain ||
     !!coordinator?.locked ||
+    cancellingGoal ||
     busy ||
     submitting ||
     unknown ||
@@ -1635,22 +1701,22 @@ export function Composer({
             </Button>
           </div>
         )}
-        {showActiveBlock && (
+        {visibleBlock && (
           <div role="alert" className={styles.composerBlock}>
             <div className={styles.composerBlockText}>
-              <p>{activeBlock.message}</p>
-              {activeBlock.detail && (
+              <p>{visibleBlock.message}</p>
+              {visibleBlock.detail && (
                 <small className={styles.composerBlockDetail}>
-                  {activeBlock.detail}
+                  {visibleBlock.detail}
                 </small>
               )}
             </div>
-            {(activeBlock.action || activeBlock.secondaryAction) && (
+            {(visibleBlock.action || visibleBlock.secondaryAction) && (
               <div className={styles.composerBlockActions}>
-                {activeBlock.action &&
-                  renderBlockAction(activeBlock.action, "outline")}
-                {activeBlock.secondaryAction &&
-                  renderBlockAction(activeBlock.secondaryAction, "ghost")}
+                {visibleBlock.action &&
+                  renderBlockAction(visibleBlock.action, "outline")}
+                {visibleBlock.secondaryAction &&
+                  renderBlockAction(visibleBlock.secondaryAction, "ghost")}
               </div>
             )}
           </div>
@@ -1889,13 +1955,17 @@ export function Composer({
               <TaskOptions
                 triggerRef={taskOptionsTrigger}
                 coordinatorEnabled={coordinatorRequested}
+                goalHint={goalHint}
                 goal={
                   <Switch
                     aria-label={t("Goal")}
-                    title={t(
-                      "Keep working until the goal is done or the follow-up limit is reached.",
-                    )}
-                    checked={draft.mode === "goal"}
+                    title={
+                      goalHint ??
+                      t(
+                        "Keep working until the goal is done or the follow-up limit is reached.",
+                      )
+                    }
+                    checked={goalChecked}
                     disabled={goalDisabled}
                     onCheckedChange={setGoalMode}
                   />
@@ -1905,7 +1975,7 @@ export function Composer({
                     <Switch
                       aria-label={t("Worktree")}
                       checked={draft.mode === "worktree"}
-                      disabled={goalDisabled}
+                      disabled={modeDisabled || waitingGoal}
                       onCheckedChange={(enabled) => {
                         draft.mode = enabled ? "worktree" : "normal";
                       }}
@@ -1985,14 +2055,14 @@ export function Composer({
                   <span>{t("Coordinator")}</span>
                 </Button>
               )}
-            {!transport.shareId && draft.mode === "goal" && (
+            {!transport.shareId && goalChecked && (
               <Button
                 variant="ghost"
                 size="sm"
                 className={styles.composerMode}
                 aria-pressed={true}
-                aria-label={t("Turn off keep working")}
-                title={t("Turn off keep working")}
+                aria-label={goalHint ?? t("Turn off keep working")}
+                title={goalHint ?? t("Goal staged for next send")}
                 disabled={goalDisabled}
                 onClick={() => {
                   setGoalMode(false);
@@ -2003,24 +2073,26 @@ export function Composer({
                 <span>{t("Goal")}</span>
               </Button>
             )}
-            {!transport.shareId && draft.mode === "worktree" && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className={styles.composerMode}
-                aria-pressed={true}
-                aria-label={t("Turn off worktree mode")}
-                title={t("Turn off worktree mode")}
-                disabled={goalDisabled}
-                onClick={() => {
-                  draft.mode = "normal";
-                  taskOptionsTrigger.current?.focus();
-                }}
-              >
-                <GitBranch aria-hidden />
-                <span>{t("Worktree")}</span>
-              </Button>
-            )}
+            {!transport.shareId &&
+              !waitingGoal &&
+              draft.mode === "worktree" && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={styles.composerMode}
+                  aria-pressed={true}
+                  aria-label={t("Turn off worktree mode")}
+                  title={t("Worktree staged for next send")}
+                  disabled={modeDisabled}
+                  onClick={() => {
+                    draft.mode = "normal";
+                    taskOptionsTrigger.current?.focus();
+                  }}
+                >
+                  <GitBranch aria-hidden />
+                  <span>{t("Worktree")}</span>
+                </Button>
+              )}
             <div className={styles.composerChoices}>{controls?.()}</div>
             {dictation && !transport.shareId && (
               <Dictation

@@ -7784,6 +7784,55 @@
         }
       }
     },
+    "/api/threads/{thread_id}/cancel-goal": {
+      "post": {
+        "summary": "Cancel Goal",
+        "operationId": "cancel_goal_api_threads__thread_id__cancel_goal_post",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadGoalCancel"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/context-usage": {
       "get": {
         "summary": "Context Usage",
@@ -21814,6 +21863,7 @@
               "checking",
               "auditing",
               "suspended",
+              "waiting",
               "verified",
               "blocked",
               "max_iterations",
@@ -38847,6 +38897,21 @@
           "expected_continuation_id"
         ],
         "title": "ThreadContextClear",
+        "type": "object"
+      },
+      "ThreadGoalCancel": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_continuation_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Continuation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_continuation_id"
+        ],
+        "title": "ThreadGoalCancel",
         "type": "object"
       },
       "ProjectDefaultsApply": {

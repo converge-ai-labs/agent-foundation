@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from html import escape
 from itertools import count
@@ -519,6 +519,7 @@ class ThreadToolController:
         try:
             await self.notify_coordinator(project_id, operation)
         finally:
+            self._root_runs.worker_settlement_delivered(operation.receipt.receipt_id)
             await self._flush_pending_followups(operation)
 
     async def notify_worker_admitted(self, admission: RootRunAdmission, operation: RootOperationView) -> None:
@@ -535,7 +536,11 @@ class ThreadToolController:
         coordinator = (await self._threads.coordinators((owner_id,))).get(owner_id)
         if coordinator is None or not coordinator.auto_followup:
             return
-        quiet_guidance = " If nothing new needs reporting and no user reply is pending, call finish_silently."
+        quiet_guidance = (
+            " Outside Goal mode, if nothing new needs reporting and no user reply is pending, call finish_silently."
+            " In Goal mode, if only worker work remains, give a brief status and end the turn normally without"
+            " [GOAL_BLOCKED]."
+        )
         message = (
             f"Host notification: Thread {operation.receipt.thread_id} ended a root operation "
             f"in Project {project_id}. Receipt: {operation.receipt.receipt_id}. "
@@ -565,7 +570,12 @@ class ThreadToolController:
             ),
         )
         try:
-            result = await self._run_or_steer(thread_id=owner_id, prompt=(notice.content(),), lifecycle_notice=notice)
+            result = await self._run_or_steer(
+                thread_id=owner_id,
+                prompt=(notice.content(),),
+                lifecycle_notice=notice,
+                worker_settlement_id=None if started else operation.receipt.receipt_id,
+            )
             if result["ok"]:
                 return
         except HarnessUiError:
@@ -593,6 +603,24 @@ class ThreadToolController:
         else:
             buffer.add_notice(replace(lifecycle_notice, order=order))
 
+    async def has_pending_followups(self, thread_id: str) -> bool:
+        def ready_buffers() -> Iterable[_PendingFollowupBuffer]:
+            pending = self._pending_followups.get(thread_id)
+            if pending is not None:
+                receipt = self._root_runs.followup_target(thread_id)
+                for receipt_id, buffer in pending.buffers.items():
+                    if receipt_id == receipt or self._root_runs.followup_completed(receipt_id):
+                        yield buffer
+
+        buffers = tuple(ready_buffers())
+        if any(buffer.messages for buffer in buffers):
+            return True
+        if not any(buffer.lifecycle_notice is not None for buffer in buffers):
+            return False
+        coordinator = (await self._threads.coordinators((thread_id,))).get(thread_id)
+        auto_followup = coordinator is not None and coordinator.auto_followup
+        return any(buffer.messages or (auto_followup and buffer.lifecycle_notice) for buffer in ready_buffers())
+
     async def _flush_pending_followups(self, operation: RootOperationView) -> None:
         thread_id, receipt_id = operation.receipt.thread_id, operation.receipt.receipt_id
         pending = self._pending_followups.get(thread_id)
@@ -602,6 +630,14 @@ class ThreadToolController:
             if receipt_id not in pending.buffers:
                 return
             consumed = [receipt_id]
+
+            def release_consumed() -> None:
+                for consumed_id in consumed:
+                    pending.buffers.pop(consumed_id)
+                consumed.clear()
+                if not pending.buffers and self._pending_followups.get(thread_id) is pending:
+                    self._pending_followups.pop(thread_id)
+
             # Count these messages against the cap until admission or rebind finishes.
             try:
                 if operation.status is not RootOperationStatus.completed or not self._root_runs.followup_completed(
@@ -634,7 +670,12 @@ class ThreadToolController:
                     if await self._root_runs.active(thread_id) is not None:
                         break
                     try:
-                        await self._root_runs.submit_prompt(thread_id=thread_id, prompt=prompt, reject_deferred=True)
+                        await self._root_runs.submit_prompt(
+                            thread_id=thread_id,
+                            prompt=prompt,
+                            reject_deferred=True,
+                            on_admitted=lambda _: release_consumed(),
+                        )
                         return
                     except HarnessUiError as exc:
                         if exc.code != "thread_run_active":
@@ -651,10 +692,7 @@ class ThreadToolController:
                 else:
                     get_logger(__name__).info("Thread follow-up has no eligible successor: %s", receipt_id)
             finally:
-                for consumed_id in consumed:
-                    pending.buffers.pop(consumed_id)
-                if not pending.buffers:
-                    self._pending_followups.pop(thread_id)
+                release_consumed()
 
     async def _require_target(self, source_thread_id: str, thread_id: str) -> None:
         target = await self._threads.get(thread_id)
@@ -747,7 +785,12 @@ class ThreadToolController:
         lifecycle_notice: _LifecycleNotice | None = None,
         task_input: bool = False,
         retry_completed: bool = True,
+        worker_settlement_id: str | None = None,
     ) -> dict[str, Any]:
+        def delivered() -> None:
+            if worker_settlement_id is not None:
+                self._root_runs.worker_settlement_delivered(worker_settlement_id)
+
         detail = await self._projections.detail(thread_id)
         if detail.thread.memory_scope is not None:
             raise ThreadError("Memory Threads are observation-only.", code="memory_thread_read_only")
@@ -759,15 +802,18 @@ class ThreadToolController:
         if operation is not None:
             receipt_id = operation.receipt.receipt_id
             acp = self._root_runs.is_acp_operation(receipt_id)
-            if acp:
-                result = await self._root_runs.steer(receipt_id=receipt_id, message=prompt, allow_acp_queue=False)
-            else:
-                result = await self._root_runs.steer(receipt_id=receipt_id, message=prompt)
+            result = await self._root_runs.steer(
+                receipt_id=receipt_id,
+                message=prompt,
+                allow_acp_queue=not acp,
+                worker_settlement_id=worker_settlement_id,
+            )
             reply = {"ok": result.accepted, "mode": "steer", **result.model_dump(mode="json")}
             if result.accepted or result.delivery == "unknown" or (not acp and lifecycle_notice is None):
                 return reply
             if self._root_runs.followup_target(thread_id) == receipt_id:
                 self._buffer_followup(thread_id, receipt_id, prompt, lifecycle_notice)
+                delivered()
                 return {"ok": True, "mode": "queued", "receipt_id": receipt_id, "accepted": True, "enqueue_id": None}
             if retry_completed and self._root_runs.followup_completed(receipt_id):
                 return await self._run_or_steer(
@@ -777,6 +823,7 @@ class ThreadToolController:
                     lifecycle_notice=lifecycle_notice,
                     task_input=task_input,
                     retry_completed=False,
+                    worker_settlement_id=worker_settlement_id,
                 )
             return reply
         if detail.deferred_requests:
@@ -784,9 +831,29 @@ class ThreadToolController:
                 "Resolve this Thread's pending decisions before sending a message.", code="thread_deferred_pending"
             )
         # Check again at admission in case an active Run suspended after the projection was read.
-        receipt = await self._root_runs.submit_prompt(
-            thread_id=thread_id, prompt=prompt, reject_deferred=True, retain_run=retain_run, task_input=task_input
-        )
+        try:
+            receipt = await self._root_runs.submit_prompt(
+                thread_id=thread_id,
+                prompt=prompt,
+                reject_deferred=True,
+                retain_run=retain_run,
+                task_input=task_input,
+                on_admitted=(lambda _: delivered()) if worker_settlement_id is not None else None,
+            )
+        except HarnessUiError as exc:
+            # Another worker may win admission while this notice waits on the fence.
+            # Its receipt is now eligible for steering or buffering this notice.
+            if exc.code != "thread_run_active" or lifecycle_notice is None or not retry_completed:
+                raise
+            return await self._run_or_steer(
+                thread_id=thread_id,
+                prompt=prompt,
+                retain_run=retain_run,
+                lifecycle_notice=lifecycle_notice,
+                task_input=task_input,
+                retry_completed=False,
+                worker_settlement_id=worker_settlement_id,
+            )
         return {"ok": True, "mode": "run", "receipt": receipt.model_dump(mode="json")}
 
     async def admitted_run(self, receipt_id: str) -> RetainedThreadRun | None:

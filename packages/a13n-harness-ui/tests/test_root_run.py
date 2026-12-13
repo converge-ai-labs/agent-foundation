@@ -35,6 +35,7 @@ async def capture(**kwargs):
                 origin_browser_id=None,
                 project_id=None,
                 coordinator_thread_id=None,
+                role="ordinary",
             ),
             reference=ObjectRef(
                 object_kind=ObjectKind.run_composition, object_schema_version="1", logical_digest="a" * 64
@@ -765,6 +766,44 @@ async def test_root_steering_rechecks_cancellation_after_enqueue_wait(monkeypatc
             release.set()
         assert not results[0].accepted
         assert accepted == []
+    finally:
+        await coordinator.close(timeout_seconds=1)
+
+
+async def test_worker_settlement_remains_pending_when_native_queue_rejects_enqueuing(monkeypatch):
+    executor = _RunningExecutor()
+    coordinator = RootRunCoordinator(cast(Any, executor))
+    worker_receipt = "receipt-worker"
+    coordinator_id = "thread-1"
+    attempts = 0
+
+    async def steer(message, *, immediate, best_effort, before_accept):
+        # Deliberately accepts only the steering keywords supported by the release pin.
+        nonlocal attempts
+        attempts += 1
+        before_accept()
+        assert worker_receipt not in coordinator._pending_worker_settlements
+        if attempts == 1:
+            raise RuntimeError("enqueue failed synchronously")
+        return "enqueued"
+
+    monkeypatch.setattr(executor.stream, "steer", steer, raising=False)
+    await coordinator.start()
+    try:
+        receipt = await coordinator.submit_prompt(thread_id=coordinator_id, prompt="Review worker output")
+        await executor.started.wait()
+        coordinator._pending_worker_settlements[worker_receipt] = coordinator_id
+        assert await coordinator._has_worker_work(coordinator_id)
+        rejected = await coordinator.steer(
+            receipt_id=receipt.receipt_id, message="Worker finished", worker_settlement_id=worker_receipt
+        )
+        assert not rejected.accepted and await coordinator._has_worker_work(coordinator_id)
+        accepted = await coordinator.steer(
+            receipt_id=receipt.receipt_id, message="Worker finished", worker_settlement_id=worker_receipt
+        )
+        assert accepted.accepted and accepted.enqueue_id == "enqueued"
+        assert not await coordinator._has_worker_work(coordinator_id)
+        assert attempts == 2
     finally:
         await coordinator.close(timeout_seconds=1)
 

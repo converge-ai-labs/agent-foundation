@@ -144,7 +144,7 @@ async def test_rejected_message_never_starts_a_replacement_run(tmp_path: Path, m
         async def active(thread_id):
             return SimpleNamespace(receipt=SimpleNamespace(receipt_id="receipt-captured"))
 
-        async def steer(*, receipt_id, message):
+        async def steer(*, receipt_id, message, **kwargs):
             calls.append((receipt_id, message))
             return RootControlResult(receipt_id=receipt_id, accepted=False)
 

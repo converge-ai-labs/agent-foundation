@@ -32,6 +32,7 @@ from a13n_harness_ui.display_projection import display_turns
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, validate_environment_selection
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID, built_in_environment_profile
 from a13n_harness_ui.errors import CompositionError, StoreConflictError, ThreadError
+from a13n_harness_ui.goal import saved_goal, with_goal
 from a13n_harness_ui.model_controls import ModelControlSelection, validate_model_controls
 from a13n_harness_ui.storage import (
     AgentResourceSource,
@@ -1003,6 +1004,40 @@ class ThreadService:
                 clear_acp_state=True,
             )
             await self._store.publish_work(thread_id, published, state)
+
+    async def cancel_goal(
+        self, *, thread_id: str, expected_continuation_id: str, selected: Callable[[], None]
+    ) -> tuple[ObjectRef, HarnessState]:
+        """Select a continuation with only its Goal changed, under the App's inactive fence."""
+        thread = await self.require_interactive(thread_id)
+        reference = thread.continuation
+        if (
+            thread.archived
+            or reference is None
+            or reference.logical_digest != expected_continuation_id
+            or thread_id not in await self._store.threads.coordinators((thread_id,))
+        ):
+            raise StoreConflictError("The selected Goal is no longer waiting.", code="goal_cancel_conflict")
+        stored = await self._store.read_continuation(thread_id, reference, include_display=True)
+        goal = saved_goal(stored.harness_state)
+        if goal is None or goal.status != "waiting":
+            raise StoreConflictError("The selected Goal is no longer waiting.", code="goal_cancel_conflict")
+        state = await to_thread.run_sync(
+            with_goal, stored.harness_state, goal.model_copy(update={"status": "cancelled"})
+        )
+        replacement = stored.model_copy(update={"harness_state": state})
+        read_model = await to_thread.run_sync(project_continuation, replacement)
+        with CancelScope(shield=True):
+            published = await publish_continuation(self._store.objects, replacement)
+            await self._store.threads.select_continuation(
+                thread_id=thread_id,
+                expected=reference,
+                replacement=published,
+                read_model=read_model,
+                activity_changed=False,
+            )
+            selected()
+        return published, state
 
     async def require_deletable(self, thread_id: str) -> Thread:
         thread = await self.require_interactive(thread_id)

@@ -310,6 +310,37 @@ function ConversationContent({
   useEffect(() => {
     if (detail.data) tracker?.observe(detail.data.thread, detail.dataUpdatedAt);
   }, [detail.data, detail.dataUpdatedAt, tracker]);
+  const cancelGoal = useMutation({
+    mutationFn: ({
+      threadId,
+      continuationId,
+    }: {
+      threadId: string;
+      continuationId: string;
+    }) =>
+      result(
+        transport.client.POST("/api/threads/{thread_id}/cancel-goal", {
+          params: { path: { thread_id: threadId } },
+          body: { expected_continuation_id: continuationId },
+        }),
+      ),
+    retry: false,
+    onSuccess: (updated, { threadId, continuationId }) => {
+      queries.setQueryData<Schema<"ThreadDetail">>(
+        ["thread", threadId, "detail"],
+        (current) =>
+          current?.continuation_id === continuationId &&
+          current.thread.root_activity.state === "inactive"
+            ? updated
+            : current,
+      );
+    },
+    onSettled: (_data, _error, { threadId }) =>
+      queries.invalidateQueries({
+        queryKey: ["thread", threadId, "detail"],
+        exact: true,
+      }),
+  });
   const configurationChange = useMutation({
     mutationFn: ({
       version,
@@ -1354,7 +1385,41 @@ function ConversationContent({
     );
 
   const goal = currentGoal(thread, observedOperation.data);
-  const showGoal = !!goal && !guest && !readOnly && !thread?.archived;
+  const showGoal =
+    !!goal && !guest && !readOnly && !transport.shareId && !thread?.archived;
+  const waitingGoal =
+    showGoal &&
+    isCoordinator &&
+    goal?.status === "waiting" &&
+    thread?.root_activity.state === "inactive";
+  const activeGoal =
+    showGoal &&
+    (thread?.root_activity.state === "preparing" ||
+      thread?.root_activity.state === "running") &&
+    ["working", "checking", "auditing", "waiting"].includes(
+      goal?.status ?? "working",
+    );
+  const goalContinuationId = detail.data?.continuation_id;
+  const cancellingGoal =
+    cancelGoal.isPending && cancelGoal.variables.threadId === threadId;
+  const onCancelGoal =
+    waitingGoal &&
+    goalContinuationId &&
+    !disconnected &&
+    !composerPreparing &&
+    draft.submission.kind !== "pending" &&
+    draft.submission.kind !== "unknown"
+      ? () => {
+          if (
+            !cancelGoal.isPending &&
+            canSubmitNow() &&
+            draft.submission.kind !== "pending" &&
+            draft.submission.kind !== "unknown"
+          ) {
+            cancelGoal.mutate({ threadId, continuationId: goalContinuationId });
+          }
+        }
+      : undefined;
   if (thread?.parent_thread_id)
     return (
       <div>
@@ -1491,6 +1556,8 @@ function ConversationContent({
       }
       retryDisabled={
         disconnected ||
+        cancellingGoal ||
+        (waitingGoal && draft.mode !== "normal") ||
         !!runBlock ||
         thread?.root_activity.state !== "inactive" ||
         draft.submission.kind === "pending" ||
@@ -1572,6 +1639,9 @@ function ConversationContent({
             }
             connected={connection === "Live"}
             goal={showGoal ? goal : null}
+            autoFollowup={thread?.auto_followup}
+            onCancelGoal={onCancelGoal}
+            cancellingGoal={cancellingGoal}
             activity={thread?.root_activity}
             external={!!acpAgent}
             onUseGoal={
@@ -1878,10 +1948,19 @@ function ConversationContent({
         {showComposer && (
           <Composer
             renderHeader={renderWorkInspector}
+            waitingGoal={waitingGoal}
+            activeGoal={activeGoal}
+            onCancelGoal={onCancelGoal}
+            cancellingGoal={cancellingGoal}
             worktreeAvailable={worktreeAvailable}
             dictation={dictation}
             feedback={feedback}
-            feedbackError={pageError}
+            feedbackError={
+              pageError ??
+              (cancelGoal.variables?.threadId === threadId
+                ? cancelGoal.error
+                : undefined)
+            }
             suppressConnectionNotice={
               disconnected || connection !== "Live" || !!pageError
             }

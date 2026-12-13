@@ -496,3 +496,62 @@ async def test_goal_save_progress_skips_publish_when_usage_is_unchanged():
     await capability.save_progress(ctx)  # type: ignore[arg-type]
     assert len(changes) == 2
     assert (changes[1].input_tokens, changes[1].output_tokens) == (95, 25)
+
+
+async def test_steering_invalidates_waiting_without_clearing_pending_restore_audit():
+    from a13n_harness.context import AgentContext
+    from pydantic_ai import RunContext
+    from pydantic_ai.capabilities import AbstractCapability
+
+    calls = []
+
+    async def worker_work():
+        return True
+
+    goal = GoalCapability(
+        GoalView(objective="Verify all results", needs_restore_audit=True, restore_source="compaction"),
+        should_wait_for_workers=worker_work,
+    )
+
+    class Steering(AbstractCapability[AgentContext]):
+        async def after_output_process(self, ctx: RunContext[AgentContext], *, output_context, output):
+            if len(calls) == 1:
+                ctx.enqueue("The worker sent the final result", priority="asap")
+            return output
+
+    async def model(messages, info):
+        calls.append(_text(messages))
+        if len(calls) == 1:
+            yield "Waiting for the final report."
+        elif len(calls) == 2:
+            assert goal.goal.status == "working"
+            assert goal.goal.iteration == 0 and goal.goal.needs_restore_audit
+            yield "I have the final report.\n[GOAL_COMPLETE]"
+        else:
+            assert "<goal-post-restore-audit>" in calls[-1]
+            yield "I reviewed the report after restore.\n[GOAL_COMPLETE]"
+
+    status_changes = []
+
+    async def record(view):
+        status_changes.append(view.status)
+
+    goal._changed = record
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, model=FunctionModel(stream_function=model), capabilities=(goal, Steering())
+    )
+    result = await executable.run("Verify all results", bindings=RunBindings.embedded())
+    finished = saved_goal(await goal.finish(result.state, status=result.status, usage=result.usage))
+    assert "waiting" in status_changes and "auditing" in status_changes
+    assert result.status == "completed" and finished.status == "verified"
+    assert finished.iteration == 1 and not finished.needs_restore_audit
+
+
+@pytest.mark.parametrize(
+    "status, expected",
+    [("completed", "waiting"), ("failed", "error"), ("cancelled", "cancelled"), ("suspended", "suspended")],
+)
+async def test_only_a_completed_run_retains_parked_goal(status, expected):
+    original = GoalView(objective="Wait for a report", status="waiting", iteration=2, needs_restore_audit=True)
+    saved = saved_goal(await GoalCapability(original).finish(HarnessState.new(thread_id="thread_goal"), status=status))
+    assert saved == original.model_copy(update={"status": expected})
