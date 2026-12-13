@@ -30,12 +30,15 @@ The [Harness event contract](../a13n-harness/12-events-observability-and-usage.m
 flowchart LR
     Host[Harness UI or another Host] --> Protocol[a13n-stream-protocol]
     Protocol --> Harness[a13n-harness]
-    Harness --> Pydantic[Pydantic AI]
+    Protocol --> Pydantic[Pydantic AI]
+    Protocol --> Agui[AG-UI schema]
+    Protocol --> Acp[ACP schema]
+    Harness --> Pydantic
     Host --> Store[Host persistence and fan-out]
     Host --> Surface[CLI or embedding adapter]
 ```
 
-The Harness imports no AG-UI, UI, Session, HTTP, or terminal-rendering type. Agent Stream Protocol depends only on public Harness and Pydantic AI stream types plus the upstream AG-UI schema library. It imports no Harness UI session implementation, a13n Service persistence model, or transport framework.
+Harness supplies the source stream and has no dependency on Agent Stream Protocol. Agent Stream Protocol uses public Harness events and shared internal helpers from the co-versioned Harness, Pydantic AI event types, and the upstream AG-UI and ACP schema libraries. Hosts consume the projection and own Session persistence, replay, and transport.
 
 Harness and Agent Stream Protocol are one release group. A `release/a13n-harness-v<version>` release assigns both distributions the same version, and the published Protocol artifact requires that exact Harness version. This shared release defines the supported source event union; runtime protocol-profile negotiation is not part of the process-local observer.
 
@@ -96,7 +99,7 @@ The complete resumption is atomic with respect to observer state. The observer s
 
 One observer is a serial-call object. While `resume()` is in progress, `observe()` and another `resume()` fail with `AguiObservationError`; properties and `snapshot()` continue to expose the pre-resumption fresh state. Failure or cancellation clears the in-progress gate so the Host can retry with another complete history iterable.
 
-`DisplayFold` accepts the same optional processor at construction and restoration. It applies Host content replacement or omission before its payload bounds, event sequencing and common display fold, so live frames and persisted items represent the same processed content. A restoring Host supplies the same stable processor configuration; executable callbacks are not serialized in the continuation.
+`DisplayFold` accepts the same optional processor at construction and restoration. It applies Host content replacement or omission before its payload bounds, event sequencing and common display fold, so live frames and persisted items represent the same processed content. On restoration, the Host passes the original stable processor configuration and `retain_content` policy as runtime options.
 
 A processor is replay-stable: its result derives only from the supplied source item, converted event, and stable Host configuration. It retains no mutable processing state and performs no persistence, publication, acknowledgement, or other externally observable side effect. Replaying the same ordered history with the same configuration therefore reconstructs the same retained event sequence.
 

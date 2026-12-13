@@ -1,11 +1,21 @@
 """Compact snapshots preserve raw-event continuation at every semantic cut."""
 
+import json
 from datetime import UTC, datetime
 
 import pytest
 from a13n_harness import HarnessEvent, HarnessExtensionEvent
 from a13n_stream_protocol import AguiObservationError, HarnessAguiObserver
-from a13n_stream_protocol.display import DisplayFold, ItemPatch, ItemUpdate, apply_item_patch
+from a13n_stream_protocol.display import (
+    MAX_FIELD_CHARS,
+    MAX_OBSERVATION_BYTES,
+    DisplayFold,
+    DisplaySnapshot,
+    ItemPatch,
+    ItemUpdate,
+    apply_item_patch,
+    bounded_live_item,
+)
 from pydantic_ai.messages import (
     PartDeltaEvent,
     PartEndEvent,
@@ -16,7 +26,21 @@ from pydantic_ai.messages import (
     TextPartDelta,
     ThinkingPart,
     ThinkingPartDelta,
+    ToolCallPart,
 )
+
+
+def _argument_delta(text: str) -> dict:
+    return {
+        "type": "CUSTOM",
+        "name": "a13n.pydantic_ai.part_delta",
+        "timestamp": 1700000000000,
+        "value": {
+            "thread_id": "thread",
+            "run_id": "run",
+            "event": {"index": 1, "delta": {"part_delta_kind": "tool_call", "args_delta": text}},
+        },
+    }
 
 
 @pytest.mark.anyio
@@ -105,7 +129,6 @@ def test_inline_scopes_do_not_collide() -> None:
 
 @pytest.mark.parametrize("full_content", [False, True])
 def test_every_event_cut_roundtrips_normalized_state(full_content: bool) -> None:
-    from a13n_stream_protocol.display import DisplaySnapshot
     from a13n_stream_protocol.fragments import fragment_custom_event
     from ag_ui.core.events import CustomEvent
 
@@ -126,18 +149,7 @@ def test_every_event_cut_roundtrips_normalized_state(full_content: bool) -> None
         frame.model_dump(mode="json", by_alias=True)
         for frame in fragment_custom_event(CustomEvent(name="large", value={"data": "x" * 60000}), identity="fragment")
     )
-    for text in ('{"a":', "1}"):
-        events.append(
-            {
-                "type": "CUSTOM",
-                "name": "a13n.pydantic_ai.part_delta",
-                "value": {
-                    "thread_id": "thread",
-                    "run_id": "run",
-                    "event": {"index": 1, "delta": {"part_delta_kind": "tool_call", "args_delta": text}},
-                },
-            }
-        )
+    events.extend(_argument_delta(text) for text in ('{"a":', "1}"))
     events.extend(
         [
             {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": " world"},
@@ -370,6 +382,115 @@ def test_checkpoint_delta_is_detached_and_independent_of_live_drain():
     assert fold.capture_delta().items == []
 
 
+@pytest.mark.parametrize(("character", "json_bytes"), [("a", 1), ("é", 2), ('"', 2)])
+def test_live_argument_observation_enforces_exact_json_byte_limit(character, json_bytes):
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+    available = MAX_OBSERVATION_BYTES - size(_argument_delta("")["value"])
+    count, padding = divmod(available, json_bytes)
+    text = character * count + "a" * padding
+    fold = DisplayFold("run", retain_content=True)
+    fold.fold([_argument_delta(text)])
+    (item,) = fold.items.values()
+    assert size(item.content["value"]) == MAX_OBSERVATION_BYTES
+    assert bounded_live_item(item).content["value"] == _argument_delta(text)["value"]
+
+    fold.fold([_argument_delta("a")])
+    (item,) = fold.items.values()
+    assert size(item.content["value"]) == MAX_OBSERVATION_BYTES + 1
+    assert bounded_live_item(item).content["value"] == {"omitted": True}
+    assert item.content["value"] == _argument_delta(text + "a")["value"]
+
+
+def test_live_argument_observation_skips_json_sizing_for_oversized_text(monkeypatch):
+    fold = DisplayFold("run", retain_content=True)
+    text = "x" * (4 * MAX_OBSERVATION_BYTES)
+    fold.fold([_argument_delta(text)])
+    (item,) = fold.items.values()
+
+    def unexpected_sizing(_value):
+        pytest.fail("The argument text alone is already over the byte limit")
+
+    monkeypatch.setattr("a13n_stream_protocol.display._json_size", unexpected_sizing)
+    assert bounded_live_item(item).content["value"] == {"omitted": True}
+    assert item.content["value"] == _argument_delta(text)["value"]
+
+
+@pytest.mark.parametrize("with_progress", [False, True])
+def test_argument_deltas_continue_across_checkpoint(with_progress):
+    fold = DisplayFold("run")
+    fold.fold([{"type": "TOOL_CALL_START", "toolCallId": "call"}, _argument_delta("first")])
+    snapshot = DisplaySnapshot.model_validate_json(fold.export().model_dump_json())
+    (argument,) = (item for item in snapshot.items if item.kind == "observation")
+    restored = DisplayFold.restore(snapshot)
+    if with_progress:
+        source = HarnessEvent(
+            thread_id="thread",
+            run_id="run",
+            sequence=1,
+            occurred_at=datetime.now(UTC),
+            event=HarnessExtensionEvent(kind="tool_progress", payload={"tool_call_id": "call", "message": "Working"}),
+        )
+        [progress] = restored.fold(restored.events(source), source, sequence_progress=False)
+        assert progress.sequence == snapshot.continuation.position.sequence
+        assert progress.item is not None
+        assert restored.export_continuation().arguments == snapshot.continuation.arguments
+
+    restored.fold([_argument_delta(" second")])
+    assert len(restored.items) == 2
+    assert restored.items[argument.id].content["value"] == _argument_delta("first second")["value"]
+
+
+@pytest.mark.parametrize(
+    "next_event",
+    [
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "more"},
+        {"type": "RUN_FINISHED", "threadId": "thread", "runId": "run"},
+    ],
+    ids=["fast-append", "run-finished"],
+)
+def test_advancing_past_argument_delta_releases_continuation(next_event):
+    fold = DisplayFold("run", retain_content=True)
+    text = "x" * (2 * MAX_OBSERVATION_BYTES)
+    fold.fold([{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "start"}, _argument_delta(text)])
+    assert text in fold.export_continuation().model_dump_json()
+
+    fold.fold([next_event])
+    frozen = fold.export()
+    (argument,) = (item for item in frozen.items if item.content.get("name") == "a13n.pydantic_ai.part_delta")
+    assert argument.content["value"] == _argument_delta(text)["value"]
+    # Once the Host retires the immutable argument item, the tail should not duplicate its value.
+    tail = frozen.model_copy(update={"items": [item for item in frozen.items if item.ordinal > argument.ordinal]})
+    assert tail.continuation.arguments is None
+    assert text not in tail.model_dump_json()
+
+
+def test_restore_preserves_retaining_policy_over_display_limits():
+    continuous = DisplayFold("run", retain_content=True)
+    continuous.fold([_argument_delta("prefix")])
+    snapshot = DisplaySnapshot.model_validate_json(continuous.export().model_dump_json())
+    restored = DisplayFold.restore(snapshot, retain_content=True)
+
+    text = "x" * (MAX_FIELD_CHARS + 10)
+    tool_end = HarnessEvent(
+        thread_id="thread",
+        run_id="run",
+        sequence=1,
+        occurred_at=datetime.now(UTC),
+        event=PartEndEvent(index=1, part=ToolCallPart("lookup", text, tool_call_id="call")),
+    )
+    for fold in (continuous, restored):
+        fold.fold([_argument_delta(text)])
+        (argument,) = fold.items.values()
+        assert argument.content["value"] == _argument_delta("prefix" + text)["value"]
+        fold.fold(fold.events(tool_end), tool_end)
+        (tool,) = (item for item in fold.items.values() if item.kind == "tool_call")
+        assert tool.content["arguments"] == text
+
+    assert restored.export() == continuous.export()
+
+
 @pytest.mark.parametrize("finish", ["completed", "failed", "interrupted"])
 def test_tool_progress_is_scoped_live_only_and_cleared_at_terminal(finish):
     fold = DisplayFold("run")
@@ -449,8 +570,6 @@ def test_realtime_transcripts_replace_text_per_spoken_part() -> None:
 @pytest.mark.parametrize("full_content", [False, True])
 @pytest.mark.parametrize("terminal", ["waiting", "interrupted"])
 def test_terminal_items_and_byte_boundary_patches_match_every_cut(full_content, terminal):
-    from a13n_stream_protocol.display import MAX_FIELD_CHARS
-
     # The target ID is public in Pending; the caller's model ID identifies the display item.
     terminal_event = (
         {
