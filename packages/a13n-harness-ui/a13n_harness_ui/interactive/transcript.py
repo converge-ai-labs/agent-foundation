@@ -96,6 +96,7 @@ class Block:
     streaming: bool = False
     concise_hidden: bool = False
     concise_anchor: int | None = None
+    semantic_key: tuple[str, str] | None = None
     chunks: list[tuple[str, RowStore]] = field(default_factory=list)
 
     @property
@@ -209,6 +210,7 @@ class Transcript:
         self.block_bytes = min(block_bytes or max_bytes, max_bytes)
         self.max_rows = max_rows
         self.blocks: OrderedDict[int, Block] = OrderedDict()
+        self.semantic_blocks: dict[tuple[str, str], int] = {}
         self.next_id = 1
         self.evicted = False
         self.theme: ResolvedTheme = resolve_theme("auto")
@@ -230,6 +232,7 @@ class Transcript:
         streaming: bool = False,
         kind: str = "text",
         skills: tuple[tuple[int, int], ...] = (),
+        semantic_key: tuple[str, str] | None = None,
     ) -> int:
         block_id = self.next_id
         self.next_id += 1
@@ -248,7 +251,10 @@ class Transcript:
             collapsed_lines=collapsed_lines,
             collapsed_chars=collapsed_chars,
             streaming=streaming,
+            semantic_key=semantic_key,
         )
+        if semantic_key is not None:
+            self.semantic_blocks[semantic_key] = block_id
         self.source_bytes += len(source.encode("utf-8"))
         self._trim()
         self.dirty = True
@@ -310,7 +316,9 @@ class Transcript:
 
     def _trim(self) -> None:
         while len(self.blocks) > 1 and (len(self.blocks) > self.max_blocks or self.source_bytes > self.max_bytes):
-            _, block = self.blocks.popitem(last=False)
+            block_id, block = self.blocks.popitem(last=False)
+            if block.semantic_key is not None and self.semantic_blocks.get(block.semantic_key) == block_id:
+                del self.semantic_blocks[block.semantic_key]
             self.source_bytes -= block.size
             block.close()
             self.evicted = True

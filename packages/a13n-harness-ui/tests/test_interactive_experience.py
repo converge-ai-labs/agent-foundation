@@ -245,12 +245,12 @@ def test_active_snapshot_with_item_patches_keeps_cli_text_and_tools_single(cut: 
     for payload in events[cut:]:
         observation = fold.fold([payload])[0]
         renderer.ingest(payload["type"], payload, run_id="run", display_position=fold.position, item=observation.item)
-    assert len(renderer._display_blocks) == 1
+    assert len(renderer.transcript.semantic_blocks) == 1
     assert len(renderer._tools) == 1
     assert json.loads(renderer._tools[("run", "call")].arguments) == {"command": "echo hello"}
     assert renderer._tools[("run", "call")].summary == "echo hello"
     assert (
-        next(item for item in renderer._display_items.values() if item.kind == "text_message").content["text"]
+        next(item for item in renderer._display_items["run"].values() if item.kind == "text_message").content["text"]
         == "hello world"
     )
     assert not renderer.gap
@@ -258,14 +258,25 @@ def test_active_snapshot_with_item_patches_keeps_cli_text_and_tools_single(cut: 
 
 @pytest.mark.anyio
 async def test_steer_uses_app_policy_and_rejection_keeps_draft() -> None:
-    backend = SimpleNamespace(steer=AsyncMock(return_value="Guidance sent."))
+    backend = SimpleNamespace(
+        thread_id="thread-one", receipt_id="receipt-original", steer=AsyncMock(return_value="Guidance sent.")
+    )
     with create_pipe_input(), create_app_session(output=DummyOutput()):
         shell = CliShell(CliRequest())
         shell.backend = backend
-        await shell.command(shell.registry.parse("/steer change direction", busy=True))
-        assert backend.steer.call_args.args[0].text == "change direction"
-        assert "immediate" not in backend.steer.call_args.kwargs
         backend.steer.side_effect = ValueError("Unsupported handoff")
-        await shell.handle("keep my input", steering_receipt="receipt-original")
-        assert backend.steer.call_args.kwargs["receipt_id"] == "receipt-original"
-        assert shell.composer.text == "keep my input"
+        shell.ready = True
+        shell.job_kind = "run"
+        shell.job = asyncio.create_task(asyncio.Event().wait())
+        try:
+            shell.composer.text = "keep my input"
+            shell._submit_composer(shell.composer.buffer)
+            assert shell._input_task is not None
+            await shell._input_task
+            assert backend.steer.call_args.args[0].text == "keep my input"
+            assert backend.steer.call_args.kwargs["receipt_id"] == "receipt-original"
+            assert "immediate" not in backend.steer.call_args.kwargs
+            assert shell.composer.text == "keep my input"
+        finally:
+            shell.job.cancel()
+            await asyncio.gather(shell.job, return_exceptions=True)

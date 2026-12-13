@@ -6,7 +6,6 @@ import json
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -37,7 +36,7 @@ from .tool_rows import (
 from .transcript import Transcript
 
 if TYPE_CHECKING:
-    from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord
+    from a13n_harness.usage import BoundedRequestUsage
     from a13n_stream_protocol.display import Item, ItemPatch, StreamPosition
 
     from a13n_harness_ui.goal import GoalView
@@ -107,7 +106,6 @@ class Status:
     unknown_cache_reads: int = 0
     unknown_cache_writes: int = 0
     notices: list[str] = field(default_factory=list)
-    _usage_ids: set[str] = field(default_factory=set)
 
     def reset_usage(self) -> None:
         self.usage = None
@@ -115,10 +113,9 @@ class Status:
         self.unknown_costs = 0
         self.unknown_cache_reads = 0
         self.unknown_cache_writes = 0
-        self._usage_ids.clear()
 
     def restore_usage(self, totals: UsageTotals) -> None:
-        """Replace the Thread baseline; live IDs belong only to the next operation."""
+        """Replace the toolbar totals with the committed Thread usage projection."""
         from a13n_harness.usage import BoundedRequestUsage
 
         self.reset_usage()
@@ -128,29 +125,6 @@ class Status:
         self.unknown_cache_writes = totals.unknown_cache_writes
         if self.requests:
             self.usage = BoundedRequestUsage.model_validate({**dict(totals.tokens), "cost": totals.model_cost_usd})
-
-    def record_usage(self, record: ModelUsageRecord) -> None:
-        from a13n_harness.usage import BoundedRequestUsage
-
-        from a13n_harness_ui.storage.usage import unknown_acp_cache_counts
-
-        if record.record_id in self._usage_ids:
-            return
-        self._usage_ids.add(record.record_id)
-        current = record.request_usage
-        previous = self.usage
-        self.requests += 1
-        counters = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
-        values = current.model_dump(include=set(counters))
-        if previous is not None:
-            old = previous.model_dump(include=set(counters))
-            values = {key: values[key] + old[key] for key in counters}
-        self.unknown_costs += current.cost is None
-        unknown_read, unknown_write = unknown_acp_cache_counts(record)
-        self.unknown_cache_reads += unknown_read
-        self.unknown_cache_writes += unknown_write
-        cost = (current.cost or Decimal(0)) + (previous.cost or Decimal(0) if previous is not None else Decimal(0))
-        self.usage = BoundedRequestUsage(**values, cost=cost)
 
     @property
     def cache_rate(self) -> float | None:
@@ -173,24 +147,6 @@ class Status:
             f"{self.peer_cost.amount:.8g} {terminal_text(self.peer_cost.currency)}"
             if self.peer_cost is not None
             else ""
-        )
-
-    def usage_details(self) -> str:
-        peer = f"\nPeer-reported session cost: {self.peer_cost_text}" if self.peer_cost_text else ""
-        if self.usage is None:
-            return "Conversation usage: unavailable (no observed model response)." + peer
-        usage = self.usage
-        cost = (
-            "unknown"
-            if self.requests == self.unknown_costs or usage.cost is None
-            else f"USD {usage.cost:.6f}{'+' if self.unknown_costs else ''} (model estimate, not subscription billing)"
-        )
-        return (
-            f"Observed conversation: {self.requests} requests · {self.total_tokens:,} total tokens · input {usage.input_tokens:,} · output {usage.output_tokens:,}\n"
-            f"Cache read {self.cache_read_text} · cache write {self.cache_write_text} (provider-reported counters)\n"
-            f"Cache rate: {self.cache_rate_text} of input + output. "
-            f"Cost: {cost}. {self.unknown_costs} unknown-cost responses. Root, subagents and auxiliary models included; non-model usage separate."
-            + peer
         )
 
     @property
@@ -382,8 +338,7 @@ class StreamRenderer:
         self._local_output: dict[str, int] = {}
         self._custom_events = CustomEventAssembler()
         self._display_position: tuple[str, StreamPosition] | None = None
-        self._display_items: dict[str, Item] = {}
-        self._display_blocks: dict[str, int] = {}
+        self._display_items: dict[str, dict[str, Item]] = {}
         self._display_staged: list[Item] = []
         self._activity: ToolActivityGroup | None = None
         self._context: dict[tuple[str, str], ContextActivity] = {}
@@ -406,6 +361,13 @@ class StreamRenderer:
     def begin_display_snapshot(self) -> None:
         """Start a fresh baseline, keeping item identities and pending child frames."""
         self._display_staged.clear()
+
+    def end_live_observation(self) -> None:
+        """Release patch bases after the subscription's final drain or detach."""
+        self._display_items.clear()
+        self._display_staged.clear()
+        self._display_position = None
+        self.end_process_observations()
 
     def register_questions(self, request: StructuredQuestionRequestView) -> None:
         """Retain a typed root request, not a local answer or acceptance receipt.
@@ -780,22 +742,23 @@ class StreamRenderer:
                 self.append("[Output display limit reached; remaining output was drained and discarded.]\n")
             self.boundary = True
 
-    def _peer_block(self, key: str, text: str, *, kind: str = "notice") -> None:
+    def _peer_block(self, key: tuple[str, str], text: str, *, kind: str = "notice") -> None:
         safe = terminal_text(text)
-        block = self._display_blocks.get(key)
+        block = self.transcript.semantic_blocks.get(key)
         if block is not None and self.transcript.replace(block, safe):
             return
         if safe:
             self.finish()
-            self._display_blocks[key] = self.transcript.append(safe, kind=kind, collapsed_lines=5)
+            self.transcript.append(safe, kind=kind, collapsed_lines=5, semantic_key=key)
 
     def _display_rows(self, items: Sequence[Item], *, run_id: str) -> None:
+        baseline = self._display_items.setdefault(run_id, {})
         for item in items:
-            key = item.id
-            before = self._display_items.get(key)
+            key = (run_id, item.id)
+            before = baseline.get(item.id)
             if before == item:
                 continue
-            self._display_items[key] = item
+            baseline[item.id] = item
             content = item.content
             scope = content.get("subagentRunId")
             child = isinstance(scope, str)
@@ -836,7 +799,7 @@ class StreamRenderer:
                 if before is None and (item.state == "in_progress" or "arguments" in content):
                     self.ingest("TOOL_CALL_START", common, run_id=identity, child=child)
                 if (acp := content.get("acp")) and (before is None or before.content.get("acp") != acp):
-                    self._peer_block(f"{key}:peer", peer_tool_text(acp), kind="tool")
+                    self._peer_block((run_id, f"{item.id}:peer"), peer_tool_text(acp), kind="tool")
                 args = str(content.get("arguments", ""))
                 old_args = str(before.content.get("arguments", "")) if before is not None else ""
                 before_name = before.content.get("toolCallName") if before is not None else None
@@ -962,17 +925,18 @@ class StreamRenderer:
                 body = cited_text(text, citations if isinstance(citations, list) else None) if kind == "text" else text
                 rendered = terminal_text(prefix + body)
                 ranges = skill_ranges(text, meta, len(terminal_text(prefix))) if kind == "user" else ()
-                block = self._display_blocks.get(key)
+                block = self.transcript.semantic_blocks.get(key)
                 if block is None or not self.transcript.replace(block, rendered, skills=ranges):
-                    self._display_blocks[key] = self.transcript.append(
+                    block = self.transcript.append(
                         rendered,
                         kind=kind,
                         markdown=kind != "user",
                         streaming=item.state == "in_progress",
                         skills=ranges,
+                        semantic_key=key,
                     )
                 if item.state != "in_progress":
-                    self.transcript.complete(self._display_blocks[key])
+                    self.transcript.complete(block)
                 if kind == "text" and not child:
                     self.assistant_seen = True
                 self.append(
@@ -1008,7 +972,7 @@ class StreamRenderer:
             self._display_position = (run_id, display_position)
         if item is not None and not child:
             try:
-                changed = apply_item_patch(self._display_items, item)
+                changed = apply_item_patch(self._display_items.get(run_id, {}), item)
             except ValueError:
                 self.display_gap = True
                 return
@@ -1026,6 +990,7 @@ class StreamRenderer:
             if payload is None:
                 return
         if event_type == "CUSTOM" and payload.get("name") == "a13n.display.reset":
+            self.begin_display_snapshot()
             self.display_gap = True
             return
         if event_type == "CUSTOM" and payload.get("name") == "a13n.display.snapshot":
@@ -1038,6 +1003,9 @@ class StreamRenderer:
                 return
             self._display_position = (run_id, StreamPosition.model_validate(value["position"]))
             self._display_rows(self._display_staged, run_id=run_id)
+            # Reconcile against the prior cut first, then replace it with the
+            # authoritative snapshot so discarded items cannot linger as bases.
+            self._display_items[run_id] = {row.id: row for row in self._display_staged}
             self._display_staged.clear()
             self.display_gap = False
             return

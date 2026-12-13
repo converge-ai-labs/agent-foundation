@@ -125,6 +125,7 @@ async def test_terminal_loop_failures_preserve_only_pending_task_notifications(
         app=terminal_app,
         thinking_choices=lambda: (),
         thread_id=None,
+        receipt_id=None,
         resumed_transcript=None,
         interaction=empty,
         skill_catalog=empty,

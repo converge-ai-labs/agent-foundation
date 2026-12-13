@@ -7,6 +7,9 @@ import json
 import pytest
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 from a13n_harness_ui.interactive.transcript import Transcript, TranscriptControl
+from a13n_stream_protocol.display import DisplayFold
+
+from .display_test_support import render_snapshot
 
 
 def _source(renderer: StreamRenderer) -> str:
@@ -212,3 +215,63 @@ def test_input_events_hide_context_without_marking_user_as_assistant() -> None:
 
 def _unpadded_text(transcript: Transcript) -> str:
     return "\n".join(line.rstrip() for line in _text(transcript).split("\n"))
+
+
+def test_retained_display_index_is_bounded_across_runs_without_dropping_active_item_bases() -> None:
+    renderer = StreamRenderer(Status())
+    renderer.transcript.max_blocks = 3
+
+    def ingest(fold, payload):
+        (observation,) = fold.fold([payload])
+        renderer.ingest(
+            payload["type"], payload, run_id=fold.run_id, display_position=fold.position, item=observation.item
+        )
+
+    try:
+        for index in range(12):
+            run_id = f"run-{index}"
+            fold = DisplayFold(run_id, full_content=True)
+            ingest(fold, {"type": "TEXT_MESSAGE_START", "messageId": "same", "role": "assistant"})
+            ingest(fold, {"type": "TEXT_MESSAGE_CONTENT", "messageId": "same", "delta": f"First {index}"})
+            (key,) = [key for key in renderer.transcript.semantic_blocks if key[0] == run_id]
+            block = renderer.transcript.semantic_blocks[key]
+            for number in range(3):
+                renderer.append(f"Notice {number}", kind="notice")
+            assert block not in renderer.transcript.blocks and key not in renderer.transcript.semantic_blocks
+            assert len(renderer._display_items[run_id]) == 1
+
+            ingest(fold, {"type": "TEXT_MESSAGE_CONTENT", "messageId": "same", "delta": " and last"})
+            assert not renderer.display_gap
+            assert (
+                renderer.transcript.blocks[renderer.transcript.semantic_blocks[key]].source == f"First {index} and last"
+            )
+            renderer.end_live_observation()
+            assert not renderer._display_items
+            assert len(renderer.transcript.semantic_blocks) <= renderer.transcript.max_blocks
+        assert renderer.transcript.evicted
+    finally:
+        renderer.transcript.close()
+
+
+def test_reset_replaces_patch_baselines_with_authoritative_snapshot() -> None:
+    renderer = StreamRenderer(Status())
+    fold = DisplayFold("run-one", full_content=True)
+    try:
+        fold.fold(
+            [
+                {"type": "TEXT_MESSAGE_START", "messageId": "old", "role": "assistant"},
+                {"type": "TEXT_MESSAGE_CONTENT", "messageId": "old", "delta": "Old attempt"},
+            ]
+        )
+        render_snapshot(renderer, fold)
+        assert renderer._display_items["run-one"]
+        renderer.ingest("CUSTOM", {"name": "a13n.display.reset", "value": {}}, run_id="run-one")
+        assert renderer.display_gap
+        new_fold = DisplayFold("run-one", full_content=True)
+        new_fold.fold([{"type": "TEXT_MESSAGE_START", "messageId": "new", "role": "assistant"}])
+        render_snapshot(renderer, new_fold)
+        assert not renderer.display_gap
+        assert renderer._display_items["run-one"].keys() == new_fold.items.keys()
+        assert "Old attempt" in _source(renderer)
+    finally:
+        renderer.transcript.close()
