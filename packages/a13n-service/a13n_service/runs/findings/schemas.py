@@ -105,6 +105,20 @@ class AnalysisScope(_Input):
         exclude_if=lambda value: not value,
         description="Exact key:value selectors on trace roots, combined with AND.",
     )
+    skill_available: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+        exclude_if=lambda value: value is None,
+        description="Exact recorded available Skill name for trace discovery, combined with other root selectors using AND.",
+    )
+    skill_accessed: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+        exclude_if=lambda value: value is None,
+        description="Exact recorded accessed Skill name for trace discovery; an observed read, not proof of execution.",
+    )
     trace_id: TraceId | None = None
     started_after: AwareDatetime | None = None
     started_before: AwareDatetime | None = None
@@ -115,6 +129,8 @@ class AnalysisScope(_Input):
             raise ValueError("Choose one trace or a time range")
         if self.trace_id is not None and self.attribute:
             raise ValueError("Choose one trace or attribute filters")
+        if self.trace_id is not None and (self.skill_available is not None or self.skill_accessed is not None):
+            raise ValueError("Choose one trace or Skill filters")
         if self.session_ids:
             if self.trace_id or self.agent_id:
                 raise ValueError("Choose sessions, one Agent or one trace")

@@ -7040,6 +7040,16 @@ export interface components {
       presets?: components["schemas"]["Preset"][];
       /** Session Ids */
       session_ids?: string[];
+      /**
+       * Skill Accessed
+       * @description Exact recorded accessed Skill name for trace discovery; an observed read, not proof of execution.
+       */
+      skill_accessed?: string | null;
+      /**
+       * Skill Available
+       * @description Exact recorded available Skill name for trace discovery, combined with other root selectors using AND.
+       */
+      skill_available?: string | null;
       /** Started After */
       started_after?: string | null;
       /** Started Before */
@@ -7065,6 +7075,16 @@ export interface components {
       attribute?: string[];
       /** Session Ids */
       session_ids?: string[];
+      /**
+       * Skill Accessed
+       * @description Exact recorded accessed Skill name for trace discovery; an observed read, not proof of execution.
+       */
+      skill_accessed?: string | null;
+      /**
+       * Skill Available
+       * @description Exact recorded available Skill name for trace discovery, combined with other root selectors using AND.
+       */
+      skill_available?: string | null;
       /** Started After */
       started_after?: string | null;
       /** Started Before */

@@ -1,4 +1,6 @@
 {
+  "Exact recorded available Skill name for trace discovery, combined with other root selectors using AND.": "用于 Trace 发现的已记录可用 Skill 名称，按原值精确匹配，并与其他根条件按 AND 组合。",
+  "Exact recorded accessed Skill name for trace discovery; an observed read, not proof of execution.": "用于 Trace 发现的已记录访问 Skill 名称，按原值精确匹配；读取记录不代表成功执行。",
   "Exact recorded available Skill name on the root span; not a managed Skill ID. Only retained names match.": "根 span 中记录的可用 Skill 名称，按原值精确匹配，不是托管 Skill ID。仅保留的名称可匹配。",
   "Exact recorded accessed Skill name on the root span; an observed read, not proof of execution. Only retained names match.": "根 span 中记录的已访问 Skill 名称，按原值精确匹配。读取记录不代表成功执行；仅保留的名称可匹配。",
   "Archive the schedule and return its retained configuration.": "归档计划并返回保留的计划配置。",

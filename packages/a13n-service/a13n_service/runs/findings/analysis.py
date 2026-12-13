@@ -169,6 +169,7 @@ async def start(
             if found != len(body.session_ids):
                 raise invalid("session_ids", "Unknown session in this workspace")
     traces.parse_attribute_selectors(body.attribute)
+    traces.parse_skill_selectors(body.skill_available, body.skill_accessed)
     if runtime.traces is None:
         raise ServiceError("unavailable", "Trace query is not configured", {"dependency": "trace"})
     evidence_run_id = None
@@ -239,6 +240,8 @@ async def _previous_success(session: AsyncSession, scope: WorkspaceScope, body: 
             AnalysisRow.workspace_id == scope.workspace_id,
             AnalysisRow.agent_id.is_not_distinct_from(body.agent_id),
             AnalysisRow.selection["trace_id"].astext.is_(None),
+            AnalysisRow.selection["skill_available"].astext.is_not_distinct_from(body.skill_available),
+            AnalysisRow.selection["skill_accessed"].astext.is_not_distinct_from(body.skill_accessed),
             RunRow.status == "completed",
             sessions.contains(session_ids),
             sessions.contained_by(session_ids),
