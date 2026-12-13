@@ -120,7 +120,7 @@ async def test_usage_without_a_selected_thread_does_not_create_one_or_open_reset
         shell.renderer.transcript.close()
 
 
-def _permission(request_id: str) -> McpInteraction:
+def _permission(request_id: str, *options: PermissionOptionView) -> McpInteraction:
     return McpInteraction(
         McpInputRequestView(
             request_id=request_id,
@@ -131,7 +131,8 @@ def _permission(request_id: str) -> McpInteraction:
             message="Permission requested",
             expires_at=datetime.now(UTC) + timedelta(minutes=1),
             permission=PermissionRequestDetail(
-                options=(
+                options=options
+                or (
                     PermissionOptionView(option_id="2", name="Allow", kind="allow_once"),
                     PermissionOptionView(option_id="reject_once", name="Reject", kind="reject_once"),
                     PermissionOptionView(option_id="reject_always", name="Reject", kind="reject_always"),
@@ -155,6 +156,62 @@ def test_permission_numbers_follow_display_order_even_with_numeric_ids_or_duplic
     for text, error in (("0", "from 1 to 3"), ("4", "from 1 to 3"), ("Reject", "Ambiguous"), ("unknown", "Unknown")):
         with pytest.raises(ValueError, match=error):
             permission.answer(text)
+
+
+def _permission_with_id_name_collision() -> McpInteraction:
+    return _permission(
+        "request-one",
+        PermissionOptionView(option_id="Reject", name="Allow", kind="allow_once"),
+        PermissionOptionView(option_id="reject_once", name="Reject", kind="reject_once"),
+    )
+
+
+def test_permission_cross_option_id_and_name_collision_requires_a_number() -> None:
+    permission = _permission_with_id_name_collision()
+    with pytest.raises(ValueError, match=r"^Ambiguous permission option\. Use its displayed number\.$"):
+        permission.answer("Reject")
+    for text, option_id in (("1", "Reject"), ("2", "reject_once"), ("reject_once", "reject_once")):
+        assert permission.answer(text) == McpInputResponse(action="accept", content={"option": option_id})
+
+
+def test_permission_id_matching_its_own_name_counts_as_one_option() -> None:
+    permission = _permission("request-one", PermissionOptionView(option_id="Reject", name="Reject", kind="reject_once"))
+    assert permission.answer("Reject") == McpInputResponse(action="accept", content={"option": "Reject"})
+
+
+@pytest.mark.anyio
+async def test_ambiguous_permission_answer_is_not_submitted_and_can_be_retried_by_number() -> None:
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        shell = CliShell(CliRequest())
+        shell.ready = True
+        interaction = _permission_with_id_name_collision()
+        respond = AsyncMock()
+        shell.backend = SimpleNamespace(
+            thread_id="thread-one",
+            receipt_id=None,
+            app=SimpleNamespace(respond_mcp_input=respond, mcp_input_requests=AsyncMock(return_value=())),
+        )
+        shell.mcp_input = interaction
+        shell.composer.text = "Reject"
+        try:
+            shell._submit_composer(shell.composer.buffer)
+            assert shell._input_task is not None
+            await shell._input_task
+            respond.assert_not_awaited()
+            assert shell.mcp_input is interaction
+            assert shell.composer.text == "Reject"
+            assert "Ambiguous permission option. Use its displayed number." in shell.renderer.drain()
+
+            shell.composer.text = "2"
+            shell._submit_composer(shell.composer.buffer)
+            assert shell._input_task is not None
+            await shell._input_task
+            respond.assert_awaited_once_with(
+                "thread-one", "request-one", McpInputResponse(action="accept", content={"option": "reject_once"})
+            )
+            assert shell.mcp_input is None
+        finally:
+            shell.renderer.transcript.close()
 
 
 @pytest.mark.anyio

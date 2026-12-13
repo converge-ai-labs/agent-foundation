@@ -123,9 +123,7 @@ class McpInteraction:
                     raise ValueError(f"Choose a permission option from 1 to {len(options)}.")
                 option = options[index]
             else:
-                matches = [option for option in options if option.option_id == stripped] or [
-                    option for option in options if option.name == stripped
-                ]
+                matches = [option for option in options if stripped in (option.option_id, option.name)]
                 if len(matches) > 1:
                     raise ValueError("Ambiguous permission option. Use its displayed number.")
                 if not matches:
