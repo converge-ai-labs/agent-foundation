@@ -27,7 +27,7 @@ async def _await_cleanup_shielded(operation: Coroutine[Any, Any, None]) -> None:
     current = asyncio.current_task()
     while not cleanup.done():
         try:
-            await asyncio.shield(cleanup)
+            await asyncio.wait({cleanup})
         except asyncio.CancelledError as exc:
             cancellations.append(exc)
             if current is not None:

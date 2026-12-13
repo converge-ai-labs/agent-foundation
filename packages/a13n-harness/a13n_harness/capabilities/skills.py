@@ -1579,13 +1579,6 @@ async def _read_environment_skill_document(
     return text, after_revision, before_revision == after_revision
 
 
-async def _read_environment_skill_text(
-    environment: BoundEnvironment, item: BoundSkillCatalogItem, path: str, max_bytes: int, *, text_only: bool = False
-) -> str:
-    text, _, _ = await _read_environment_skill_document(environment, item, path, max_bytes, text_only=text_only)
-    return text
-
-
 _SKILL_PREFLIGHT_KEY = "a13n.skill-preflight"
 _SKILL_DECISION: ContextVar[tuple[AgentContext, frozenset[str]] | None] = ContextVar(
     "a13n.skill-decision", default=None

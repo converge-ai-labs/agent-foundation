@@ -1413,19 +1413,4 @@ def _apply_text_edits(
     return content
 
 
-def _matches_file_glob(path: str, *, root: str, pattern: str) -> bool:
-    normalized_path = path.strip("/")
-    normalized_root = root.strip("/")
-    if normalized_root not in {"", "."}:
-        if normalized_path == normalized_root:
-            normalized_path = ""
-        elif normalized_path.startswith(f"{normalized_root}/"):
-            normalized_path = normalized_path[len(normalized_root) + 1 :]
-    if pattern in {"*", "**", "**/*"}:
-        return True
-    if "/" not in pattern:
-        return fnmatch.fnmatchcase(posixpath.basename(normalized_path), pattern)
-    return PurePosixPath(normalized_path).full_match(pattern)
-
-
 __all__ = ["FILE_VIEW_RULES", "FilePathPair", "FileTextEdit", "FileToolset", "FileViewRule"]
