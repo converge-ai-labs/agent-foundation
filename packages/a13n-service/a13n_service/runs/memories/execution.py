@@ -33,8 +33,10 @@ from a13n_logging import exception_details, get_logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.errors import ServiceError
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.memories import provenance
 from a13n_service.resources.memories.records import RecordMemory, backend, open_record_store, record_memory
 from a13n_service.resources.memories.schemas import MemoryRecordSource
@@ -68,7 +70,9 @@ class PlannedMemory:
     organizing: bool = False
 
 
-async def resolve_memories(session: AsyncSession, run: RunRow) -> tuple[PlannedMemory, ...]:
+async def resolve_memories(
+    session: AsyncSession, run: RunRow, *, registry: Registry | None = None, activation: AppActivation | None = None
+) -> tuple[PlannedMemory, ...]:
     mounts = [FrozenMemoryMount.model_validate(mount) for mount in run.memory_mounts]
     if not mounts:
         return ()
@@ -89,9 +93,9 @@ async def resolve_memories(session: AsyncSession, run: RunRow) -> tuple[PlannedM
         record = None
         if row.kind == "record":
             try:
-                record = await record_memory(session, row)
+                record = await record_memory(session, row, registry=registry, activation=activation)
             except ServiceError as error:
-                if error.code != "disabled":
+                if error.code != "disabled" or "app_id" in error.details:
                     raise
                 logger.warning("Record memory skipped", extra={"memory_id": row.id, "reason": "provider_disabled"})
                 continue

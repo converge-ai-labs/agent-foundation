@@ -2572,6 +2572,13 @@
             "title": "Name",
             "type": "string"
           },
+          "provider_types": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderTypeRef"
+            },
+            "title": "Provider Types",
+            "type": "array"
+          },
           "version": {
             "title": "Version",
             "type": "string"
@@ -2584,6 +2591,7 @@
           "version",
           "enabled",
           "factory_keys",
+          "provider_types",
           "frontend"
         ],
         "title": "AppView",
@@ -3928,6 +3936,16 @@
             "title": "Organization Id",
             "type": "string"
           },
+          "provider_availability": {
+            "default": "available",
+            "enum": [
+              "available",
+              "app_disabled",
+              "unavailable"
+            ],
+            "title": "Provider Availability",
+            "type": "string"
+          },
           "provider_id": {
             "anyOf": [
               {
@@ -3960,6 +3978,16 @@
               }
             ],
             "title": "Stop After Seconds"
+          },
+          "supports_stop": {
+            "default": false,
+            "title": "Supports Stop",
+            "type": "boolean"
+          },
+          "supports_viewer": {
+            "default": false,
+            "title": "Supports Viewer",
+            "type": "boolean"
           },
           "updated_at": {
             "format": "date-time",
@@ -11090,6 +11118,16 @@
             ],
             "title": "Preparation Failed At"
           },
+          "provider_availability": {
+            "default": "available",
+            "enum": [
+              "available",
+              "app_disabled",
+              "unavailable"
+            ],
+            "title": "Provider Availability",
+            "type": "string"
+          },
           "provider_id": {
             "anyOf": [
               {
@@ -11124,6 +11162,16 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "supports_destroy": {
+            "default": false,
+            "title": "Supports Destroy",
+            "type": "boolean"
+          },
+          "supports_stop": {
+            "default": false,
+            "title": "Supports Stop",
+            "type": "boolean"
           },
           "template_id": {
             "anyOf": [
@@ -22749,6 +22797,10 @@
       },
       "Provider": {
         "properties": {
+          "availability": {
+            "$ref": "#/components/schemas/ProviderAvailability",
+            "default": "available"
+          },
           "config": {
             "additionalProperties": {
               "$ref": "#/components/schemas/JsonValue"
@@ -22803,6 +22855,17 @@
           "organization_id": {
             "title": "Organization Id",
             "type": "string"
+          },
+          "owner_app_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner App Id"
           },
           "type": {
             "title": "Type",
@@ -22863,6 +22926,14 @@
         },
         "title": "ProviderAuthorizationRequest",
         "type": "object"
+      },
+      "ProviderAvailability": {
+        "enum": [
+          "available",
+          "app_disabled",
+          "unavailable"
+        ],
+        "type": "string"
       },
       "ProviderCreate": {
         "additionalProperties": false,
@@ -22926,6 +22997,17 @@
         ],
         "title": "ProviderCreate",
         "type": "object"
+      },
+      "ProviderKind": {
+        "enum": [
+          "model",
+          "environment",
+          "connector",
+          "web",
+          "memory",
+          "browser"
+        ],
+        "type": "string"
       },
       "ProviderModel": {
         "description": "An upstream choice; wire names retain the original account-discovery contract.",
@@ -23183,6 +23265,17 @@
             ],
             "title": "Operations"
           },
+          "owner_app_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner App Id"
+          },
           "realtime_model_apis": {
             "anyOf": [
               {
@@ -23321,6 +23414,25 @@
           "items"
         ],
         "title": "ProviderTypePage",
+        "type": "object"
+      },
+      "ProviderTypeRef": {
+        "additionalProperties": false,
+        "description": "Public identity of a Provider definition, without its schemas or callbacks.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ProviderKind"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "type"
+        ],
+        "title": "ProviderTypeRef",
         "type": "object"
       },
       "ProviderUpdate": {
@@ -56219,6 +56331,26 @@
               "description": "Content version from the first read; required after offset 0.",
               "title": "Version"
             }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
           }
         ],
         "responses": {
@@ -59654,6 +59786,26 @@
               ],
               "title": "Kind",
               "type": "string"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
             }
           }
         ],

@@ -1,8 +1,8 @@
 """Trusted installed App declarations. Only assembly imports callbacks; business layers use metadata."""
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib.metadata import entry_points
 from types import MappingProxyType
 from typing import Literal
@@ -12,11 +12,12 @@ from fastapi import APIRouter
 from a13n_service.app_database import AppDatabase
 from a13n_service.app_plugins import AppManifest, Frontend
 from a13n_service.app_sdk.hooks import EnvironmentLifecycleHook, EnvironmentRunHook, HookScope, validate_hook
+from a13n_service.providers.registry import ProviderTypeRef, RegisteredProvider
 from a13n_service.runs.environments.events import EnvironmentEvent, EventKind
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import Sealed
 from a13n_service.runs.seal_events import RunSealEvent
-from a13n_service.settings import Section
+from a13n_service.settings import Section, Settings
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,8 @@ class AppDefinition:
     startup: Callable[[Runtime, AsyncExitStack], Awaitable[None]] | None = None
     frontend: Frontend | None = None
     database: AppDatabase | None = None
+    providers: tuple[RegisteredProvider, ...] = ()
+    provider_builder: Callable[[Mapping[str, Section]], Iterable[RegisteredProvider]] | None = None
 
     def __post_init__(self) -> None:
         phases = {hook.phase for hook in self.environment_hooks}
@@ -92,6 +95,9 @@ class AppDefinition:
             self.database.validate()
         object.__setattr__(self, "factory_keys", frozenset(self.factory_keys))
         object.__setattr__(self, "settings", MappingProxyType(dict(self.settings)))
+        object.__setattr__(self, "providers", tuple(self.providers))
+        for definition in self.providers:
+            ProviderTypeRef.of(definition)
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,20 @@ class InstalledApp:
     definition: AppDefinition
     distribution: str
     version: str
+    built_providers: tuple[RegisteredProvider, ...] = ()
+
+    def bind_settings(self, settings: Settings) -> "InstalledApp":
+        if (builder := self.definition.provider_builder) is None:
+            return self
+        sections = {
+            name: kind.model_validate(settings.extensions.get(name, {}))
+            for name, kind in self.definition.settings.items()
+        }
+        return replace(self, built_providers=tuple(builder(MappingProxyType(sections))))
+
+    @property
+    def providers(self) -> tuple[RegisteredProvider, ...]:
+        return (*self.definition.providers, *self.built_providers)
 
     @property
     def app_id(self) -> str:
@@ -114,6 +134,7 @@ class InstalledApp:
             factory_keys=self.definition.factory_keys,
             frontend=self.definition.frontend,
             has_run_seal_subscribers=bool(self.definition.run_seals),
+            provider_types=tuple(ProviderTypeRef.of(definition) for definition in self.providers),
         )
 
 

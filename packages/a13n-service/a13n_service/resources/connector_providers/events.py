@@ -53,7 +53,9 @@ async def definitions(
 ) -> list[EventType]:
     async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
-        provider = await resolve_provider(session, actor, ConnectorProviderRow, scope, provider_id)
+        provider = await resolve_provider(
+            session, actor, ConnectorProviderRow, scope, provider_id, registry=runtime.registry
+        )
     cache_key = f"provider:{provider.type}:events:{provider.id}:{provider.version}:{app}:{key or '*'}"
     found = None if refresh else await cached(runtime.redis, cache_key, _TYPES)
     if found is not None:

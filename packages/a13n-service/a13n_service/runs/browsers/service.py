@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation, AppPolicy
 from a13n_service.app_provenance import AppProvenance
 from a13n_service.infra import cursors
 from a13n_service.infra.audit import record
@@ -14,6 +15,7 @@ from a13n_service.infra.errors import conflict, invalid, not_found
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.outbound import validate_cdp_endpoint
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.connections.headers import normalize_headers
 from a13n_service.resources.providers.service import resolve_provider
 from a13n_service.resources.providers.tables import BrowserProviderRow
@@ -25,6 +27,7 @@ from a13n_service.runs.tables import RunRow, ThreadRow
 from a13n_service.runs.threads import get_thread, require_open
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope
+from a13n_service.tenancy.provider_access import organization_policy, provider_available
 
 
 def audit(session: AsyncSession, actor: Principal, row: BrowserRow, verb: str) -> None:
@@ -48,7 +51,9 @@ async def insert_managed(
     provenance: AppProvenance | None = None,
 ) -> BrowserRow:
     """Reserve a managed Browser within the caller's authorized transaction."""
-    account = await resolve_provider(session, actor, BrowserProviderRow, scope, body.provider_id)
+    account = await resolve_provider(
+        session, actor, BrowserProviderRow, scope, body.provider_id, registry=runtime.registry
+    )
     definition = runtime.registry.get("browser", account.type)
     try:
         recipe = definition.recipe_model.model_validate(body.recipe).model_dump(mode="json")
@@ -123,17 +128,37 @@ async def attach(runtime: Runtime, actor: Principal, workspace_id: str, body: Br
     return await get(runtime, actor, workspace_id, browser_id)
 
 
+def _view(runtime: Runtime, row: BrowserRow, policy: AppPolicy) -> Browser:
+    view = Browser.model_validate(row)
+    if row.source != "managed":
+        return view
+    type_ = row.provider_identity.get("type")
+    definition = runtime.registry.browsers.get(type_) if isinstance(type_, str) else None
+    if definition is None:
+        view.provider_availability = "unavailable"
+    else:
+        view.supports_stop = definition.supports_stop
+        view.supports_viewer = definition.supports_viewer
+        if not provider_available(runtime.registry, "browser", definition.type, policy):
+            view.provider_availability = "app_disabled"
+    return view
+
+
 async def get(runtime: Runtime, actor: Principal, workspace_id: str, browser_id: str) -> Browser:
     async with short_session(runtime.storage) as session:
-        await workspace_scope(session, actor, workspace_id, "read")
-        return Browser.model_validate(await lifecycle.find(session, workspace_id, browser_id))
+        scope = await workspace_scope(session, actor, workspace_id, "read")
+        row = await lifecycle.find(session, workspace_id, browser_id)
+        selection = (
+            await organization_policy(session, scope.organization_id) if runtime.registry.app_owners else AppPolicy()
+        )
+        return _view(runtime, row, selection)
 
 
 async def list_browsers(
     runtime: Runtime, actor: Principal, workspace_id: str, *, limit: int, cursor: str | None, app_id: str | None = None
 ) -> BrowserPage:
     async with short_session(runtime.storage) as session:
-        await workspace_scope(session, actor, workspace_id, "read")
+        scope = await workspace_scope(session, actor, workspace_id, "read")
         query = select(BrowserRow).where(BrowserRow.workspace_id == workspace_id, BrowserRow.status != "deleted")
         if app_id is not None:
             query = query.where(BrowserRow.app_id == app_id)
@@ -146,14 +171,17 @@ async def list_browsers(
             limit=limit,
             cursor=cursor,
         )
-        return BrowserPage(items=[Browser.model_validate(row) for row in rows], next_cursor=next_cursor)
+        selection = (
+            await organization_policy(session, scope.organization_id) if runtime.registry.app_owners else AppPolicy()
+        )
+        return BrowserPage(items=[_view(runtime, row, selection) for row in rows], next_cursor=next_cursor)
 
 
 async def prepare(runtime: Runtime, actor: Principal, workspace_id: str, browser_id: str) -> Browser:
     async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
         row = await lifecycle.find(session, workspace_id, browser_id)
-        await lifecycle.authorize_use(session, actor, row, scope)
+        await lifecycle.authorize_use(session, actor, row, scope, registry=runtime.registry)
         external = row.source == "external_cdp"
     await lifecycle.prepare(runtime, workspace_id, browser_id, inspect_ready=external)
     return await get(runtime, actor, workspace_id, browser_id)
@@ -246,6 +274,8 @@ async def _lock_bindings(
     *,
     authority: ExecutionAuthority | None = None,
     previous: Sequence[BrowserBinding] = (),
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> list[BrowserRow]:
     fresh = {item.browser_id for item in selected}
     locked = {}
@@ -253,7 +283,9 @@ async def _lock_bindings(
         row = await lifecycle.find(session, scope.workspace_id, browser_id, lock=True)
         if browser_id in fresh:
             lifecycle.usable(row)
-            await lifecycle.authorize_use(session, actor, row, scope, authority=authority)
+            await lifecycle.authorize_use(
+                session, actor, row, scope, authority=authority, registry=registry, activation=activation
+            )
         locked[browser_id] = row
     return [locked[item.browser_id] for item in selected]
 
@@ -272,10 +304,11 @@ async def bind_initial(
     selected: Sequence[BrowserBinding],
     *,
     authority: ExecutionAuthority,
+    registry: Registry | None = None,
 ) -> None:
     """Install desired bindings before submitting the new Thread's first input."""
     scope = WorkspaceScope(thread.organization_id, thread.workspace_id)
-    rows = await _lock_bindings(session, actor, scope, selected, authority=authority)
+    rows = await _lock_bindings(session, actor, scope, selected, authority=authority, registry=registry)
     current = await now(session)
     for row in rows:
         if row.expires_at is not None and row.expires_at <= current:
@@ -299,7 +332,7 @@ async def bind(
         require_open(thread)
         previous = await desired_bindings(session, thread.id)
         require_match(if_match, thread.id, thread.version)
-        await replace_binding(session, actor, scope, thread, items, previous=previous)
+        await replace_binding(session, actor, scope, thread, items, previous=previous, registry=runtime.registry)
         return thread.version
 
 
@@ -311,8 +344,9 @@ async def replace_binding(
     selected: list[BrowserBinding],
     *,
     previous: list[BrowserBinding],
+    registry: Registry | None = None,
 ) -> None:
-    await _lock_bindings(session, actor, scope, selected, previous=previous)
+    await _lock_bindings(session, actor, scope, selected, previous=previous, registry=registry)
     if previous != selected:
         await session.execute(delete(ThreadBrowserRow).where(ThreadBrowserRow.thread_id == thread.id))
         _insert_bindings(session, thread, selected)
@@ -335,6 +369,8 @@ async def freeze(
     *,
     inherited: RunRow | None = None,
     handback_origin: RunRow | None = None,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> list[dict]:
     """Freeze desired state, the exact resumed snapshot, or the handback's matching subset."""
     if inherited is not None:
@@ -347,7 +383,13 @@ async def freeze(
             ]
     if selected:
         rows = await _lock_bindings(
-            session, actor, WorkspaceScope(thread.organization_id, thread.workspace_id), selected, authority=authority
+            session,
+            actor,
+            WorkspaceScope(thread.organization_id, thread.workspace_id),
+            selected,
+            authority=authority,
+            registry=registry,
+            activation=activation,
         )
         current = await now(session)
         for row in rows:

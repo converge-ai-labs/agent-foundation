@@ -200,7 +200,6 @@ export function EnvironmentInstances() {
             rowMenu={(item) => (
               <EnvironmentRowMenu
                 environment={item}
-                providerType={providerById.get(item.provider_id ?? "")?.type}
                 onDetails={() => setSelected(item)}
               />
             )}
@@ -433,7 +432,11 @@ function EnvironmentForm({
     (item) => item.id === templateId,
   );
   const selectedProvider = useQuery({
-    queryKey: ["environment-provider", selectedTemplate?.provider_id],
+    queryKey: [
+      "environment-provider",
+      workspace.id,
+      selectedTemplate?.provider_id,
+    ],
     enabled: kind === "managed" && !!selectedTemplate?.provider_id,
     queryFn: ({ signal }) =>
       client

@@ -612,6 +612,7 @@ it("shows App ownership and preserves inspection and sync without editing contro
             distribution: "claw",
             enabled: false,
             factory_keys: [],
+            provider_types: [],
             frontend: null,
           },
         ],

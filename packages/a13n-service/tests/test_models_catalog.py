@@ -599,18 +599,9 @@ def test_discovery_checks_all_live_channels_before_official_fallback(status, fir
 
 
 @pytest.fixture
-async def catalog_api():
-    """Exercise the production routes without stores; authentication has separate Service coverage."""
-    from a13n_service.infra.http import install_error_envelope
-    from a13n_service.resources.models.routes import router
-    from a13n_service.tenancy.requests import current_principal
-
-    app = FastAPI()
-    app.include_router(router)
-    install_error_envelope(app)
-    app.dependency_overrides[current_principal] = lambda: object()
-    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://service.local") as http:
-        yield app, http
+async def catalog_api(service):
+    """Run the workspace-scoped catalog using real request authentication and workspace scope."""
+    yield service.app, service.client
 
 
 @pytest.mark.anyio
@@ -697,14 +688,13 @@ async def test_catalog_filters_reject_invalid_input_before_fetching(catalog_api,
 
 
 @pytest.mark.anyio
-async def test_mcp_can_discover_and_invoke_catalog_filters(catalog_api, models_dev):
-    from a13n_service.api_tools import api_tools, tool_name
-    from a13n_service.resources.models.routes import router
-    from fastapi.routing import APIRoute
-    from fastmcp.server.http import set_http_request
-    from starlette.requests import Request
+async def test_mcp_can_discover_and_invoke_catalog_filters(catalog_api, models_dev, service):
+    from a13n_service.api_tools import tool_name
+
+    from .mcp_support import call, client, key, rpc
 
     app, _ = catalog_api
+    credential = await key(service)
     models_dev.answer = Response(
         document(
             {
@@ -716,16 +706,13 @@ async def test_mcp_can_discover_and_invoke_catalog_filters(catalog_api, models_d
     catalog = ModelsDevCatalog(CHANNELS, LOOPBACK, url=models_dev.url)
     app.state.model_catalog = catalog
     operation = app.openapi()["paths"]["/api/v1/model-catalog"]["get"]
-    tools = api_tools(
-        app, app.openapi(), "http://service.local", [route for route in router.routes if isinstance(route, APIRoute)]
-    )
-    tool = next(item for item in tools if item.name == tool_name(operation["operationId"]))
-    assert {"provider", "model"} <= tool.parameters["properties"].keys()
-    assert not {"provider", "model"} & set(tool.parameters.get("required", []))
-    async with running(catalog):
-        with set_http_request(Request({"type": "http", "headers": [(b"authorization", b"Bearer test-key")]})):
-            result = await tool.run({"provider": "openrouter", "model": "lab/Future"})
-        value = result.structured_content
+    async with client(service, credential) as http, running(catalog):
+        listed = (await rpc(http, "tools/list")).json()["result"]["tools"]
+        tool = next(item for item in listed if item["name"] == tool_name(operation["operationId"]))
+        schema = tool["inputSchema"]
+        assert {"provider", "model"} <= schema["properties"].keys()
+        assert not {"provider", "model"} & set(schema.get("required", []))
+        value = await call(http, service, "GET", "/model-catalog", provider="openrouter", model="lab/Future")
         assert value["status"] == 200 and value["body"]["status"] == "ready"
         [item] = value["body"]["items"]
         assert item["ref"] == {"provider": "openrouter", "model": "lab/Future"}

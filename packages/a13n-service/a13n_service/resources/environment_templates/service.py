@@ -38,6 +38,7 @@ from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.resources.rows import audit_row, copy_name, find_row, given, record_update
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, Verb, WorkspaceScope, authorize
+from a13n_service.tenancy.provider_access import require_provider_access
 
 
 async def _validated_config(
@@ -56,12 +57,16 @@ async def _validated_config(
     Unless the provider and normalized recipe stay those of the `current` template, the caller must write the
     provider.
     """
-    provider = await resolve_provider(session, actor, EnvironmentProviderRow, scope, provider_id, verb="read")
+    provider = await resolve_provider(
+        session, actor, EnvironmentProviderRow, scope, provider_id, verb="read", registry=registry
+    )
     if recipe_type is not None and provider.type != recipe_type:
         raise invalid("recipe.type", "Recipe type must match the selected provider")
     normalized = validate_config(registry, provider.type, config)
     if current is None or (provider_id, normalized["recipe"]) != (current.provider_id, current.config["recipe"]):
-        await resolve_provider(session, actor, EnvironmentProviderRow, scope, provider_id, verb="write")
+        await resolve_provider(
+            session, actor, EnvironmentProviderRow, scope, provider_id, verb="write", registry=registry
+        )
     return normalized
 
 
@@ -221,6 +226,11 @@ async def update_template(
             values["config"] = await _validated_config(
                 session, actor, scope, provider_id, config, registry, current=row, recipe_type=recipe_type
             )
+        elif values or "description" in body.model_fields_set:
+            downgrade = body.enabled is False and body.model_fields_set == {"enabled"}
+            if not downgrade and registry.app_owners:
+                provider = await session.get_one(EnvironmentProviderRow, row.provider_id)
+                await require_provider_access(session, registry, scope.organization_id, "environment", provider.type)
         if "description" in body.model_fields_set:
             values["description"] = body.description
         if record_update(session, actor, row, assign(row, values)):

@@ -1,6 +1,6 @@
 """Browser admission and leased page/inventory serialization."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from a13n_harness import RunConfiguration
@@ -9,6 +9,7 @@ from a13n_harness.tool_execution import current_execution
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.db import now, transaction
 from a13n_service.infra.errors import conflict
 from a13n_service.infra.ids import new_object_id
@@ -42,6 +43,7 @@ class Permit:
     provider_id: str | None
     selected_id: str | None
     configuration: RunConfiguration
+    activation: AppActivation = field(default_factory=AppActivation)
 
 
 async def admit(
@@ -119,6 +121,7 @@ async def admit(
                 row.provider_id,
                 selected_id,
                 stored.require(RunOptions, run.options, kind="run", id=run.id).configuration or RunConfiguration(),
+                stored.require(AppActivation, run.app_activation, kind="run", id=run.id),
             )
             execution = current_execution()
             session.add(
@@ -154,6 +157,8 @@ async def checked(
         row,
         WorkspaceScope(lease.organization_id, lease.workspace_id),
         authority=ExecutionAuthority.model_validate(run.authority),
+        registry=runtime.registry,
+        activation=stored.require(AppActivation, run.app_activation, kind="run", id=run.id),
     )
     current = await now(session)
     if row.expires_at is not None and row.expires_at <= current:
@@ -223,6 +228,8 @@ async def prepare(runtime: Runtime, lease: Lease, permit: Permit) -> Permit:
             row,
             WorkspaceScope(lease.organization_id, lease.workspace_id),
             authority=ExecutionAuthority.model_validate(run.authority),
+            registry=runtime.registry,
+            activation=stored.require(AppActivation, run.app_activation, kind="run", id=run.id),
         )
         operation = await session.get_one(BrowserOperationRow, permit.id, with_for_update=True)
         if operation.settled_at is not None:

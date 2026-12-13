@@ -21,6 +21,7 @@ from a13n_service.runs.connector_events.triggers.service import binding_usable, 
 from a13n_service.runs.connector_events.triggers.tables import TriggerRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.tenancy.access import refuse_archived
+from a13n_service.tenancy.provider_access import require_provider_access
 from a13n_service.tenancy.tables import WorkspaceRow
 
 logger = get_logger(__name__)
@@ -98,6 +99,7 @@ async def accept(runtime: Runtime, provider_id: str, provider_version: int, even
         if not provider.enabled:
             raise disabled(provider.KIND, provider.id)
         refuse_archived(await session.get_one(WorkspaceRow, provider.workspace_id))
+        await require_provider_access(session, runtime.registry, provider.organization_id, "connector", provider.type)
         trigger = await session.scalar(
             select(TriggerRow)
             .where(TriggerRow.provider_id == provider_id, TriggerRow.remote_id == event.instance_id)

@@ -73,7 +73,7 @@ async def update(
         memory = await _memory(session, actor, scope, identifier, lock=True)
         row = await session.get(FileOrganizationRow, identifier)
         require_match(if_match, identifier, 0 if row is None else row.version)
-        authority = await _authority(session, actor, scope, policy)
+        authority = await _authority(session, actor, scope, policy, runtime.registry)
         # Validate the Session allowlist even when it currently contains no sealed Runs.
         await organization_history.select_sources(session, actor, scope, policy.history, memory_id=identifier)
         value = policy.model_dump(mode="json", exclude_none=True)

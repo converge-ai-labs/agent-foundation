@@ -311,7 +311,9 @@ async def add_environment_mount(
     actor: Actor,
     if_match: IfMatch = None,
 ) -> MountView:
-    mount, version = await mounts.add_mount(runtime.storage, actor, workspace_id, thread_id, body, if_match=if_match)
+    mount, version = await mounts.add_mount(
+        runtime.storage, actor, workspace_id, thread_id, body, if_match=if_match, registry=runtime.registry
+    )
     response.headers["ETag"] = etag(thread_id, version)
     return mount
 

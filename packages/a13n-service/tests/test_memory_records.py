@@ -19,7 +19,9 @@ from a13n_service.resources.memories.schemas import MemoryCreate, MemoryRecordSe
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
 from sqlalchemy import func, select, update
 
-from .records_support import BACKEND, create_record_memory, with_fake_records
+from .conftest import _signed_in
+from .records_support import BACKEND, FAKE_RECORDS, create_record_memory, with_fake_records
+from .test_app_plugin_providers import APP, installed, set_app_enabled
 from .test_providers import Replying, add_workspace, serving
 
 pytestmark = pytest.mark.anyio
@@ -330,6 +332,56 @@ async def test_deleting_a_record_memory_purges_its_namespace(service, runs_kit) 
     assert delivered.status == "delivered"
     assert (BACKEND.texts("shared-notes"), BACKEND.texts("other")) == ([], ["Never purged."])
     assert (await service.client.post(base, json={**adopt, "namespace": "shared-notes"})).status_code == 201
+
+
+async def test_disabled_app_record_memory_blocks_new_mounts_but_not_removal_or_purge(
+    settings, service_app, runs_kit, scripted_model
+):
+    app = service_app(role="control", settings=settings, apps=(installed(FAKE_RECORDS),))
+    async with app.router.lifespan_context(app), _signed_in(app, app.state.runtime) as service:
+        await runs_kit.pause_sweeps(service)
+        BACKEND.reset()
+        await set_app_enabled(service, True)
+        provider = await service.client.post(
+            "/api/v1/memory-providers", json={"type": FAKE_RECORDS.type, "name": "App Records"}
+        )
+        assert provider.status_code == 201, provider.text
+        memory = await create_record_memory(service, provider.json(), namespace="app-notes")
+        BACKEND.seed("app-notes", "Keep until purge")
+        model = await runs_kit.create_model(service, scripted_model)
+        mount = {"name": "notes", "memory_id": memory["id"], "access": "read"}
+        agent = await runs_kit.add_agent(service, "Record Agent", model, memory_mounts=[mount])
+        started = await runs_kit.start_thread(service, agent, "before disabling the App")
+        url = f"/api/v1/threads/{started['thread']['id']}/memories"
+        listing = await service.client.get(url)
+        assert [item["memory_id"] for item in listing.json()["items"]] == [memory["id"]]
+
+        await set_app_enabled(service, False)
+        removed = await service.client.delete(f"{url}/notes", headers={"If-Match": listing.headers["etag"]})
+        assert removed.status_code == 204, removed.text
+        empty = await service.client.get(url)
+        assert empty.json()["items"] == []
+        add = await service.client.post(url, json=mount, headers={"If-Match": empty.headers["etag"]})
+        author = await service.client.post(
+            "/api/v1/agents", json={"name": "Rejected", "config": {"model": model, "memory_mounts": [mount]}}
+        )
+        for denied in (add, author):
+            assert denied.status_code == 422, denied.text
+            assert error(denied)["code"] == "disabled" and error(denied)["details"]["app_id"] == APP
+        assert (await service.client.get(url)).json()["items"] == []
+
+        file_memory = await service.client.post("/api/v1/memories", json={"name": "Files"})
+        assert file_memory.status_code == 201, file_memory.text
+        file_mount = await service.client.post(
+            url, json={**mount, "memory_id": file_memory.json()["id"]}, headers={"If-Match": empty.headers["etag"]}
+        )
+        assert file_mount.status_code == 201, file_mount.text
+
+        deleted = await service.client.delete(f"/api/v1/memories/{memory['id']}", headers={"If-Match": etag(memory)})
+        assert deleted.status_code == 204, deleted.text
+        await deliver_purges(service)
+        [purge] = await purges(service)
+        assert purge.status == "delivered" and BACKEND.texts("app-notes") == []
 
 
 async def test_a_purge_that_cannot_finish_ends_dead(service, runs_kit) -> None:  # type: ignore[no-untyped-def]

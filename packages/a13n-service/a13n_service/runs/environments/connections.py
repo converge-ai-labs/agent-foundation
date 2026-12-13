@@ -9,6 +9,7 @@ from a13n_logging import get_logger
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra import cursors
 from a13n_service.infra.audit import record
 from a13n_service.infra.db import short_session, transaction
@@ -19,7 +20,6 @@ from a13n_service.resources.environment_instances.access import lock_environment
 from a13n_service.resources.environment_templates.tables import EnvironmentTemplateRow
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.environments import mounts
-from a13n_service.runs.environments.adapters import registered_provider
 from a13n_service.runs.environments.clients.tables import ClientSettingsRow
 from a13n_service.runs.environments.read_views import environment_view
 from a13n_service.runs.environments.schemas import (
@@ -34,9 +34,10 @@ from a13n_service.runs.environments.tables import EnvironmentRow, ThreadEnvironm
 from a13n_service.runs.platform_tokens import Claims, lock_run
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import EnvironmentMount
-from a13n_service.runs.threads import refresh_version, require_open
+from a13n_service.runs.threads import get_run, refresh_version, require_open
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope
+from a13n_service.tenancy.provider_access import organization_policy, provider_available
 
 logger = get_logger(__name__)
 
@@ -86,12 +87,30 @@ async def list_connectable(
     q: str | None,
     limit: int,
     cursor: str | None,
+    origin_run: str | None = None,
 ) -> ConnectablePage:
+    registry = runtime.registry
     async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
+        policy = (
+            AppActivation.model_validate((await get_run(session, scope.workspace_id, origin_run)).app_activation)
+            if origin_run is not None
+            else await organization_policy(session, scope.organization_id)
+        )
+        available_types = [
+            type_ for type_ in registry.environments if provider_available(registry, "environment", type_, policy)
+        ]
+        available_provider = (
+            select(EnvironmentProviderRow.id)
+            .where(
+                EnvironmentProviderRow.id == EnvironmentRow.provider_id,
+                EnvironmentProviderRow.type.in_(available_types),
+            )
+            .exists()
+        )
         query = select(EnvironmentRow).where(
             EnvironmentRow.workspace_id == scope.workspace_id,
-            or_(EnvironmentRow.kind != "managed", registered_provider(runtime.registry)),
+            or_(EnvironmentRow.kind != "managed", available_provider),
             EnvironmentRow.status.not_in(("disabled", "deleting", "deleted")),
             or_(EnvironmentRow.failure.is_(None), EnvironmentRow.failure["permanent"].as_boolean().is_not(True)),
             or_(
@@ -107,7 +126,7 @@ async def list_connectable(
             query,
             EnvironmentRow.id,
             kind="connectable_environments",
-            owner=cursors.query_owner(scope.workspace_id, actor.id, q),
+            owner=cursors.query_owner(scope.workspace_id, actor.id, q, origin_run),
             cursor=cursor,
             limit=limit,
         )
@@ -182,7 +201,7 @@ async def list_connectable(
                     operations=EnvironmentPermissionSet(operations=operations),
                 )
             )
-            views.append(environment_view(row))
+            views.append(environment_view(row, runtime.registry))
     await runtime.client_connections.observe(views)
     for item, view in zip(items, views, strict=True):
         item.client_connection = view.client_connection
@@ -210,7 +229,19 @@ async def connect(runtime: Runtime, claims: Claims, body: Connect) -> Connected:
         if body.persist_to_thread and desired is not None and desired.environment_id != body.environment_id:
             raise conflict("thread", thread.id, "mount_conflict", name=body.alias)
         locked = await lock_environment_rows(session, run.workspace_id, [body.environment_id])
-        require_usable(locked[body.environment_id], actor.id)
+        environment = locked[body.environment_id]
+        require_usable(environment, actor.id)
+        authority = ExecutionAuthority.model_validate(run.authority)
+        await mounts.require_mount_provider(
+            session,
+            actor,
+            environment,
+            registry=runtime.registry,
+            activation=AppActivation.model_validate(run.app_activation),
+            authority=authority,
+        )
+        if body.persist_to_thread and desired is not None:
+            await mounts.require_mount_provider(session, actor, environment, registry=runtime.registry)
         selected = (
             desired
             if desired is not None and desired.environment_id == body.environment_id
@@ -229,7 +260,7 @@ async def connect(runtime: Runtime, claims: Claims, body: Connect) -> Connected:
                 locked,
                 principal=actor,
                 existing=accepted,
-                authority=ExecutionAuthority.model_validate(run.authority),
+                authority=authority,
             )
             current = EnvironmentMount.model_validate(value)
         if not adding and body.persist_to_thread and desired is not None:
@@ -239,7 +270,7 @@ async def connect(runtime: Runtime, claims: Claims, body: Connect) -> Connected:
                 [desired],
                 locked,
                 principal=actor,
-                authority=ExecutionAuthority.model_validate(run.authority),
+                authority=authority,
             )
             if current != EnvironmentMount.model_validate(value):
                 raise conflict("thread", thread.id, "mount_conflict", name=body.alias)
@@ -251,6 +282,7 @@ async def connect(runtime: Runtime, claims: Claims, body: Connect) -> Connected:
                 thread,
                 [MountCreate.model_validate(current.model_dump(exclude={"session_version"}))],
                 principal=actor,
+                registry=runtime.registry,
             )
             persisted = True
             await refresh_version(session, thread)

@@ -60,6 +60,12 @@ beforeEach(() => {
     status: "ready",
     control: "automation",
     source: "managed",
+    get supports_stop() {
+      return supportsStop;
+    },
+    get supports_viewer() {
+      return supportsViewer;
+    },
     provider_id: "provider_1",
     generation: 1,
     episode: 0,
@@ -403,9 +409,7 @@ it("stops the observed generation and keeps deletion on the resource surface", a
 it("does not offer stop when the provider cannot retain a stopped profile", async () => {
   supportsStop = false;
   start(true);
-  await waitFor(() =>
-    expect(cache.getQueryData(["browser-provider-types"])).toBeTruthy(),
-  );
+  await screen.findByRole("button", { name: "Delete browser" });
   expect(screen.queryByRole("button", { name: "Stop browser" })).toBeNull();
   expect(screen.getByRole("button", { name: "Delete browser" })).toBeTruthy();
 });
@@ -515,4 +519,18 @@ it("saves reordered browser bindings and shows the new default", async () => {
     name: /Second browser.*Default/,
   });
   expect(selected.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("keeps stop and delete available from the instance after its App is disabled", async () => {
+  browser.provider_availability = "app_disabled";
+  start(true);
+  expect(
+    await screen.findByText(/The App Plugin for this provider is disabled/),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Start browser" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Stop browser" }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0].url).toContain("/stop");
+  expect(screen.getByRole("button", { name: "Delete browser" })).toBeTruthy();
 });

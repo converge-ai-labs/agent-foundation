@@ -77,6 +77,9 @@ class Browser(BaseModel):
     workspace_id: str
     source: Literal["managed", "external_cdp"]
     provider_id: str | None
+    supports_stop: bool = False
+    supports_viewer: bool = False
+    provider_availability: Literal["available", "app_disabled", "unavailable"] = "available"
     name: str
     status: BrowserStatus
     control: ControlStatus

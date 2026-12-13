@@ -1,3 +1,5 @@
+import { ProviderAppDisabledNotice } from "../../providers/provider-editor";
+import { useProviderTypesQuery } from "../../providers/discovery";
 import { Button, DisclosureSection } from "a13n-ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -127,14 +129,7 @@ function ProviderConfigurationFields({
   const [result, setResult] = useState<Result | null>(null);
   const [saveAttempted, setSaveAttempted] = useState(false);
   const types = useQuery({
-    queryKey: [`${request.kind}-provider-types`],
-    queryFn: ({ signal }) =>
-      client.http
-        .GET("/api/v1/provider-types/{kind}", {
-          params: { path: { kind: request.kind } },
-          signal,
-        })
-        .then(data),
+    ...useProviderTypesQuery(request.kind),
   });
   const saved = useQuery({
     queryKey: [`${request.kind}-providers`, workspace.id, request.provider_id],
@@ -151,6 +146,7 @@ function ProviderConfigurationFields({
   );
   const ready =
     !!definition &&
+    saved.data?.value.availability !== "app_disabled" &&
     (request.action === "create" || saved.data?.value.type === request.type);
   const keyLink = providerKeyLink(definition);
   function resolve(value: Result) {
@@ -260,6 +256,9 @@ function ProviderConfigurationFields({
       >
         {t("Open Providers")}
       </a>
+      {saved.data?.value.availability === "app_disabled" && (
+        <ProviderAppDisabledNotice />
+      )}
       {result ? (
         <p role="status">
           {t(

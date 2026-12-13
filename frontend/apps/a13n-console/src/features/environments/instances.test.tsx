@@ -501,6 +501,8 @@ const listedEnvironment = {
   template_id: "envtpl_python" as string | null,
   provider_id: "eprov_docker",
   status: "ready",
+  supports_stop: true,
+  supports_destroy: true,
   version: 3,
   failure: null,
   updated_at: "2026-11-17T00:00:00Z",
@@ -702,6 +704,8 @@ it("requests App-owned instances and shows attribution in the row", async () => 
     provider_id: "eprov_docker",
     app_id: "review.app",
     status: "ready",
+    supports_stop: true,
+    supports_destroy: true,
     updated_at: "2026-11-25T12:00:00Z",
   };
   const setupGet = http.GET.getMockImplementation()!;

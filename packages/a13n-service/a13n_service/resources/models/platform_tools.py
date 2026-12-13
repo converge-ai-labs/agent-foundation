@@ -13,7 +13,7 @@ from a13n_service.infra.ids import ObjectId
 from a13n_service.platform_tools import ToolContext as PlatformContext
 from a13n_service.platform_tools import definition
 from a13n_service.resources.models import media, read_views, service
-from a13n_service.resources.models.catalog import ModelsDevCatalog
+from a13n_service.resources.models.catalog import ModelsDevCatalog, read_scoped_catalog
 from a13n_service.resources.models.schemas import (
     CatalogRef,
     MediaDefaults,
@@ -176,7 +176,9 @@ async def get_model_catalog(
     """
     request = ctx.request
     catalog: ModelsDevCatalog = request.app.state.model_catalog
-    result = await catalog.read(provider=provider, model=model)
+    result = await read_scoped_catalog(
+        ctx.runtime.storage, ctx.actor, ctx.workspace_id, ctx.runtime.registry, catalog, provider=provider, model=model
+    )
     if section is not None:
         return read_views.detail(result, section, offset=offset, limit=text_limit, version=version, query=query)
     if offset or version:

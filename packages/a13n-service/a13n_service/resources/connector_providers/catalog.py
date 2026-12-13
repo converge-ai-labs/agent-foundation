@@ -74,7 +74,7 @@ async def list_apps(
     settings: Providers,
 ) -> ConnectorAppPage:
     """One provider-ordered page; authority is checked even on a cache hit."""
-    provider = await _resolve(storage, actor, workspace_id, provider_id)
+    provider = await _resolve(storage, actor, workspace_id, provider_id, registry=registry)
     query = (query or "").strip()
     owner = cursors.query_owner(provider.id, provider.version, query, limit)
     position = cursors.id_position(cursor, "connector_apps", owner, max_length=1024) if cursor else None
@@ -106,7 +106,7 @@ async def get_app(
     policy: EndpointPolicy,
     settings: Providers,
 ) -> ConnectorApp:
-    provider = await _resolve(storage, actor, workspace_id, provider_id)
+    provider = await _resolve(storage, actor, workspace_id, provider_id, registry=registry)
 
     async def read(runtime: ConnectorProviderRuntime) -> ConnectorApp:
         return _app(await runtime.discover_connector(app))
@@ -127,7 +127,7 @@ async def list_actions(
     policy: EndpointPolicy,
     settings: Providers,
 ) -> ConnectorActionPage:
-    provider = await _resolve(storage, actor, workspace_id, provider_id)
+    provider = await _resolve(storage, actor, workspace_id, provider_id, registry=registry)
     actions = await read_actions(
         provider, app, redis=redis, keys=keys, registry=registry, policy=policy, settings=settings
     )
@@ -189,11 +189,15 @@ async def _read[T](
         raise unavailable(f"connector:{provider.type}", error) from None
 
 
-async def _resolve(storage: Storage, actor: Principal, workspace_id: str, provider_id: str) -> ResolvedProvider:
+async def _resolve(
+    storage: Storage, actor: Principal, workspace_id: str, provider_id: str, *, registry: Registry
+) -> ResolvedProvider:
     # Reading the catalogue presents the provider's credential, as using the provider does.
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
-        return await resolve_provider(session, actor, ConnectorProviderRow, scope, provider_id, verb="run")
+        return await resolve_provider(
+            session, actor, ConnectorProviderRow, scope, provider_id, verb="run", registry=registry
+        )
 
 
 def _app(found: DiscoveredConnector) -> ConnectorApp:

@@ -18,6 +18,7 @@ from a13n_harness.providers.connector.events import EventType, EventWebhook
 from a13n_service.distribution import OSS
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
+from a13n_service.providers.registry import ProviderTypeRef
 from a13n_service.resources.connections.credentials import AccountSecret, protect
 from a13n_service.resources.connections.tables import ConnectionRow
 from a13n_service.resources.connector_providers.webhooks import location, secret
@@ -30,7 +31,8 @@ from a13n_service.runs.tables import InboxEntryRow, SessionRow, ThreadRow
 from pydantic import SecretStr
 from sqlalchemy import func, select
 
-from .conftest import domain_http
+from .conftest import _signed_in, domain_http
+from .test_app_plugin_providers import APP, CORE, installed, set_app_enabled
 from .test_connections import composio_connection
 
 pytestmark = pytest.mark.anyio
@@ -59,8 +61,24 @@ def tag(row):
 
 @pytest.fixture
 async def source(service, monkeypatch, runs_kit):
+    async with provisioned_source(service, monkeypatch, runs_kit) as source:
+        yield source
+
+
+@pytest.fixture
+async def app_source(settings, service_app, monkeypatch, runs_kit):
+    definition = replace(CORE[ProviderTypeRef(kind="connector", type="composio")], type="testing_connector")
+    app = service_app(role="control", settings=settings, apps=(installed(definition),))
+    async with app.router.lifespan_context(app), _signed_in(app, app.state.runtime) as service:
+        await set_app_enabled(service, True)
+        async with provisioned_source(service, monkeypatch, runs_kit, provider_type=definition.type) as source:
+            yield source
+
+
+@asynccontextmanager
+async def provisioned_source(service, monkeypatch, runs_kit, *, provider_type="composio"):
     await runs_kit.pause_sweeps(service)
-    async with composio_connection(service, monkeypatch, actions=()) as (_, connection):
+    async with composio_connection(service, monkeypatch, actions=(), provider_type=provider_type) as (_, connection):
         provider_id = connection["connector_provider_id"]
         async with transaction(service.runtime.storage) as db:
             row = await db.get_one(ConnectionRow, connection["id"])
@@ -141,6 +159,28 @@ async def receive(source, value=None):
     )
 
 
+def signed_callback(source, source_id="msg_fixture"):
+    raw = json.dumps(
+        {
+            "id": source_id,
+            "type": "composio.trigger.message",
+            "timestamp": "2026-11-27T00:00:00Z",
+            "metadata": {
+                "trigger_id": "ti_fixture",
+                "trigger_slug": DEFINITION.key,
+                "connected_account_id": "ca_fixture",
+                "user_id": source.connection_id,
+            },
+            "data": {"number": 1},
+        }
+    ).encode()
+    timestamp = str(int(datetime.now(UTC).timestamp()))
+    signature = base64.b64encode(
+        hmac.digest(SECRET.encode(), source_id.encode() + b"." + timestamp.encode() + b"." + raw, "sha256")
+    ).decode()
+    return raw, {"webhook-id": source_id, "webhook-timestamp": timestamp, "webhook-signature": "v1," + signature}
+
+
 async def new_thread_target(source, runs_kit, scripted_model):
     service = source.service
     agent = await runs_kit.create_agent(service, scripted_model)
@@ -168,6 +208,82 @@ async def test_duplicate_signed_acceptance_and_conflict(source):
         row = await db.get_one(EventRow, ids[0])
         assert row.state == "stored" and row.payload == {"number": 1}
         assert await db.scalar(select(func.count()).select_from(EventRow)) == 1
+
+
+async def test_app_disable_keeps_existing_receipt_but_rejects_new_events(app_source):
+    source = app_source
+    trigger = await create(source)
+    await perform(source.service.runtime, trigger["id"])
+    service = source.service
+    path = f"{service.api}/connector-webhooks/{source.provider_id}"
+    body, headers = signed_callback(source)
+    accepted = await service.client.post(path, content=body, headers=headers)
+    assert accepted.status_code == 204, accepted.text
+    async with short_session(service.runtime.storage) as db:
+        [event_id] = (await db.scalars(select(EventRow.id))).all()
+
+    await set_app_enabled(service, False)
+    duplicate = await service.client.post(path, content=body, headers=headers)
+    assert duplicate.status_code == 204, duplicate.text
+    assert await receive(source) == event_id
+    body, headers = signed_callback(source, "msg_new")
+    rejected = await service.client.post(path, content=body, headers=headers)
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["error"]["code"] == "disabled"
+    assert rejected.json()["error"]["details"] == {"app_id": APP}
+    async with short_session(source.service.runtime.storage) as db:
+        assert (await db.scalars(select(EventRow.id))).all() == [event_id]
+
+
+@pytest.mark.parametrize("queued", ["create", "enable"])
+async def test_app_disable_refuses_queued_connector_operations(app_source, queued):
+    source = app_source
+    service, runtime = source.service, source.service.runtime
+    trigger_id = (await create(source))["id"]
+    path = f"{service.api}/connector-triggers/{trigger_id}"
+
+    async def request_transition(action):
+        current = await service.client.get(path)
+        response = await service.client.post(path + "/" + action, headers={"If-Match": current.headers["etag"]})
+        assert response.status_code == 200, response.text
+
+    if queued == "enable":
+        await perform(runtime, trigger_id)
+        await request_transition("pause")
+        await perform(runtime, trigger_id)
+        await request_transition("enable")
+    ComposioEvents.upsert.reset_mock()
+    ComposioEvents.transition.reset_mock()
+
+    await set_app_enabled(service, False)
+    await perform(runtime, trigger_id)
+    ComposioEvents.upsert.assert_not_awaited()
+    ComposioEvents.transition.assert_not_awaited()
+    current = (await service.client.get(path)).json()
+    assert current["failure"] == "provider_disabled"
+    async with short_session(runtime.storage) as db:
+        assert (await db.get_one(TriggerRow, trigger_id)).operation_due_at is None
+    if queued == "enable":
+        await request_transition("retire")
+        await perform(runtime, trigger_id)
+        ComposioEvents.transition.assert_awaited_once_with("ti_fixture", "retired")
+
+
+async def test_app_disabled_connection_patch_allows_only_downgrades(app_source):
+    service = app_source.service
+    path = f"{service.api}/connections/{app_source.connection_id}"
+    await set_app_enabled(service, False)
+    current = await service.client.get(path)
+    for changes in ({"name": "Rename"}, {"enabled": True}, {"archived": False}, {"archived": True, "name": "Rename"}):
+        rejected = await service.client.patch(path, json=changes, headers={"If-Match": current.headers["etag"]})
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["error"]["code"] == "disabled"
+        assert rejected.json()["error"]["details"]["app_id"] == APP
+    downgrade = await service.client.patch(
+        path, json={"enabled": False, "archived": True}, headers={"If-Match": current.headers["etag"]}
+    )
+    assert downgrade.status_code == 200, downgrade.text
+    assert not downgrade.json()["enabled"] and downgrade.json()["archived"]
 
 
 async def test_remote_identity_cannot_choose_local_authority(source):
@@ -280,23 +396,7 @@ async def test_http_signature_rejects_tampering_stale_timestamp_and_bearer_confu
 ):
     trigger = await create(source)
     await perform(source.service.runtime, trigger["id"])
-    payload = {
-        "id": "msg_fixture",
-        "type": "composio.trigger.message",
-        "timestamp": "2026-11-27T00:00:00Z",
-        "metadata": {
-            "trigger_id": "ti_fixture",
-            "trigger_slug": DEFINITION.key,
-            "connected_account_id": "ca_fixture",
-            "user_id": source.connection_id,
-        },
-        "data": {"number": 1},
-    }
-    raw = json.dumps(payload).encode()
-    timestamp = str(int(datetime.now(UTC).timestamp()))
-    signature = base64.b64encode(
-        hmac.digest(SECRET.encode(), b"msg_fixture." + timestamp.encode() + b"." + raw, "sha256")
-    ).decode()
+    raw, headers = signed_callback(source)
     token = "this-is-not-a-service-key"
     if credential == "run":
         from a13n_service.infra.platform import PLATFORM_GROUPS
@@ -306,12 +406,7 @@ async def test_http_signature_rejects_tampering_stale_timestamp_and_bearer_confu
 
         lease, _, _ = await lease_for(source.service, scripted_model, runs_kit)
         token = await issue(source.service.runtime, lease, frozenset(PLATFORM_GROUPS))
-    headers = {
-        "webhook-id": "msg_fixture",
-        "webhook-timestamp": timestamp,
-        "webhook-signature": "v1," + signature,
-        "Authorization": "Bearer " + token,
-    }
+    headers["Authorization"] = "Bearer " + token
     path = source.service.api + "/connector-webhooks/" + source.provider_id
     unsigned = await source.service.client.post(path, content=raw, headers={"Authorization": "Bearer " + token})
     assert unsigned.status_code == 401, unsigned.text

@@ -1,3 +1,4 @@
+import { ProviderReadOnly } from "../providers/provider-editor";
 import { PlusIcon } from "@phosphor-icons/react";
 import { Button } from "a13n-ui";
 import { useTranslation } from "react-i18next";
@@ -101,6 +102,11 @@ export function EditProvider({
     enabled: state.open,
     queryFn: ({ signal }) => api.provider(provider.id, signal),
   });
+  const definition = definitions.data?.items.find(
+    (item) => item.type === provider.type,
+  );
+  const disabledByApp =
+    (resource.data?.value ?? provider).availability === "app_disabled";
   return (
     <EditProviderDialog
       modalProps={state.modalProps}
@@ -108,10 +114,8 @@ export function EditProvider({
       name={resource.data?.value.name ?? provider.name}
       id={provider.id}
       type={provider.type}
-      definition={
-        definitions.data?.items.find((item) => item.type === provider.type)
-          ?.display_name
-      }
+      definition={definition?.display_name}
+      readOnly={disabledByApp || !definition}
       loading={definitions.isPending || resource.isPending}
       error={
         (!definitions.data && definitions.error) ||
@@ -120,18 +124,36 @@ export function EditProvider({
           : undefined
       }
     >
-      {definitions.data && resource.data && (
-        <ProviderForm
-          key={generation}
-          reload={async () => {
-            const result = await resource.refetch();
-            if (!result.error) setGeneration((value) => value + 1);
-          }}
-          resource={resource.data}
-          definitions={definitions.data.items}
-          close={() => state.setOpen(false)}
-        />
-      )}
+      {definitions.data &&
+        resource.data &&
+        (disabledByApp || !definition ? (
+          <ProviderReadOnly
+            enabled={resource.data.value.enabled}
+            credentials={
+              resource.data.value.credential_configured
+                ? "configured"
+                : "not_configured"
+            }
+            unavailable={disabledByApp ? "app_disabled" : "unavailable"}
+            disable={
+              disabledByApp
+                ? { kind: "model", id: provider.id, etag: resource.data.etag }
+                : undefined
+            }
+            onClose={() => state.setOpen(false)}
+          />
+        ) : (
+          <ProviderForm
+            key={generation}
+            reload={async () => {
+              const result = await resource.refetch();
+              if (!result.error) setGeneration((value) => value + 1);
+            }}
+            resource={resource.data}
+            definitions={definitions.data.items}
+            close={() => state.setOpen(false)}
+          />
+        ))}
     </EditProviderDialog>
   );
 }

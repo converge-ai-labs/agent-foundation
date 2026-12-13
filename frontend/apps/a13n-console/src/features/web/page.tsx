@@ -1,3 +1,4 @@
+import { useProviderTypesQuery } from "../providers/discovery";
 import { useQuery } from "@tanstack/react-query";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
@@ -20,14 +21,7 @@ export function WebProviders() {
       webProviderApi(client, workspace.id).providers(signal, page.cursor),
   });
   const definitions = useQuery({
-    queryKey: ["web-provider-types"],
-    queryFn: ({ signal }) =>
-      client.http
-        .GET("/api/v1/provider-types/{kind}", {
-          params: { path: { kind: "web" } },
-          signal,
-        })
-        .then(data),
+    ...useProviderTypesQuery("web"),
   });
   const manage = can("write");
   const add = manage ? <AddWebProvider /> : undefined;

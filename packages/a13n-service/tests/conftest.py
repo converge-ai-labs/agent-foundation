@@ -958,7 +958,9 @@ def _cache_static_runtime_components() -> Iterator[None]:
             real_search_init()
             search_initialized = True
 
-    def cached_registry(distribution: Distribution, config: Settings):
+    def cached_registry(distribution: Distribution, config: Settings, *, apps=()):
+        if apps:
+            return real_registry(distribution, config, apps=apps)
         if distribution.providers == OSS.providers:
             key = (
                 config.provisioning.local.enabled,

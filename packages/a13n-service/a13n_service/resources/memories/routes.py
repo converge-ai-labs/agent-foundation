@@ -45,7 +45,9 @@ RecordId = Annotated[str, Path(max_length=256)]
 async def create_memory(
     response: Response, workspace_id: WorkspaceId, body: MemoryCreate, actor: Actor, runtime: CurrentRuntime
 ) -> Memory:
-    result = await service.create_memory(runtime.storage, actor, workspace_id, body, settings=runtime.settings.memory)
+    result = await service.create_memory(
+        runtime.storage, actor, workspace_id, body, settings=runtime.settings.memory, registry=runtime.registry
+    )
     return tagged(response, result)
 
 

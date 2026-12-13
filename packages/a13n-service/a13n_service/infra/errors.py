@@ -87,7 +87,7 @@ def at_field(path: str) -> Iterator[None]:
     try:
         yield
     except ServiceError as error:
-        if error.code == "forbidden":
+        if error.code == "forbidden" or (error.code == "disabled" and "app_id" in error.details):
             raise ServiceError(error.code, error.message, {**error.details, "field": path}) from None
         reason = field_issue(error).get("reason") or error.details.get("reason")
         details = {key: value for key, value in error.details.items() if key not in {"field", "fields", "reason"}}

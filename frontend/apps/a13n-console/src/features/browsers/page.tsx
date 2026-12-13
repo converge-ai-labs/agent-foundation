@@ -1,3 +1,4 @@
+import { ProviderAppDisabledNotice } from "../providers/provider-editor";
 import { formatDurationHuman } from "../../shared/quantity";
 import { GlobeIcon, PlusIcon } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -229,7 +230,13 @@ function CreateBrowserForm({
           .then(data),
       ),
   });
-  const enabledProviders = providers.data?.filter((item) => item.enabled) ?? [];
+  const enabledProviders =
+    providers.data?.filter(
+      (item) =>
+        item.enabled &&
+        item.availability !== "app_disabled" &&
+        item.availability !== "unavailable",
+    ) ?? [];
   const provider = enabledProviders.find((item) => item.id === providerId);
   const types = useProviderTypes("browser", enabledProviders.length > 0);
   const definition = types.data?.items.find(
@@ -435,27 +442,6 @@ export function BrowserLifecycle({
   const client = useClient();
   const cache = useQueryClient();
   const { workspace, can } = useWorkspace();
-  const providers = useQuery({
-    queryKey: ["browser-providers", workspace.id, "options"],
-    queryFn: ({ signal }) =>
-      allPages((cursor) =>
-        client
-          .workspace(workspace.id)
-          .GET("/api/v1/browser-providers", {
-            params: { query: { cursor, limit: 100 } },
-            signal,
-          })
-          .then(data),
-      ),
-    enabled: browser.source === "managed",
-  });
-  const types = useProviderTypes("browser", browser.source === "managed");
-  const provider = providers.data?.find(
-    (item) => item.id === browser.provider_id,
-  );
-  const supportsStop = types.data?.items.find(
-    (item) => item.type === provider?.type,
-  )?.supports_stop;
   const refresh = () => {
     void cache.invalidateQueries({ queryKey: ["browsers", workspace.id] });
   };
@@ -472,23 +458,28 @@ export function BrowserLifecycle({
   });
   const terminal =
     browser.status === "deleted" || browser.status === "deleting";
+  const disabledByApp = browser.provider_availability === "app_disabled";
   if (!allowed) return null;
   return (
     <div className="flex flex-col gap-3">
+      {disabledByApp && <ProviderAppDisabledNotice />}
       <div className="flex flex-wrap items-center gap-2">
-        {can("run") && ["reserved", "stopped"].includes(browser.status) && (
-          <Button
-            variant="outline"
-            size="sm"
-            loading={action.isPending}
-            onClick={() => action.mutate("prepare")}
-          >
-            {t("Start browser")}
-          </Button>
-        )}
+        {can("run") &&
+          browser.provider_availability !== "unavailable" &&
+          !disabledByApp &&
+          ["reserved", "stopped"].includes(browser.status) && (
+            <Button
+              variant="outline"
+              size="sm"
+              loading={action.isPending}
+              onClick={() => action.mutate("prepare")}
+            >
+              {t("Start browser")}
+            </Button>
+          )}
         {can("write") &&
           browser.source === "managed" &&
-          supportsStop === true &&
+          browser.supports_stop === true &&
           browser.status === "ready" &&
           browser.control === "automation" && (
             <Button

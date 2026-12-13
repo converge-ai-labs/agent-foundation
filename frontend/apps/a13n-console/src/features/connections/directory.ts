@@ -1,3 +1,4 @@
+import { useProviderTypesQuery } from "../providers/discovery";
 import {
   useMutation,
   useInfiniteQuery,
@@ -24,15 +25,8 @@ export function useConnectionDirectory(search: string) {
       ),
   });
   const definitions = useQuery({
-    queryKey: ["provider-types", "connector"],
+    ...useProviderTypesQuery("connector"),
     enabled: can("write"),
-    queryFn: ({ signal }) =>
-      client.http
-        .GET("/api/v1/provider-types/{kind}", {
-          params: { path: { kind: "connector" } },
-          signal,
-        })
-        .then(data),
   });
   const mcpServers = useMCPServers(search, can("write"));
   const active =

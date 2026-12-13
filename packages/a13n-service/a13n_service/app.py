@@ -64,7 +64,7 @@ from a13n_service.migrations.runner import heads, upgrade
 from a13n_service.platform_artifact import validate_artifact_catalog
 from a13n_service.providers.environments import offered
 from a13n_service.providers.metrics import Queries
-from a13n_service.providers.registry import Registry
+from a13n_service.providers.registry import ProviderTypeRef, Registry
 from a13n_service.provisioning.service import Initializer
 from a13n_service.resources.models.catalog import ModelsDevCatalog, catalog_channels, run_official_catalog
 from a13n_service.runs.environments.clients.routing import Routing
@@ -231,9 +231,13 @@ async def open_runtime(
     maintains: bool = True,
     apps: tuple[InstalledApp, ...] = (),
     app_heads: dict[str, tuple[str, ...]] | None = None,
+    registry: Registry | None = None,
 ) -> Runtime:
     from a13n_service.runs.search import initialize
 
+    if registry is None:
+        apps = tuple(app.bind_settings(config) for app in apps)
+        registry = _app_registry(distribution, config, apps)
     catalog = AppCatalog(tuple(app.manifest for app in apps))
     validate_artifact_catalog(tuple(tool for contribute in distribution.platform_tools for tool in contribute()))
     await asyncio.to_thread(initialize)
@@ -281,7 +285,6 @@ async def open_runtime(
             content=HarnessTraceContent(telemetry.trace_content),
         )
     )
-    registry = _registry(distribution, config)
     platform_files = await stack.enter_async_context(open_platform_files(registry, config))
     objects = await open_objects(stack, config.objects)
     cleanup_objects = None
@@ -357,10 +360,29 @@ def _key_ring(encryption: Encryption) -> KeyRing:
     return KeyRing(active_key_id=FILE_KEY_ID, keys={FILE_KEY_ID: file_key(encryption.key_file)})
 
 
-def _registry(distribution: Distribution, config: Settings) -> Registry:
+def _app_registry(distribution: Distribution, config: Settings, apps: tuple[InstalledApp, ...]) -> Registry:
+    if any(app.providers for app in apps):
+        return _registry(distribution, config, apps=apps)
+    return _registry(distribution, config)
+
+
+def _registry(distribution: Distribution, config: Settings, *, apps: tuple[InstalledApp, ...] = ()) -> Registry:
     from a13n_service.providers.browser.builtins import builtins
 
     environments = config.environments
+    reserved = ()
+    if apps:
+        reserved = (
+            ProviderTypeRef(kind="connector", type="mcp"),
+            *(
+                ProviderTypeRef.of(definition)
+                for definition in (
+                    *OSS.providers,
+                    *distribution.providers,
+                    *builtins(config.browsers, config.providers.response_bytes, include_unconfigured=True),
+                )
+            ),
+        )
     return Registry.of(
         offered(
             (*distribution.providers, *builtins(config.browsers, config.providers.response_bytes)),
@@ -370,6 +392,8 @@ def _registry(distribution: Distribution, config: Settings) -> Registry:
             kubernetes_clusters=environments.kubernetes_clusters,
         ),
         auto_prompt_cache=config.providers.auto_prompt_cache.policy(),
+        app_providers=((app.app_id, definition) for app in apps for definition in app.providers),
+        reserved=reserved,
     )
 
 
@@ -428,7 +452,8 @@ def build_app(
     if role not in get_args(ProcessRole):
         raise ValueError(f"Unknown process role: {role}")
     # Invalid providers or roles fail here, before anything is served.
-    _registry(distribution, config)
+    apps = tuple(app.bind_settings(config) for app in apps)
+    registry = _app_registry(distribution, config, apps)
     access = distribution.access()
     oidc = config.auth.oidc
     policies = [
@@ -454,7 +479,14 @@ def build_app(
                     await run_sync(partial(app_migrations.upgrade, config.database, distribution, database))
         async with AsyncExitStack() as stack:
             runtime = await open_runtime(
-                stack, distribution, config, executes=executes, maintains=serves_api, apps=apps, app_heads=app_heads
+                stack,
+                distribution,
+                config,
+                executes=executes,
+                maintains=serves_api,
+                apps=apps,
+                app_heads=app_heads,
+                registry=registry,
             )
             app.state.app_assets = (
                 await asyncio.to_thread(open_assets, stack, runtime.apps, dev_app, dev_assets) if serves_api else {}

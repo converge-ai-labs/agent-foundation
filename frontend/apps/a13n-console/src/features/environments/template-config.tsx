@@ -1,3 +1,4 @@
+import { ProviderAppDisabledNotice } from "../providers/provider-editor";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, DisclosureSection, FormField, Input } from "a13n-ui";
 import { useEffect, useRef, useState } from "react";
@@ -308,6 +309,17 @@ export function TemplateConfig({
           reclamationDraft(saved?.config.reclamation ?? undefined),
         )) ||
     !sameConfiguration(configuration, savedConfiguration);
+  if (
+    saved &&
+    providers.data?.find((item) => item.id === saved.provider_id)
+      ?.availability === "app_disabled"
+  )
+    return (
+      <div className={styles.stack}>
+        <ProviderAppDisabledNotice />
+        <FormActions dismiss pending={false} onCancel={close} />
+      </div>
+    );
   if (choosing && !standalone)
     return (
       <div className={styles.stack}>

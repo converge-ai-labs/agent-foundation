@@ -1482,6 +1482,7 @@ async def composio_connection(  # type: ignore[no-untyped-def]
     scheme: str = "OAUTH2",
     selector: str = "ac_github",
     actions: tuple[str, ...] = ("GITHUB_CREATE",),
+    provider_type: str = "composio",
 ) -> AsyncGenerator[tuple[Composio, dict]]:
     from a13n_harness.providers.connector.composio import catalog, runtime
 
@@ -1496,14 +1497,14 @@ async def composio_connection(  # type: ignore[no-untyped-def]
         monkeypatch.setattr(runtime, "COMPOSIO_CONNECT_ENDPOINT", url)
         response = await service.client.post(
             service.api + "/connector-providers",
-            json={"type": "composio", "name": "Composio", "credential": {"api_key": COMPOSIO_KEY}},
+            json={"type": provider_type, "name": "Composio", "credential": {"api_key": COMPOSIO_KEY}},
         )
         assert response.status_code == 201, response.text
         created = await post(
             service,
             "/connections",
             {
-                "type": "composio",
+                "type": provider_type,
                 "name": toolkit,
                 "connector_provider_id": response.json()["id"],
                 "auth": "account",

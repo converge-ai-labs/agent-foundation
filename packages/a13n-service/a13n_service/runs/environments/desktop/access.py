@@ -55,6 +55,7 @@ async def target(
             WorkspaceScope(environment.organization_id, environment.workspace_id),
             environment.provider_id,
             authority=authority,
+            registry=runtime.registry,
         )
     if environment.provider_identity != provider_identity(runtime.registry, account):
         raise conflict("environment", environment.id, "provider_identity_changed")

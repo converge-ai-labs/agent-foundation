@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 
 from a13n_service.app_provenance import APP_ID_MAX_LENGTH, APP_ID_PATTERN
 from a13n_service.infra.errors import ServiceError, not_found
+from a13n_service.providers.registry import ProviderKind, ProviderTypeRef, Registry
 
 ThemeAppearance = Literal["light", "dark", "both"]
 ThemeText = str | dict[str, str]
@@ -133,11 +134,15 @@ class AppManifest:
     factory_keys: frozenset[str] = frozenset()
     frontend: Frontend | None = None
     has_run_seal_subscribers: bool = False
+    provider_types: tuple[ProviderTypeRef, ...] = ()
 
     def __post_init__(self) -> None:
         if len(self.app_id) > APP_ID_MAX_LENGTH or not re.fullmatch(APP_ID_PATTERN, self.app_id):
             raise ValueError(f"Invalid App ID: {self.app_id}")
         object.__setattr__(self, "factory_keys", frozenset(self.factory_keys))
+        object.__setattr__(
+            self, "provider_types", tuple(sorted(set(self.provider_types), key=lambda ref: (ref.kind, ref.type)))
+        )
 
     def asset_url(self, path: str) -> str:
         return f"/api/v1/app-plugins/{self.app_id}/assets/{quote(self.version, safe='')}/{path}"
@@ -157,13 +162,14 @@ class AcceptedApp(BaseModel):
     version: str
     factory_keys: tuple[str, ...]
     enabled: bool
+    provider_types: tuple[ProviderTypeRef, ...] = ()
 
 
 class AppActivation(BaseModel):
     """Run-owned data, including disabled ownership. Empty legacy rows authorize no App factories."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 1
     organization_version: int | None = None
     apps: tuple[AcceptedApp, ...] = ()
 
@@ -174,6 +180,25 @@ class AppActivation(BaseModel):
         # A newly installed/owned factory cannot acquire authority from an older accepted selection.
         return installed.owner(key) is None
 
+    def storage_dump(self) -> dict:
+        if self.schema_version == 1:
+            return self.model_dump(mode="json", exclude={"apps": {"__all__": {"provider_types"}}})
+        return self.model_dump(mode="json")
+
+    def provider_owner(self, kind: ProviderKind, type_: str, registry: Registry) -> str | None:
+        ref = ProviderTypeRef(kind=kind, type=type_)
+        for app in self.apps:
+            if ref in app.provider_types:
+                return app.app_id
+        return registry.owner_app_id(kind, type_)
+
+    def provider_enabled(self, kind: ProviderKind, type_: str, registry: Registry) -> bool:
+        ref = ProviderTypeRef(kind=kind, type=type_)
+        for app in self.apps:
+            if ref in app.provider_types:
+                return app.enabled
+        return registry.owner_app_id(kind, type_) is None
+
     def require_installed(self, installed: AppCatalog) -> None:
         for accepted in self.apps:
             if not accepted.enabled:
@@ -183,7 +208,8 @@ class AppActivation(BaseModel):
                 current.distribution,
                 current.version,
                 tuple(sorted(current.factory_keys)),
-            ) != (accepted.distribution, accepted.version, accepted.factory_keys):
+                current.provider_types,
+            ) != (accepted.distribution, accepted.version, accepted.factory_keys, accepted.provider_types):
                 raise ServiceError(
                     "conflict",
                     "The worker's installed App does not match the accepted Run selection",
@@ -223,6 +249,7 @@ class AppCatalog:
 
     def capture(self, policy: AppPolicy, organization_version: int) -> AppActivation:
         return AppActivation(
+            schema_version=2 if any(app.provider_types for app in self.apps) else 1,
             organization_version=organization_version,
             apps=tuple(
                 AcceptedApp(
@@ -231,6 +258,7 @@ class AppCatalog:
                     version=app.version,
                     factory_keys=tuple(sorted(app.factory_keys)),
                     enabled=app.app_id in policy.enabled,
+                    provider_types=app.provider_types,
                 )
                 for app in self.apps
             ),

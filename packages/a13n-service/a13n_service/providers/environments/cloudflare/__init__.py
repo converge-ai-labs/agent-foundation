@@ -9,6 +9,7 @@ from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as 
 from a13n_harness.environment.errors import EnvironmentProviderOutcomeCertainty as Certainty
 from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_harness.providers.environment.native.configuration import TokenCredential
 from pydantic import BaseModel, SecretStr
 
 from a13n_service.infra.errors import ServiceError
@@ -19,6 +20,7 @@ from a13n_service.providers.environment.cloudflare import Account
 from a13n_service.providers.environment.definition import management_definition
 from a13n_service.providers.environment.envd import envd_environment
 from a13n_service.providers.environment.management import Pending
+from a13n_service.providers.environment.probe import PROBE_NAMESPACE, EnvironmentProbeContext, ProbeResult
 
 from .execution import EXECUTION, KEY, Gateway, Recipe, Target, gateway, identity
 
@@ -187,6 +189,23 @@ def smoke_gateway(endpoint: str, environment_id: str, secret: SecretStr, policy:
     )
 
 
+async def _probe(context: EnvironmentProbeContext[Account, TokenCredential]) -> ProbeResult:
+    assert context.endpoint is not None and context.credential is not None
+    token = context.credential.api_key.get_secret_value()
+    try:
+        async with context.open_http() as client:
+            answer = await client.get(
+                f"{context.endpoint}/v1/environment",
+                headers={"Authorization": f"Bearer {token}", "X-A13n-Environment": PROBE_NAMESPACE},
+            )
+    except (httpx2.HTTPError, ServiceError):
+        return ProbeResult("failed", "cloudflare_gateway_unavailable")
+    # The reserved ID never belongs to an Environment. This does not start a container.
+    if answer.status_code == 200 and answer.json() == {"status": "absent"}:
+        return ProbeResult("succeeded")
+    return ProbeResult("failed", "cloudflare_gateway_unavailable")
+
+
 _factory = ManagementBackendFactory(key=KEY, environment_model=Recipe, management=Management, runtime_factory=gateway)
 CLOUDFLARE = management_definition(
     EXECUTION,
@@ -194,4 +213,6 @@ CLOUDFLARE = management_definition(
     provider_factory=_factory.provider,
     supports_destroy=True,
     requires_keepalive=True,
+    dialed_endpoint=lambda account: account.endpoint,
+    probe=_probe,
 )

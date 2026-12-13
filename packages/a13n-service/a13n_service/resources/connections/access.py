@@ -6,7 +6,9 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.errors import disabled
+from a13n_service.providers.registry import Registry
 from a13n_service.providers.tools.mcp import McpConfig
 from a13n_service.resources.connections.schemas import ConnectorConfig
 from a13n_service.resources.connections.tables import ConnectionAuth, ConnectionRow, ConnectionStatus
@@ -62,6 +64,8 @@ async def resolve_connection(
     verb: Verb,
     authority: ExecutionAuthority | None = None,
     require_enabled: bool = True,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> ResolvedConnection:
     """An enabled connection of the workspace and, for connectors, its usable provider, in a short session.
 
@@ -87,7 +91,15 @@ async def resolve_connection(
             expires_at=row.expires_at,
         )
     provider = await resolve_provider(
-        session, actor, ConnectorProviderRow, scope, row.connector_provider_id, verb="run", authority=authority
+        session,
+        actor,
+        ConnectorProviderRow,
+        scope,
+        row.connector_provider_id,
+        verb="run",
+        authority=authority,
+        registry=registry,
+        activation=activation,
     )
     return ConnectorConnection(
         id=row.id,

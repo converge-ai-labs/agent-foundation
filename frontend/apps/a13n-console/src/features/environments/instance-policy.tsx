@@ -25,7 +25,10 @@ export function EnvironmentPolicy({
 }: {
   environment: Schema["EnvironmentView"];
   inherited?: Schema["TemplateConfig"];
-  capabilities?: Schema["ProviderType"];
+  capabilities?: Pick<
+    Schema["ProviderType"],
+    "supports_stop" | "supports_destroy"
+  >;
   etag?: string;
   writable: boolean;
 }) {

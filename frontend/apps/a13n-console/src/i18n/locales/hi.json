@@ -1421,6 +1421,7 @@
   "Project Id": "प्रोजेक्ट ID",
   "Provider": "प्रदाता",
   "Provider category": "प्रदाता श्रेणी",
+  "The App Plugin for this provider is disabled. New use and editing are unavailable.": "इस प्रदाता का ऐप प्लगइन बंद है। नया उपयोग और संपादन उपलब्ध नहीं हैं।",
   "Provider unavailable": "प्रदाता उपलब्ध नहीं",
   "Provider unavailable.": "प्रदाता उपलब्ध नहीं है।",
   "Providers": "प्रदाता",

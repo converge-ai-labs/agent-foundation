@@ -21,6 +21,7 @@ from pydantic_ai.settings import ModelSettings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra import cursors
 from a13n_service.infra.db import Storage, assign, short_session, transaction, unique_key
 from a13n_service.infra.errors import disabled, invalid, not_found
@@ -47,6 +48,7 @@ from a13n_service.resources.providers.tables import ModelProviderRow
 from a13n_service.resources.rows import audit_row, copy_name, find_row, given, record_update
 from a13n_service.tenancy.access import refuse_archived, workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, Verb, WorkspaceScope, authorize
+from a13n_service.tenancy.provider_access import require_provider_access
 from a13n_service.tenancy.tables import WorkspaceRow
 
 # Characters a key cannot hold; a derived key replaces each run of them with `-`.
@@ -75,6 +77,8 @@ async def resolve_model(
     verb: Verb = "run",
     authority: ExecutionAuthority | None = None,
     catalog: PricingCatalog | None = None,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> ResolvedModel:
     """An enabled model of an enabled provider of the workspace, read in the caller's short session."""
     row = await session.scalar(select(ModelRow).where(ModelRow.workspace_id == scope.workspace_id, ModelRow.key == key))
@@ -84,7 +88,15 @@ async def resolve_model(
     if not row.enabled:
         raise disabled(ModelRow.KIND, key)
     provider = await resolve_provider(
-        session, actor, ModelProviderRow, scope, row.provider_id, verb=verb, authority=authority
+        session,
+        actor,
+        ModelProviderRow,
+        scope,
+        row.provider_id,
+        verb=verb,
+        authority=authority,
+        registry=registry,
+        activation=activation,
     )
     config = ModelConfig.model_validate(row.config)
     price: HarnessModelPricingEntry | None = _pricing(row)
@@ -112,9 +124,13 @@ async def resolve_media_model(
     *,
     verb: Verb = "run",
     authority: ExecutionAuthority | None = None,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> ResolvedModel:
     """`resolve_model` for a model that describes `kind` media, which it must declare it understands."""
-    model = await resolve_model(session, actor, scope, key, verb=verb, authority=authority)
+    model = await resolve_model(
+        session, actor, scope, key, verb=verb, authority=authority, registry=registry, activation=activation
+    )
     require_understanding(model, kind)
     return model
 
@@ -176,6 +192,7 @@ async def _insert_model(
     source: ModelRow | None = None,
 ) -> Model:
     provider = await find_row(session, actor, ModelProviderRow, scope, body.provider_id, "write")
+    await require_provider_access(session, registry, scope.organization_id, "model", provider.type)
     if not provider.enabled:
         raise disabled(provider.KIND, provider.id)
     model_settings(body.config, provider, {}, registry=registry, field="config")
@@ -297,6 +314,7 @@ async def preview_model_catalog_pricing(
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
         provider = await find_row(session, actor, ModelProviderRow, scope, provider_id, "read", require_active=False)
+        await require_provider_access(session, registry, scope.organization_id, "model", provider.type)
         realtime = model_api is not None and _check_realtime_api(provider.type, model_api)
         mode = default_pricing_mode(provider.type)
         if mode == "none":
@@ -337,9 +355,14 @@ async def update_model(
         provider_id = row.provider_id if body.provider_id is MISSING else body.provider_id
         moving = provider_id != row.provider_id
         config_updated = body.config is not MISSING and body.config.model_dump(mode="json") != row.config
+        downgrade = config_changes is None and body.enabled is False and body.model_fields_set == {"enabled"}
+        if not downgrade and not (moving or config_updated) and registry.app_owners:
+            current = await session.get_one(ModelProviderRow, row.provider_id)
+            await require_provider_access(session, registry, scope.organization_id, "model", current.type)
         if moving or config_updated:
             # The model spends its provider's credential. Lock a new provider against disable/delete.
             provider = await find_row(session, actor, ModelProviderRow, scope, provider_id, "write", lock=moving)
+            await require_provider_access(session, registry, scope.organization_id, "model", provider.type)
             if moving and not provider.enabled:
                 raise disabled(provider.KIND, provider.id)
             config = ModelConfig.model_validate(row.config) if body.config is MISSING else body.config

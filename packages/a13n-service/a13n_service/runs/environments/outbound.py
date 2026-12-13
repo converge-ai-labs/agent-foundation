@@ -151,5 +151,6 @@ async def authorize_use(
         environment.provider_id,
         verb="run",
         authority=authority,
+        registry=runtime.registry,
     )
     return binding_for(runtime.registry, environment, provider, executing=True)

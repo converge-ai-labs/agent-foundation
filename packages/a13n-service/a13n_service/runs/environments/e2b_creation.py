@@ -218,7 +218,7 @@ async def retry(
             await lifecycle.begin(session, row, "starting")
             await session.flush()
             audit(session, actor, row, "retry_preparation")
-            return environment_view(row)
+            return environment_view(row, runtime.registry)
         if handle.recipe.get("template") == "auto" and handle.e2b_desktop_template:
             build = await session.get(e2b_templates.E2BDesktopTemplateRow, handle.e2b_desktop_template)
             if build is not None and build.phase == "failed":
@@ -257,4 +257,4 @@ async def retry(
         await lifecycle.begin(session, row, "creating")
         await session.flush()
         audit(session, actor, row, "retry_creation")
-        return environment_view(row)
+        return environment_view(row, runtime.registry)

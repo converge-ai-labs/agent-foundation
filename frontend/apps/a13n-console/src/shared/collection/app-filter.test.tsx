@@ -13,6 +13,7 @@ const app: InstalledApp = {
   distribution: "reports",
   version: "1",
   factory_keys: [],
+  provider_types: [],
   enabled: false,
   frontend: null,
 };

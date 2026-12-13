@@ -122,7 +122,7 @@ async def authorize_connection(
         raise invalid("return_url", "is neither on the Service's origin nor one of the deployment's return URLs")
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
-        connection = await resolve_connection(session, actor, scope, connection_id, verb="write")
+        connection = await resolve_connection(session, actor, scope, connection_id, verb="write", registry=registry)
     require_match(if_match, connection.id, connection.version)
     providers = settings.providers
     if isinstance(connection, McpConnection):
@@ -315,7 +315,9 @@ async def _begin(
     complete: Callable[[Operation], Awaitable[None]] | None = None
     if refusal is None:
         try:
-            initiator, connection = await _initiator_connection(session, access, row, flow.principal_id)
+            initiator, connection = await _initiator_connection(
+                session, access, row, flow.principal_id, registry=registry
+            )
         except ServiceError as error:
             refusal = str(error.details.get("reason", error.code))
         else:
@@ -362,12 +364,12 @@ async def _begin(
 
 
 async def _initiator_connection(
-    session: AsyncSession, access: Access, row: ConnectionRow, principal_id: str
+    session: AsyncSession, access: Access, row: ConnectionRow, principal_id: str, *, registry: Registry
 ) -> tuple[Principal, ResolvedConnection]:
     """The principal who started the flow, and the connection as that principal may still write it."""
     principal = await principal_for(session, access, principal_id)
     scope = await workspace_scope(session, principal, row.workspace_id, "write")
-    return principal, await resolve_connection(session, principal, scope, row.id, verb="write")
+    return principal, await resolve_connection(session, principal, scope, row.id, verb="write", registry=registry)
 
 
 async def _revocable(

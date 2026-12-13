@@ -18,10 +18,12 @@ from a13n_harness.providers.endpoint_policy import EndpointPolicyError
 from a13n_harness.providers.memory import MemoryStoreError, RecordStore, validate_record_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.audit import record
 from a13n_service.infra.db import Storage, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, disabled, invalid, not_found
 from a13n_service.infra.outbound import open_http
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.memories import provenance
 from a13n_service.resources.memories.schemas import (
     MemoryRecordPage,
@@ -39,6 +41,7 @@ from a13n_service.resources.runtime import Runtime
 from a13n_service.settings import MemorySettings
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal, Verb, WorkspaceScope
+from a13n_service.tenancy.provider_access import require_provider_access
 
 RECORD_KIND = "memory_record"
 
@@ -53,11 +56,21 @@ class RecordMemory:
     provider: ResolvedProvider
 
 
-async def record_memory(session: AsyncSession, memory: MemoryRow) -> RecordMemory:
+async def record_memory(
+    session: AsyncSession,
+    memory: MemoryRow,
+    *,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
+) -> RecordMemory:
     """The record memory with its provider, which must be enabled."""
     require_kind(memory, "record")
     assert memory.provider_id is not None and memory.namespace is not None
     provider = await read_provider(session, MemoryProviderRow, memory.provider_id)
+    if registry is not None:
+        await require_provider_access(
+            session, registry, memory.organization_id, "memory", provider.type, activation=activation
+        )
     if not provider.enabled:
         raise disabled(MemoryProviderRow.KIND, provider.id)
     return RecordMemory(
@@ -130,10 +143,12 @@ def _text(body: MemoryRecordText, settings: MemorySettings) -> str:
         raise invalid("text", str(error)) from None
 
 
-async def _memory(storage: Storage, actor: Principal, workspace_id: str, memory_id: str, verb: Verb) -> RecordMemory:
-    async with short_session(storage) as session:
+async def _memory(runtime: Runtime, actor: Principal, workspace_id: str, memory_id: str, verb: Verb) -> RecordMemory:
+    async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
-        return await record_memory(session, await find_row(session, actor, MemoryRow, scope, memory_id, verb))
+        return await record_memory(
+            session, await find_row(session, actor, MemoryRow, scope, memory_id, verb), registry=runtime.registry
+        )
 
 
 async def _audit(storage: Storage, actor: Principal, memory: RecordMemory, verb: str, record_id: str) -> None:
@@ -153,7 +168,7 @@ async def list_records(
     runtime: Runtime, actor: Principal, workspace_id: str, memory_id: str, *, limit: int, cursor: str | None
 ) -> MemoryRecordPage:
     """The records in the provider's order; `cursor` is the provider's own."""
-    memory = await _memory(runtime.storage, actor, workspace_id, memory_id, "read")
+    memory = await _memory(runtime, actor, workspace_id, memory_id, "read")
     async with open_record_store(runtime, memory.provider, memory.namespace) as store:
         with refusals(memory):
             page = await store.list(limit=limit, cursor=cursor)
@@ -166,7 +181,7 @@ async def search_records(
     runtime: Runtime, actor: Principal, workspace_id: str, memory_id: str, body: MemoryRecordSearch
 ) -> MemoryRecordPage:
     """The records most similar to the query, most similar first."""
-    memory = await _memory(runtime.storage, actor, workspace_id, memory_id, "read")
+    memory = await _memory(runtime, actor, workspace_id, memory_id, "read")
     async with open_record_store(runtime, memory.provider, memory.namespace) as store:
         with refusals(memory):
             found = await store.search(body.query, limit=body.limit)
@@ -177,7 +192,7 @@ async def add_record(
     runtime: Runtime, actor: Principal, workspace_id: str, memory_id: str, body: MemoryRecordText
 ) -> MemoryRecordView:
     text = _text(body, runtime.settings.memory)
-    memory = await _memory(runtime.storage, actor, workspace_id, memory_id, "run")
+    memory = await _memory(runtime, actor, workspace_id, memory_id, "run")
     async with open_record_store(runtime, memory.provider, memory.namespace) as store:
         with refusals(memory, write=True):
             added = await store.add(text)
@@ -194,7 +209,7 @@ async def update_record(
 ) -> MemoryRecordView:
     """Replace the record's text; the last writer wins."""
     text = _text(body, runtime.settings.memory)
-    memory = await _memory(runtime.storage, actor, workspace_id, memory_id, "run")
+    memory = await _memory(runtime, actor, workspace_id, memory_id, "run")
     async with open_record_store(runtime, memory.provider, memory.namespace) as store:
         with refusals(memory, record_id, write=True):
             updated = await store.update(record_id, text)
@@ -207,7 +222,7 @@ async def update_record(
 
 
 async def delete_record(runtime: Runtime, actor: Principal, workspace_id: str, memory_id: str, record_id: str) -> None:
-    memory = await _memory(runtime.storage, actor, workspace_id, memory_id, "run")
+    memory = await _memory(runtime, actor, workspace_id, memory_id, "run")
     async with open_record_store(runtime, memory.provider, memory.namespace) as store:
         with refusals(memory, record_id, write=True):
             await store.delete(record_id)

@@ -14,6 +14,7 @@ from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra import cursors
 from a13n_service.infra.crypto import KeyRing
 from a13n_service.infra.db import Storage, assign, short_session, transaction
@@ -46,6 +47,7 @@ from a13n_service.resources.providers.tables import ConnectorProviderRow
 from a13n_service.resources.rows import audit_row, find_row, given, record_update
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope
+from a13n_service.tenancy.provider_access import require_provider_access
 
 
 def connection_view(row: ConnectionRow) -> Connection:
@@ -174,6 +176,14 @@ async def update_connection(
         scope = await workspace_scope(session, actor, workspace_id, "read")
         row = await find_row(session, actor, ConnectionRow, scope, connection_id, "write", lock=True)
         require_match(if_match, row.id, row.version)
+        downgrade = (
+            bool(body.model_fields_set)
+            and body.model_fields_set <= {"enabled", "archived"}
+            and body.enabled is not True
+            and body.archived is not False
+        )
+        if row.connector_provider_id is not None and not downgrade and body.config is MISSING:
+            await require_provider_access(session, registry, scope.organization_id, "connector", row.type)
         stored = parse_config(row.type, row.config)
         config = stored
         if body.config is not MISSING:
@@ -248,7 +258,13 @@ def check_caller_headers(connection_id: str, config: McpConfig, headers: Mapping
 
 
 async def validate_selection(
-    session: AsyncSession, actor: Principal, scope: WorkspaceScope, selection: ConnectionSelection
+    session: AsyncSession,
+    actor: Principal,
+    scope: WorkspaceScope,
+    selection: ConnectionSelection,
+    *,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> str:
     """The type of a connection an agent revision of the workspace may select with these tools.
 
@@ -257,6 +273,10 @@ async def validate_selection(
     row = await find_row(session, actor, ConnectionRow, scope, selection.connection_id, "read")
     if not row.enabled:
         raise disabled("connection", row.id)
+    if registry is not None and row.connector_provider_id is not None:
+        await require_provider_access(
+            session, registry, scope.organization_id, "connector", row.type, activation=activation
+        )
     exposed = exposed_tools(parse_config(row.type, row.config))
     if selection.tools is not None and exposed is not None and not set(selection.tools) <= set(exposed):
         raise invalid("connections", f"{row.id} does not expose every selected tool")
@@ -285,7 +305,9 @@ async def _validated_config(
         return config.model_copy(update={"url": url})
     if connection_type == "mcp" or provider_id is None:
         raise invalid("config", "an MCP connection needs a server configuration")
-    provider = await resolve_provider(session, actor, ConnectorProviderRow, scope, provider_id, verb="run")
+    provider = await resolve_provider(
+        session, actor, ConnectorProviderRow, scope, provider_id, verb="run", registry=registry
+    )
     if provider.type != connection_type:
         raise invalid("type", f"connector provider {provider_id} serves {provider.type}")
     try:

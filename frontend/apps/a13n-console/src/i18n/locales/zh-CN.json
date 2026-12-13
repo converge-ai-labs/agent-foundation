@@ -1675,6 +1675,7 @@
   "Project Id": "项目 ID",
   "Provider": "提供商",
   "Provider category": "提供商类别",
+  "The App Plugin for this provider is disabled. New use and editing are unavailable.": "此提供商所属的应用插件已禁用，无法开始使用或编辑。",
   "Provider unavailable": "提供商不可用",
   "Provider unavailable.": "提供商不可用。",
   "Providers": "提供商",

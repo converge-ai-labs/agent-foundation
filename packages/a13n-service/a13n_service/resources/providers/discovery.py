@@ -44,7 +44,7 @@ async def discover_models(
 ) -> list[ProviderModel]:
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
-        provider = await resolve_provider(session, actor, ModelProviderRow, scope, provider_id)
+        provider = await resolve_provider(session, actor, ModelProviderRow, scope, provider_id, registry=registry)
     definition = registry.get("model", provider.type)
     if not definition.supports_model_discovery:
         raise invalid("provider_id", "This provider does not support model discovery")

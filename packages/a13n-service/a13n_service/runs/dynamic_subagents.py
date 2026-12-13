@@ -75,7 +75,7 @@ async def derive(
     model = request.model or policy.default_model or parent.model
     if model not in {parent.model, *policy.allowed_models}:
         raise invalid("model", "The model is not allowed by the parent's dynamic policy")
-    target = await resolve_model(session, principal, scope, model, authority=authority)
+    target = await resolve_model(session, principal, scope, model, authority=authority, registry=runtime.registry)
     require_request_model(target, field="model")
     same_model = model == parent.model
     settings = dict(parent.model_settings) if same_model else {}

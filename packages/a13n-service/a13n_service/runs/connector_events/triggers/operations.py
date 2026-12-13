@@ -17,6 +17,7 @@ from a13n_service.resources.providers.tables import ConnectorProviderRow
 from a13n_service.runs.connector_events.triggers.service import binding_usable
 from a13n_service.runs.connector_events.triggers.tables import TriggerRow
 from a13n_service.runs.runtime import Runtime
+from a13n_service.tenancy.provider_access import organization_policy, provider_available
 
 logger = get_logger(__name__)
 
@@ -42,7 +43,12 @@ async def maintain(runtime: Runtime) -> None:
 
 async def _require_active(session: AsyncSession, runtime: Runtime, row: TriggerRow, provider_version: int) -> None:
     provider = await session.get_one(ConnectorProviderRow, row.provider_id)
-    if not provider.enabled:
+    if not provider.enabled or (
+        runtime.registry.owner_app_id("connector", provider.type) is not None
+        and not provider_available(
+            runtime.registry, "connector", provider.type, await organization_policy(session, provider.organization_id)
+        )
+    ):
         raise ConnectorProviderError("provider_disabled")
     if provider.version != provider_version:
         raise ConnectorProviderError("provider_changed", retryable=True)

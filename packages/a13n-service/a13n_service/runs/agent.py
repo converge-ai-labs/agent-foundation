@@ -149,7 +149,8 @@ async def resolve(
     authority: ExecutionAuthority,
     override: AgentOverride | None,
     registry: Registry,
-    catalog: PricingCatalog,
+    catalog: PricingCatalog | None = None,
+    activation: AppActivation | None = None,
 ) -> ResolvedAgent:
     """The revision with the run's override applied, and every model and inline subagent it reaches.
 
@@ -161,7 +162,16 @@ async def resolve(
 
     async def model(key: str) -> ResolvedModel:
         if key not in models:
-            models[key] = await resolve_model(session, principal, scope, key, authority=authority, catalog=catalog)
+            models[key] = await resolve_model(
+                session,
+                principal,
+                scope,
+                key,
+                authority=authority,
+                catalog=catalog,
+                registry=registry,
+                activation=activation,
+            )
         return models[key]
 
     defaults = await workspace_media(session, scope.workspace_id)

@@ -529,6 +529,8 @@ The previous binary WebSocket relay route, per-scope transfer token and `client_
 
 ## Provider contract
 
+Environment instance reads project physical `supports_stop` and `supports_destroy` along with current `provider_availability`. These capabilities still describe teardown when the owning App is disabled.
+
 Service owns [Environment management definitions and vendor lifecycle implementations](06a-environment-management.md), composing the Harness [execution contract](../a13n-harness/08a-environment-execution.md) for fixed-target connectors, operation clients, and portable state. Service orchestration adapts plain account inputs, current credentials, frozen recipes, `EnvironmentState`, and operation identity to those interfaces. Neither management drivers nor Harness execution code receive a database session, ORM object, or principal; Service alone accesses the database and ends transactions before vendor I/O, waits, or execution.
 
 Lifecycle dispatch uses explicit management methods and releases its management clients after the bounded call. Results and partial-failure evidence preserve observed state for fenced publication. Harness receives a Host-owned source whose readiness method returns the authorized instance's fixed-target connector. The connector has no `allow_create` mode or management methods; Service alone owns the management and persistence performed by its source. The Service management definition declares stop, destroy, and renewal support; the composed Harness definition declares execution capabilities only. Service's narrower recipe/account choices remain owned by [Provider Integration](08-providers.md#registry).

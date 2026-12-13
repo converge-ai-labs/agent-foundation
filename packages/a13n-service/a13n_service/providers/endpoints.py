@@ -9,10 +9,6 @@ from urllib.parse import urlsplit
 
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory, provider_error
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
-from a13n_harness.providers.environment.docker.provider import DockerConnectionConfiguration
-from pydantic import BaseModel
-
-from a13n_service.providers.environment.cloudflare import Account as CloudflareAccount
 
 # A remote Docker engine's scheme, and the one its API is spoken over.
 _REMOTE_ENGINE = {"tcp": "http", "https": "https"}
@@ -37,15 +33,6 @@ def engine_endpoint(docker_host: str) -> str:
     ):
         raise ValueError("docker_host must be tcp://host:port or https://host:port")
     return f"{_REMOTE_ENGINE[parts.scheme]}://{parts.netloc}"
-
-
-def dialed_endpoint(configuration: BaseModel) -> str | None:
-    """The URL an account names: a Docker engine other than the operator's."""
-    if isinstance(configuration, DockerConnectionConfiguration) and "docker_host" in configuration.model_fields_set:
-        return engine_endpoint(configuration.docker_host)
-    if isinstance(configuration, CloudflareAccount):
-        return configuration.endpoint
-    return None
 
 
 async def check_endpoint(type_: str, endpoint: str, policy: EndpointPolicy) -> None:

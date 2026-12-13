@@ -1,3 +1,4 @@
+import { useProviderTypesQuery } from "./discovery";
 import {
   activeDeployment,
   CloudflareDeploymentDetails,
@@ -72,18 +73,10 @@ const categories: Record<ProviderKind, ProviderCategoryValue> = {
 
 /** The types a deployment offers for one provider kind. */
 export function useProviderTypes(kind: ProviderKind, enabled = true) {
-  const client = useClient();
   const { t } = useTranslation();
   return useQuery({
-    queryKey: [`${kind}-provider-types`],
+    ...useProviderTypesQuery(kind),
     enabled,
-    queryFn: ({ signal }) =>
-      client.http
-        .GET("/api/v1/provider-types/{kind}", {
-          params: { path: { kind } },
-          signal,
-        })
-        .then(data),
     // Translate the observer's presentation without changing cached server data.
     select: (catalog) => ({
       ...catalog,
@@ -363,7 +356,9 @@ function EditKindProvider({
   const definition = definitions.data?.items.find(
     (item) => item.type === provider.type,
   );
-  const readOnly = !can("write");
+  const availability = query.data?.value.availability ?? provider.availability;
+  const readOnly =
+    !can("write") || !definition || availability === "app_disabled";
   return (
     <EditProviderDialog
       modalProps={state.modalProps}
@@ -378,6 +373,18 @@ function EditKindProvider({
     >
       {query.data && readOnly ? (
         <ProviderReadOnly
+          unavailable={
+            availability === "app_disabled"
+              ? availability
+              : !definition
+                ? "unavailable"
+                : undefined
+          }
+          disable={
+            availability === "app_disabled"
+              ? { kind, id: provider.id, etag: query.data.etag }
+              : undefined
+          }
           enabled={query.data.value.enabled}
           credentials={
             query.data.value.credential_configured

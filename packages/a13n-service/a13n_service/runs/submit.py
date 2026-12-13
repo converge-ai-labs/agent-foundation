@@ -13,6 +13,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.app_provenance import AppProvenance
 from a13n_service.infra.audit import record
 from a13n_service.infra.db import transaction
@@ -95,12 +96,14 @@ async def validate_message(
     options = message.options
     revision_id = message.agent_revision_id
     receiving_options = None
+    activation = None
     if message.delivery == "steer" and thread.current_run_id is not None:
         current = await session.get_one(RunRow, thread.current_run_id)
         accepted = stored.require(RunOptions, current.options, kind="run", id=current.id)
         if compatible_steer(message, options, current, accepted):
             revision_id = current.agent_revision_id
             receiving_options = accepted
+            activation = stored.require(AppActivation, current.app_activation, kind="run", id=current.id)
         elif require_compatible_steer:
             raise conflict("run", current.id, "steer_incompatible")
     if thread.agent_snapshot is not None:
@@ -117,13 +120,21 @@ async def validate_message(
             scope,
             message.agent_id,
             revision_id,
-            message.options.overrides,
+            message.options.overrides if receiving_options is None else None,
             authority=authority,
         )
     if receiving_options is not None:
         overrides = receiving_options.overrides
     effective = stored.require_effective(revision.config, overrides, revision_id=revision.definition_id)
-    selected = await resolve_model(session, principal, scope, effective.model, authority=authority)
+    selected = await resolve_model(
+        session,
+        principal,
+        scope,
+        effective.model,
+        authority=authority,
+        registry=runtime.registry,
+        activation=activation,
+    )
     if selected.config.model_api in PROTOCOLS:
         raise invalid("model", "This model requires a realtime conversation")
     if initial_environments:
@@ -137,7 +148,14 @@ async def validate_message(
             primary = await primary_source(session, thread, revision.config)
             if isinstance(primary, MountCreate):
                 primary_id = primary.environment_id
-        await mount_environments(session, thread, initial_environments, principal=principal, run_primary_id=primary_id)
+        await mount_environments(
+            session,
+            thread,
+            initial_environments,
+            principal=principal,
+            run_primary_id=primary_id,
+            registry=runtime.registry,
+        )
     await require_thread_tool_names(session, thread, revision, overrides)
     await require_usable(session, scope.workspace_id, asset_fields(message.input))
     primary = (
@@ -156,6 +174,7 @@ async def validate_message(
         authority=authority,
         primary=primary,
         registry=runtime.registry,
+        activation=activation,
     )
     return revision, overrides, options
 
@@ -489,11 +508,13 @@ async def prepare_thread(
     if browsers:
         from a13n_service.runs.browsers.service import bind_initial
 
-        await bind_initial(session, actor, thread, browsers, authority=authority)
+        await bind_initial(session, actor, thread, browsers, authority=authority, registry=runtime.registry)
     atomic = require_first_run or bool(browsers) or (schedule_occurrence_id is not None and bool(body.environments))
     if not atomic:
-        await mount_environments(session, thread, body.environments, principal=actor)
-    await mount_memories(session, thread, body.memories, limit=runtime.settings.memory.mounts_per_thread)
+        await mount_environments(session, thread, body.environments, principal=actor, registry=runtime.registry)
+    await mount_memories(
+        session, thread, body.memories, limit=runtime.settings.memory.mounts_per_thread, registry=runtime.registry
+    )
     source = await prepare_message(
         session,
         runtime,
@@ -620,9 +641,11 @@ async def fork_thread(
     session.add(thread)
     await session.flush()
     shared = [] if fresh_environments else await shared_mounts(session, origin_thread)
-    await mount_environments(session, thread, [*shared, *environments], principal=actor)
+    await mount_environments(session, thread, [*shared, *environments], principal=actor, registry=runtime.registry)
     memory_mounts = [*await shared_memory_mounts(session, origin_thread), *memories]
-    await mount_memories(session, thread, memory_mounts, limit=runtime.settings.memory.mounts_per_thread)
+    await mount_memories(
+        session, thread, memory_mounts, limit=runtime.settings.memory.mounts_per_thread, registry=runtime.registry
+    )
     return thread
 
 

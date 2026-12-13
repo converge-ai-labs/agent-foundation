@@ -51,7 +51,7 @@ async def _authorized(
             raise ServiceError("forbidden", "Direct execution is not granted for this connection tool")
         actor = await principal_for(session, runtime.access, actor.id, confinement=actor.confinement)
         scope = await workspace_scope(session, actor, ws, "run")
-        connection = await resolve_connection(session, actor, scope, cid, verb="run")
+        connection = await resolve_connection(session, actor, scope, cid, verb="run", registry=runtime.registry)
     if connection.status != "ready":
         raise conflict("connection", cid, connection.status)
     if expected_version is not None and connection.version != expected_version:

@@ -182,8 +182,6 @@ export function modelApi(client: Client, workspaceId: string) {
           params: { path: { provider_id } },
         })
         .then(data),
-    catalog: (signal: AbortSignal) =>
-      client.http.GET("/api/v1/model-catalog", { signal }).then(data),
     model: (key: string, signal: AbortSignal) =>
       http
         .GET("/api/v1/models/{key}", { params: { path: { key } }, signal })

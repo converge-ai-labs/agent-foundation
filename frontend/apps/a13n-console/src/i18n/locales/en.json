@@ -1420,6 +1420,7 @@
   "Project Id": "Project ID",
   "Provider": "Provider",
   "Provider category": "Provider category",
+  "The App Plugin for this provider is disabled. New use and editing are unavailable.": "The App Plugin for this provider is disabled. New use and editing are unavailable.",
   "Provider unavailable": "Provider unavailable",
   "Provider unavailable.": "Provider unavailable.",
   "Providers": "Providers",

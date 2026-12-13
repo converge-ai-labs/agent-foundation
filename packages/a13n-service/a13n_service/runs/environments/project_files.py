@@ -278,9 +278,13 @@ async def authorize_client(
             allowed.add(Action.FILE_WRITE_BYTES)
         if not actions <= allowed:
             raise ServiceError("forbidden", "Invalid file request")
-        _, mount = await selection(
+        scope, mount = await selection(
             session, actor, caller.workspace_id, caller.thread_id, environment, request.mount_name, actions
         )
+        if environment.kind == "managed" and environment.provider_id is not None:
+            await resolve_provider(
+                session, actor, EnvironmentProviderRow, scope, environment.provider_id, registry=runtime.registry
+            )
     if mount.session_binding != caller.binding or (
         mount.working_directory and mount.working_directory != caller.directory
     ):
@@ -339,7 +343,9 @@ async def mounted_files(
         else:
             if not env.provider_id or not env.handle:
                 raise conflict("environment", env.id, "environment_not_ready")
-            account = await resolve_provider(session, actor, EnvironmentProviderRow, scope, env.provider_id)
+            account = await resolve_provider(
+                session, actor, EnvironmentProviderRow, scope, env.provider_id, registry=runtime.registry
+            )
             if env.provider_identity != provider_identity(runtime.registry, account):
                 raise conflict("environment", env.id, "provider_identity_changed")
             handle = Handle.model_validate(env.handle)

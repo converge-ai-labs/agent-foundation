@@ -37,8 +37,10 @@ from a13n_harness.providers.web.options import ScrapeOptions, SearchOptions
 from a13n_harness.tools import current_invocation_scope
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbound import open_http
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents.toolsets import WebTools
 from a13n_service.resources.providers.service import ResolvedProvider, resolve_provider
 from a13n_service.resources.providers.tables import WebProviderRow
@@ -67,6 +69,8 @@ async def resolve_web(
     tools: WebTools | None,
     *,
     authority: ExecutionAuthority,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> ResolvedWeb | None:
     """Resolve selected Host providers in route order; native execution needs no provider row."""
     if tools is None:
@@ -75,7 +79,16 @@ async def resolve_web(
     async def providers(backends: tuple[str, ...]) -> tuple[ResolvedProvider, ...]:
         return tuple(
             [
-                await resolve_provider(session, actor, WebProviderRow, scope, provider_id, authority=authority)
+                await resolve_provider(
+                    session,
+                    actor,
+                    WebProviderRow,
+                    scope,
+                    provider_id,
+                    authority=authority,
+                    registry=registry,
+                    activation=activation,
+                )
                 for provider_id in backends
                 if provider_id != "native"
             ]

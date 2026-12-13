@@ -73,7 +73,9 @@ def _add_routes(row_type: type[ProviderRow]) -> None:
         limit: PageLimit = 50,
         cursor: str | None = None,
     ) -> ProviderPage:
-        return await service.list_providers(runtime.storage, actor, row_type, workspace_id, limit=limit, cursor=cursor)
+        return await service.list_providers(
+            runtime.storage, actor, row_type, workspace_id, limit=limit, cursor=cursor, registry=runtime.registry
+        )
 
     @router.get(
         item,
@@ -86,7 +88,9 @@ def _add_routes(row_type: type[ProviderRow]) -> None:
     async def get_provider(
         response: Response, workspace_id: WorkspaceId, provider_id: str, actor: Actor, runtime: CurrentRuntime
     ) -> Provider:
-        result = await service.get_provider(runtime.storage, actor, row_type, workspace_id, provider_id)
+        result = await service.get_provider(
+            runtime.storage, actor, row_type, workspace_id, provider_id, registry=runtime.registry
+        )
         return tagged(response, result)
 
     @router.patch(
@@ -157,8 +161,10 @@ for _row_type in (
 
 
 @router.get("/provider-types/{kind}", response_model=ProviderTypePage, openapi_extra=mcp_operation("read"))
-async def list_provider_types(kind: ProviderKind, actor: Actor, runtime: CurrentRuntime) -> ProviderTypePage:
-    return service.list_provider_types(runtime.registry, kind)
+async def list_provider_types(
+    kind: ProviderKind, workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime
+) -> ProviderTypePage:
+    return await service.scoped_provider_types(runtime.storage, actor, workspace_id, runtime.registry, kind)
 
 
 @router.get("/model-providers/{provider_id}/authorization", response_model=AuthorizationStatus)
@@ -185,6 +191,7 @@ async def authorize_model(
         provider_id,
         body,
         keys=runtime.keys,
+        registry=runtime.registry,
         settings=runtime.settings.providers,
     )
     return result
@@ -201,6 +208,7 @@ async def complete_model_authorization(
         provider_id,
         body,
         keys=runtime.keys,
+        registry=runtime.registry,
         settings=runtime.settings.providers,
     )
 

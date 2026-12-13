@@ -26,7 +26,9 @@ async def list_connectable_environments(
 
     Operations describe configured support, not verified readiness. Continue with next_cursor.
     """
-    return await list_connectable(ctx.runtime, ctx.actor, ctx.workspace_id, q=q, limit=limit, cursor=cursor)
+    return await list_connectable(
+        ctx.runtime, ctx.actor, ctx.workspace_id, q=q, limit=limit, cursor=cursor, origin_run=ctx.origin
+    )
 
 
 async def connect_environment(ctx: ToolContext, *, body: Connect) -> Connected:

@@ -1,3 +1,5 @@
+import { providerApi } from "../providers/api";
+import { useProviderTypesQuery } from "../providers/discovery";
 import { ProviderDelete } from "../providers/provider-delete";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DisclosureSection } from "a13n-ui";
@@ -50,17 +52,9 @@ import { connectorApi } from "./api";
 type Definition = Schema["ProviderType"];
 
 function useConnectorDefinitions(enabled = true) {
-  const client = useClient();
   return useQuery({
-    queryKey: ["connector-provider-types"],
+    ...useProviderTypesQuery("connector"),
     enabled,
-    queryFn: ({ signal }) =>
-      client.http
-        .GET("/api/v1/provider-types/{kind}", {
-          params: { path: { kind: "connector" } },
-          signal,
-        })
-        .then(data),
   });
 }
 
@@ -173,39 +167,54 @@ function EditConnectorProvider({
     queryKey: ["connector-providers", workspace.id, "detail", providerId],
     enabled: state.open,
     queryFn: ({ signal }) =>
-      client
-        .workspace(workspace.id)
-        .GET("/api/v1/connector-providers/{provider_id}", {
-          params: { path: { provider_id: providerId } },
-          signal,
-        })
-        .then(data),
+      providerApi(client, workspace.id, "connector").provider(
+        providerId,
+        signal,
+      ),
   });
   const definition = definitions.data?.items.find(
-    (item) => item.type === resource.data?.type,
+    (item) => item.type === resource.data?.value.type,
   );
+  const disabledByApp = resource.data?.value.availability === "app_disabled";
+  const viewOnly = readOnly || disabledByApp || !definition;
   return (
     <EditProviderDialog
       modalProps={state.modalProps}
       open={state.open}
-      name={resource.data?.name}
+      name={resource.data?.value.name}
       id={providerId}
-      type={resource.data?.type}
+      type={resource.data?.value.type}
       definition={definition?.display_name}
-      readOnly={readOnly}
+      readOnly={viewOnly}
       loading={definitions.isPending || resource.isPending}
       error={definitions.error ?? resource.error}
     >
       {resource.data &&
-        (readOnly ? (
+        (viewOnly ? (
           <ProviderReadOnly
-            enabled={resource.data.enabled}
+            unavailable={
+              disabledByApp
+                ? "app_disabled"
+                : !definition
+                  ? "unavailable"
+                  : undefined
+            }
+            disable={
+              disabledByApp
+                ? {
+                    kind: "connector",
+                    id: providerId,
+                    etag: resource.data.etag,
+                  }
+                : undefined
+            }
+            enabled={resource.data.value.enabled}
             credentials={
-              resource.data.credential_configured
+              resource.data.value.credential_configured
                 ? "configured"
                 : "not_configured"
             }
-            configuration={resource.data.config}
+            configuration={resource.data.value.config}
             schema={definition?.configuration_schema}
             only={["endpoint"]}
             onClose={() => state.setOpen(false)}
@@ -213,7 +222,7 @@ function EditConnectorProvider({
         ) : (
           <ProviderForm
             key={generation}
-            initial={resource.data}
+            initial={resource.data.value}
             definition={definition}
             close={() => state.setOpen(false)}
             reload={async () => {

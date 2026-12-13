@@ -83,7 +83,7 @@ async def list_tools(
     policy: EndpointPolicy,
     settings: Providers,
 ) -> ToolPage:
-    connection = await _resolve(storage, actor, workspace_id, connection_id)
+    connection = await _resolve(storage, actor, workspace_id, connection_id, registry=registry)
     if isinstance(connection, ConnectorConnection) and connection.credential is None:
         actions = await read_actions(
             connection.provider,
@@ -124,7 +124,7 @@ async def test_connection(
     settings: Providers,
 ) -> ConnectionTest:
     """Discover the tools with the current configuration and credential, and record the outcome."""
-    connection = await _resolve(storage, actor, workspace_id, connection_id)
+    connection = await _resolve(storage, actor, workspace_id, connection_id, registry=registry)
     tools: list[ToolInfo] = []
     message = None
     try:
@@ -156,11 +156,13 @@ async def _record(
     return outcome
 
 
-async def _resolve(storage: Storage, actor: Principal, workspace_id: str, connection_id: str) -> ResolvedConnection:
+async def _resolve(
+    storage: Storage, actor: Principal, workspace_id: str, connection_id: str, *, registry: Registry
+) -> ResolvedConnection:
     # Discovery presents the connection's credential, so it needs the same verb as a run.
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
-        return await resolve_connection(session, actor, scope, connection_id, verb="run")
+        return await resolve_connection(session, actor, scope, connection_id, verb="run", registry=registry)
 
 
 def _key(connection: ResolvedConnection) -> str:

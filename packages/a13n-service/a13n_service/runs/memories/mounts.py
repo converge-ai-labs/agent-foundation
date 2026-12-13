@@ -12,12 +12,15 @@ from collections.abc import Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.audit import record
 from a13n_service.infra.db import Storage, assign, short_session, transaction
 from a13n_service.infra.errors import ServiceError, at_field, conflict, not_found
 from a13n_service.infra.http import require_match
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.memories.guidance import FileMemoryGuidance, resolve_guidance
 from a13n_service.resources.memories.schemas import MemoryMount, SessionMemorySettings
+from a13n_service.resources.memories.service import require_mount_providers
 from a13n_service.resources.memories.tables import MemoryRow, MemorySpaceRow
 from a13n_service.resources.rows import given
 from a13n_service.runs.memories.organization_tables import OrganizationRow
@@ -63,7 +66,13 @@ def _row(thread: ThreadRow, mount: MemoryMount) -> ThreadMemoryRow:
 
 
 async def mount_memories(
-    session: AsyncSession, thread: ThreadRow, mounts: Sequence[MemoryMount], *, limit: int
+    session: AsyncSession,
+    thread: ThreadRow,
+    mounts: Sequence[MemoryMount],
+    *,
+    limit: int,
+    registry: Registry,
+    activation: AppActivation | None = None,
 ) -> list[ThreadMemoryRow]:
     """Add mounts under the caller's thread lock: each name and memory new to the thread, each memory of the
     thread's workspace, at most `limit` in all."""
@@ -91,6 +100,13 @@ async def mount_memories(
     managed = await session.scalar(select(MemorySpaceRow).where(MemorySpaceRow.memory_id.in_(memory_ids)).limit(1))
     if managed is not None:
         raise conflict(MemoryRow.KIND, managed.memory_id, "managed_memory", space_id=managed.id)
+    await require_mount_providers(
+        session,
+        WorkspaceScope(thread.organization_id, thread.workspace_id),
+        [mount.memory_id for mount in mounts],
+        registry=registry,
+        activation=activation,
+    )
     rows = [_row(thread, mount) for mount in mounts]
     session.add_all(rows)
     await session.flush()
@@ -111,7 +127,13 @@ async def adopt_memory_mounts(session: AsyncSession, child: ThreadRow, frozen: S
 
 
 async def _select_memories(
-    session: AsyncSession, thread: ThreadRow, defaults: Sequence[MemoryMount], *, limit: int
+    session: AsyncSession,
+    thread: ThreadRow,
+    defaults: Sequence[MemoryMount],
+    *,
+    limit: int,
+    registry: Registry,
+    activation: AppActivation | None = None,
 ) -> list[dict]:
     """The mount set a new run uses. At the thread's first acceptance the agent's `defaults` join first; a
     default whose memory is gone refuses the run. The caller holds the thread lock."""
@@ -137,7 +159,7 @@ async def _select_memories(
             if mount in added and mount.memory_id not in existing:
                 with at_field(f"memory_mounts.{index}.memory_id"):
                     raise not_found(MemoryRow.KIND, mount.memory_id)
-        await mount_memories(session, thread, added, limit=limit)
+        await mount_memories(session, thread, added, limit=limit, registry=registry, activation=activation)
     mounts = [
         mount.model_dump(mode="json")
         for mount in (MemoryMount.model_validate(row) for row in await thread_mounts(session, thread.id))
@@ -188,9 +210,22 @@ async def _select_memories(
 
 
 async def freeze_memories(
-    session: AsyncSession, thread: ThreadRow, defaults: Sequence[MemoryMount], *, limit: int
+    session: AsyncSession,
+    thread: ThreadRow,
+    defaults: Sequence[MemoryMount],
+    *,
+    limit: int,
+    registry: Registry,
+    activation: AppActivation | None = None,
 ) -> list[dict]:
-    mounts = await _select_memories(session, thread, defaults, limit=limit)
+    mounts = await _select_memories(session, thread, defaults, limit=limit, registry=registry, activation=activation)
+    await require_mount_providers(
+        session,
+        WorkspaceScope(thread.organization_id, thread.workspace_id),
+        [mount["memory_id"] for mount in mounts],
+        registry=registry,
+        activation=activation,
+    )
     files = (
         {
             row.id: FileMemoryGuidance.model_validate(row.guidance)
@@ -257,6 +292,7 @@ async def add_mount(
     *,
     if_match: str | None,
     limit: int,
+    registry: Registry,
 ) -> tuple[MemoryMount, int]:
     """Mount a memory for the thread's later runs; returns the mount and the new thread version.
 
@@ -267,7 +303,7 @@ async def add_mount(
         thread = await get_thread(session, scope.workspace_id, thread_id, lock=True)
         require_match(if_match, thread.id, thread.version)
         require_open(thread)
-        await mount_memories(session, thread, [body], limit=limit)
+        await mount_memories(session, thread, [body], limit=limit, registry=registry)
         _audit(session, actor, thread, "create", body.name, body.memory_id)
         await refresh_version(session, thread)
         return body, thread.version

@@ -68,6 +68,7 @@ const inventory = () => ({
       distribution: "reports",
       version: "1.0",
       factory_keys: [],
+      provider_types: [],
       enabled,
       frontend: enabled
         ? { bridge: 1, entry: "../../tests/app-plugin-fixture.tsx", styles: [] }

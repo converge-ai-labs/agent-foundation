@@ -24,6 +24,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.crypto import KeyRing
 from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.errors import conflict
@@ -63,12 +64,21 @@ async def resolve_connections(
     *,
     authority: ExecutionAuthority,
     discovered: Collection[str] = (),
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> tuple[SelectedConnection, ...]:
     """Each selected connection, enabled, ready and usable under the run's authority; no external I/O."""
     selected: list[SelectedConnection] = []
     for selection in selections:
         connection = await resolve_connection(
-            session, actor, scope, selection.connection_id, verb="run", authority=authority
+            session,
+            actor,
+            scope,
+            selection.connection_id,
+            verb="run",
+            authority=authority,
+            registry=registry,
+            activation=activation,
         )
         if connection.status != "ready":
             raise conflict("connection", connection.id, connection.status)

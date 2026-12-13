@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from a13n_service.app_plugins import AppActivation
 from a13n_service.execution_policy import ExecutionPolicy
 from a13n_service.infra.errors import invalid
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents import definition, instructions, stored
 from a13n_service.resources.agents.schemas import SharedSkillSync
 from a13n_service.resources.agents.tables import AgentRevisionRow, AgentRow
@@ -115,6 +116,8 @@ async def resolve_host(
     agent: ResolvedAgent,
     *,
     authority: ExecutionAuthority,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> HostPlan:
     parts: dict[str, _Parts] = {}
     # Resolve server-owned preset identities for the whole inline graph. Custom copies receive no guidance.
@@ -151,8 +154,18 @@ async def resolve_host(
                 run.mcp_headers,
                 authority=authority,
                 discovered=definition.discovered_connections(config),
+                registry=registry,
+                activation=activation,
             ),
-            web=await resolve_web(session, principal, scope, web_tools(config.toolsets), authority=authority),
+            web=await resolve_web(
+                session,
+                principal,
+                scope,
+                web_tools(config.toolsets),
+                authority=authority,
+                registry=registry,
+                activation=activation,
+            ),
             skills=skills,
             platform=platform_tools(config.toolsets),
             host_skills=host_skills,
@@ -167,7 +180,7 @@ async def resolve_host(
         parts,
         agent.definition_id,
         execution=ExecutionPolicy().overlay(stored.require(RunOptions, run.options, kind="run", id=run.id).execution),
-        memories=await resolve_memories(session, run),
+        memories=await resolve_memories(session, run, registry=registry, activation=activation),
         file_tools=memory_file_tools(agent.config.toolsets),
         record_tools=memory_record_tools(agent.config.toolsets),
         browsers=tuple(BrowserBinding.model_validate(item) for item in run.frozen_browser_bindings),
