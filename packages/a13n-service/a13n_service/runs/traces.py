@@ -387,7 +387,11 @@ def parse_attribute_selectors(selectors: Sequence[str]) -> dict[str, str]:
         if not separator or not key or len(key) > 128 or len(value) > 256:
             raise invalid("attribute", "selectors are key:value")
         if key.startswith(_RESERVED_ATTRIBUTES):
-            raise invalid("attribute", "a13n. attributes are selected by session_id, thread_id, run_id and agent_id")
+            raise invalid(
+                "attribute",
+                "a13n. attributes are selected by session_id, thread_id, run_id, agent_id, "
+                "skill_available and skill_accessed",
+            )
         # Results would otherwise confirm a credential that returned spans redact.
         if redact_json({key: value}) != {key: value}:
             raise invalid("attribute", "credentials are not selectable")

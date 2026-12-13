@@ -143,6 +143,13 @@ async def test_skill_validation_and_authorization_precede_provider_calls(service
         for path, params in (("/traces", {}), ("/traces/search", PARAMS)):
             response = await service.client.get(f"{service.api}{path}", params={**params, "skill_accessed": name})
             assert response.status_code == 400, response.text
+    for path, params in (("/traces", {}), ("/traces/search", PARAMS)):
+        response = await service.client.get(
+            f"{service.api}{path}", params={**params, "attribute": f"{ACCESSED}:{NAME}"}
+        )
+        error = response.json()["error"]
+        assert (response.status_code, error["code"]) == (400, "invalid_argument")
+        assert "skill_available" in error["message"] and "skill_accessed" in error["message"]
     with pytest.raises(ServiceError) as refused:
         await traces.list_traces(
             service.runtime.storage,
