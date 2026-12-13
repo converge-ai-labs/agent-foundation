@@ -95,6 +95,9 @@ async def test_child_question_competing_response_history_and_restart(
 
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
     async with listener_with_app(tmp_path, configuration_path=root) as (http, ws, app):
+        # Retrieve the child result with wait_subagent only. An independent automatic
+        # notice can add a model request to this scripted decision exchange.
+        app._tool_executions.deliver_subagent = None
         async with httpx.AsyncClient(base_url=http, headers=HEADERS, trust_env=False) as api:
             thread_id = (await api.post("/api/threads", json={})).json()["thread_id"]
             prefix = f"/api/threads/{thread_id}"
