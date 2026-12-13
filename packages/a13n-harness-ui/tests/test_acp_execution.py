@@ -7,8 +7,12 @@ import json
 import os
 import sys
 from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from a13n_harness import HarnessBuilder
@@ -20,6 +24,16 @@ from a13n_harness.acp import (
     acp_host_tool_turn_id,
 )
 from a13n_harness.context import AgentContext
+from a13n_harness.pricing import (
+    ModelPriceRule,
+    ModelPricingEntry,
+    PriceComponent,
+    PriceTier,
+    PricingCatalog,
+    PricingConstraint,
+)
+from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord
+from a13n_harness_ui import acp_execution
 from a13n_harness_ui.acp_auth import AcpAuthRequest, acp_auth, auth_input_scope
 from a13n_harness_ui.acp_execution import AcpTurn, _prior_conversation
 from a13n_harness_ui.acp_sessions import (
@@ -30,6 +44,7 @@ from a13n_harness_ui.acp_sessions import (
     AcpSessionState,
     local_transport,
 )
+from a13n_harness_ui.acp_usage import estimate_acp_usage
 from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.configuration.models import AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
@@ -46,6 +61,74 @@ from .fixtures.acp_model_script import model_peer
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 _PEER = Path(__file__).resolve().parents[2] / "a13n-harness/tests/fixtures/acp_peer.py"
+_PRICE_START = datetime(2026, 6, 1, tzinfo=UTC)
+
+
+def _pricing_catalog() -> PricingCatalog:
+    def entry(
+        provider: str, model: str, rate: int, *, bounded: bool = False, extra: tuple[PriceComponent, ...] = ()
+    ) -> ModelPricingEntry:
+        base = ModelPriceRule(
+            rule_id=f"{provider}-base",
+            max_input_tokens=100_000 if bounded else None,
+            prices=(
+                PriceComponent(
+                    price_key="input_mtok",
+                    price=Decimal(rate),
+                    tiers=(PriceTier(start=100_000, price=Decimal(50)),) if bounded else (),
+                ),
+                PriceComponent(price_key="output_mtok", price=Decimal(8 if rate else 0)),
+                PriceComponent(price_key="cache_read_mtok", price=Decimal(1 if rate else 0)),
+                PriceComponent(price_key="cache_write_mtok", price=Decimal(3 if rate else 0)),
+                *extra,
+            ),
+        )
+        rules = (base,)
+        if bounded:
+            rules += (
+                base.model_copy(
+                    update={
+                        "rule_id": "new-base",
+                        "constraint": PricingConstraint(kind="start_date", start_date=date(2026, 6, 1)),
+                        "prices": (base.prices[0].model_copy(update={"price": Decimal(4)}), *base.prices[1:]),
+                    }
+                ),
+            )
+        return ModelPricingEntry(provider=provider, model=model, source="test", source_revision="1", rules=rules)
+
+    entries = (
+        entry("openai", "fixture", 2, bounded=True),
+        entry("anthropic", "fixture", 6),
+        entry("google", "gemini-4-neon", 5),
+        entry("anthropic", "claude-opus-5-5", 6),
+        entry("google", "claude-opus-5-5", 99),
+        entry("openai", "zero", 0),
+        entry(
+            "openai",
+            "reasoning-fee",
+            2,
+            extra=(
+                PriceComponent(price_key="output_reasoning_mtok", price=Decimal(3)),
+                PriceComponent(price_key="requests_kcount", price=Decimal(12)),
+            ),
+        ),
+    )
+
+    # Catalog provider inference is delegated to its matching snapshot; fix these matches for the test.
+    def find_model(model: str, _api, provider, _url):
+        models = {
+            "gemini-4-neon": ("google", "gemini-4-neon"),
+            "claude-opus-5-5": ("anthropic", "claude-opus-5-5"),
+            "a": ("openai", "fixture"),
+        }
+        match = models.get(model)
+        if match is None or provider not in (None, match[0]):
+            raise LookupError(model)
+        return SimpleNamespace(id=match[0]), SimpleNamespace(id=match[1])
+
+    return PricingCatalog(
+        {item.key: item for item in entries}, source_snapshot=SimpleNamespace(find_provider_model=find_model)
+    )
 
 
 def _resource(*peer_flags: str) -> AcpAgentResource:
@@ -937,12 +1020,33 @@ async def test_acp_goal_audit_and_first_turn_stop(tmp_path: Path, monkeypatch, c
     setup = AcpSessionSetup(cwd=str(tmp_path))
     contexts = []
     real_prompt = AcpSessionRuntime.prompt
+    clock = datetime(2026, 5, 31, 23, 59, tzinfo=UTC)
+    selected = "openai:fixture"
+    catalog = _pricing_catalog()
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz)
 
     async def track_prompt(self, content, *, binding, context=(), epilogue=()):
+        nonlocal clock, selected
         contexts.append("\n".join(context))
-        return await real_prompt(self, content, binding=binding, context=context, epilogue=epilogue)
+        if len(contexts) == 1:
+            # The first prompt starts before the date boundary and returns after it.
+            clock = _PRICE_START
+        elif len(contexts) == 2:
+            selected = "anthropic:fixture"
+        response = await real_prompt(self, content, binding=binding, context=context, epilogue=epilogue)
+        if len(contexts) <= 2:
+            return response.model_copy(
+                update={"usage": schema.Usage(input_tokens=1_000_000, output_tokens=0, total_tokens=1_000_000)}
+            )
+        return response
 
     monkeypatch.setattr(AcpSessionRuntime, "prompt", track_prompt)
+    monkeypatch.setattr(acp_execution, "datetime", Clock)
+    monkeypatch.setattr(acp_execution, "acp_current_model_id", lambda _runtime: selected)
     ready = asyncio.Event()
 
     def observe(event: dict[str, Any]) -> None:
@@ -950,7 +1054,7 @@ async def test_acp_goal_audit_and_first_turn_stop(tmp_path: Path, monkeypatch, c
             ready.set()
 
     def turn(**kwargs: Any) -> AcpTurn:
-        return AcpTurn(sessions, resource, "digest", setup, observe, **kwargs)
+        return AcpTurn(sessions, resource, "digest", setup, observe, pricing_catalog=catalog, **kwargs)
 
     def executable(plugin: AcpTurn):
         return HarnessBuilder().build(AgentSpec(), output_type=str | None, plugins=(plugin,))
@@ -968,6 +1072,12 @@ async def test_acp_goal_audit_and_first_turn_stop(tmp_path: Path, monkeypatch, c
         assert len(contexts) == 2
         assert "Goal mode is active" in contexts[0]
         assert ("Goal mode is active" in contexts[1]) is compacted
+        records = [record for record in result.usage_records if isinstance(record, ModelUsageRecord)]
+        assert [(r.model_name, r.request_started_at, r.pricing_rule_id, r.request_usage.cost) for r in records] == [
+            ("openai:fixture", datetime(2026, 5, 31, 23, 59, tzinfo=UTC), "openai-base", Decimal(2)),
+            ("openai:fixture", _PRICE_START, "new-base", Decimal(4)),
+        ]
+        assert records[0].response_timestamp == _PRICE_START
 
         plugin = turn()
         async with asyncio.TaskGroup() as group:
@@ -979,6 +1089,7 @@ async def test_acp_goal_audit_and_first_turn_stop(tmp_path: Path, monkeypatch, c
         assert stopped.status == "cancelled"
         assert stopped.state is not None and stopped.state.agent_context_state.get("a13n.acp") is not None
         assert "partial reply" in str(stopped.state.message_history)
+        assert stopped.usage_records == ()
         followup = await executable(turn()).run("again", previous_state=stopped.state)
         assert followup.output == "done:again"
     finally:
@@ -992,11 +1103,6 @@ async def test_acp_goal_audit_and_first_turn_stop(tmp_path: Path, monkeypatch, c
 async def test_acp_usage_includes_cache_and_thinking_without_double_counting(
     input_tokens, output_tokens, current_value, model_name
 ):
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock, Mock
-
-    from acp import schema
-
     ledger = SimpleNamespace(
         run_id="run-test",
         instance=SimpleNamespace(agent_instance_id="agent-test", parent_agent_instance_id=None, delegation_id=None),
@@ -1021,14 +1127,172 @@ async def test_acp_usage_includes_cache_and_thinking_without_double_counting(
                 thought_tokens=3,
             ),
         ),
+        request_started_at=_PRICE_START,
+        selected_model=None,
     )
     record = ledger.finish.call_args.args[1]
     assert record.model_name == model_name
+    assert record.request_started_at == _PRICE_START
+    assert record.pricing_status == "not_reached"
     usage = record.request_usage
     assert (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens) == (13, 5, 5)
     assert usage.cache_write_tokens == 3
     assert usage.details == {"thoughts_tokens": 3, "cached_read_tokens": 5, "cached_write_tokens": 3}
     ledger._flush.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("preset", "model", "read", "write", "reason", "rule", "amount"),
+    [
+        ("codex", "fixture", 0, 0, "end_turn", "new-base", "5.6"),
+        ("claude_code", "fixture", None, None, "end_turn", "anthropic-base", "7.6"),
+        ("codex", " anthropic:fixture ", 2_000_000, 500_000, "cancelled", "anthropic-base", "2.6"),
+        ("custom", "openai:fixture", 750_000, 750_000, "end_turn", "new-base", "3.1"),
+        ("antigravity", "gemini-4-neon", 0, 0, "end_turn", "google-base", "6.6"),
+        ("antigravity", "claude-opus-5-5", 0, 0, "end_turn", "anthropic-base", "7.6"),
+        ("codex", "claude-opus-5-5", 0, 0, "end_turn", "anthropic-base", "7.6"),
+        ("codex", "zero", 0, 0, "end_turn", "openai-base", "0"),
+        ("claude_code", "sonnet", None, None, "end_turn", None, None),
+    ],
+)
+async def test_acp_pricing_persists_base_rate_and_raw_usage(preset, model, read, write, reason, rule, amount):
+    ledger = SimpleNamespace(
+        run_id="run-test",
+        instance=SimpleNamespace(agent_instance_id="agent-test", parent_agent_instance_id=None, delegation_id=None),
+        next_model_ordinal=lambda: 1,
+        finish=Mock(return_value=None),
+        _flush=AsyncMock(),
+    )
+    catalog = _pricing_catalog()
+    resource = _resource().model_copy(update={"preset": preset})
+    turn = AcpTurn(AcpSessions(), resource, "fixture", AcpSessionSetup(cwd="/workspace"), pricing_catalog=catalog)
+    await turn._record_usage(
+        SimpleNamespace(usage_attribution=ledger),
+        SimpleNamespace(config_options=(SimpleNamespace(id="model", category=None, current_value="unpriced-after"),)),
+        schema.PromptResponse(
+            stop_reason=reason,
+            usage=schema.Usage(
+                total_tokens=1_200_000,
+                input_tokens=1_000_000,
+                output_tokens=200_000,
+                cached_read_tokens=read,
+                cached_write_tokens=write,
+            ),
+        ),
+        request_started_at=_PRICE_START,
+        selected_model=model,
+    )
+    record_id, record = ledger.finish.call_args.args
+    assert (record.model_name, record.provider_name, record.source) == (model, resource.name, "acp")
+    assert record.outcome == ("cancelled" if reason == "cancelled" else "completed")
+    assert record.pricing_revision == catalog.revision
+    assert record.pricing_rule_id == rule
+    assert record.pricing_status == ("applied" if rule else "declined")
+    assert record.cost_source == ("catalog" if rule else "unknown")
+    assert record.request_usage == BoundedRequestUsage(
+        input_tokens=1_000_000,
+        output_tokens=200_000,
+        cache_read_tokens=read or 0,
+        cache_write_tokens=write or 0,
+        details={
+            key: value
+            for key, value in {"cached_read_tokens": read, "cached_write_tokens": write}.items()
+            if value is not None
+        },
+        cost=Decimal(amount) if amount is not None else None,
+    )
+    base_rule = catalog["openai:fixture"].rules[0]
+    assert base_rule.max_input_tokens == 100_000 and base_rule.prices[0].tiers
+    ledger._flush.assert_awaited_once_with(reason="model_request", trigger_record_id=record_id)
+
+
+@pytest.mark.parametrize("failure", ["resolve", "quote", "decline"])
+async def test_acp_pricing_failure_does_not_skip_ledger_flush(monkeypatch, failure):
+    ledger = SimpleNamespace(
+        run_id="run-test",
+        instance=SimpleNamespace(agent_instance_id="agent-test", parent_agent_instance_id=None, delegation_id=None),
+        next_model_ordinal=lambda: 1,
+        finish=Mock(return_value=None),
+        _flush=AsyncMock(),
+    )
+    catalog = _pricing_catalog()
+    if failure == "resolve":
+        monkeypatch.setattr(catalog, "resolve", Mock(side_effect=ValueError("invalid catalog")))
+    else:
+        monkeypatch.setattr(
+            ModelPricingEntry,
+            "quote",
+            Mock(side_effect=ValueError("invalid quote")) if failure == "quote" else Mock(return_value=None),
+        )
+    turn = AcpTurn(AcpSessions(), _resource(), "fixture", AcpSessionSetup(cwd="/workspace"), pricing_catalog=catalog)
+    await turn._record_usage(
+        SimpleNamespace(usage_attribution=ledger),
+        SimpleNamespace(),
+        schema.PromptResponse(
+            stop_reason="end_turn", usage=schema.Usage(total_tokens=100, input_tokens=100, output_tokens=0)
+        ),
+        request_started_at=_PRICE_START,
+        selected_model="openai:fixture",
+    )
+    record_id, record = ledger.finish.call_args.args
+    assert record.pricing_status == ("declined" if failure == "decline" else "failed")
+    assert record.pricing_revision == catalog.revision
+    assert record.pricing_rule_id is None and record.request_usage.cost is None and record.cost_source == "unknown"
+    ledger._flush.assert_awaited_once_with(reason="model_request", trigger_record_id=record_id)
+
+
+@pytest.mark.parametrize(
+    ("model", "usage_status", "input_tokens"),
+    [(None, "complete", 1), ("openai:fixture", "unavailable", 1), ("openai:fixture", "complete", 0)],
+)
+def test_acp_pricing_is_not_reached_without_attributable_usage(model, usage_status, input_tokens):
+    record = ModelUsageRecord(
+        record_id="model-test",
+        run_id="run-test",
+        response_ordinal=1,
+        agent_instance_id="agent-test",
+        response_state="complete",
+        response_timestamp=_PRICE_START,
+        model_name=model,
+        usage_status=usage_status,
+        request_usage=BoundedRequestUsage(input_tokens=input_tokens, details={"cached_read_tokens": 0}),
+    )
+    assert estimate_acp_usage(record, catalog=_pricing_catalog(), preset="custom") == record
+
+
+@pytest.mark.parametrize("model", ["openai:zero", "openai:reasoning-fee"])
+def test_acp_pricing_skips_cache_only_usage_clamped_to_zero(model):
+    record = ModelUsageRecord(
+        record_id="model-test",
+        run_id="run-test",
+        response_ordinal=1,
+        agent_instance_id="agent-test",
+        response_state="complete",
+        response_timestamp=_PRICE_START,
+        model_name=model,
+        request_usage=BoundedRequestUsage(cache_read_tokens=1, details={"cached_read_tokens": 1}),
+    )
+    estimate = estimate_acp_usage(record, catalog=_pricing_catalog(), preset="custom")
+    assert estimate == record
+    assert estimate.pricing_status == "not_reached" and estimate.request_usage.cost is None
+
+
+@pytest.mark.parametrize(("thought_tokens", "cost"), [(900, "0.0175"), (1500, "0.017")])
+def test_acp_pricing_clamps_reasoning_to_output_and_includes_one_request_fee(thought_tokens, cost):
+    usage = BoundedRequestUsage(input_tokens=1000, output_tokens=1000, details={"thoughts_tokens": thought_tokens})
+    record = ModelUsageRecord(
+        record_id="model-test",
+        run_id="run-test",
+        response_ordinal=1,
+        agent_instance_id="agent-test",
+        response_state="complete",
+        response_timestamp=_PRICE_START,
+        model_name="openai:reasoning-fee",
+        request_usage=usage,
+    )
+    estimate = estimate_acp_usage(record, catalog=_pricing_catalog(), preset="custom")
+    assert estimate.pricing_status == "applied"
+    assert estimate.request_usage == usage.model_copy(update={"cost": Decimal(cost)})
 
 
 @pytest.mark.parametrize("flow", ["files", "inbox"])
@@ -1713,7 +1977,9 @@ async def test_acp_peer_updates_preserve_order_when_title_save_fails(
         assert saved is not None and '"cmd-slow"' in saved
 
 
-async def test_acp_compaction_negotiation_projection_goal_semantics_and_context_invalidation(tmp_path: Path) -> None:
+async def test_acp_compaction_negotiation_projection_goal_semantics_and_context_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.display_projection import original_window_text
     from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal
@@ -1743,7 +2009,9 @@ async def test_acp_compaction_negotiation_projection_goal_semantics_and_context_
 
     # Full App flow: capability negotiation, transcript projection, live resident invalidation,
     # summary-less completed compaction, cancelled compaction, and persistence on failed turn.
-    config = _ui_peer_config(tmp_path, "require-compaction-cap")
+    config = _ui_peer_config(tmp_path, "require-compaction-cap", "option-defaults")
+    catalog = _pricing_catalog()
+    monkeypatch.setattr("a13n_harness_ui.root_execution.get_current_pricing_catalog", lambda: catalog)
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
         thread = await app.create_thread()
@@ -1755,6 +2023,8 @@ async def test_acp_compaction_negotiation_projection_goal_semantics_and_context_
         assert (usage.latest_request_tokens, usage.context_window) == (24, 1000)
         assert usage.peer_reported_session_cost is None
         ledger_before = (await app.thread_usage(thread_id=thread.thread_id)).combined
+        assert ledger_before.model_requests == 1 and ledger_before.unknown_model_costs == 0
+        assert ledger_before.model_cost_usd > 0
 
         # Completed compaction without a newer usage_update invalidates stale occupancy and projects cleanly.
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="compact-live")

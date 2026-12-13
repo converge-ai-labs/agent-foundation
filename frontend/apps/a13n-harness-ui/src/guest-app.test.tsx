@@ -21,6 +21,7 @@ const closedSockets: string[] = [];
 let permission = "view";
 let scope = "thread";
 let targetRole = "ordinary";
+let external = false;
 let workerCount = 0;
 let workers: (typeof worker)[] = [];
 let selectedWorker: typeof worker | undefined;
@@ -67,6 +68,7 @@ beforeEach(() => {
   permission = "view";
   scope = "thread";
   targetRole = "ordinary";
+  external = false;
   workerCount = 0;
   workers = [];
   selectedWorker = undefined;
@@ -161,6 +163,12 @@ beforeEach(() => {
         root_activity: { state: leadActivity },
         role: targetRole,
         unarchived_worker_count: workerCount,
+        configuration: external
+          ? {
+              ...thread.configuration,
+              agent_source: { kind: "acp_agent", id: "external" },
+            }
+          : thread.configuration,
       };
       if (path === prefix + "/access") {
         if (accessStatus !== 200)
@@ -216,6 +224,11 @@ beforeEach(() => {
           thread_id: path === equivalent ? "thread-one" : "thread-worker",
           context_window: 200000,
           latest_request_tokens: 18500,
+          // Even if the transport were to supply owner-only fields, guests hide them.
+          ...(external && {
+            peer_reported_session_cost: { amount: 7, currency: "credits" },
+            peer_usage_coverage: { cost_partial: true, unknown_model_costs: 3 },
+          }),
         });
       if (equivalent === prefix + "/threads/thread-one/usage")
         return json({
@@ -307,6 +320,21 @@ it("opens a thread guest directly without owner queries or a draft socket", asyn
   expect(screen.queryByRole("link", { name: "App Plugins" })).toBeNull();
   expect(sockets).toHaveLength(1);
   expect(sockets[0]).toContain("/api/shared/share-one/presence/connect");
+});
+
+it("shows the Host estimate without peer session cost or coverage in shared ACP chat", async () => {
+  external = true;
+  render(<BrowserApp />);
+  const cost = await screen.findByRole("button", { name: "Cost details" });
+  await waitFor(() => expect(cost.textContent).toContain("0.042"));
+  expect(
+    screen.queryByRole("button", { name: /Peer-reported session cost/ }),
+  ).toBeNull();
+  fireEvent.click(cost);
+  expect(screen.getByText("Model cost - USD")).toBeTruthy();
+  expect(screen.getByText("$0.0420")).toBeTruthy();
+  expect(screen.queryByText("Peer-reported session cost")).toBeNull();
+  expect(screen.queryByText("Peer cost is partial")).toBeNull();
 });
 
 it("mounts the shared composer for prompt guests without owner controls", async () => {

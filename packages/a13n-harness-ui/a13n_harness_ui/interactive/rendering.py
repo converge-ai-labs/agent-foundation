@@ -231,11 +231,12 @@ class Status:
         context = "--" if self.context_tokens is None else f"{self.context_tokens:,}"
         if self.context_tokens is not None and self.context_window:
             context += f" ({100 * self.context_tokens / self.context_window:.0f}%)"
-        cost = (
-            "cost --"
-            if self.usage is None or self.usage.cost is None or self.requests == self.unknown_costs
-            else f"${self.usage.cost:.4f}{'+' if self.unknown_costs else ''}"
-        )
+        if peer_cost := self.peer_cost_text:
+            cost = f"Peer cost {peer_cost}"
+        elif self.usage is None or self.usage.cost is None or self.requests == self.unknown_costs:
+            cost = "cost --"
+        else:
+            cost = f"${self.usage.cost:.4f}{'+' if self.unknown_costs else ''}"
         compact = width is not None and width < 60
         total = self.total_tokens
         token_count = "--"
@@ -272,7 +273,6 @@ class Status:
             f"ctx {context}",
             f"cache {self.cache_rate_text}",
             cost,
-            *((f"Peer cost {self.peer_cost_text}",) if self.peer_cost_text else ()),
             f"{'think' if compact else 'Thinking'} {self.thinking}",
             *((f"Mode {self.reasoning_mode_label}",) if self.reasoning_mode != "pro" else ()),
             self.model.split(":")[-1],

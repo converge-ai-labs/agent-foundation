@@ -277,3 +277,88 @@ it("renders context and cost for guests without requesting owner configuration o
   view.unmount();
   queries.clear();
 });
+
+it("uses one stable ACP cost control with live and saved amounts and separate Host details", async () => {
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const contextKey = ["thread", "external", "context-usage"];
+  const context = {
+    thread_id: "external",
+    context_window: 1000,
+    latest_request_tokens: 120,
+    peer_usage_coverage: { cost_partial: true, unknown_model_costs: 1 },
+  };
+  queries.setQueryData(contextKey, {
+    ...context,
+    peer_reported_session_cost: { amount: 4, currency: "EUR" },
+  });
+  const priced = {
+    model_requests: 2,
+    unknown_model_costs: 1,
+    provider_receipts: 0,
+    model_cost_usd: "0.025",
+    tokens: [["input_tokens", 10000]],
+  };
+  queries.setQueryData(["thread", "external", "usage"], {
+    first_observed_at: "2026-01-01T00:00:00Z",
+    root: priced,
+    combined: priced,
+    descendants: { model_requests: 0, tokens: [] },
+    models: [],
+    other_models: { model_requests: 0 },
+  });
+  queries.setQueryData(["thread", "external", "configuration"], {});
+  queries.setQueryData(["thread", "external", "status"], null);
+  const transport = { client: {} } as Transport;
+  const content = (acpCost?: Schema<"PeerSessionCost">) => (
+    <QueryClientProvider client={queries}>
+      <TransportContext value={transport}>
+        <DebugProvider>
+          <ComposerStatus threadId="external" external acpCost={acpCost} />
+        </DebugProvider>
+      </TransportContext>
+    </QueryClientProvider>
+  );
+  const view = render(content({ amount: 0, currency: "credits" }));
+  const cost = screen.getByRole("button", {
+    name: "Peer-reported session cost: 0 credits",
+  });
+  expect(cost.textContent?.trim()).toBe("0 credits");
+  expect(cost.title).toBe("Peer-reported session cost: 0 credits");
+  expect(cost.querySelector("svg")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Cost details" })).toBeNull();
+
+  fireEvent.click(cost);
+  const usageScope = screen.getByRole("group", { name: "Usage scope" });
+  const peer = screen.getByText("Peer-reported session cost");
+  expect(peer.compareDocumentPosition(usageScope)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  expect(screen.getByText("Model cost - USD")).toBeTruthy();
+  expect(screen.getByText("$0.0250+")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+  expect(screen.getByText("Peer-reported session cost")).toBe(peer);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+  view.rerender(content());
+  expect(
+    screen.getByRole("button", { name: "Peer-reported session cost: 4 EUR" }),
+  ).toBe(cost);
+  fireEvent.keyDown(window, { code: "KeyD", ctrlKey: true, altKey: true });
+  expect(cost.textContent?.trim()).toBe("Peer cost 4 EUR");
+  fireEvent.keyDown(window, { code: "KeyD", ctrlKey: true, altKey: true });
+
+  act(() => queries.setQueryData(contextKey, context));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Cost details" })).toBe(cost),
+  );
+  expect(cost.textContent?.trim()).toBe("0.0250+");
+  expect(cost.querySelector("svg")).not.toBeNull();
+  fireEvent.click(cost);
+  expect(screen.getByText("Peer cost is partial")).toBeTruthy();
+  expect(screen.getByText("Unpriced peer model requests: 1")).toBeTruthy();
+  expect(screen.getByText("$0.0250+")).toBeTruthy();
+  view.unmount();
+  queries.clear();
+});

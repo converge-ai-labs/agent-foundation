@@ -156,6 +156,12 @@ export function ComposerStatus({
   const peerAmount = peerCost
     ? `${Intl.NumberFormat(i18n.resolvedLanguage, { maximumSignificantDigits: 8 }).format(peerCost.amount)} ${peerCost.currency}`
     : undefined;
+  const peerCostDescription = peerAmount
+    ? t("{{metric}}: {{value}}", {
+        metric: t("Peer-reported session cost"),
+        value: peerAmount,
+      })
+    : undefined;
   const hideExternalContext =
     external &&
     !debug &&
@@ -184,21 +190,17 @@ export function ComposerStatus({
             {t("Account")} <strong>{mainAccount.account_name}</strong>
           </span>
         )}
-        {peerAmount && (
-          <span
-            className={styles.metric}
-            title={t("Peer-reported session cost")}
-            aria-label={`${t("Peer-reported session cost")}: ${peerAmount}`}
-          >
-            {t("Peer cost")} <strong>{peerAmount}</strong>
-          </span>
-        )}
         {(
           [
             // The first element identifies the metric; the last is its label.
             ["Tokens", summary.tokens, t("Chat usage"), t("Tokens")],
             ["Context", contextLabel, t("Context usage"), t("Context")],
-            ["Cost", summary.cost, t("Chat usage"), t("Cost")],
+            [
+              "Cost",
+              peerAmount ?? summary.cost,
+              t("Chat usage"),
+              peerAmount ? t("Peer cost") : t("Cost"),
+            ],
           ] as const
         )
           .filter(
@@ -218,8 +220,14 @@ export function ComposerStatus({
             >
               <PopoverTrigger
                 className={styles.metric}
-                aria-label={t("{{metric}} details", { metric: name })}
-                title={t("{{metric}}: {{value}}", { metric: name, value })}
+                aria-label={
+                  (label === "Cost" && peerCostDescription) ||
+                  t("{{metric}} details", { metric: name })
+                }
+                title={
+                  (label === "Cost" && peerCostDescription) ||
+                  t("{{metric}}: {{value}}", { metric: name, value })
+                }
               >
                 {debug ? (
                   name
@@ -246,9 +254,9 @@ export function ComposerStatus({
                       />
                     </svg>
                   )
-                ) : (
+                ) : label === "Cost" && !peerAmount ? (
                   <CurrencyDollar aria-hidden />
-                )}{" "}
+                ) : null}{" "}
                 {label === "Context" &&
                 !debug &&
                 !external &&
@@ -262,7 +270,7 @@ export function ComposerStatus({
                   </span>
                 ) : (
                   <strong>
-                    {label === "Cost" && !debug
+                    {label === "Cost" && !debug && !peerAmount
                       ? value.replace(/^\$/, "")
                       : value}
                   </strong>
@@ -364,25 +372,29 @@ export function ComposerStatus({
                       </div>
                     ) : (
                       <>
+                        {label === "Cost" &&
+                          (peerAmount ||
+                            peerCoverage?.unknown_model_costs != null ||
+                            peerCoverage?.cost_partial) && (
+                            <section>
+                              <strong>{t("Peer-reported session cost")}</strong>
+                              {peerAmount && <p>{peerAmount}</p>}
+                              {peerCoverage?.cost_partial && (
+                                <p>{t("Peer cost is partial")}</p>
+                              )}
+                              {peerCoverage?.unknown_model_costs != null && (
+                                <p>
+                                  {t(
+                                    "Unpriced peer model requests: {{count}}",
+                                    {
+                                      count: peerCoverage.unknown_model_costs,
+                                    },
+                                  )}
+                                </p>
+                              )}
+                            </section>
+                          )}
                         <UsageDetails usage={usage.data} />
-                        {(peerAmount ||
-                          peerCoverage?.unknown_model_costs != null ||
-                          peerCoverage?.cost_partial) && (
-                          <section>
-                            <strong>{t("Peer-reported session cost")}</strong>
-                            {peerAmount && <p>{peerAmount}</p>}
-                            {peerCoverage?.cost_partial && (
-                              <p>{t("Peer cost is partial")}</p>
-                            )}
-                            {peerCoverage?.unknown_model_costs != null && (
-                              <p>
-                                {t("Unpriced peer model requests: {{count}}", {
-                                  count: peerCoverage.unknown_model_costs,
-                                })}
-                              </p>
-                            )}
-                          </section>
-                        )}
                       </>
                     )}
                     <ErrorNotice

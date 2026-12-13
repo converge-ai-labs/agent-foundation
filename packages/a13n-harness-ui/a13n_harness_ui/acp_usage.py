@@ -14,16 +14,98 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from a13n_harness.events import UsageReportPayload
-from a13n_harness.usage import ModelUsageRecord
+from a13n_harness.pricing import ModelCostInput, ModelPricingEntry, PricingCatalog
+from a13n_harness.usage import ModelUsageRecord, PricingStatus
 from acp.schema import Usage
 from anyio import CancelScope
 from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic_ai.usage import RequestUsage
 
 from a13n_harness_ui.acp_sessions import ACP_CLOSE_SECONDS, resolve_local_transport
-from a13n_harness_ui.configuration.models import AcpAgentResource
+from a13n_harness_ui.configuration.models import AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.storage.usage import unknown_acp_cache_counts
 from a13n_harness_ui.surfaces import ContextUsageView
+
+_ACP_PRICING_PROVIDERS: dict[AcpAgentPreset, str] = {
+    "claude_code": "anthropic",
+    "codex": "openai",
+    "gemini_cli": "google",
+    "github_copilot": "github-copilot",
+}
+
+
+def _flat_pricing(entry: ModelPricingEntry) -> ModelPricingEntry:
+    # A peer prompt aggregates multiple requests with unknown individual sizes.
+    if not any(rule.max_input_tokens is not None or any(price.tiers for price in rule.prices) for rule in entry.rules):
+        return entry
+    return entry.model_copy(
+        update={
+            "rules": tuple(
+                rule.model_copy(
+                    update={
+                        "max_input_tokens": None,
+                        "prices": tuple(price.model_copy(update={"tiers": ()}) for price in rule.prices),
+                    }
+                )
+                for rule in entry.rules
+            )
+        }
+    )
+
+
+def estimate_acp_usage(
+    record: ModelUsageRecord, *, catalog: PricingCatalog | None, preset: AcpAgentPreset
+) -> ModelUsageRecord:
+    """Value a peer's aggregate token counts at the Run catalog's base rates."""
+    usage = record.request_usage
+    clamped_read = min(usage.cache_read_tokens, usage.input_tokens)
+    clamped_write = min(usage.cache_write_tokens, usage.input_tokens - clamped_read)
+    clamped_reasoning = min(usage.details.get("thoughts_tokens", 0), usage.output_tokens)
+    est_usage = RequestUsage(
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        output_reasoning_tokens=clamped_reasoning,
+        cache_read_tokens=clamped_read,
+        cache_write_tokens=clamped_write,
+        input_audio_tokens=usage.input_audio_tokens,
+        cache_audio_read_tokens=usage.cache_audio_read_tokens,
+        output_audio_tokens=usage.output_audio_tokens,
+    )
+    model_ref = (record.model_name or "").strip()
+    status: PricingStatus = "not_reached"
+    revision = None
+    quote = None
+    if catalog is not None and model_ref and record.usage_status != "unavailable" and est_usage.has_values():
+        revision = catalog.revision
+        status = "declined"
+        value = ModelCostInput(
+            model_name=record.model_name,
+            provider_name=record.provider_name,
+            provider_url=None,
+            request_started_at=record.request_started_at or record.response_timestamp,
+            response_timestamp=record.response_timestamp,
+            usage=est_usage,
+            service_tier=None,
+        )
+        try:
+            provider = _ACP_PRICING_PROVIDERS.get(preset) if ":" not in model_ref else None
+            entry = catalog.resolve(model_ref, provider=provider) if provider is not None else None
+            if entry is None:
+                entry = catalog.resolve(model_ref)
+            if entry is not None:
+                quote = _flat_pricing(entry).quote(value, source="catalog", revision=revision)
+        except Exception:
+            status = "failed"
+    return record.model_copy(
+        update={
+            "request_usage": usage.model_copy(update={"cost": quote.cost_usd if quote is not None else None}),
+            "cost_source": "catalog" if quote is not None else "unknown",
+            "pricing_status": "applied" if quote is not None else status,
+            "pricing_revision": quote.pricing_revision if quote is not None else revision,
+            "pricing_rule_id": quote.rule_id if quote is not None else None,
+        }
+    )
 
 
 @dataclass(slots=True)
