@@ -5103,6 +5103,7 @@
   "{{count}} recurrences_one": "{{count}} recurrence",
   "{{count}} recurrences_other": "{{count}} recurrences",
   "Trace attributes (optional)": "Trace attributes (optional)",
+  "Skills (optional)": "Skills (optional)",
   "Enter up to eight exact key:value filters, one per line. All filters must match.": "Enter up to eight exact key:value filters, one per line. All filters must match.",
   "order.id:123": "order.id:123",
   "Focus window": "Focus window",
@@ -5283,5 +5284,9 @@
   "audit.invite_link.redeem": "Joined via invite link",
   "resource.invite_link": "Invite link",
   "{{count}} links on this page_one": "{{count}} link on this page",
-  "{{count}} links on this page_other": "{{count}} links on this page"
+  "{{count}} links on this page_other": "{{count}} links on this page",
+  "Accessed Skill": "Accessed Skill",
+  "An observed read does not prove successful Skill use. All supplied filters must match.": "An observed read does not prove successful Skill use. All supplied filters must match.",
+  "Available Skill": "Available Skill",
+  "Exact recorded name, not a managed Skill ID. Only retained names match.": "Exact recorded name, not a managed Skill ID. Only retained names match."
 }
