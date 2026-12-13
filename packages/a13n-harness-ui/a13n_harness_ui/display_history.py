@@ -62,7 +62,8 @@ def import_display_history(messages: Sequence[ModelMessage], *, position_offset:
     Imported rows retain their original message/part coordinates. They contain
     presentation data, not serialized native messages or executable model state.
     """
-    from a13n_harness_ui.thread_projection import _additional_input_count, _message_entry, _transcript_turns
+    # Storage imports DisplayHistory while initializing the types used by projection.
+    from a13n_harness_ui.transcript_entries import additional_input_count, message_entry, transcript_turns
 
     completed = tuple(
         position
@@ -71,11 +72,11 @@ def import_display_history(messages: Sequence[ModelMessage], *, position_offset:
     )
     turns = {
         turn.input_position: turn
-        for turn in _transcript_turns(tuple(messages), completed, position_offset=position_offset)
+        for turn in transcript_turns(tuple(messages), completed, position_offset=position_offset)
     }
     items: list[Item] = []
     for position, message in enumerate(messages):
-        entry = _message_entry(position, message).model_dump(mode="json")
+        entry = message_entry(position, message).model_dump(mode="json")
         # The transcript DTO bounds previews. Inspection resolves the original full
         # text, stored once in this compact row, never a truncated preview.
         if isinstance(message, ModelResponse):
@@ -83,7 +84,7 @@ def import_display_history(messages: Sequence[ModelMessage], *, position_offset:
                 if isinstance(part, TextPart):
                     entry["parts"][index]["text"] = part.content
                     entry["parts"][index]["text_truncated"] = False
-        content = {"entry": entry, "steering_count": _additional_input_count((message,))}
+        content = {"entry": entry, "steering_count": additional_input_count((message,))}
         if isinstance(message, ModelResponse):
             content["response_state"] = message.state
         if position in turns:

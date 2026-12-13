@@ -453,7 +453,7 @@ def test_tool_result_does_not_renumber_later_text_parts() -> None:
 def test_imported_turns_preserve_native_output_and_completion_semantics(closing: str) -> None:
     from a13n_harness_ui.display_history import import_display_history
     from a13n_harness_ui.display_projection import display_turns
-    from a13n_harness_ui.thread_projection import _transcript_turns
+    from a13n_harness_ui.transcript_entries import transcript_turns
 
     history = [ModelRequest(parts=[UserPromptPart("Question")]), ModelResponse(parts=[TextPart("Answer")])]
     completed = ()
@@ -467,7 +467,7 @@ def test_imported_turns_preserve_native_output_and_completion_semantics(closing:
         history[-1].metadata = {"a13n.harness-ui.completed": True}
         completed = (1,)
         history.append(ModelRequest(parts=[UserPromptPart("Steer")], metadata={"a13n.steering-run": "run-one"}))
-    assert display_turns(import_display_history(history)) == _transcript_turns(tuple(history), completed)
+    assert display_turns(import_display_history(history)) == transcript_turns(tuple(history), completed)
 
 
 def test_saved_run_errors_are_inspectable_without_renumbering_text_parts():

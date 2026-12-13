@@ -32,12 +32,12 @@ def _event(reference):
     )
 
 
-async def _original(app, thread_id, *, count=1):
+async def _original(app, thread_id, *, count=1, run_id="run-original"):
     original = AppSnapshot(
         connection_generation="connection-original",
         app_id="app-original",
         thread_id=thread_id,
-        run_id="run-original",
+        run_id=run_id,
         tool_call_id="call-original",
         server_id="mcp-original",
         tool={"name": "counter"},
@@ -280,3 +280,132 @@ async def test_child_membership_pages_resumed_displays_and_reopens_selected_chec
         operator._active.pop(resumed.execution_id)
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
         assert (await app.open_mcp_app("thread_childapp", reference)).reference == reference
+
+
+@pytest.mark.parametrize(
+    ("status", "revision_failure"),
+    [
+        ("succeeded", None),
+        ("failed", None),
+        ("cancelled", None),
+        ("succeeded", "error"),
+        ("failed", "error"),
+        ("succeeded", "cancel"),
+    ],
+)
+async def test_child_terminal_transition_retains_mcp_app_membership(tmp_path, monkeypatch, status, revision_failure):
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from a13n_harness_ui.surfaces import RootOperationStatus
+    from anyio import CancelScope, Event, fail_after
+    from anyio.lowlevel import checkpoint
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    from .test_dynamic_subagents import returned
+
+    started, finish_model = Event(), Event()
+
+    async def model(messages, info):
+        if "send_parent_message" in {tool.name for tool in info.function_tools}:
+            yield "Child is running. "
+            started.set()
+            await finish_model.wait()
+            if status == "failed":
+                raise RuntimeError("injected model failure")
+            yield "Child completed."
+        elif not returned(messages):
+            yield {0: DeltaToolCall(name="spawn_subagent", json_args='{"name":"worker","prompt":"Work"}')}
+        else:
+            yield "Parent finished"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    root = _write_configuration(tmp_path, allow_agent_creation=True)
+    with root.open("a") as config:
+        config.write("subagents:\n  dynamic: {enabled: true}\nwebui:\n  mcp_apps: {enabled: true}\n")
+    settings = _settings(tmp_path / "state")
+    async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
+        parent = await app.create_thread()
+        reference = None
+        assert app._mcp_apps is not None
+
+        async def observe(item, *, thread_id, run_id, context):
+            nonlocal reference
+            if thread_id == parent.thread_id or reference is not None:
+                return ()
+            reference = await _original(app, thread_id, run_id=run_id)
+            return (_event(reference),)
+
+        monkeypatch.setattr(app._mcp_apps, "observe", observe)
+        # Keep this test on the child lifecycle; completion delivery to the
+        # parent is independently exercised by test_subagent_delivery.py.
+        monkeypatch.setattr(app._subagent_operator, "_deliver_parent", AsyncMock())
+        cancellation = CancelScope()
+        segment_returned = Event()
+        if revision_failure == "cancel":
+            execute_segment = app._subagent_operator._execute_segment
+
+            async def execute_cancellable(*args):
+                with cancellation:
+                    await execute_segment(*args)
+                segment_returned.set()
+
+            monkeypatch.setattr(app._subagent_operator, "_execute_segment", execute_cancellable)
+        receipt = await app.submit_thread(thread_id=parent.thread_id, prompt="Start child")
+        settled = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+        assert settled.status is RootOperationStatus.completed
+        with fail_after(10):
+            await started.wait()
+        (head,) = (await app.query_child_executions(parent_thread_id=parent.thread_id)).executions
+        active = app._subagent_operator._active[head.execution_id]
+        assert reference is not None
+        assert active.display.mcp_apps == (reference,)
+        assert (await app.open_mcp_app(head.child_thread_id, reference)).reference == reference
+
+        statuses = []
+        finish = app._store.child_executions.finish
+
+        async def record_finish(**kwargs):
+            statuses.append(kwargs["status"])
+            return await finish(**kwargs)
+
+        monkeypatch.setattr(app._store.child_executions, "finish", record_finish)
+        if revision_failure:
+            executions = app._tool_executions
+            owner = executions.state(head.child_thread_id)
+            committed_heads = []
+
+            async def compare_revision(snapshot):
+                committed_heads.append(await app._store.child_executions.get(head.execution_id))
+                if revision_failure == "cancel":
+                    cancellation.cancel()
+                    await checkpoint()
+                raise ValueError("injected comparison failure")
+
+            monkeypatch.setattr(owner, "checkpoint_revision", compare_revision)
+
+        if status == "cancelled":
+            assert (
+                await app.cancel_child_execution(parent_thread_id=parent.thread_id, execution_id=head.execution_id)
+            ).accepted
+        else:
+            finish_model.set()
+        with fail_after(10):
+            await active.done.wait()
+        if revision_failure == "cancel":
+            with fail_after(10):
+                await segment_returned.wait()
+            assert cancellation.cancelled_caught
+        assert statuses == [status]
+        if revision_failure:
+            (committed,) = committed_heads
+            assert committed is not None and committed.status == status and committed.selected_checkpoint is not None
+
+    async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
+        saved = await app._store.child_executions.get(head.execution_id)
+        assert saved is not None and saved.status == status
+        stored_checkpoint = await app._store.read_child_checkpoint(saved)
+        assert stored_checkpoint.terminal
+        assert stored_checkpoint.display.mcp_apps == (reference,)
+        assert (await app.open_mcp_app(head.child_thread_id, reference)).reference == reference

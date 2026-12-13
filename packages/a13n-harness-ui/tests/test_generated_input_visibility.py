@@ -17,7 +17,7 @@ from a13n_harness.tools._output import TOOL_CONTENT_METADATA_KEY, tool_execution
 from a13n_harness.toolsets.codeact import CodeActPolicyToolset, CodeActToolPolicy
 from a13n_harness_ui.conversation import ConversationExcerpt, checkpoint_excerpt
 from a13n_harness_ui.display_history import DisplayHistoryCollector, saved_display_history, with_display_history
-from a13n_harness_ui.thread_projection import _message_entry, _transcript_turns
+from a13n_harness_ui.transcript_entries import message_entry, transcript_turns
 from a13n_stream_protocol import AUTHORED_INPUT_EVENT_NAMES, HarnessAguiObserver
 from PIL import Image
 from pydantic_ai import BinaryContent, RunContext, TextContent, ToolReturn
@@ -169,9 +169,9 @@ async def test_supplemental_content_never_becomes_authored_input(runner: bool, s
         if part.kind in {"user", "media"} and part.metadata.display
     ] == ["same", "same"]
     for history in (state.message_history,):
-        assert [turn.preview for turn in _transcript_turns(history)] == ["same", "same"]
+        assert [turn.preview for turn in transcript_turns(history)] == ["same", "same"]
         assert checkpoint_excerpt(ConversationExcerpt(), history).latest_input == "same"
-        parts = [part for index, message in enumerate(history) for part in _message_entry(index, message).parts]
+        parts = [part for index, message in enumerate(history) for part in message_entry(index, message).parts]
         visible_users = [part for part in parts if part.kind in {"user", "media"} and part.metadata.display]
         assert [part.text for part in visible_users] == ["same", "same"]
         assert any(part.kind == "tool_result" for part in parts)
@@ -207,10 +207,10 @@ async def test_resumed_external_supplement_is_hidden_without_hiding_the_tool_res
     assert result.output_or_raise() == "done"
     assert supplied.content == "real input"
     state = HarnessState.model_validate_json(result.state.model_dump_json())
-    assert [turn.preview for turn in _transcript_turns(state.message_history)] == ["real input"]
+    assert [turn.preview for turn in transcript_turns(state.message_history)] == ["real input"]
     assert checkpoint_excerpt(ConversationExcerpt(), state.message_history).latest_input == "real input"
     parts = [
-        part for index, message in enumerate(state.message_history) for part in _message_entry(index, message).parts
+        part for index, message in enumerate(state.message_history) for part in message_entry(index, message).parts
     ]
     assert [part.text for part in parts if part.kind == "user" and part.metadata.display] == ["real input"]
     assert any(part.kind == "tool_result" and part.value == "external result" for part in parts)
@@ -305,5 +305,5 @@ async def test_inline_deferred_media_preserves_structured_execution_and_safe_obs
     assert supplied.return_value == {"values": [2, 3]}
     assert supplied.content is not None
     state = HarnessState.model_validate_json(run.result.state.model_dump_json())
-    assert [turn.preview for turn in _transcript_turns(state.message_history)] == ["real input"]
+    assert [turn.preview for turn in transcript_turns(state.message_history)] == ["real input"]
     assert checkpoint_excerpt(ConversationExcerpt(), state.message_history).latest_input == "real input"

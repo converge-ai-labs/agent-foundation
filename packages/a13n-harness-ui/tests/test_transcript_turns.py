@@ -10,7 +10,7 @@ from a13n_harness_ui.display_history import (
     with_display_history,
 )
 from a13n_harness_ui.display_projection import display_entries, display_turns
-from a13n_harness_ui.thread_projection import _transcript_turns
+from a13n_harness_ui.transcript_entries import transcript_turns
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.messages import (
     ModelRequest,
@@ -56,7 +56,7 @@ def test_app_presentations_are_turn_boundaries_independent_of_execution_pages():
         ),
         ModelResponse(parts=[TextPart("Counter is ready")]),
     )
-    turn = _transcript_turns(messages, (3,))[0]
+    turn = transcript_turns(messages, (3,))[0]
     assert turn.app_positions == (2,)
     assert turn.input_position == 0 and turn.output_position == 3
 
@@ -109,13 +109,13 @@ def test_steering_context_and_hidden_input_do_not_start_turns():
         input_message("Same input", "second"),
         ModelResponse(parts=[TextPart("Next answer")]),
     )
-    turns = _transcript_turns(messages, (5, 7))
+    turns = transcript_turns(messages, (5, 7))
     assert [(turn.turn_id, turn.input_position, turn.end_position, turn.final_position) for turn in turns] == [
         ("first", 0, 6, 5),
         ("second", 6, 8, 7),
     ]
     assert turns[0].steering_count == 1
-    assert _transcript_turns(messages)[0].final_position is None
+    assert transcript_turns(messages)[0].final_position is None
 
 
 def test_multiple_parts_and_attachment_only_input_are_single_turns():
@@ -144,7 +144,7 @@ def test_multiple_parts_and_attachment_only_input_are_single_turns():
     )
     from a13n_harness_ui.display_projection import display_turns
 
-    turns = _transcript_turns((message, attachment))
+    turns = transcript_turns((message, attachment))
     assert display_turns(import_display_history((message, attachment))) == turns
     assert [(turn.turn_id, turn.preview) for turn in turns] == [
         ("multipart", "First Second"),
@@ -163,7 +163,7 @@ def test_completion_preserves_legacy_envelope_and_never_changes_model_messages()
 
 
 def test_legacy_closing_output_is_readable_without_claiming_success():
-    turns = _transcript_turns(
+    turns = transcript_turns(
         (
             input_message("Question", "first"),
             ModelResponse(parts=[TextPart("Progress"), ToolCallPart("read", {})]),
@@ -180,7 +180,7 @@ def test_legacy_closing_output_is_readable_without_claiming_success():
 
 
 def test_completed_output_preview_is_bounded_and_excludes_reasoning():
-    turn = _transcript_turns(
+    turn = transcript_turns(
         (
             input_message("Question", "first"),
             ModelResponse(parts=[ThinkingPart("Private"), TextPart("Answer " * 200)]),
@@ -198,5 +198,5 @@ def test_content_source_identity_deduplicates_additional_input_parts_across_requ
     first = input_message("First part", "additional")
     second = input_message("Second part", "additional")
     first.metadata = second.metadata = {"a13n.steering-run": "run-1"}
-    turn = _transcript_turns((input_message("Question", "first"), first, second))[0]
+    turn = transcript_turns((input_message("Question", "first"), first, second))[0]
     assert turn.steering_count == 1

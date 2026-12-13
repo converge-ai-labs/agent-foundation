@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from a13n_harness import HarnessEvent
 from a13n_harness_ui.thread_files import ThreadFiles
-from a13n_harness_ui.thread_projection import _request_parts
 from a13n_harness_ui.tool_images import ToolImageCollector, tool_image_unavailable, tool_images
+from a13n_harness_ui.transcript_entries import _request_parts
 from PIL import Image
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import FunctionToolResultEvent, ModelMessagesTypeAdapter, ModelRequest, ToolReturnPart

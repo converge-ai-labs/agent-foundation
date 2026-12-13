@@ -10,7 +10,7 @@ from a13n_harness_ui.display_history import _message_digest, import_display_hist
 from a13n_harness_ui.storage import ObjectKind, StoredContinuation
 from a13n_harness_ui.storage.continuations import read_continuation
 from a13n_harness_ui.storage.read_models import project_continuation
-from a13n_harness_ui.thread_projection import _transcript_turns
+from a13n_harness_ui.transcript_entries import transcript_turns
 from a13n_harness_ui.webui import create_webui
 from pydantic_ai.messages import (
     ModelRequest,
@@ -134,7 +134,7 @@ async def test_history_http_pages_and_originals_never_rewrite_selected_storage(t
                 ).hexdigest(),
             }
         ).model_dump(mode="json")
-        for turn in _transcript_turns(tuple(history))
+        for turn in transcript_turns(tuple(history))
     ]
 
     base = f"/api/threads/{selected.thread_id}"

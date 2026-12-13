@@ -155,8 +155,6 @@ from a13n_harness_ui.tool_evidence import ToolEvidenceCollector
 from a13n_harness_ui.tool_executions import ToolExecutions
 from a13n_harness_ui.tool_images import ToolImageCollector
 
-_DEFAULT_PROJECT_CONTINUATION = project_continuation
-
 
 @dataclass(frozen=True, slots=True)
 class RootContinuationSelection:
@@ -1023,16 +1021,17 @@ class RootRunExecutor:
                 # Admission without a prompt is an explicit deferred/planned continuation;
                 # an ordinary prompt can never reactivate a checkpointed Goal.
                 selected_goal = saved_goal(previous_state) if admission.prompt is None else goal
-                state, saved = detach_display_history(previous_state)
-                saved_tail = archive.tail if archive is not None else saved
+                saved_tail = archive.tail if archive is not None else None
                 history_for_display = (
-                    state.message_history if saved_tail is None or saved_tail.pending_response is not None else ()
+                    previous_state.message_history
+                    if saved_tail is None or saved_tail.pending_response is not None
+                    else ()
                 )
                 display = DisplayHistoryCollector(history_for_display, saved_tail)
                 # The collector owns inspection history during execution. Native
                 # snapshots need not repeatedly decode and serialize that history;
                 # _select_state reattaches it at every durable root boundary.
-                state = with_goal(state, selected_goal)
+                state = with_goal(previous_state, selected_goal)
                 return state, selected_goal, display
 
             # These detached snapshots can be large. Join preparation before any
@@ -1950,11 +1949,7 @@ class RootRunExecutor:
                 created_at=datetime.now(UTC),
             )
             completions = tool_completions if tool_completions is not None else state_completion_ids(state)
-            projected = (
-                project_continuation(continuation, messages=messages)
-                if project_continuation is _DEFAULT_PROJECT_CONTINUATION
-                else project_continuation(continuation)
-            )
+            projected = project_continuation(continuation, messages=messages)
             return continuation, projected, completions
 
         try:
@@ -1978,6 +1973,7 @@ class RootRunExecutor:
                     compaction_settlement=settlement,
                     tool_completions=completions,
                 )
+                # The CAS is already committed; this only updates the revision cache.
                 if terminal and self._tool_executions is not None:
                     await self._tool_executions.mark_state_persisted(thread.thread_id, state)
                 # Only this Run's previous successful checkpoint is replaceable.

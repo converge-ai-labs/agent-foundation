@@ -9,8 +9,8 @@ from a13n_harness import HarnessEvent
 from a13n_harness.toolsets.events import FileEditAppliedEvent
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-from a13n_harness_ui.thread_projection import _request_parts, _response_part
 from a13n_harness_ui.tool_evidence import ToolEvidenceCollector, applied_edit
+from a13n_harness_ui.transcript_entries import _request_parts, _response_part
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
     ModelMessagesTypeAdapter,

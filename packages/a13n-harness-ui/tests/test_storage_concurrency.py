@@ -220,3 +220,36 @@ async def test_read_burst_waits_outside_pool_timeout(tmp_path: Path, monkeypatch
         assert completed == set(range(32))
         await repository.set("after-burst", "model")
         assert await repository.get("after-burst") == "model"
+
+
+async def test_deletion_preview_reads_thread_roles_from_one_sqlite_snapshot(tmp_path, monkeypatch):
+    from a13n_harness_ui.storage import open_local_store
+    from a13n_harness_ui.storage.models import ThreadRecord
+    from a13n_harness_ui.storage.repositories import ThreadRepository
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from .test_thread_repository import _configuration, _initial
+
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        root = await store.threads.create(thread_id="parent", configuration=_configuration(), initial_state=_initial())
+        async with open_database(store.layout.database, store.settings) as other:
+            remote = ThreadRepository(other.sessions)
+            get = AsyncSession.get
+            promoted = False
+
+            async def get_and_promote(self, entity, ident, **kwargs):
+                nonlocal promoted
+                record = await get(self, entity, ident, **kwargs)
+                if entity is ThreadRecord and ident == root.thread_id and not promoted:
+                    promoted = True
+                    assert await remote.promote_coordinator(root.thread_id)
+                return record
+
+            monkeypatch.setattr(AsyncSession, "get", get_and_promote)
+            preview_options = dict(
+                active_root_ids=lambda _: frozenset(), active_execution_ids=frozenset(), busy_thread_ids=frozenset()
+            )
+            snapshot = await store.threads.deletion_preview(root.thread_id, **preview_options)
+            assert promoted
+            assert snapshot.role == "ordinary"
+            assert (await store.threads.deletion_preview(root.thread_id, **preview_options)).role == "coordinator"

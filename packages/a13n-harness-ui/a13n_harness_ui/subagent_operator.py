@@ -257,7 +257,7 @@ class _ActiveSegment:
     run_checkpoint: ObjectRef | None = None
     checkpoint_run_id: str | None = None
     cleanup_succeeded: bool = False
-    status: Literal["running", "cancelling", "succeeded", "cancelled"] = "running"
+    status: Literal["running", "cancelling", "succeeded", "cancelled", "failed"] = "running"
     settlement_lock: Lock = field(default_factory=Lock)
 
 
@@ -1721,6 +1721,9 @@ class HarnessUiSubagentOperator(SubagentOperator):
         except OperationalError:
             raise
         except BaseException as exc:
+            if active.status not in {"running", "cancelling"} and isinstance(exc, get_cancelled_exc_class()):
+                # Cancellation after settlement cannot change the durable outcome.
+                raise
             finish_operation(
                 span,
                 status="lost" if isinstance(exc, get_cancelled_exc_class()) else "failed",
@@ -1979,7 +1982,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         if result.status == "completed":
             state = result.state
             assert state is not None
-            terminal_display = _with_completion(display, output=result.output)
+            terminal_display = _with_completion(display, initial=prepared.display, output=result.output)
             try:
                 checkpoint = await self._publish_checkpoint_object(
                     prepared=prepared,
@@ -2005,8 +2008,6 @@ class HarnessUiSubagentOperator(SubagentOperator):
                         tool_completions=completions,
                     )
                     active.status = status
-                if self._tool_executions is not None:
-                    await self._tool_executions.mark_state_persisted(head.child_thread_id, state)
             except OperationalError:
                 raise
             except BaseException as exc:
@@ -2016,6 +2017,8 @@ class HarnessUiSubagentOperator(SubagentOperator):
                     expected_checkpoint=expected,
                 )
                 return (_child_run_error(head, result.run_id, failure),)
+            if self._tool_executions is not None:
+                await self._tool_executions.mark_state_persisted(head.child_thread_id, state)
             return terminal_events
 
         if result.status == "failed":
@@ -2025,6 +2028,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 prepared=prepared,
                 result=result,
                 display=terminal_display,
+                active=active,
                 status="failed",
                 failure=failure,
                 expected=expected,
@@ -2034,11 +2038,12 @@ class HarnessUiSubagentOperator(SubagentOperator):
             return terminal_events
 
         if result.status == "cancelled":
-            terminal_display = _with_completion(display, output=None)
+            terminal_display = _with_completion(display, initial=prepared.display, output=None)
             await self._finish_non_success(
                 prepared=prepared,
                 result=result,
                 display=terminal_display,
+                active=active,
                 status="cancelled",
                 failure=None,
                 expected=expected,
@@ -2058,6 +2063,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         prepared: _PreparedSegment,
         result: HarnessRunResult[Any],
         display: CompactChildDisplay,
+        active: _ActiveSegment,
         status: Literal["failed", "cancelled"],
         failure: SafeFailure | None,
         expected: ObjectRef | None,
@@ -2095,6 +2101,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
             failure=failure,
             tool_completions=completions,
         )
+        active.status = status
         if checkpoint is not None and state is not None and self._tool_executions is not None:
             await self._tool_executions.mark_state_persisted(head.child_thread_id, state)
 
@@ -2787,17 +2794,28 @@ def _deny_deferred(requests: DeferredToolRequests) -> DeferredToolResume:
     )
 
 
-def _with_completion(display: CompactChildDisplay, *, output: object) -> CompactChildDisplay:
+def _last_reply(display: CompactChildDisplay) -> CompactChildActivity | None:
+    return next(
+        (item for item in reversed(display.activities) if item.kind == "text" and item.subagent_run_id is None), None
+    )
+
+
+def _with_completion(
+    display: CompactChildDisplay, *, initial: CompactChildDisplay, output: object
+) -> CompactChildDisplay:
     activities = list(display.activities)
     final_answer = display.final_answer
     if isinstance(output, str) and output:
         final_answer = output
-        if not (activities and activities[-1].kind == "text" and activities[-1].text == output):
-            activities.append(CompactChildActivity(kind="text", text=output[:_MAX_ACTIVITY_TEXT]))
+        text = _append_bounded("", output)
+        last_reply = _last_reply(display)
+        # The compactor retains prior activity objects; a previous segment's
+        # final text is not evidence that this segment streamed an answer.
+        if last_reply is None or last_reply is _last_reply(initial) or last_reply.text != text:
+            activities.append(CompactChildActivity(kind="text", text=text))
     activities.append(CompactChildActivity(kind="completion"))
-    return CompactChildDisplay(
-        activities=tuple(activities[-_MAX_DISPLAY_ACTIVITIES:]),
-        final_answer=final_answer,
+    return display.model_copy(
+        update={"activities": tuple(activities[-_MAX_DISPLAY_ACTIVITIES:]), "final_answer": final_answer}
     )
 
 
@@ -2805,10 +2823,7 @@ def _with_failure(display: CompactChildDisplay, failure: SafeFailure) -> Compact
     # Keep the original SafeFailure for settlement; only the compact display
     # uses the existing explicitly marked failure preview.
     activities = [*display.activities, CompactChildActivity(kind="failure", text=_surface_failure(failure).message)]
-    return CompactChildDisplay(
-        activities=tuple(activities[-_MAX_DISPLAY_ACTIVITIES:]),
-        final_answer=display.final_answer,
-    )
+    return display.model_copy(update={"activities": tuple(activities[-_MAX_DISPLAY_ACTIVITIES:])})
 
 
 def _activity_snapshot(display: CompactChildDisplay) -> SubagentActivitySnapshot | None:
