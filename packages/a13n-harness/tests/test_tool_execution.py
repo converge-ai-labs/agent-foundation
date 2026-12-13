@@ -392,6 +392,7 @@ async def test_failed_admission_storage_never_dispatches_effect_and_releases_sco
     assert result.record.status == "failed"
     assert result.record.error == "Tool execution failed."
     assert not dispatched and released
+    assert runtime.accepting
     await runtime.close()
 
 
@@ -1012,21 +1013,11 @@ async def test_definite_admission_rejection_releases_capacity_without_poisoning_
     await runtime.close()
 
 
-async def test_recovered_supervision_does_not_wait_for_a_later_sequential_call():
+def _resumable_shell_execution(*, sequential: bool = False) -> StoredToolExecution:
     from a13n_harness.environment.process_recovery import EnvdProcessState, ShellExecutionState
     from a13n_harness.environment.retention import EnvironmentOutputPolicy
     from a13n_harness.tool_execution import ToolExecutionRecord
 
-    runtime = ToolExecutionRuntime()
-    entered, recovered = asyncio.Event(), asyncio.Event()
-
-    async def later_call():
-        entered.set()
-        # A Host's durable ordering check waits for an older retained execution.
-        await recovered.wait()
-
-    later = asyncio.create_task(runtime.inline(later_call, thread_id="thread-a", sequential=True))
-    await entered.wait()
     record = ToolExecutionRecord(
         execution_id="exec-recovered",
         thread_id="thread-a",
@@ -1034,6 +1025,7 @@ async def test_recovered_supervision_does_not_wait_for_a_later_sequential_call()
         tool_call_id="call-old",
         tool_name="shell_exec",
         status="running",
+        sequential=sequential,
     )
     shell = ShellExecutionState(
         mount_name="workspace",
@@ -1046,12 +1038,100 @@ async def test_recovered_supervision_does_not_wait_for_a_later_sequential_call()
         ),
     )
 
+    return StoredToolExecution(record, shell=shell)
+
+
+@pytest.mark.parametrize("cancel_requested", [False, True])
+async def test_immediately_yielded_recovery_releases_claim_and_order_slot(cancel_requested):
+    runtime = ToolExecutionRuntime()
+    execution = _resumable_shell_execution(sequential=True)
+    record = execution.record
+    await runtime.store.save(execution)
+    supervised, released = [], []
+
+    async def supervise():
+        supervised.append(record.execution_id)
+        raise asyncio.CancelledError
+
+    async def release():
+        released.append(record.execution_id)
+
+    async def later_call():
+        return "later output"
+
+    runtime.resume_shell(execution, supervise, release_ownership=release)
+    runtime.yield_recoverable()
+    if cancel_requested:
+        runtime.request_cancellation(record.thread_id, record.execution_id)
+    async with asyncio.timeout(2):
+        await runtime.join()
+        assert await runtime.inline(later_call, thread_id=record.thread_id, sequential=True) == "later output"
+
+    assert released == [record.execution_id]
+    saved = await runtime.result(record.thread_id, record.execution_id)
+    if cancel_requested:
+        assert supervised == [record.execution_id]
+        assert saved.record.status == "cancelled"
+    else:
+        assert supervised == []
+        assert saved == execution
+    assert await runtime.close() == ()
+
+
+async def test_published_recovery_result_is_visible_while_owner_drains():
+    completed = []
+    runtime = ToolExecutionRuntime(on_completed=completed.append)
+    execution = _resumable_shell_execution()
+    record = execution.record
+    releasing, finish_release = asyncio.Event(), asyncio.Event()
+
+    async def supervise():
+        return "original output"
+
+    async def release():
+        releasing.set()
+        await finish_release.wait()
+
+    runtime.resume_shell(execution, supervise, release_ownership=release)
+    try:
+        async with asyncio.timeout(2):
+            await releasing.wait()
+            saved = await runtime.result(record.thread_id, record.execution_id)
+            assert saved.record.status == "succeeded"
+            assert saved.result == "original output"
+            join = asyncio.create_task(runtime.join())
+            await asyncio.sleep(0)
+            assert not join.done()
+            assert await runtime.close(timeout_seconds=0) == (record.execution_id,)
+            assert not join.done()
+            finish_release.set()
+            await join
+            assert completed == [saved.record]
+    finally:
+        finish_release.set()
+        assert await runtime.close() == ()
+
+
+async def test_recovered_supervision_does_not_wait_for_a_later_sequential_call():
+    runtime = ToolExecutionRuntime()
+    entered, recovered = asyncio.Event(), asyncio.Event()
+
+    async def later_call():
+        entered.set()
+        # A Host's durable ordering check waits for an older retained execution.
+        await recovered.wait()
+
+    later = asyncio.create_task(runtime.inline(later_call, thread_id="thread-a", sequential=True))
+    await entered.wait()
+    execution = _resumable_shell_execution()
+    record = execution.record
+
     async def supervise():
         recovered.set()
         return "original output"
 
     try:
-        runtime.resume_shell(StoredToolExecution(record, shell=shell), supervise)
+        runtime.resume_shell(execution, supervise)
         async with asyncio.timeout(2):
             await later
             await runtime.join()

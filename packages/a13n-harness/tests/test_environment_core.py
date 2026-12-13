@@ -404,6 +404,40 @@ async def test_environment_run_callback_entry_failure_only_unwinds_admitted_call
     assert events == ["enter:first", "enter:failing", "exit:first"]
 
 
+async def test_cleanup_failure_preserves_caller_cancellation() -> None:
+    from a13n_harness.environment._cleanup import _await_cleanup_shielded
+
+    entered, finish = asyncio.Event(), asyncio.Event()
+    failure = ValueError("cleanup failed")
+
+    async def cleanup() -> None:
+        entered.set()
+        await finish.wait()
+        raise failure
+
+    async with asyncio.timeout(2):
+        parent = asyncio.create_task(_await_cleanup_shielded(cleanup()))
+        await entered.wait()
+        parent.cancel("caller cancelled")
+        finish.set()
+        with pytest.raises(BaseExceptionGroup, match="Environment cancellation and cleanup failed") as exc_info:
+            await parent
+    cancellation, error = exc_info.value.exceptions
+    assert isinstance(cancellation, asyncio.CancelledError)
+    assert str(cancellation) == "caller cancelled"
+    assert error is failure
+
+
+async def test_cleanup_failure_is_raised_when_caller_is_not_cancelled() -> None:
+    from a13n_harness.environment._cleanup import _await_cleanup_shielded
+
+    async def cleanup() -> None:
+        raise ValueError("cleanup failed")
+
+    with pytest.raises(ValueError, match="cleanup failed"):
+        await _await_cleanup_shielded(cleanup())
+
+
 async def test_environment_run_callback_cleanup_continues_after_failure() -> None:
     events: list[str] = []
 

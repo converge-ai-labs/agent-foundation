@@ -53,7 +53,6 @@ from a13n_harness.usage import (
     ProviderUsage,
     ProviderUsageRecord,
 )
-from pydantic_ai import BinaryContent
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
@@ -206,19 +205,6 @@ def _tool_contents(messages: list[list[ModelMessage]]) -> list[Any]:
         for part in message.parts
         if isinstance(part, ToolReturnPart)
     ]
-
-
-def _native_binary(messages: list[list[ModelMessage]]) -> list[BinaryContent]:
-    output: list[BinaryContent] = []
-    for call in messages:
-        for message in call:
-            if not isinstance(message, ModelRequest):
-                continue
-            for part in message.parts:
-                if not isinstance(part, ToolReturnPart) or not isinstance(part.content, list):
-                    continue
-                output.extend(item for item in part.content if isinstance(item, BinaryContent))
-    return output
 
 
 async def _body(*chunks: bytes) -> AsyncIterator[bytes]:

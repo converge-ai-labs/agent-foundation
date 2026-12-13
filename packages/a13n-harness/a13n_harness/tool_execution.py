@@ -455,6 +455,8 @@ class ToolExecutionRuntime:
         self.reports_background_completions = reports_background_completions
         self._handoff_mcp_tasks = handoff_mcp_tasks
         self._live: dict[str, _LiveExecution] = {}
+        # Owners may still release a Host claim after results move out of the live projection.
+        self._owner_tasks: dict[asyncio.Task[None], str] = {}
         self._rejected = MemoryToolExecutionStore()
         self._unpublished = MemoryToolExecutionStore()
         self._closing = False
@@ -524,7 +526,7 @@ class ToolExecutionRuntime:
         live = _LiveExecution(record)
         self._live[record.execution_id] = live
         slot = self._reserve(thread_id, sequential=sequential)
-        live.task = asyncio.create_task(self._execute(live, operation, release, slot), name=record.execution_id)
+        self._start_owner(live, operation, release, slot)
         return record
 
     async def admit_external(
@@ -587,6 +589,21 @@ class ToolExecutionRuntime:
             raise system_failure("external_invocation_conflict", "This external tool call was already used.")
         return existing.record
 
+    def _start_owner(
+        self,
+        live: _LiveExecution,
+        operation: Callable[[], Awaitable[Any]],
+        release: Callable[[], Awaitable[None]] | None,
+        slot: _ExecutionSlot,
+        release_ownership: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        execution_id = live.record.execution_id
+        live.task = task = asyncio.create_task(
+            self._execute(live, operation, release, slot, release_ownership), name=execution_id
+        )
+        self._owner_tasks[task] = execution_id
+        task.add_done_callback(self._owner_tasks.__delitem__)
+
     async def _execute(
         self,
         live: _LiveExecution,
@@ -631,7 +648,6 @@ class ToolExecutionRuntime:
         slot: _ExecutionSlot,
         artifacts: list[ToolExecutionArtifact],
     ) -> None:
-        live.started = True
         result: Any = None
         status: Literal["succeeded", "failed", "cancelled", "lost"] = "failed"
         error: str | None = None
@@ -639,6 +655,9 @@ class ToolExecutionRuntime:
         rejected = False
         yielded = False
         try:
+            live.started = True
+            if live.yield_requested and not live.record.cancel_requested:
+                raise ToolExecutionSuspended
             try:
                 await self.store.save(StoredToolExecution(live.record, shell=live.shell, mcp_task=live.mcp_task))
                 live.admitted.set()
@@ -794,7 +813,7 @@ class ToolExecutionRuntime:
         live.yield_requested = True
         if current_execution() is not None and asyncio.current_task() is live.task:
             raise ToolExecutionSuspended
-        if live.task is not None:
+        if live.started and live.task is not None:
             live.task.cancel()
 
     async def _spill_tool_result(self, data: bytes, *, suffix: str) -> str:
@@ -861,7 +880,7 @@ class ToolExecutionRuntime:
         if live is None or live.shell is None or live.releasing or live.record.cancel_requested:
             return False
         live.yield_requested = True
-        if live.task is not None:
+        if live.started and live.task is not None:
             live.task.cancel()
         return True
 
@@ -873,7 +892,7 @@ class ToolExecutionRuntime:
             live = self._live[execution_id]
             if live.mcp_task is not None and not live.releasing and not live.record.cancel_requested:
                 live.yield_requested = True
-                if live.task is not None:
+                if live.started and live.task is not None:
                     live.task.cancel()
 
     async def relinquish(self) -> None:
@@ -922,9 +941,7 @@ class ToolExecutionRuntime:
         # Track its completion for future calls without waiting on later barriers.
         slot = _ExecutionSlot(asyncio.get_running_loop().create_future(), (), record.sequential)
         self._order.setdefault(record.thread_id, []).append(slot)
-        live.task = asyncio.create_task(
-            self._execute(live, operation, None, slot, release_ownership), name=record.execution_id
-        )
+        self._start_owner(live, operation, None, slot, release_ownership)
 
     async def before_dispatch(self, record: ToolExecutionRecord, *, sequential: bool) -> None:
         """Allow the Host to wait for shared predecessors while the call remains queued."""
@@ -1105,7 +1122,7 @@ class ToolExecutionRuntime:
 
     async def join(self) -> None:
         """Join retained scopes before their Host closes shared resources."""
-        tasks = {live.task for live in self._live.values() if live.task is not None}
+        tasks = set(self._owner_tasks)
         if tasks:
             await asyncio.wait(tasks)
             for task in tasks:
@@ -1129,9 +1146,9 @@ class ToolExecutionRuntime:
     ) -> tuple[str, ...]:
         """Signal shutdown and wait boundedly; report operations still draining."""
         self.begin_close(preserve_recoverable=preserve_recoverable, reason=reason)
-        tasks = {live.task for live in self._live.values() if live.task is not None}
+        tasks = set(self._owner_tasks)
         if tasks:
             done, _ = await asyncio.wait(tasks, timeout=timeout_seconds)
             for task in done:
                 task.result()
-        return tuple(key for key, live in self._live.items() if live.task is not None and not live.task.done())
+        return tuple(dict.fromkeys(execution_id for task, execution_id in self._owner_tasks.items() if not task.done()))

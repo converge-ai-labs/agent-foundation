@@ -18,7 +18,6 @@ from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import ModelContextWindowExceededError, ToolFailed
 from pydantic_ai.messages import (
-    BaseToolReturnPart,
     CapabilityEvent,
     ModelMessage,
     ModelRequest,
@@ -1834,20 +1833,6 @@ def _mark_current_restored_boundary(messages: list[ModelMessage]) -> list[ModelM
         messages[index] = replace(message, metadata=metadata)
         break
     return messages
-
-
-def _has_ordinary_user_boundary(ctx: RunContext[AgentContext], messages: list[ModelMessage]) -> bool:
-    if not messages or not isinstance(messages[-1], ModelRequest):
-        return False
-    final = messages[-1]
-    restored_boundary = bool(
-        final.metadata is not None and final.metadata.get(_RESTORED_BOUNDARY_METADATA_KEY) == _RESTORED_BOUNDARY_VERSION
-    )
-    if final.run_id != ctx.run_id and not restored_boundary:
-        return False
-    if not any(isinstance(part, UserPromptPart) for part in final.parts):
-        return False
-    return not any(isinstance(part, BaseToolReturnPart) for part in final.parts)
 
 
 __all__ = [

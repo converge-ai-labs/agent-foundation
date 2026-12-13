@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -13,16 +12,9 @@ from a13n_harness.environment.models import (
     EnvironmentDescriptor,
     EnvironmentOperationFamily,
     EnvironmentPermissionSet,
+    _require_identifier,
 )
 from a13n_harness.mount_names import MOUNT_NAME_PATTERN, valid_mount_name
-
-_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-
-
-def _require_identifier(value: str, name: str) -> str:
-    if not _ID_PATTERN.fullmatch(value):
-        raise ValueError(f"{name} must be a bounded identifier")
-    return value
 
 
 def _positive_finite(value: float, name: str) -> float:
