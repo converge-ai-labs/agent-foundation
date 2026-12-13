@@ -5103,6 +5103,7 @@
   "{{count}} recurrences_one": "{{count}} पुनरावृत्ति",
   "{{count}} recurrences_other": "{{count}} पुनरावृत्तियाँ",
   "Trace attributes (optional)": "ट्रेस विशेषताएँ (वैकल्पिक)",
+  "Skills (optional)": "Skills (वैकल्पिक)",
   "Enter up to eight exact key:value filters, one per line. All filters must match.": "हर पंक्ति में एक सटीक key:value फ़िल्टर डालें, अधिकतम आठ। सभी फ़िल्टर का मेल खाना ज़रूरी है।",
   "order.id:123": "order.id:123",
   "Focus window": "विश्लेषण की अवधि",
@@ -5283,5 +5284,9 @@
   "audit.invite_link.redeem": "आमंत्रण लिंक से जुड़े",
   "resource.invite_link": "आमंत्रण लिंक",
   "{{count}} links on this page_one": "इस पेज पर {{count}} लिंक",
-  "{{count}} links on this page_other": "इस पेज पर {{count}} लिंक"
+  "{{count}} links on this page_other": "इस पेज पर {{count}} लिंक",
+  "Accessed Skill": "पढ़ा गया Skill",
+  "An observed read does not prove successful Skill use. All supplied filters must match.": "पढ़े जाने का रिकॉर्ड Skill के सफल उपयोग का प्रमाण नहीं है। दिए गए सभी फ़िल्टर मेल खाने चाहिए।",
+  "Available Skill": "उपलब्ध Skill",
+  "Exact recorded name, not a managed Skill ID. Only retained names match.": "रिकॉर्ड किए गए सटीक नाम से मिलान होता है, प्रबंधित Skill ID से नहीं। केवल सुरक्षित रखे गए नाम मेल खाते हैं।"
 }

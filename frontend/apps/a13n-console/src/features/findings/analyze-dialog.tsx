@@ -8,6 +8,7 @@ import {
   ChoiceField,
   DisclosureSection,
   FormField,
+  Input,
   Label,
   ModalFrame,
   SearchPicker,
@@ -76,6 +77,8 @@ export function AnalyzeDialog({
   const [days, setDays] = useState<keyof typeof ranges>("1"),
     [instructions, setInstructions] = useState(""),
     [attributes, setAttributes] = useState(""),
+    [skillAvailable, setSkillAvailable] = useState(""),
+    [skillAccessed, setSkillAccessed] = useState(""),
     [presets, setPresets] = useState<Schema["AnalysisCreate"]["presets"]>([
       "execution",
       "recovery",
@@ -119,6 +122,8 @@ export function AnalyzeDialog({
           .split("\n")
           .map((value) => value.trim())
           .filter(Boolean),
+    skill_available: traceId ? undefined : skillAvailable || undefined,
+    skill_accessed: traceId ? undefined : skillAccessed || undefined,
     presets,
     instructions,
   };
@@ -397,6 +402,38 @@ export function AnalyzeDialog({
                 {t("Too many trace attributes")}
               </p>
             )}
+          </DisclosureSection>
+        )}
+        {!traceId && (
+          <DisclosureSection title={t("Skills (optional)")}>
+            <FormField
+              label={t("Available Skill")}
+              description={t(
+                "Exact recorded name, not a managed Skill ID. Only retained names match.",
+              )}
+            >
+              <Input
+                value={skillAvailable}
+                onChange={(event) => setSkillAvailable(event.target.value)}
+                disabled={mutation.isPending}
+                autoComplete="off"
+                maxLength={256}
+              />
+            </FormField>
+            <FormField
+              label={t("Accessed Skill")}
+              description={t(
+                "An observed read does not prove successful Skill use. All supplied filters must match.",
+              )}
+            >
+              <Input
+                value={skillAccessed}
+                onChange={(event) => setSkillAccessed(event.target.value)}
+                disabled={mutation.isPending}
+                autoComplete="off"
+                maxLength={256}
+              />
+            </FormField>
           </DisclosureSection>
         )}
         <TextAreaField

@@ -44,7 +44,7 @@ To find traces for a business ID, set `options.labels` when submitting the first
 
 Use **Insights → Findings** to investigate a time window, review trace evidence and track when an issue recurs. Analysis requires a trace query backend.
 
-1. Select **Analyze traces** and choose a workspace, agent or set of sessions. Set a time range and checks; add trace attributes or investigation instructions if needed. On an ended trace, use **Analyze trace** to investigate that trace directly.
+1. Select **Analyze traces** and choose a workspace, agent or set of sessions. Set a time range and checks; add trace attributes, exact recorded available/accessed Skill names, or investigation instructions if needed. Skill conditions combine with the other selectors and appear in analysis history. On an ended trace, use **Analyze trace** to investigate that trace directly.
 2. In **Analysis history**, open the analysis details to see its scope, actual trace reads and citations, new findings and recurrences. Open the run for the analyst's conclusions and coverage limits.
 3. Open a finding and check the cited spans before you edit its assessment. **Recurrences** lists subsequent evidence for the same issue without changing the original diagnosis or review note.
 4. To investigate a fix, choose **Review with Composer**, send the proposed message, and review any configuration change before approving it.
