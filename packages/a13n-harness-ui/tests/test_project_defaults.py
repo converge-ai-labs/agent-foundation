@@ -10,7 +10,9 @@ from a13n_harness_ui.configuration import (
     ResourceMutationRequest,
     load_harness_ui_configuration,
 )
+from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
 from a13n_harness_ui.errors import ConfigurationError, ThreadError
+from a13n_harness_ui.model_controls import ModelControlSelection
 from a13n_harness_ui.surfaces import (
     NewThreadDefaults,
     ProjectDefaultsApply,
@@ -79,6 +81,27 @@ def _source_tree(path: Path, project: dict, agent: dict | None = None) -> Path:
     )
     (path / "projects/main.yaml").write_text(_project(path / "workspace", project))
     return root
+
+
+def test_root_thread_defaults_from_surface_preserves_types_and_explicit_values() -> None:
+    assert RootThreadDefaults.from_surface(NewThreadDefaults()) == RootThreadDefaults()
+
+    controls = ModelControlSelection(thinking="high")
+    binding = EnvironmentBindingSelection(device_id="device-build", working_directory="/work", alias="build")
+    selected = RootThreadDefaults.from_surface(
+        NewThreadDefaults(
+            project_id=None,
+            default_environment=None,
+            model_controls=controls,
+            environment_bindings=(binding,),
+            mcp_server_ids=(),
+        )
+    )
+    assert selected.project_id is None
+    assert selected.default_environment is None
+    assert selected.model_controls is controls
+    assert selected.environment_bindings is not None and selected.environment_bindings[0] is binding
+    assert selected.mcp_server_ids == ()
 
 
 async def test_projectless_explicit_agent_and_environment_defaults(tmp_path):

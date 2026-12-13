@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from a13n_harness.http import forward_context_headers_default
 from a13n_harness.model_affinity import SessionAffinityHeader
@@ -31,6 +31,13 @@ class ProviderConfiguration(BaseModel):
         title="Session affinity header",
         description="Optional gateway header carrying a stable UUID derived by the host from its Thread ID.",
     )
+
+    def normalized_configuration(self) -> dict[str, JsonValue]:
+        """Keep explicit forwarding choices while leaving omitted ones to the Host default."""
+        values = self.model_dump(mode="json", by_alias=True, exclude_defaults=True)
+        if "forward_context_headers" in self.model_fields_set:
+            values["forward_context_headers"] = self.forward_context_headers
+        return values
 
     @property
     def authentication_headers(self) -> tuple[str, ...]:

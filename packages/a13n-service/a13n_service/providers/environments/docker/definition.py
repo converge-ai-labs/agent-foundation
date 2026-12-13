@@ -11,7 +11,7 @@ from anyio import to_thread
 from pydantic import BaseModel
 
 from a13n_service.infra.errors import ServiceError
-from a13n_service.providers.endpoints import engine_endpoint
+from a13n_service.providers.endpoints import configured_docker_host, engine_endpoint
 from a13n_service.providers.environment._backend import ManagementBackend
 from a13n_service.providers.environment._backend_factory import ManagementBackendFactory
 from a13n_service.providers.environment.definition import management_definition
@@ -26,8 +26,8 @@ def _engine_unavailable() -> EnvironmentProviderError:
 
 
 def _endpoint(configuration: DockerConnectionConfiguration) -> str | None:
-    if "docker_host" in configuration.model_fields_set:
-        return engine_endpoint(configuration.docker_host)
+    if (docker_host := configured_docker_host(configuration)) is not None:
+        return engine_endpoint(docker_host)
     return None
 
 

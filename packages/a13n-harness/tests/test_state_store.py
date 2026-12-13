@@ -126,17 +126,22 @@ async def test_without_a_store_contents_stay_inline_and_references_cannot_load()
     assert await RunStorage(None).export(state) == state
 
     exported = await RunStorage(MemoryStore()).export(state)
+    assert await RunStorage(None).export(exported) == exported
     with pytest.raises(StateError) as error:
         await RunStorage(None).resolve_messages(exported.message_history)
     assert error.value.code == "state_store_missing"
 
 
 async def test_values_only_shaped_like_binary_content_stay_as_they_are() -> None:
-    # A tool may return any JSON: the first object is not binary content at all, and the second encodes its bytes in
-    # the standard base64 alphabet, which Pydantic AI reads but never writes.
+    # Arbitrary tool JSON can look like inline content or a stored placeholder.
+    # Only canonical BinaryContent is eligible for storage or reference collection.
+    store = MemoryStore()
+    unrelated_ref = await store.save(LARGE, "content")
     lookalikes = [
         {"kind": "binary", "data": "010101"},
         {"kind": "binary", "data": base64.b64encode(LARGE).decode(), "media_type": "image/png"},
+        {"kind": "binary", "data": "", "vendor_metadata": {STORED: "not a state ref"}},
+        {"kind": "binary", "data": "", "vendor_metadata": {STORED: unrelated_ref.model_dump()}},
     ]
     returned = ToolReturnPart(tool_name="lookup", tool_call_id="call-2", content=lookalikes)
     messages = [*_messages(LARGE), ModelRequest(parts=[returned])]
@@ -144,6 +149,7 @@ async def test_values_only_shaped_like_binary_content_stay_as_they_are() -> None
 
     assert await RunStorage(None).resolve_messages(messages) == tuple(messages)
     assert await RunStorage(None).resolve_context(state.agent_context_state) == state.agent_context_state
+    assert await RunStorage(None).export(state) == state
 
     store = MemoryStore()
     exported = await RunStorage(store).export(state)
@@ -193,6 +199,27 @@ async def test_run_state_references_large_prompt_content_and_the_model_sees_it_a
     assert second.state is not None and second.state.refs == first.state.refs
     assert seen == [[LARGE], [LARGE]]
     assert store.kinds() == ["content"]
+
+
+async def test_missing_store_preserves_history_references_in_shutdown_checkpoint() -> None:
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        pytest.fail("model must not run")
+        yield "unreachable"
+
+    # Only history references the store so context creation succeeds. Loading
+    # the message history then fails during execution, before model dispatch.
+    previous = await RunStorage(MemoryStore()).export(HarnessState.new(message_history=_messages(LARGE)))
+    assert [ref.key for ref in previous.refs] == ["content/0"]
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=respond))
+    stream = executable.stream("missing store", previous_state=previous)
+    with pytest.raises(StateError) as error:
+        async with stream:
+            async for _ in stream:
+                pass
+    assert error.value.code == "state_store_missing"
+    shutdown = await stream.export_state()
+    assert shutdown.message_history_json == previous.message_history_json
+    assert shutdown.refs == previous.refs
 
 
 @pytest.mark.parametrize("with_store", [False, True])

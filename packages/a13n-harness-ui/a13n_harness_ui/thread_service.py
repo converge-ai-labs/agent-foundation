@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
+from typing import Self
 
 from a13n_harness import HarnessState
 from a13n_harness import __version__ as harness_version
@@ -71,6 +72,7 @@ from a13n_harness_ui.surfaces import (
     BranchRequest,
     ConfigurationOrigin,
     ConfigurationProvenance,
+    NewThreadDefaults,
     ProjectDefaultsPatch,
     ProjectDefaultsPreview,
     ThreadConfigurationResolution,
@@ -147,6 +149,11 @@ class RootThreadDefaults:
     environment_run_extension_ids: tuple[str, ...] | None = None
     mcp_server_ids: tuple[str, ...] | None = None
     native_agent_only: bool = False
+
+    @classmethod
+    def from_surface(cls, defaults: NewThreadDefaults) -> Self:
+        """Keep typed selections and distinguish omitted fields from explicit values."""
+        return cls(**{name: getattr(defaults, name) for name in defaults.model_fields_set})
 
     def __post_init__(self) -> None:
         if self.environment_bindings is not None:

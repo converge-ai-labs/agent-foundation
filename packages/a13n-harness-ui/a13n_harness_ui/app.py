@@ -1976,9 +1976,7 @@ class HarnessUiApp:
     ) -> ThreadSummary:
         async with self._operation():
             selected = (
-                RootThreadDefaults(**{name: getattr(defaults, name) for name in defaults.model_fields_set})
-                if isinstance(defaults, NewThreadDefaults)
-                else defaults
+                RootThreadDefaults.from_surface(defaults) if isinstance(defaults, NewThreadDefaults) else defaults
             )
             if app_id is not None and app_key is not None:
                 existing = await self._store.threads.app_thread(app_id, app_key)
@@ -2107,9 +2105,7 @@ class HarnessUiApp:
         """Resolve creation without allocating a Thread or publishing its initial state."""
         async with self._operation():
             selected = (
-                RootThreadDefaults(**{name: getattr(defaults, name) for name in defaults.model_fields_set})
-                if isinstance(defaults, NewThreadDefaults)
-                else defaults
+                RootThreadDefaults.from_surface(defaults) if isinstance(defaults, NewThreadDefaults) else defaults
             )
             return await self._threads.preview_creation(selected)
 
@@ -2121,9 +2117,7 @@ class HarnessUiApp:
     ) -> ThreadConfigurationResolution:
         async with self._operation():
             selected = (
-                RootThreadDefaults(**{name: getattr(defaults, name) for name in defaults.model_fields_set})
-                if isinstance(defaults, NewThreadDefaults)
-                else defaults
+                RootThreadDefaults.from_surface(defaults) if isinstance(defaults, NewThreadDefaults) else defaults
             )
             return await self._threads.explain_creation(selected, coordinator_thread_id=coordinator_thread_id)
 
@@ -2332,10 +2326,7 @@ class HarnessUiApp:
                 else RootThreadDefaults(agent_id=agent_id, project_id=project_id)
             )
             if request is not None and request.defaults is not None:
-                values = {
-                    name: getattr(request.defaults, name) for name in request.defaults.model_fields_set - {"agent_id"}
-                }
-                defaults = RootThreadDefaults(agent_id=agent_id, **values)
+                defaults = replace(RootThreadDefaults.from_surface(request.defaults), agent_id=agent_id)
             configuration = (
                 await self._threads.resolve_creation(source, defaults, coordinator_thread_id)
             ).configuration
@@ -3426,7 +3417,7 @@ class HarnessUiApp:
             defaults = (
                 NewThreadDefaults.model_validate_json(row.defaults_json) if row.defaults_json else NewThreadDefaults()
             )
-            selected = RootThreadDefaults(**{name: getattr(defaults, name) for name in defaults.model_fields_set})
+            selected = RootThreadDefaults.from_surface(defaults)
             acp_options = AcpOptionSelection.model_validate_json(row.acp_options_json) if row.acp_options_json else None
             async with self._shared_drafts_lock:
                 live = self._new_shared_drafts.get(draft_id)

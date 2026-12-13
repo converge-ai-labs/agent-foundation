@@ -398,6 +398,22 @@ function AnalysisInspector({
               </dd>
             </div>
           )}
+          {scope.skill_available != null && (
+            <div>
+              <dt>{t("Available Skill")}</dt>
+              <dd>
+                <code>{scope.skill_available}</code>
+              </dd>
+            </div>
+          )}
+          {scope.skill_accessed != null && (
+            <div>
+              <dt>{t("Accessed Skill")}</dt>
+              <dd>
+                <code>{scope.skill_accessed}</code>
+              </dd>
+            </div>
+          )}
           {analysis.previous_analysis_id && (
             <div>
               <dt>{t("Comparison")}</dt>

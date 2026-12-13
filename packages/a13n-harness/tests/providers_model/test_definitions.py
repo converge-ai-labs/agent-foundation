@@ -275,6 +275,8 @@ def test_context_forwarding_configuration_and_validation(monkeypatch):
     definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == "openai")
     for enabled in (False, True):
         monkeypatch.setenv(FORWARD_CONTEXT_HEADERS_ENV, str(enabled).lower())
+        inherited = definition.validate_configuration({}, credential_configured=True)
+        assert "forward_context_headers" not in inherited.configuration
         validated = definition.validate_configuration({"forward_context_headers": enabled}, credential_configured=True)
         assert validated.configuration["forward_context_headers"] is enabled
         monkeypatch.setenv(FORWARD_CONTEXT_HEADERS_ENV, str(not enabled).lower())

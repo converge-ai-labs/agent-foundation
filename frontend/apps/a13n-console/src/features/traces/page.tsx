@@ -2,6 +2,7 @@ import {
   BrandIcon,
   Button,
   ChoiceField,
+  FormField,
   Input,
   Popover,
   PopoverPopup,
@@ -149,6 +150,15 @@ function TraceBrowser({
     [metadataRows, setMetadataRows] = useState<MetadataRow[]>(() =>
       searchParams.getAll("metadata").map((entry) => metadataRow(entry)),
     );
+  const [agentId, setAgentId] = useState(
+    () => searchParams.get("agent_id") ?? "",
+  );
+  const [skillAvailable, setSkillAvailable] = useState(
+    () => searchParams.get("skill_available") ?? "",
+  );
+  const [skillAccessed, setSkillAccessed] = useState(
+    () => searchParams.get("skill_accessed") ?? "",
+  );
   const [sort, setSort] = useState<ObservationSort>({
     field: "started",
     direction: "desc",
@@ -167,14 +177,24 @@ function TraceBrowser({
   const [typed, setTyped] = useState({
     id: idQuery,
     metadata: appliedMetadata,
+    agentId,
+    skillAvailable,
+    skillAccessed,
   });
   useEffect(() => {
     const timer = setTimeout(
-      () => setTyped({ id: idQuery, metadata: appliedMetadata }),
+      () =>
+        setTyped({
+          id: idQuery,
+          metadata: appliedMetadata,
+          agentId,
+          skillAvailable,
+          skillAccessed,
+        }),
       350,
     );
     return () => clearTimeout(timer);
-  }, [idQuery, appliedMetadata]);
+  }, [idQuery, appliedMetadata, agentId, skillAvailable, skillAccessed]);
   // A preset window ends now and never starts before the backend's retention.
   const lastSeconds = (seconds: number, end = now) => ({
     start: new Date(Math.max(end - seconds * 1000, earliest?.getTime() ?? 0)),
@@ -186,6 +206,9 @@ function TraceBrowser({
     to: shown.end.toISOString(),
     ...idFilters(typed.id),
     metadata: typed.metadata,
+    agent_id: typed.agentId.trim(),
+    skill_available: typed.skillAvailable,
+    skill_accessed: typed.skillAccessed,
     sort,
     duration,
     cost,
@@ -197,7 +220,15 @@ function TraceBrowser({
     () => selectableKeys(list.data?.items ?? []),
     [list.data],
   );
+  const scopeFilterCount = [
+    agentId.trim(),
+    skillAvailable,
+    skillAccessed,
+  ].filter(Boolean).length;
   const filtered =
+    agentId !== "" ||
+    skillAvailable !== "" ||
+    skillAccessed !== "" ||
     idQuery !== "" ||
     appliedMetadata.length > 0 ||
     duration.min !== "" ||
@@ -217,6 +248,9 @@ function TraceBrowser({
     setRange(defaultRange);
     setNow(Date.now());
     setIdQuery("");
+    setAgentId("");
+    setSkillAvailable("");
+    setSkillAccessed("");
     setMetadataRows([]);
     setDuration({ min: "", max: "" });
     setCost({ min: "", max: "" });
@@ -262,6 +296,77 @@ function TraceBrowser({
                     setNow(Date.now());
                   }}
                 />
+                <Popover>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        type="button"
+                        className={styles.filterTrigger}
+                      />
+                    }
+                  >
+                    <span className={styles.chipLabel}>
+                      {t("Agent and Skills")}
+                    </span>
+                    {scopeFilterCount > 0 && (
+                      <span className={styles.filterCount}>
+                        {scopeFilterCount}
+                      </span>
+                    )}
+                    <CaretDownIcon size={16} aria-hidden="true" />
+                  </PopoverTrigger>
+                  <PopoverPopup
+                    aria-label={t("Agent and Skills")}
+                    align="start"
+                    className={`${styles.metadataPopup} ${filterStyles.popup}`}
+                  >
+                    <div className={styles.filterPopover}>
+                      <FormField
+                        label={t("Agent ID")}
+                        description={t(
+                          "Matches recorded Agent identity. Traces without this correlation are excluded.",
+                        )}
+                      >
+                        <Input
+                          value={agentId}
+                          onChange={(event) => setAgentId(event.target.value)}
+                          autoComplete="off"
+                        />
+                      </FormField>
+                      <FormField
+                        label={t("Available Skill")}
+                        description={t(
+                          "Exact recorded name, not a managed Skill ID. Only retained names match.",
+                        )}
+                      >
+                        <Input
+                          value={skillAvailable}
+                          onChange={(event) =>
+                            setSkillAvailable(event.target.value)
+                          }
+                          autoComplete="off"
+                          maxLength={256}
+                        />
+                      </FormField>
+                      <FormField
+                        label={t("Accessed Skill")}
+                        description={t(
+                          "An observed read does not prove successful Skill use. All supplied filters must match.",
+                        )}
+                      >
+                        <Input
+                          value={skillAccessed}
+                          onChange={(event) =>
+                            setSkillAccessed(event.target.value)
+                          }
+                          autoComplete="off"
+                          maxLength={256}
+                        />
+                      </FormField>
+                    </div>
+                  </PopoverPopup>
+                </Popover>
                 <MetadataFilter
                   rows={metadataRows}
                   knownKeys={knownKeys}
@@ -434,6 +539,9 @@ type TraceFilters = {
   run_id: string;
   /** `key:value` selectors, each an exact root span attribute. */
   metadata: string[];
+  agent_id: string;
+  skill_available: string;
+  skill_accessed: string;
   sort: ObservationSort;
   duration: NumericRange;
   cost: NumericRange;
@@ -460,6 +568,9 @@ function useTraceList(filters: TraceFilters, cursor: string | undefined) {
       thread_id: filters.thread_id || undefined,
       run_id: filters.run_id || undefined,
       attribute: filters.metadata.length ? filters.metadata : undefined,
+      agent_id: filters.agent_id || undefined,
+      skill_available: filters.skill_available || undefined,
+      skill_accessed: filters.skill_accessed || undefined,
       cursor,
       limit: 25,
     };

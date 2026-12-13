@@ -535,6 +535,7 @@ class AcpSessionRuntime:
         self._wire.legacy_mode = None
         self._wire._options_request = object()
         self._wire.prompt_turn_id = None
+        self._wire.pending_context_reset = False
         self.prompt_rejected_before_progress = self._wire.prompt_rejected_before_progress = False
         self._initial_instructions = ()
         self.client.config_options = []
@@ -675,9 +676,11 @@ class AcpSessionRuntime:
         epilogue: Sequence[str] = (),
     ) -> schema.PromptResponse:
         """Send one prompt with optional Host text before and after its content blocks."""
-        self._wire.prompt_offered = False
-        self._wire._prompt_progress = self._wire.prompt_context_observed = False
-        self.prompt_rejected_before_progress = self._wire.prompt_rejected_before_progress = False
+        # An overlapping attempt must preserve the active prompt's delivery evidence.
+        if self._turn is None:
+            self._wire.prompt_offered = False
+            self._wire._prompt_progress = self._wire.prompt_context_observed = False
+            self.prompt_rejected_before_progress = self._wire.prompt_rejected_before_progress = False
         session_id = self._idle_session()
         self.client.binding = binding
         self.client._update_error = None
@@ -709,16 +712,16 @@ class AcpSessionRuntime:
                 raise AcpError("acp_auth_required", "Sign in to the external ACP Agent.") from exc
             raise
         except asyncio.CancelledError:
+            self._broken = True
             self.client._revoke()
             if not self._stopping:
                 with suppress(ConnectionError, TimeoutError):
                     async with asyncio.timeout(2):
                         await self.connection.cancel(session_id)
-            # Join admitted callbacks before SDK shutdown can cancel their cleanup again.
-            self._broken = True
             raise
         finally:
             try:
+                # Join admitted callbacks before SDK shutdown can cancel their cleanup again.
                 await self.client._unbind(binding)
                 if binding.host_tools is not None:
                     self._wire.prompt_context_observed |= binding.host_tools._bridge._tool_call_started

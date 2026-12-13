@@ -216,6 +216,13 @@ it("submits selected rules and a bounded scope through the managed preset and or
   expect(selectors.getAttribute("placeholder")).toBe("order.id:123");
   fireEvent.change(selectors, { target: { value: "order.id:123" } });
   await user.click(disclosure);
+  await user.click(screen.getByRole("button", { name: "Skills (optional)" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Available Skill" }), {
+    target: { value: "plugin:审查" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Accessed Skill" }), {
+    target: { value: "review" },
+  });
   fireEvent.change(
     screen.getByRole("textbox", { name: "Requirements for this analysis" }),
     { target: { value: "Check unsupported success claims." } },
@@ -235,6 +242,8 @@ it("submits selected rules and a bounded scope through the managed preset and or
           presets: ["execution", "recovery"],
           instructions: "Check unsupported success claims.",
           attribute: ["order.id:123"],
+          skill_available: "plugin:审查",
+          skill_accessed: "review",
         }),
         params: { header: { "Idempotency-Key": expect.any(String) } },
       }),
@@ -372,7 +381,11 @@ it("switches collections without stacking tables and preserves analysis evidence
     id: "fan_test",
     trigger: "scheduled",
     previous_analysis_id: "fan_previous",
-    scope: { attribute: ["order.id:123", "deployment:production"] },
+    scope: {
+      attribute: ["order.id:123", "deployment:production"],
+      skill_available: "plugin:审查",
+      skill_accessed: "review",
+    },
     instructions: "Check unsupported success claims.",
     read_trace_ids: ["a".repeat(32), "c".repeat(32)],
     finding_count: 3,
@@ -415,6 +428,8 @@ it("switches collections without stacking tables and preserves analysis evidence
   expect(fact("Scope")).toBe("Workspace traces");
   expect(fact("Attributes")).toContain("order.id:123");
   expect(fact("Attributes")).toContain("deployment:production");
+  expect(fact("Available Skill")).toBe("plugin:审查");
+  expect(fact("Accessed Skill")).toBe("review");
   expect(fact("Trigger")).toBe("Scheduled");
   expect(fact("Recurrences")).toBe("2");
   expect(fact("trace.read")).toBe("2");
@@ -681,6 +696,10 @@ it("recovers an uncertain original request after edits and gives an edited comma
   await user.click(screen.getByRole("button", { name: "Start analysis" }));
   await screen.findByRole("button", { name: "Retry previous request" });
   const original = http.POST.mock.calls[0][1];
+  await user.click(screen.getByRole("button", { name: "Skills (optional)" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Accessed Skill" }), {
+    target: { value: "new-review" },
+  });
   fireEvent.change(
     screen.getByRole("textbox", { name: "Requirements for this analysis" }),
     { target: { value: "New requirements" } },
@@ -695,6 +714,8 @@ it("recovers an uncertain original request after edits and gives an edited comma
   await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(3));
   const edited = http.POST.mock.calls[2][1];
   expect(edited.body.instructions).toBe("New requirements");
+  expect(edited.body.skill_accessed).toBe("new-review");
+  expect(original.body.skill_accessed).toBeUndefined();
   expect(edited.params.header["Idempotency-Key"]).not.toBe(
     original.params.header["Idempotency-Key"],
   );
@@ -1046,4 +1067,46 @@ it("keeps recurrence evidence and original review separate on a finding", async 
       .getAllByRole("link", { name: "Trace 1" })
       .map((link) => link.getAttribute("href")),
   ).toContain(`/workspace/ws_test/traces/${trace}`);
+});
+
+it.each(["skill_available", "skill_accessed"])(
+  "submits one optional Skill condition: %s",
+  async (field) => {
+    backend.type = "logfire";
+    http.POST.mockResolvedValue({ data: { id: "fan_test" } });
+    const user = mount("/workspace/ws_test/findings?analyze=1");
+    await screen.findByRole("dialog", { name: "Analyze traces" });
+    await user.click(screen.getByRole("button", { name: "Skills (optional)" }));
+    fireEvent.change(
+      screen.getByRole("textbox", {
+        name:
+          field === "skill_available" ? "Available Skill" : "Accessed Skill",
+      }),
+      { target: { value: "plugin:review" } },
+    );
+    await user.click(screen.getByRole("button", { name: "Start analysis" }));
+    await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(1));
+    expect(http.POST.mock.calls[0][1].body[field]).toBe("plugin:review");
+    expect(
+      http.POST.mock.calls[0][1].body[
+        field === "skill_available" ? "skill_accessed" : "skill_available"
+      ],
+    ).toBeUndefined();
+  },
+);
+
+it("keeps single-trace analysis free of Skill conditions", async () => {
+  backend.type = "logfire";
+  http.POST.mockResolvedValue({ data: { id: "fan_test" } });
+  const user = mount("/workspace/ws_test/findings?trace=" + "a".repeat(32));
+  await screen.findByRole("dialog", { name: "Analyze traces" });
+  expect(
+    screen.queryByRole("button", { name: "Skills (optional)" }),
+  ).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Start analysis" }));
+  await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(1));
+  const body = http.POST.mock.calls[0][1].body;
+  expect(body.trace_id).toBe("a".repeat(32));
+  expect(body.skill_available).toBeUndefined();
+  expect(body.skill_accessed).toBeUndefined();
 });

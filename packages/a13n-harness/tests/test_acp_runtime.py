@@ -134,6 +134,71 @@ async def test_recovery_permission_steer_and_cancel(tmp_path, mode):
         assert [u.content.text for u in updates if isinstance(u, schema.AgentMessageChunk)] == ["done:again"]
 
 
+async def test_busy_prompt_keeps_active_turn_evidence(tmp_path):
+    progress = asyncio.Event()
+
+    def observe(update):
+        if isinstance(update, schema.AgentMessageChunk):
+            progress.set()
+
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui")) as runtime:
+        await runtime.open_session(setup(tmp_path))
+        turn = asyncio.create_task(
+            runtime.prompt([schema.TextContentBlock(text="wait-steer")], binding=AcpRunBinding(on_update=observe))
+        )
+        try:
+            await progress.wait()
+            assert runtime.prompt_offered and runtime.prompt_showed_progress and runtime.prompt_context_observed
+            with pytest.raises(AcpError, match="active operation"):
+                await runtime.prompt([schema.TextContentBlock(text="overlap")], binding=AcpRunBinding())
+            assert runtime.prompt_offered and runtime.prompt_showed_progress and runtime.prompt_context_observed
+        finally:
+            await runtime.cancel()
+            await turn
+
+
+@pytest.mark.parametrize("disconnected", [False, True])
+async def test_prompt_rejected_before_offer_does_not_reuse_previous_turn_evidence(tmp_path, monkeypatch, disconnected):
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui", "close-session")) as runtime:
+        await runtime.open_session(setup(tmp_path))
+        await runtime.prompt([schema.TextContentBlock(text="echo-prompt")], binding=AcpRunBinding())
+        assert runtime.prompt_offered and runtime.prompt_showed_progress and runtime.prompt_context_observed
+        if disconnected:
+            monkeypatch.setattr(runtime._wire, "disconnected", True)
+            error = "Recover the session"
+        else:
+            assert await runtime.close_session()
+            error = "Open an ACP session"
+        with pytest.raises(AcpError, match=error):
+            await runtime.prompt([schema.TextContentBlock(text="follow-up")], binding=AcpRunBinding())
+        assert not runtime.prompt_offered
+        assert not runtime.prompt_showed_progress
+        assert not runtime.prompt_context_observed
+
+
+async def test_cancelled_prompt_breaks_connection_even_when_cancel_dispatch_fails(tmp_path, monkeypatch):
+    progress = asyncio.Event()
+
+    def observe(update):
+        if isinstance(update, schema.AgentMessageChunk):
+            progress.set()
+
+    async def fail_cancel(session_id):
+        raise OSError("cancel dispatch failed")
+
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui")) as runtime:
+        await runtime.open_session(setup(tmp_path))
+        monkeypatch.setattr(runtime.connection, "cancel", fail_cancel)
+        turn = asyncio.create_task(
+            runtime.prompt([schema.TextContentBlock(text="wait-steer")], binding=AcpRunBinding(on_update=observe))
+        )
+        await progress.wait()
+        turn.cancel()
+        with pytest.raises(OSError, match="cancel dispatch failed"):
+            await turn
+        assert not runtime.connected
+
+
 @pytest.mark.parametrize("flag", ["null-model", "missing-model"])
 @pytest.mark.parametrize("mode", ["ui", "load", "resume", "legacy"])
 async def test_unselected_models_survive_session_setup(tmp_path, mode, flag):
@@ -216,7 +281,10 @@ async def test_close_session_clears_state_and_reopens_on_same_connection(tmp_pat
         )
         assert runtime.client.context_window == (12, 1000)
         assert runtime.client.available_commands
+        await runtime.prompt([schema.TextContentBlock(text="compact-and-echo")], binding=AcpRunBinding())
+        assert runtime.pending_context_reset
         assert await runtime.close_session()
+        assert not runtime.pending_context_reset
         assert runtime.connected and runtime.session_id is None
         assert runtime.config_options == ()
         assert (
@@ -226,6 +294,7 @@ async def test_close_session_clears_state_and_reopens_on_same_connection(tmp_pat
 
         second = await runtime.open_session(setup(tmp_path))
         assert second != first
+        assert not runtime.pending_context_reset
         assert {option.id: option.current_value for option in runtime.config_options} == {"model": "", "mode": "chat"}
         assert runtime.client.context_window_version == 1
         await runtime.client.session_update(
@@ -234,10 +303,23 @@ async def test_close_session_clears_state_and_reopens_on_same_connection(tmp_pat
         assert runtime.client.session_title is None
 
 
-async def test_close_session_unsupported_keeps_open_session(tmp_path):
-    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui", "null-model")) as runtime:
+@pytest.mark.parametrize("advertised", [False, True])
+async def test_unsuccessful_close_keeps_open_session_and_context_reset(tmp_path, monkeypatch, advertised):
+    async def fail_close(session_id):
+        raise OSError("session close failed")
+
+    flags = ("close-session",) if advertised else ()
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui", "null-model", *flags)) as runtime:
         session_id = await runtime.open_session(setup(tmp_path))
-        assert not await runtime.close_session()
+        await runtime.prompt([schema.TextContentBlock(text="compact-and-echo")], binding=AcpRunBinding())
+        assert runtime.pending_context_reset
+        if advertised:
+            monkeypatch.setattr(runtime.connection, "close_session", fail_close)
+            with pytest.raises(OSError, match="session close failed"):
+                await runtime.close_session()
+        else:
+            assert not await runtime.close_session()
+        assert runtime.pending_context_reset
         assert runtime.connected and runtime.session_id == session_id
         await runtime.set_config_option("model", "b")
         assert any(option.current_value == "b" for option in runtime.config_options)

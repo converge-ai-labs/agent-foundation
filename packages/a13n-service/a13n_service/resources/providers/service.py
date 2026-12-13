@@ -34,6 +34,7 @@ from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.schema import model_schema
 from a13n_service.providers.browser.definition import BrowserProviderDefinition
+from a13n_service.providers.endpoints import configured_docker_host
 from a13n_service.providers.environment.definition import EnvironmentManagementDefinition
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.providers.registry import ProviderKind, RegisteredProvider, Registry, web_operations
@@ -512,9 +513,12 @@ def _validated_config(
             definition.parse_credential(parsed, credential)
     except ValueError as error:
         raise invalid("credential", rejection_reason(error)) from None
-    normalized = parsed.model_dump(mode="json", by_alias=True, exclude_defaults=True)
-    if isinstance(parsed, ProviderConfiguration) and "forward_context_headers" in parsed.model_fields_set:
-        normalized["forward_context_headers"] = parsed.forward_context_headers
+    if isinstance(parsed, ProviderConfiguration):
+        normalized = parsed.normalized_configuration()
+    else:
+        normalized = parsed.model_dump(mode="json", by_alias=True, exclude_defaults=True)
+        if (docker_host := configured_docker_host(parsed)) is not None:
+            normalized["docker_host"] = docker_host
     if header_names:
         credential_configured = stored_credential or credential is not None
         _check_header_names(definition, normalized, header_names, credential_configured=credential_configured)

@@ -4066,6 +4066,8 @@
   "Docs": "文档",
   "Service URL": "Service URL",
   "Agent ID": "Agent ID",
+  "Agent and Skills": "Agent 与 Skill",
+  "Matches recorded Agent identity. Traces without this correlation are excluded.": "匹配记录的 Agent 身份。缺少此关联的 Trace 不会被选中。",
   "Copy API key": "复制 API 密钥",
   "Copy now. This key is shown only once.": "请立即复制，密钥仅显示一次。",
   "Set A13N_API_KEY in your server environment.": "将 A13N_API_KEY 配置在服务端环境变量中。",
@@ -5104,6 +5106,7 @@
   "{{count}} recurrences_one": "{{count}} 次复发",
   "{{count}} recurrences_other": "{{count}} 次复发",
   "Trace attributes (optional)": "Trace 属性（可选）",
+  "Skills (optional)": "Skill（可选）",
   "Enter up to eight exact key:value filters, one per line. All filters must match.": "每行输入一个精确匹配的 key:value 条件，最多 8 个，所有条件均须匹配。",
   "order.id:123": "order.id:123",
   "Focus window": "重点时段",
@@ -5284,5 +5287,9 @@
   "audit.invite_link.redeem": "通过邀请链接加入",
   "resource.invite_link": "邀请链接",
   "{{count}} links on this page_one": "本页 {{count}} 个链接",
-  "{{count}} links on this page_other": "本页 {{count}} 个链接"
+  "{{count}} links on this page_other": "本页 {{count}} 个链接",
+  "Accessed Skill": "已读取 Skill",
+  "An observed read does not prove successful Skill use. All supplied filters must match.": "读取记录不代表 Skill 被成功应用。所有已填写的筛选条件都必须匹配。",
+  "Available Skill": "可用 Skill",
+  "Exact recorded name, not a managed Skill ID. Only retained names match.": "按遥测记录的名称精确匹配，而非托管 Skill ID。仅保留的名称可以匹配。"
 }

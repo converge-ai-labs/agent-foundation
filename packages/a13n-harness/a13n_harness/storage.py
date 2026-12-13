@@ -7,7 +7,7 @@ as `BinaryContent` and writes back unchanged, so loading it again restores exact
 such as a tool result shaped like one, stays as it is. A saved content part stays where it was as binary content
 without data, its reference under `vendor_metadata["a13n.stored"]`, and loads again when a run restores the state:
 Capability state when the run's context is created, messages before the history reaches the model. Without a
-store, child states and content stay inside the state.
+store, new child states and content stay inline and existing references stay in the export's closure.
 """
 
 from __future__ import annotations
@@ -50,10 +50,8 @@ class RunStorage:
         from a13n_harness.capabilities.subagents import _inline_subagent_refs
 
         children = _inline_subagent_refs(state.agent_context_state)
-        if self.store is None:
-            return state.model_copy(update={"refs": children})
         # Public constructors canonicalize these encoded fields. Without the
-        # binary discriminator there cannot be an externalizable content part.
+        # binary discriminator there cannot be a stored or externalizable content part.
         # Unknown envelope fields still take the full generic traversal path.
         encoded = (state.message_history_json, state.agent_context_state.entries_json, state.environment_states_json)
         if not state.model_extra and all(isinstance(value, bytes) and b'"binary"' not in value for value in encoded):
@@ -63,7 +61,7 @@ class RunStorage:
         refs = {ref.key: ref for ref in children}
         for part in _binary_parts(value):
             ref = _reference(part)
-            if ref is None and len(part["data"]) > self.store.content_threshold:
+            if ref is None and self.store is not None and len(part["data"]) > self.store.content_threshold:
                 data = _content(part)
                 if data is not None and len(data) > self.store.content_threshold:
                     ref = await self._save_content(data)
@@ -152,4 +150,6 @@ def _reference(part: dict[str, Any]) -> StoredRef | None:
     """The saved content an exported part references."""
     metadata = part.get("vendor_metadata")
     stored = metadata.get(STORED) if isinstance(metadata, dict) else None
-    return StoredRef.model_validate(stored) if stored is not None else None
+    if stored is None or part["data"] or _content(part) != b"":
+        return None
+    return StoredRef.model_validate(stored)

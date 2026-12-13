@@ -6,6 +6,7 @@ import threading
 import warnings
 from collections.abc import AsyncIterator, Awaitable, Coroutine
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Annotated, Any
 
 import pytest
@@ -32,6 +33,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.events import _RunEventEmitter
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, ValidationError
+from pydantic_ai.agent import AgentRunEvents
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.exceptions import (
@@ -788,17 +790,24 @@ async def test_prestart_cancellation_never_calls_the_model_or_counts_budget_base
     assert calls == []
 
 
+def _interrupted_checkpoint() -> HarnessState:
+    return HarnessState.new(
+        message_history=(
+            ModelRequest(parts=[UserPromptPart("first turn")]),
+            ModelResponse(parts=[TextPart("imported partial")], state="interrupted"),
+        )
+    )
+
+
 @pytest.mark.parametrize("cancel_before_entry", [False, True])
 async def test_prestart_cancellation_preserves_imported_history_and_shutdown_checkpoint(
     cancel_before_entry: bool,
 ) -> None:
     calls: list[tuple[ModelMessage, ...]] = []
     executable = _build(_turn_model(calls))
-    first = await executable.run("first turn")
-    assert first.state is not None
-    original_state = first.state.model_copy(deep=True)
-    calls.clear()
-    stream = executable.stream("cancelled turn", previous_state=first.state)
+    previous = _interrupted_checkpoint()
+    original_state = previous.model_copy(deep=True)
+    stream = executable.stream("cancelled turn", previous_state=previous)
     if cancel_before_entry:
         stream.cancel()
     async with stream:
@@ -816,11 +825,118 @@ async def test_prestart_cancellation_preserves_imported_history_and_shutdown_che
     assert result.new_messages() == ()
     assert result.state.message_history == original_state.message_history
     assert await stream.export_state() == result.state
-    assert first.state == original_state
+    assert previous == original_state
     assert calls == []
 
     resumed = await executable.run("next turn", previous_state=result.state)
     assert resumed.output_or_raise() == "turn-2"
+
+
+async def test_external_cancellation_before_native_start_preserves_imported_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waiting_for_native_start = asyncio.Event()
+
+    async def wait_before_iteration(self: AgentRunEvents[Any]) -> Any:
+        waiting_for_native_start.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(AgentRunEvents, "__anext__", wait_before_iteration)
+    calls: list[tuple[ModelMessage, ...]] = []
+    previous = _interrupted_checkpoint()
+    stream = _build(_turn_model(calls)).stream("cancelled turn", previous_state=previous)
+
+    async with stream:
+        consumer = asyncio.create_task(_consume_stream(stream))
+        await asyncio.wait_for(waiting_for_native_start.wait(), timeout=2)
+        consumer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+
+    assert stream.result is None
+    assert (await stream.export_state()).message_history == previous.message_history
+    assert calls == []
+
+
+@pytest.mark.parametrize("external", [False, True])
+async def test_cancellation_after_binding_but_before_model_preserves_imported_history(external: bool) -> None:
+    from pydantic_ai import RunContext
+    from pydantic_ai.capabilities import AbstractCapability
+
+    bound = asyncio.Event()
+
+    class WaitBeforeRun(AbstractCapability[AgentContext]):
+        async def before_run(self, ctx: RunContext[AgentContext]) -> None:
+            bound.set()
+            await asyncio.Event().wait()
+
+    calls: list[tuple[ModelMessage, ...]] = []
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, model=_turn_model(calls), capabilities=(WaitBeforeRun(),)
+    )
+    previous = _interrupted_checkpoint()
+    stream = executable.stream("cancelled turn", previous_state=previous)
+
+    async with stream:
+        consumer = asyncio.create_task(_consume_stream(stream))
+        await asyncio.wait_for(bound.wait(), timeout=2)
+        if external:
+            consumer.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await consumer
+        else:
+            stream.cancel()
+            await asyncio.wait_for(consumer, timeout=2)
+
+    state = await stream.export_state()
+    assert state.message_history == previous.message_history
+    assert calls == []
+    if external:
+        assert stream.result is None
+    else:
+        assert stream.result is not None and stream.result.status == "cancelled"
+        assert stream.result.state == state
+        assert stream.result.new_messages() == ()
+
+
+@pytest.mark.parametrize("external", [False, True])
+async def test_poststart_cancellation_preserves_imported_and_new_partial_replies(external: bool) -> None:
+    partial_observed = asyncio.Event()
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        yield "new partial"
+        await asyncio.Event().wait()
+
+    previous = _interrupted_checkpoint()
+    stream = _build(FunctionModel(stream_function=respond)).stream("cancelled turn", previous_state=previous)
+
+    async def consume() -> None:
+        async for item in stream:
+            if isinstance(item, HarnessEvent) and isinstance(item.event, PartStartEvent):
+                partial_observed.set()
+
+    async with stream:
+        consumer = asyncio.create_task(consume())
+        await asyncio.wait_for(partial_observed.wait(), timeout=2)
+        if external:
+            consumer.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await consumer
+        else:
+            stream.cancel()
+            await asyncio.wait_for(consumer, timeout=2)
+
+    state = await stream.export_state()
+    assert state.message_history[:2] == previous.message_history
+    tail = state.message_history[-1]
+    assert isinstance(tail, ModelResponse)
+    assert tail.state == "interrupted"
+    assert tail.parts == [TextPart("new partial")]
+    if external:
+        assert stream.result is None
+    else:
+        assert stream.result is not None and stream.result.status == "cancelled"
+        assert stream.result.state == state
 
 
 async def test_started_stream_closes_the_model_when_the_caller_stops_early() -> None:
@@ -1027,7 +1143,15 @@ async def test_usage_limit_has_a_specific_safe_failure() -> None:
     result = await executable.run(
         "hello",
         bindings=RunBindings.embedded(),
-        usage_limits=UsageLimits(request_limit=0),
+        usage_limits=UsageLimits(
+            request_limit=0,
+            input_tokens_limit=8,
+            output_tokens_limit=10,
+            total_tokens_limit=12,
+            per_request_input_tokens_limit=7,
+            cost_limit=Decimal("0.250"),
+            count_tokens_before_request=True,
+        ),
     )
 
     assert result.status == "failed"
@@ -1035,6 +1159,16 @@ async def test_usage_limit_has_a_specific_safe_failure() -> None:
     assert result.failure.code == "usage_limit_exceeded"
     assert result.failure.message == "Run usage limit exceeded."
     assert result.failure.retry_hint == "dependency_change"
+    assert result.failure.details == {
+        "configured_limits": {
+            "request_limit": 0,
+            "input_tokens_limit": 8,
+            "output_tokens_limit": 10,
+            "total_tokens_limit": 12,
+            "per_request_input_tokens_limit": 7,
+            "cost_limit": "0.250",
+        }
+    }
 
 
 _PRIVATE_MODEL = "tenant-internal-model"

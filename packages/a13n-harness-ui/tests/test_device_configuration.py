@@ -358,6 +358,41 @@ async def test_remote_binding_state_identity_tracks_behavior_not_presentation(tm
         )
 
 
+async def test_thread_creation_tool_inherits_custom_device_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.surfaces import NewThreadDefaults, RunModelOverrides
+
+    from .test_app import _settings
+    from .test_thread_collaboration import controller
+
+    await source(tmp_path)
+    async with open_harness_ui_app(
+        _settings(tmp_path / "data"), configuration_path=tmp_path / "a13n-harness-ui.yaml", host_mode="webui"
+    ) as app:
+        selected = binding("/C:/custom")
+        origin = await app.create_thread(
+            defaults=NewThreadDefaults(
+                project_id="project-remote", environment_bindings=(selected,), default_environment="build"
+            )
+        )
+        tools = controller(app)
+
+        async def skip_admission(thread_id: str, prompt: str, overrides: RunModelOverrides | None) -> dict[str, str]:
+            # Check the created Thread without opening a remote Device session.
+            return {"thread_id": thread_id}
+
+        monkeypatch.setattr(tools, "_admit_created_thread", skip_admission)
+        result = await tools.create_thread(
+            source_thread_id=origin.thread_id, prompt="Work", title=None, agent_id=None, project_id="current"
+        )
+        created = (await app.get_thread(result["thread_id"])).thread.configuration
+        assert created.working_directory_mode == "custom"
+        assert created.environment_bindings == (selected,)
+        assert created.default_environment == "build"
+
+
 async def test_receipt_freezes_device_recipe_and_thread_binding_before_preparation(tmp_path, monkeypatch):
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus

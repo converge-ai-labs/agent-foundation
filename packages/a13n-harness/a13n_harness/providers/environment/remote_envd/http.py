@@ -25,10 +25,10 @@ from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as 
 from a13n_harness.environment.errors import provider_error
 from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.environment.session_recovery import EnvdSessionBorrower
+from a13n_harness.http import outbound_tls_verify
 from a13n_harness.providers.authentication import Authentication, CredentialMode
 from a13n_harness.providers.environment._backend import ExecutionBackend
 from a13n_harness.providers.environment._backend_factory import BackendFactory
-from a13n_harness.providers.environment._transport_policy import outbound_tls_verify
 from a13n_harness.providers.environment.definition import EnvironmentProviderDefinition
 from a13n_harness.providers.environment.remote_envd.configuration import (
     HttpEnvdConnectionConfiguration,

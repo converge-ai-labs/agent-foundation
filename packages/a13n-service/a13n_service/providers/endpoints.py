@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory, provider_error
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
+from a13n_harness.providers.environment.docker.provider import DockerConnectionConfiguration
+from pydantic import BaseModel
 
 # A remote Docker engine's scheme, and the one its API is spoken over.
 _REMOTE_ENGINE = {"tcp": "http", "https": "https"}
@@ -33,6 +35,13 @@ def engine_endpoint(docker_host: str) -> str:
     ):
         raise ValueError("docker_host must be tcp://host:port or https://host:port")
     return f"{_REMOTE_ENGINE[parts.scheme]}://{parts.netloc}"
+
+
+def configured_docker_host(configuration: BaseModel) -> str | None:
+    """The explicitly named engine, even when its address equals the operator default."""
+    if isinstance(configuration, DockerConnectionConfiguration) and "docker_host" in configuration.model_fields_set:
+        return configuration.docker_host
+    return None
 
 
 async def check_endpoint(type_: str, endpoint: str, policy: EndpointPolicy) -> None:
