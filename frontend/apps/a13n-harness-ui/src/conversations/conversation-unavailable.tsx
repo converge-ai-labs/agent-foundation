@@ -20,6 +20,7 @@ export function isUnavailableChat(error: unknown) {
 export function ConversationUnavailable({
   error,
   reconnecting = false,
+  guest = false,
   retry,
   retrying,
   hasDraft,
@@ -27,6 +28,7 @@ export function ConversationUnavailable({
 }: {
   error: unknown;
   reconnecting?: boolean;
+  guest?: boolean;
   retry: () => void;
   retrying: boolean;
   hasDraft: boolean;
@@ -40,26 +42,39 @@ export function ConversationUnavailable({
       [404, 410].includes(error.status));
   const denied = error instanceof ApiError && error.status === 403;
   const message = missing
-    ? t("This chat may have been removed, or the link is out of date.")
+    ? guest
+      ? t("This thread may have been removed, or the link is out of date.")
+      : t("This chat may have been removed, or the link is out of date.")
     : denied
-      ? t("You don't have access to this chat.")
+      ? guest
+        ? t("You don't have access to this thread.")
+        : t("You don't have access to this chat.")
       : isConnectionError(error)
         ? t("Check your connection and try again.")
         : error instanceof Error
           ? errorMessage(error, t)
           : t("Try opening it again.");
   return (
-    <section className={styles.unavailable} aria-label={t("Chat unavailable")}>
+    <section
+      className={styles.unavailable}
+      aria-label={guest ? t("Thread unavailable") : t("Chat unavailable")}
+    >
       <div role={reconnecting ? "status" : "alert"}>
         <ChatCircleSlash size={24} aria-hidden="true" />
         <h2>
           {reconnecting
             ? t("Waiting for the connection…")
             : missing
-              ? t("Chat not found")
+              ? guest
+                ? t("Thread not found")
+                : t("Chat not found")
               : denied
-                ? t("Chat unavailable")
-                : t("Couldn't open this chat")}
+                ? guest
+                  ? t("Thread unavailable")
+                  : t("Chat unavailable")
+                : guest
+                  ? t("Couldn't open this thread")
+                  : t("Couldn't open this chat")}
         </h2>
         {!reconnecting && <p>{message}</p>}
         {hasDraft && <p>{t("Your unsent input is still in this tab.")}</p>}

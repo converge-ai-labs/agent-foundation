@@ -24,6 +24,13 @@ let targetRole = "ordinary";
 let workerCount = 0;
 let workers: (typeof worker)[] = [];
 let selectedWorker: typeof worker | undefined;
+let leadTitle: string | null;
+let leadExcerpt: string;
+let leadVersion: number;
+let leadActivity: "inactive" | "running";
+let accessTitle: string | null | undefined;
+let accessStatus: number;
+let priorTitle: string;
 const subscriptions = new Map<string, Parameters<Realtime["subscribe"]>[0]>();
 const listParams: URLSearchParams[] = [];
 const thread = {
@@ -63,6 +70,13 @@ beforeEach(() => {
   workerCount = 0;
   workers = [];
   selectedWorker = undefined;
+  leadTitle = thread.title;
+  leadExcerpt = "";
+  leadVersion = thread.metadata_version;
+  leadActivity = "inactive";
+  accessTitle = undefined;
+  accessStatus = 200;
+  priorTitle = document.title;
   subscriptions.clear();
   listParams.length = 0;
   localStorage.clear();
@@ -141,13 +155,27 @@ beforeEach(() => {
         );
       const lead = {
         ...thread,
+        title: leadTitle,
+        excerpt: { first_input: leadExcerpt },
+        metadata_version: leadVersion,
+        root_activity: { state: leadActivity },
         role: targetRole,
         unarchived_worker_count: workerCount,
       };
-      if (path === prefix + "/access")
+      if (path === prefix + "/access") {
+        if (accessStatus !== 200)
+          return json(
+            { error: { code: "share_unavailable", message: "Unavailable" } },
+            accessStatus,
+          );
         return json({
           target_role: scope === "thread" ? targetRole : null,
-          title: scope === "thread" ? "Design together" : "Design studio",
+          title:
+            accessTitle !== undefined
+              ? accessTitle
+              : scope === "thread"
+                ? leadTitle || leadExcerpt || null
+                : "Design studio",
           grant: {
             share_id: "share-one",
             scope,
@@ -157,6 +185,7 @@ beforeEach(() => {
             expires_at: "2027-10-20",
           },
         });
+      }
       if (path === prefix + "/threads") {
         listParams.push(url.searchParams);
         const list =
@@ -224,6 +253,9 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  document.title = priorTitle;
+  focusManager.setFocused(undefined);
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -236,7 +268,7 @@ it("opens a thread guest directly without owner queries or a draft socket", asyn
   window.dispatchEvent(leave);
   expect(leave.defaultPrevented).toBe(false);
   expect(
-    screen.getByText("View-only link - Following this chat live."),
+    screen.getByText("View-only link - Following this thread live."),
   ).toBeTruthy();
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(
@@ -327,23 +359,24 @@ it("keeps Project navigation inside the sharing basename", async () => {
   render(<BrowserApp />);
   const link = await screen.findByRole("link", { name: /Design together/ });
   expect(link.getAttribute("href")).toBe("/share/share-one/threads/thread-one");
-  expect(screen.queryByRole("button", { name: "New chat" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "New thread" })).toBeNull();
   fireEvent.click(link);
-  await screen.findByText("View-only link - Following this chat live.");
+  await screen.findByText("View-only link - Following this thread live.");
   expect(window.location.pathname).toBe("/share/share-one/threads/thread-one");
 });
 
-it("shows expired sharing access rather than instance login", async () => {
-  vi.mocked(fetch).mockResolvedValue(
-    json({ error: { code: "share_unavailable", message: "Unavailable" } }, 401),
-  );
-  render(<BrowserApp />);
-  await screen.findByRole("heading", { name: "This link is unavailable" });
-  expect(screen.queryByRole("textbox")).toBeNull();
-  expect(localStorage.getItem("a13n-harness-ui.api-key")).toBe(
-    "owner-key-untouched",
-  );
-});
+it.each([401, 403, 404, 410])(
+  "shows sharing access denial (%s) rather than instance login",
+  async (status) => {
+    accessStatus = status;
+    render(<BrowserApp />);
+    await screen.findByRole("heading", { name: "This link is unavailable" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(localStorage.getItem("a13n-harness-ui.api-key")).toBe(
+      "owner-key-untouched",
+    );
+  },
+);
 
 it("recovers uncertain Project creation by reading its exact identity without another create", async () => {
   scope = "project";
@@ -379,7 +412,7 @@ it("recovers uncertain Project creation by reading its exact identity without an
   });
   render(<BrowserApp />);
   fireEvent.click(
-    (await screen.findAllByRole("button", { name: "New chat" }))[0],
+    (await screen.findAllByRole("button", { name: "New thread" }))[0],
   );
   await screen.findByRole("textbox", { name: "Shared prompt" });
   expect(window.location.pathname).toBe(
@@ -401,7 +434,7 @@ it("pins an archived worker opened directly and keeps a valid grant when the wor
   fireEvent.click(
     await screen.findByRole("link", { name: /^Design together/ }),
   );
-  await screen.findByText("View-only link - Following this chat live.");
+  await screen.findByText("View-only link - Following this thread live.");
   selectedWorker = undefined;
   window.history.replaceState(
     null,
@@ -416,7 +449,11 @@ it("pins an archived worker opened directly and keeps a valid grant when the wor
     path.endsWith("/access"),
   ).length;
   render(<BrowserApp />);
-  await screen.findByRole("heading", { name: "Chat not found" });
+  await screen.findByRole("heading", { name: "Thread not found" });
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Thread unavailable" }),
+  ).toBeTruthy();
+  expect(document.title).toBe("Thread unavailable - Harness UI");
   await waitFor(() =>
     expect(
       paths.filter((path) => path.endsWith("/access")).length,
@@ -427,8 +464,8 @@ it("pins an archived worker opened directly and keeps a valid grant when the wor
     expect.stringContaining("/presence/connect"),
   ]);
   const openedBeforeReturn = sockets.length;
-  fireEvent.click(screen.getByRole("link", { name: "Back to shared chat" }));
-  await screen.findByText("View-only link - Following this chat live.");
+  fireEvent.click(screen.getByRole("link", { name: "Back to shared thread" }));
+  await screen.findByText("View-only link - Following this thread live.");
   expect(sockets.slice(openedBeforeReturn)).toEqual([
     expect.stringContaining("/presence/connect"),
   ]);
@@ -469,7 +506,7 @@ it("reconciles a Project guest's uncertain New Chat by its reserved ID without a
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });
-    const [create] = screen.getAllByRole("button", { name: "New chat" });
+    const [create] = screen.getAllByRole("button", { name: "New thread" });
     fireEvent.click(create);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000);
@@ -479,7 +516,7 @@ it("reconciles a Project guest's uncertain New Chat by its reserved ID without a
     ).toBeTruthy();
     expect(
       screen
-        .getAllByRole<HTMLButtonElement>("button", { name: "New chat" })
+        .getAllByRole<HTMLButtonElement>("button", { name: "New thread" })
         .every((button) => button.disabled),
     ).toBe(true);
     unavailable = false;
@@ -530,12 +567,12 @@ it("keeps a shared chat list after a refresh failure and gives only the read a R
   );
   render(<BrowserApp />);
   const sidebar = await screen.findByRole("complementary", {
-    name: "Project chats",
+    name: "Threads in Design studio",
   });
   const chat = await within(sidebar).findByRole("link", {
     name: /Design together/,
   });
-  fireEvent.click(within(sidebar).getByRole("button", { name: "New chat" }));
+  fireEvent.click(within(sidebar).getByRole("button", { name: "New thread" }));
   await within(sidebar).findByText("This chat could not be created.");
   expect(within(sidebar).queryByRole("button", { name: "Retry" })).toBeNull();
   failRead = true;
@@ -593,7 +630,7 @@ it("keeps a shared pagination failure across the polling interval and retries on
   try {
     render(<BrowserApp />);
     const sidebar = await vi.waitFor(() =>
-      screen.getByRole("complementary", { name: "Project chats" }),
+      screen.getByRole("complementary", { name: "Threads in Design studio" }),
     );
     const more = await vi.waitFor(() =>
       within(sidebar).getByRole("button", { name: "Show more" }),
@@ -616,3 +653,350 @@ it("keeps a shared pagination failure across the polling interval and retries on
     vi.useRealTimers();
   }
 });
+
+it.each([
+  [null, "Review the draft", "Review the draft"],
+  [null, "", "Untitled thread"],
+  ["Untitled conversation", "Review the draft", "Untitled conversation"],
+])(
+  "resolves a focused Thread title (%s, %s)",
+  async (title, excerpt, expected) => {
+    leadTitle = title;
+    leadExcerpt = excerpt;
+    accessTitle = "Stale grant title";
+    document.title = "Previous page";
+    const view = render(<BrowserApp />);
+    await screen.findByRole("heading", { level: 1, name: expected });
+    expect(document.title).toBe(`${expected} - Harness UI`);
+    view.unmount();
+    expect(document.title).toBe("Previous page");
+  },
+);
+
+it("converges a running Thread's renamed and cleared titles through access polling and restores the title on denial", async () => {
+  vi.useFakeTimers();
+  leadActivity = "running";
+  leadExcerpt = "Saved opening prompt";
+  document.title = "Previous page";
+  render(<BrowserApp />);
+  const advance = async (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  await advance(200);
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Design together" }),
+  ).toBeTruthy();
+  leadTitle = "Renamed live Thread";
+  leadVersion++;
+  await advance(5_100);
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Renamed live Thread" }),
+  ).toBeTruthy();
+  leadTitle = null;
+  leadVersion++;
+  await advance(5_100);
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Saved opening prompt" }),
+  ).toBeTruthy();
+  expect(document.title).toBe("Saved opening prompt - Harness UI");
+  accessStatus = 410;
+  await advance(5_100);
+  expect(
+    screen.getByRole("heading", { name: "This link is unavailable" }),
+  ).toBeTruthy();
+  expect(document.title).toBe("Previous page");
+});
+
+it.each(["project", "thread"])(
+  "keeps the %s grant identity separate from a focused worker",
+  async (grantScope) => {
+    scope = grantScope;
+    targetRole = "coordinator";
+    workerCount = 1;
+    selectedWorker = worker;
+    workers = [worker];
+    render(<BrowserApp />);
+    const parent =
+      grantScope === "project" ? "Design studio" : "Design together";
+    await screen.findByRole("heading", { level: 1, name: parent });
+    if (grantScope === "project")
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "Workers for Design together",
+        }),
+      );
+    fireEvent.click(
+      await screen.findByRole("link", { name: /^Build sidebar/ }),
+    );
+    await screen.findByRole("heading", { level: 1, name: "Build sidebar" });
+    const header = screen.getByRole("banner");
+    expect(within(header).getByText(parent)).toBeTruthy();
+    expect(
+      within(header).getByText(
+        `Shared ${grantScope === "project" ? "project" : "coordinator"}`,
+      ),
+    ).toBeTruthy();
+    expect(within(header).getByText("View only")).toBeTruthy();
+    expect(document.title).toBe("Build sidebar - Harness UI");
+  },
+);
+
+it("revalidates a focused running Project Thread when its sidebar metadata advances", async () => {
+  vi.useFakeTimers();
+  scope = "project";
+  leadActivity = "running";
+  window.history.replaceState(
+    null,
+    "",
+    "/share/share-one/threads/thread-one#key=guest-only",
+  );
+  render(<BrowserApp />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(200);
+  });
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Design together" }),
+  ).toBeTruthy();
+  leadTitle = null;
+  leadExcerpt = "Saved Project input";
+  leadVersion++;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_100);
+  });
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Saved Project input" }),
+  ).toBeTruthy();
+});
+
+it("explains a missing credential without network access", async () => {
+  window.history.replaceState(null, "", "/share/share-one");
+  render(<BrowserApp />);
+  await screen.findByRole("heading", {
+    name: "This link is missing its access key",
+  });
+  expect(screen.getByText(/Reopen the original full link/)).toBeTruthy();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(sockets).toEqual([]);
+});
+
+it.each(["project", "thread"])(
+  "routes an unsupported %s share path back without forwarding its search",
+  async (grantScope) => {
+    scope = grantScope;
+    sessionStorage.setItem("a13n-harness-ui.share.share-one", "guest-only");
+    window.history.replaceState(
+      null,
+      "",
+      "/share/share-one/settings?native=files",
+    );
+    render(<BrowserApp />);
+    await screen.findByRole("heading", {
+      name: "This page isn't available in this shared view",
+    });
+    const back = screen.getByRole("link", {
+      name: `Back to shared ${grantScope}`,
+    });
+    expect(back.getAttribute("href")).toBe(
+      grantScope === "project"
+        ? "/share/share-one"
+        : "/share/share-one/threads/thread-one",
+    );
+    fireEvent.click(back);
+    expect(window.location.search).toBe("");
+    expect(
+      screen.queryByText("This page isn't available in this shared view"),
+    ).toBeNull();
+  },
+);
+
+function mockMobileViewport(initial: boolean) {
+  let mobile = initial;
+  const callbacks = new Set<() => void>();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 700px)" && mobile,
+    addEventListener(_event: string, callback: () => void) {
+      if (query === "(max-width: 700px)") callbacks.add(callback);
+    },
+    removeEventListener(_event: string, callback: () => void) {
+      callbacks.delete(callback);
+    },
+  }));
+  return (value: boolean) =>
+    act(() => {
+      mobile = value;
+      callbacks.forEach((callback) => callback());
+    });
+}
+
+it("shows one reachable creation error when a mobile sidebar opens, closes, and resizes", async () => {
+  const resize = mockMobileViewport(true);
+  scope = "project";
+  permission = "prompt";
+  const fallback = vi.mocked(fetch).getMockImplementation()!;
+  const ids: string[] = [];
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (request.method === "POST" && path.endsWith("/threads")) {
+      ids.push((await request.json()).thread_id);
+      return ids.length === 1
+        ? json({ error: { message: "Outcome unknown" } }, 500)
+        : json({ error: { message: "Create forbidden" } }, 403);
+    }
+    if (ids[0] && path.endsWith(`/threads/${ids[0]}`))
+      return json({ error: { message: "Not found" } }, 404);
+    return fallback(request);
+  });
+  render(<BrowserApp />);
+  const sidebar = await screen.findByRole("complementary", {
+    name: "Threads in Design studio",
+  });
+  const create = screen
+    .getAllByRole("button", { name: "New thread" })
+    .find((button) => !sidebar.contains(button))!;
+  fireEvent.click(create);
+  await screen.findByText(/The thread may already exist/);
+  expect(screen.getAllByText("Outcome unknown")).toHaveLength(1);
+  expect(within(sidebar).queryByText("Outcome unknown")).toBeNull();
+  const showThreads = screen.getByRole("button", { name: "Show threads" });
+  fireEvent.click(showThreads);
+  expect(within(sidebar).getByText("Outcome unknown")).toBeTruthy();
+  const sidebarCreate = within(sidebar).getByRole<HTMLButtonElement>("button", {
+    name: "New thread",
+  });
+  await waitFor(() => expect(sidebarCreate.disabled).toBe(false));
+  fireEvent.click(sidebarCreate);
+  await within(sidebar).findByText("Create forbidden");
+  expect(screen.queryByText(/The thread may already exist/)).toBeNull();
+  expect(ids).toEqual([ids[0], ids[0]]);
+  fireEvent.click(showThreads);
+  expect(screen.getAllByText("Create forbidden")).toHaveLength(1);
+  expect(within(sidebar).queryByText("Create forbidden")).toBeNull();
+  resize(false);
+  expect(within(sidebar).getByText("Create forbidden")).toBeTruthy();
+  expect(screen.getAllByText("Create forbidden")).toHaveLength(1);
+});
+
+it.each([false, true])(
+  "exposes full, localized access details when mobile is %s",
+  async (mobile) => {
+    mockMobileViewport(mobile);
+    scope = "project";
+    permission = "prompt";
+    accessTitle = "A long project scope name that can be read in full";
+    render(<BrowserApp />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Access details" }),
+    );
+    const popover = await screen.findByRole("dialog", {
+      name: "Access details",
+    });
+    expect(within(popover).getByText(accessTitle)).toBeTruthy();
+    expect(within(popover).getByText("Can send messages")).toBeTruthy();
+    const expiry = new Date("2027-10-20").toLocaleString("en", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "long",
+    });
+    expect(within(popover).getByText(expiry).getAttribute("datetime")).toBe(
+      "2027-10-20",
+    );
+  },
+);
+
+it("clears a definite Welcome creation error when opening an existing Thread", async () => {
+  scope = "project";
+  permission = "prompt";
+  const fallback = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    return request.method === "POST" && request.url.endsWith("/threads")
+      ? json({ error: { message: "Could not create this thread" } }, 403)
+      : fallback(request);
+  });
+  render(<BrowserApp />);
+  const [sidebarCreate, welcomeCreate] = await screen.findAllByRole("button", {
+    name: "New thread",
+  });
+  expect(sidebarCreate.closest("aside")).toBeTruthy();
+  fireEvent.click(welcomeCreate);
+  await screen.findByText("Could not create this thread");
+  fireEvent.click(
+    await screen.findByRole("link", { name: /^Design together/ }),
+  );
+  await screen.findByRole("heading", { level: 1, name: "Design together" });
+  expect(screen.queryByText("Could not create this thread")).toBeNull();
+});
+
+it.each([403, 409])(
+  "clears definite creation errors on permission downgrade but retains uncertain recovery (HTTP %s)",
+  async (status) => {
+    vi.useFakeTimers();
+    scope = "project";
+    permission = "prompt";
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    let id = "";
+    let writes = 0;
+    let recoveryReads = 0;
+    let releaseRecovery!: () => void;
+    const recoveryReady = new Promise<void>((resolve) => {
+      releaseRecovery = resolve;
+    });
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (request.method === "POST" && request.url.endsWith("/threads")) {
+        writes++;
+        id = (await request.json()).thread_id;
+        return json(
+          { error: { message: "Could not create this thread" } },
+          status,
+        );
+      }
+      if (id && request.url.endsWith(`/threads/${id}`)) {
+        recoveryReads++;
+        await recoveryReady;
+        return json({
+          thread: { ...thread, thread_id: id },
+          available_actions: [],
+        });
+      }
+      if (id && request.url.includes(id))
+        return fallback(
+          new Request(request.url.replace(id, "thread-one"), request),
+        );
+      return fallback(request);
+    });
+    const advance = async (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    render(<BrowserApp />);
+    await advance(200);
+    const [, welcomeCreate] = screen.getAllByRole("button", {
+      name: "New thread",
+    });
+    fireEvent.click(welcomeCreate);
+    await advance(200);
+    expect(screen.getByText("Could not create this thread")).toBeTruthy();
+    permission = "view";
+    await advance(5_100);
+    expect(screen.queryByRole("button", { name: "New thread" })).toBeNull();
+    if (status === 409) {
+      expect(screen.getByText(/The thread may already exist/)).toBeTruthy();
+      expect(recoveryReads).toBe(1);
+      releaseRecovery();
+      await advance(200);
+      expect(window.location.pathname).toBe(`/share/share-one/threads/${id}`);
+      expect(screen.queryByText(/The thread may already exist/)).toBeNull();
+    } else {
+      expect(screen.queryByText("Could not create this thread")).toBeNull();
+      expect(recoveryReads).toBe(0);
+    }
+    expect(writes).toBe(1);
+  },
+);

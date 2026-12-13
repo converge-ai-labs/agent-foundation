@@ -5,6 +5,7 @@ import { useTranslation } from "./i18n";
 import { SendShortcutContext } from "./conversations/send-shortcut";
 import {
   BrowserRouter,
+  Link,
   Navigate,
   NavLink,
   useMatch,
@@ -20,11 +21,21 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Button, Input, ModalFrame, useMediaQuery } from "a13n-ui";
+import {
+  Button,
+  Input,
+  ModalFrame,
+  Popover,
+  PopoverPopup,
+  PopoverTitle,
+  PopoverTrigger,
+  useMediaQuery,
+} from "a13n-ui";
 import {
   CaretDown,
   CaretRight,
   ChatCircle,
+  Clock,
   CornersIn,
   Folder,
   LinkBreak,
@@ -61,6 +72,8 @@ import {
 } from "./conversations/sidebar-read-feedback";
 import { CoordinatorIcon } from "./conversations/coordinator-icon";
 import { useThread } from "./conversations/queries";
+import { conversationTitle } from "./conversations/local-input";
+import { workspaceDocumentTitle } from "./native/workspace-title";
 import { isUnavailableChat } from "./conversations/conversation-unavailable";
 import { ChildControlsProvider } from "./conversations/child-controls";
 import { useLiveWorkbench, type Profile } from "./shell/presence";
@@ -97,6 +110,12 @@ export function guestKey(shareId: string) {
   } catch {
     return "";
   }
+}
+
+function isAccessDenied(error: unknown) {
+  return (
+    error instanceof ApiError && [401, 403, 404, 410].includes(error.status)
+  );
 }
 
 export function GuestApp({ shareId }: { shareId: string }) {
@@ -160,11 +179,7 @@ export function GuestApp({ shareId }: { shareId: string }) {
         };
       },
       (failure) => {
-        if (
-          failure instanceof ApiError &&
-          [401, 403, 404, 410].includes(failure.status)
-        )
-          unauthorized();
+        if (isAccessDenied(failure)) unauthorized();
         else setBootstrapError(failure);
       },
     );
@@ -179,13 +194,14 @@ export function GuestApp({ shareId }: { shareId: string }) {
       <ConnectivityContext value={transport.connectivity}>
         <TransportContext value={transport}>
           {unavailable ? (
-            <AccessUnavailable />
+            <AccessUnavailable missingKey={!key} />
           ) : (
             <ComposerDrafts value={drafts}>
               <ChildControlsProvider>
                 <GuestSession
                   shareId={shareId}
                   bootstrapError={bootstrapError}
+                  unauthorized={unauthorized}
                 />
               </ChildControlsProvider>
             </ComposerDrafts>
@@ -195,15 +211,25 @@ export function GuestApp({ shareId }: { shareId: string }) {
     </QueryClientProvider>
   );
 }
-function AccessUnavailable() {
+function AccessUnavailable({ missingKey }: { missingKey: boolean }) {
   const { t } = useTranslation();
   return (
     <main className={styles.unavailable}>
       <div>
         <LinkBreak size={32} />
-        <h1>{t("This link is unavailable")}</h1>
+        <h1>
+          {missingKey
+            ? t("This link is missing its access key")
+            : t("This link is unavailable")}
+        </h1>
         <p>
-          {t("This link expired or was revoked. Ask the sender for a new one.")}
+          {missingKey
+            ? t(
+                "The address bar removes the key after opening a shared link. Reopen the original full link from the sender.",
+              )
+            : t(
+                "This link expired, was revoked, or its target is no longer available. Ask the sender for a new one.",
+              )}
         </p>
       </div>
     </main>
@@ -212,9 +238,11 @@ function AccessUnavailable() {
 function GuestSession({
   shareId,
   bootstrapError,
+  unauthorized,
 }: {
   shareId: string;
   bootstrapError: unknown;
+  unauthorized: () => void;
 }) {
   const { retryNow } = useConnectivity();
   const { t } = useTranslation();
@@ -222,13 +250,19 @@ function GuestSession({
   const queries = useQueryClient();
   const access = useQuery({
     queryKey: ["share-access"],
-    queryFn: ({ signal }) =>
-      result(
-        client.GET("/api/shared/{share_id}/access", {
-          params: { path: { share_id: shareId } },
-          signal,
-        }),
-      ),
+    queryFn: async ({ signal }) => {
+      try {
+        return await result(
+          client.GET("/api/shared/{share_id}/access", {
+            params: { path: { share_id: shareId } },
+            signal,
+          }),
+        );
+      } catch (error) {
+        if (isAccessDenied(error)) unauthorized();
+        throw error;
+      }
+    },
     enabled: (query) => query.state.data !== undefined,
     refetchInterval: 5000,
   });
@@ -282,27 +316,41 @@ function GuestShell({
   const mobileSidebar = useMediaQuery("(max-width: 700px)");
   const sidebarActive = !mobileSidebar || sidebar;
   const [profileOpen, setProfileOpen] = useState(false);
-  const [profile, setProfile] = useState<Profile>(() => ({
-    display_name:
-      readPreference("guest-name", "") ||
-      `Guest ${crypto.randomUUID().slice(0, 4)}`,
-    color: "#64748b",
-  }));
-  const [name, setName] = useState(profile.display_name);
+  const [guestId] = useState(() => crypto.randomUUID().slice(0, 4));
+  const [guestName, setGuestName] = useState(
+    () => readPreference("guest-name", "") || null,
+  );
+  const displayName = guestName ?? t("Guest {{id}}", { id: guestId });
+  const profile = useMemo<Profile>(
+    () => ({
+      display_name: displayName || t("Guest"),
+      color: "#64748b",
+    }),
+    [displayName, t],
+  );
+  const [name, setName] = useState("");
   const selectedId = useMatch("/threads/:threadId")?.params.threadId;
   const selection = useThread(selectedId ?? "");
   const unavailable = isUnavailableChat(selection.error);
   const live = useLiveWorkbench(profile, !unavailable, refreshAccess);
-  const selected = unavailable ? undefined : selection.data?.thread;
+  const selected =
+    !unavailable && selection.data?.thread.thread_id === selectedId
+      ? selection.data?.thread
+      : undefined;
   const project = access.grant.scope === "project";
   const targetId = access.grant.target_id;
   const coordinatorId =
     !project && access.target_role === "coordinator" ? targetId : "";
   const coordinatorQuery = useThread(coordinatorId);
   const coordinatorLive = useLiveThread(coordinatorId, true);
+  const coordinatorDetail = coordinatorQuery.data?.thread;
+  const coordinatorSnapshot = coordinatorLive.display.snapshot?.thread.thread;
   const coordinator =
-    coordinatorLive.display.snapshot?.thread.thread ??
-    coordinatorQuery.data?.thread;
+    coordinatorSnapshot &&
+    coordinatorSnapshot.metadata_version >=
+      (coordinatorDetail?.metadata_version ?? 0)
+      ? coordinatorSnapshot
+      : coordinatorDetail;
   const selectedWorker =
     coordinatorId && selected?.coordinator_thread_id === coordinatorId;
   const workers = useSharedThreads(access.grant.share_id, {
@@ -349,6 +397,81 @@ function GuestShell({
     () => sharedThreadRows(list.data?.pages),
     [list.data],
   );
+  const sidebarRows = useMemo(
+    () => [
+      ...threads,
+      ...workerRows,
+      ...[...expandedWorkers.values()].flat(),
+      ...(coordinator ? [coordinator] : []),
+    ],
+    [threads, workerRows, expandedWorkers, coordinator],
+  );
+  const focusedRow = sidebarRows.reduce<ThreadSummary | undefined>(
+    (latest, row) =>
+      row.thread_id === selectedId &&
+      row.metadata_version > (latest?.metadata_version ?? 0)
+        ? row
+        : latest,
+    undefined,
+  );
+  const previousTargetTitle = useRef(access.title);
+  useEffect(() => {
+    const changed = previousTargetTitle.current !== access.title;
+    previousTargetTitle.current = access.title;
+    if (
+      changed &&
+      !project &&
+      (selectedId === targetId || coordinatorId === targetId)
+    )
+      void queries.invalidateQueries({ queryKey: ["thread", targetId] });
+  }, [access.title, project, selectedId, coordinatorId, targetId, queries]);
+  const selectedVersion = selected?.metadata_version;
+  const rowVersion = focusedRow?.metadata_version;
+  useEffect(() => {
+    if (
+      selectedId &&
+      selectedVersion !== undefined &&
+      rowVersion !== undefined &&
+      rowVersion > selectedVersion
+    )
+      void queries.invalidateQueries({ queryKey: ["thread", selectedId] });
+  }, [queries, selectedId, selectedVersion, rowVersion]);
+
+  const untitled = t("Untitled thread");
+  const scopeLabel = project
+    ? t("Shared project")
+    : coordinatorId
+      ? t("Shared coordinator")
+      : t("Shared thread");
+  const targetDetail =
+    selected?.thread_id === targetId ? selected : coordinator;
+  const scopeName = project
+    ? access.title || scopeLabel
+    : targetDetail
+      ? conversationTitle(targetDetail, [], untitled)
+      : access.title || untitled;
+  const focus = selected ?? focusedRow;
+  let title = scopeName;
+  if (selectedId) {
+    if (unavailable) title = t("Thread unavailable");
+    else if (focus) title = conversationTitle(focus, [], untitled);
+    else
+      title =
+        !project && selectedId === targetId
+          ? access.title || untitled
+          : untitled;
+  }
+  const showScopeName =
+    !!selectedId && (project || (!!coordinatorId && selectedId !== targetId));
+  const permissionLabel = canPrompt ? t("Can send messages") : t("View only");
+  useEffect(() => {
+    const priorTitle = document.title;
+    document.title = workspaceDocumentTitle(title);
+    return () => {
+      document.title = priorTitle;
+    };
+  }, [title]);
+
   const knownThreads = useMemo(() => {
     const ids = new Set(!project ? [targetId] : []);
     if (selected) {
@@ -356,21 +479,19 @@ function GuestShell({
       if (selected.coordinator_thread_id && project)
         ids.add(selected.coordinator_thread_id);
     }
-    for (const { thread_id } of [
-      ...threads,
-      ...workerRows,
-      ...[...expandedWorkers.values()].flat(),
-    ]) {
+    for (const { thread_id } of sidebarRows) {
       ids.add(thread_id);
     }
     return ids;
-  }, [project, targetId, selected, threads, workerRows, expandedWorkers]);
+  }, [project, targetId, selected, sidebarRows]);
   const [newThreadId, setNewThreadId] = useState(
     () => `thread_${crypto.randomUUID().replaceAll("-", "")}`,
   );
   const [uncertain, setUncertain] = useState<string>();
+  const [createOrigin, setCreateOrigin] = useState<"sidebar" | "welcome">();
   const [checking, setChecking] = useState(false);
   const createLatch = useRef(false);
+  const createPath = useRef<string>(undefined);
   const openCreated = useCallback(
     (id: string) => {
       setUncertain(undefined);
@@ -407,6 +528,11 @@ function GuestShell({
     },
   });
   const { reset: resetCreate } = create;
+  const keepCreationError =
+    !!uncertain || (canPrompt && createPath.current === location.pathname);
+  useEffect(() => {
+    if (create.isError && !keepCreationError) resetCreate();
+  }, [create.isError, keepCreationError, resetCreate]);
   useEffect(() => {
     if (!uncertain || !canSubmit) {
       setChecking(false);
@@ -433,11 +559,34 @@ function GuestShell({
       });
     return () => signal.abort();
   }, [uncertain, canSubmit, recoveryEpoch, client, openCreated, resetCreate]);
-  const createChat = () => {
+  const createThread = (origin: "sidebar" | "welcome") => {
     if (createLatch.current || checking || !canSubmitNow()) return;
     createLatch.current = true;
+    createPath.current = location.pathname;
+    setCreateOrigin(origin);
+    setUncertain(undefined);
     create.mutate(newThreadId);
   };
+  const mobileListOpen = mobileSidebar && sidebar;
+  const creationErrorInSidebar =
+    sidebarActive && (createOrigin === "sidebar" || mobileListOpen);
+  const creationErrorInWelcome =
+    !creationErrorInSidebar &&
+    createOrigin === "welcome" &&
+    location.pathname === "/";
+  const creationError = create.isError && keepCreationError && (
+    <div className={styles.creationError}>
+      <ErrorNotice error={create.error} inline />
+      {uncertain && (
+        <p className={styles.hint}>
+          {t(
+            "The thread may already exist. Check the list before trying again.",
+          )}
+        </p>
+      )}
+    </div>
+  );
+  const targetPath = `/threads/${encodeURIComponent(targetId)}`;
   return (
     <main className={styles.guest}>
       <header className={styles.header}>
@@ -447,7 +596,7 @@ function GuestShell({
               className={styles.mobileToggle}
               variant="ghost"
               size="icon-sm"
-              aria-label={t("Show chats")}
+              aria-label={t("Show threads")}
               aria-expanded={sidebar}
               onClick={() => setSidebar(!sidebar)}
             >
@@ -464,52 +613,47 @@ function GuestShell({
             )}
           </span>
           <div>
-            <h1 title={access.title}>{access.title}</h1>
-            <p>
-              {coordinatorId && (
-                <span className={styles.mobileCoordinator}>
-                  <CoordinatorIcon size={14} />
-                </span>
+            <h1 title={title}>{title}</h1>
+            <p className={styles.scopeContext}>
+              {showScopeName && (
+                <>
+                  <span className={styles.scopeName} title={scopeName}>
+                    {scopeName}
+                  </span>
+                  <span className={styles.scopeSeparator} aria-hidden>
+                    ·
+                  </span>
+                </>
               )}
-              {project
-                ? t("Shared project")
-                : coordinatorId
-                  ? t("Shared coordinator")
-                  : t("Shared chat")}{" "}
-              -{" "}
-              <span>{canPrompt ? t("Can send messages") : t("View only")}</span>
+              <span className={styles.scopeLabel}>{scopeLabel}</span>
+              <span aria-hidden>-</span>
+              <span className={styles.scopePermission}>{permissionLabel}</span>
             </p>
           </div>
         </div>
         <div className={styles.access}>
-          <span
-            className={styles.expiry}
-            title={new Date(access.grant.expires_at).toLocaleString(
-              i18n.resolvedLanguage,
-            )}
-          >
-            {t("Until")}{" "}
-            {new Date(access.grant.expires_at).toLocaleDateString(
-              i18n.resolvedLanguage,
-              {
-                month: "short",
-                day: "numeric",
-              },
-            )}
-          </span>
+          <GuestAccessDetails
+            expiresAt={access.grant.expires_at}
+            scopeLabel={scopeLabel}
+            scopeName={scopeName}
+            permission={permissionLabel}
+          />
           <ParticipantAvatars
             participants={(live.presence?.participants ?? []).filter(
               (p) => p.participant_id !== live.presence?.participant_id,
             )}
             ownId={live.presence?.participant_id}
-            threadTitle={t("this chat")}
+            threadTitle={t("this thread")}
           />
           <Button
             variant="ghost"
             size="icon-sm"
             aria-label={t("Your display name")}
             title={profile.display_name}
-            onClick={() => setProfileOpen(true)}
+            onClick={() => {
+              setName(profile.display_name);
+              setProfileOpen(true);
+            }}
           >
             <UserCircle size={20} />
           </Button>
@@ -520,23 +664,23 @@ function GuestShell({
         {project && (
           <aside
             className={`${styles.sidebar} ${sidebar ? styles.sidebarOpen : ""}`}
-            aria-label={t("Project chats")}
+            aria-label={t("Threads in {{name}}", { name: scopeName })}
             data-sidebar-read-scope
             tabIndex={-1}
           >
             <div className={styles.sidebarTop}>
-              <h2>{t("Chats")}</h2>
+              <h2>{t("Shared threads")}</h2>
               {canPrompt && (
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label={t("New chat")}
+                  aria-label={t("New thread")}
                   loading={create.isPending || checking}
                   disabled={!canSubmit}
                   title={
                     !canSubmit ? t("Waiting for the connection…") : undefined
                   }
-                  onClick={createChat}
+                  onClick={() => createThread("sidebar")}
                 >
                   <Plus />
                 </Button>
@@ -544,25 +688,18 @@ function GuestShell({
             </div>
             <Input
               type="search"
-              aria-label={t("Search shared chats")}
-              placeholder={t("Search chats…")}
+              aria-label={t("Search shared threads")}
+              placeholder={t("Search threads…")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
             {sidebarRefresh}
-            <ErrorNotice error={create.error} inline />
+            {creationErrorInSidebar && creationError}
             <SidebarListNotice
               active={sidebarActive}
               list={list}
-              initialMessage={t("Couldn't load chats.")}
+              initialMessage={t("Couldn't load threads.")}
             />
-            {create.isError && (
-              <p className={styles.hint}>
-                {t(
-                  "The chat may already exist. Check the list before trying again.",
-                )}
-              </p>
-            )}
             <nav className={`${styles.threadList} a13n-scrollbar`}>
               {threads.map((thread) =>
                 !search.trim() && thread.role === "coordinator" ? (
@@ -579,11 +716,11 @@ function GuestShell({
                 ),
               )}
               {list.isPending && (
-                <p className={styles.hint}>{t("Loading chats…")}</p>
+                <p className={styles.hint}>{t("Loading threads…")}</p>
               )}
               {list.data?.pages[0]?.total === 0 && (
                 <p className={styles.hint}>
-                  {search ? t("No matching chats.") : t("No chats yet.")}
+                  {search ? t("No matching threads.") : t("No threads yet.")}
                 </p>
               )}
               {list.hasNextPage && (
@@ -630,6 +767,7 @@ function GuestShell({
           </aside>
         )}
         <section className={styles.conversation}>
+          {!creationErrorInSidebar && !creationErrorInWelcome && creationError}
           <Routes>
             <Route
               path="/threads/:threadId"
@@ -643,7 +781,7 @@ function GuestShell({
               }
             />
             <Route
-              path="*"
+              path="/"
               element={
                 project ? (
                   <div className={styles.welcome}>
@@ -652,10 +790,10 @@ function GuestShell({
                     <p>
                       {canPrompt
                         ? t(
-                            "Choose a chat to catch up, or start a new one with the project’s agent.",
+                            "Choose a thread to catch up, or start a new one with the project’s agent.",
                           )
                         : t(
-                            "Choose a chat to catch up and follow along as the work unfolds.",
+                            "Choose a thread to catch up and follow along as the work unfolds.",
                           )}
                     </p>
                     {canPrompt && (
@@ -667,16 +805,31 @@ function GuestShell({
                             ? t("Waiting for the connection…")
                             : undefined
                         }
-                        onClick={createChat}
+                        onClick={() => createThread("welcome")}
                       >
                         <Plus size={16} />
-                        {t("New chat")}
+                        {t("New thread")}
                       </Button>
                     )}
+                    {creationErrorInWelcome && creationError}
                   </div>
                 ) : (
-                  <Navigate replace to={`/threads/${access.grant.target_id}`} />
+                  <Navigate replace to={targetPath} />
                 )
+              }
+            />
+            <Route
+              path="*"
+              element={
+                <div className={styles.welcome}>
+                  <LinkBreak size={32} aria-hidden style={{ margin: "auto" }} />
+                  <h2>{t("This page isn't available in this shared view")}</h2>
+                  <Link to={project ? "/" : targetPath}>
+                    {project
+                      ? t("Back to shared project")
+                      : t("Back to shared thread")}
+                  </Link>
+                </div>
               }
             />
           </Routes>
@@ -686,15 +839,17 @@ function GuestShell({
         open={profileOpen}
         onOpenChange={setProfileOpen}
         title={t("Your display name")}
-        description={t("Shown to people in this chat. Names are not verified.")}
+        description={t(
+          "Shown to people in this thread. Names are not verified.",
+        )}
         closeLabel={t("Close")}
       >
         <form
           className={layout.stack}
           onSubmit={(e) => {
             e.preventDefault();
-            const value = name.trim().slice(0, 80) || "Guest";
-            setProfile({ ...profile, display_name: value });
+            const value = name.trim().slice(0, 80);
+            setGuestName(value);
             writePreference("guest-name", value);
             setProfileOpen(false);
           }}
@@ -713,6 +868,67 @@ function GuestShell({
         </form>
       </ModalFrame>
     </main>
+  );
+}
+
+function GuestAccessDetails({
+  expiresAt,
+  scopeLabel,
+  scopeName,
+  permission,
+}: {
+  expiresAt: string;
+  scopeLabel: string;
+  scopeName: string;
+  permission: string;
+}) {
+  const { t, i18n } = useTranslation();
+  const expiry = new Date(expiresAt);
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button variant="ghost" className={styles.expiry} tooltip={false} />
+        }
+        aria-label={t("Access details")}
+      >
+        <Clock className={styles.expiryIcon} size={18} aria-hidden />
+        <span className={styles.expiryDate}>
+          {t("Until {{date}}", {
+            date: expiry.toLocaleDateString(i18n.resolvedLanguage, {
+              month: "short",
+              day: "numeric",
+            }),
+          })}
+        </span>
+      </PopoverTrigger>
+      <PopoverPopup
+        align="end"
+        sideOffset={12}
+        className={styles.accessDetails}
+      >
+        <PopoverTitle>{t("Access details")}</PopoverTitle>
+        <dl>
+          <dt>{scopeLabel}</dt>
+          <dd>{scopeName}</dd>
+          <dt>{t("Permission")}</dt>
+          <dd>{permission}</dd>
+          <dt>{t("Expires")}</dt>
+          <dd>
+            <time dateTime={expiresAt}>
+              {expiry.toLocaleString(i18n.resolvedLanguage, {
+                year: "numeric",
+                month: "long",
+                day: "numeric",
+                hour: "numeric",
+                minute: "2-digit",
+                timeZoneName: "long",
+              })}
+            </time>
+          </dd>
+        </dl>
+      </PopoverPopup>
+    </Popover>
   );
 }
 
@@ -811,7 +1027,7 @@ function GuestThreadRow({
   const date = thread.touched_at ?? thread.created_at;
   const working =
     thread.root_activity && thread.root_activity.state !== "inactive";
-  const title = thread.title || t("Untitled chat");
+  const title = conversationTitle(thread, [], t("Untitled thread"));
   const worker = thread.role === "worker" && !nested;
   return (
     <div className={styles.threadEntry}>
@@ -827,20 +1043,33 @@ function GuestThreadRow({
             {thread.role === "coordinator" && !disclosure ? (
               <CoordinatorIcon size={16} />
             ) : worker ? (
-              <CornersIn size={14} aria-label={t("Coordinator worker")} />
+              <CornersIn
+                size={14}
+                aria-label={t("Coordinator worker thread")}
+              />
             ) : null}
           </span>
         )}
         <span className={styles.threadTitle}>{title}</span>
-        {(working || date) && (
-          <small>
-            {working
-              ? t("Working…")
-              : new Date(date!).toLocaleDateString(i18n.resolvedLanguage, {
+        {working ? (
+          <small>{t("Working…")}</small>
+        ) : (
+          date && (
+            <small>
+              <time
+                dateTime={date}
+                title={new Date(date).toLocaleString(i18n.resolvedLanguage, {
+                  dateStyle: "full",
+                  timeStyle: "long",
+                })}
+              >
+                {new Date(date).toLocaleDateString(i18n.resolvedLanguage, {
                   month: "short",
                   day: "numeric",
                 })}
-          </small>
+              </time>
+            </small>
+          )
         )}
       </NavLink>
       {disclosure && (

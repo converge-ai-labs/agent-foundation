@@ -9,7 +9,11 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { MessageText } from "./message-text";
-import { GuestAccessContext } from "../transport/context";
+import { MemoryRouter, useLocation } from "react-router";
+import {
+  GuestAccessContext,
+  GuestThreadIdsContext,
+} from "../transport/context";
 import { renderDiagram } from "a13n-ui/mermaid-render";
 import { OpenHostFile } from "./tool-call";
 const highlights = vi.hoisted(() => vi.fn());
@@ -376,4 +380,137 @@ it("prefers the viewer's same-document line jump over opening a Host file", () =
   fireEvent.click(screen.getByRole("link", { name: "Lines" }));
   expect(onLineJump).toHaveBeenCalledExactlyOnceWith(10);
   expect(open).not.toHaveBeenCalled();
+});
+
+it("navigates only to known shared Threads and scrolls to headings within the same message", () => {
+  const scroll = vi.fn();
+  const locationBefore = window.location.href;
+  const ownerFile = vi.fn();
+  function CurrentRoute() {
+    return <output aria-label="Active route">{useLocation().pathname}</output>;
+  }
+  render(
+    <MemoryRouter
+      basename="/share/share-one"
+      initialEntries={["/share/share-one/threads/thread-one"]}
+    >
+      <GuestAccessContext
+        value={{
+          title: null,
+          grant: {
+            share_id: "share-one",
+            target_id: "thread-one",
+            scope: "thread",
+            permission: "view",
+            created_at: "2026-10-19",
+            expires_at: "2026-10-20",
+          },
+        }}
+      >
+        <GuestThreadIdsContext value={new Set(["thread-one", "thread-two"])}>
+          <OpenHostFile value={ownerFile}>
+            <MessageText
+              text={[
+                "[Other Thread](/threads/thread%2Dtwo) [First Thread](/share/share-one/threads/thread-one)",
+                "[Other share](/share/share-other/threads/thread-one) [Unknown Thread](/threads/unknown)",
+                "[Changes](/threads/thread-one?native=changes) [Fragment](/threads/thread-one#part)",
+                "[Bad segment](/threads/thread%2Fone) [Bad escape](/threads/thread%XXone) [Owner](/settings)",
+                "[Local file](file:///tmp/report.md) [Heading](#some-findings) [Line](#L10) [Absent](#missing)",
+                "## Some findings\n\n## L10",
+                "[Outside](https://example.com/review)",
+              ].join("\n\n")}
+            />
+          </OpenHostFile>
+        </GuestThreadIdsContext>
+      </GuestAccessContext>
+      <CurrentRoute />
+    </MemoryRouter>,
+  );
+  Object.defineProperty(
+    screen.getByRole("heading", { name: "Some findings" }),
+    "scrollIntoView",
+    { value: scroll },
+  );
+  fireEvent.click(screen.getByRole("link", { name: "Heading" }));
+  expect(scroll).toHaveBeenCalledWith({ block: "start" });
+  expect(window.location.href).toBe(locationBefore);
+  expect(screen.getByLabelText("Active route").textContent).toBe(
+    "/threads/thread-one",
+  );
+  const other = screen.getByRole("link", { name: "Other Thread" });
+  expect(other.getAttribute("href")).toBe(
+    "/share/share-one/threads/thread-two",
+  );
+  fireEvent.click(other);
+  expect(screen.getByLabelText("Active route").textContent).toBe(
+    "/threads/thread-two",
+  );
+  fireEvent.click(screen.getByRole("link", { name: "First Thread" }));
+  expect(screen.getByLabelText("Active route").textContent).toBe(
+    "/threads/thread-one",
+  );
+  for (const blocked of [
+    "Other share",
+    "Unknown Thread",
+    "Changes",
+    "Fragment",
+    "Bad segment",
+    "Bad escape",
+    "Owner",
+    "Local file",
+    "Line",
+    "Absent",
+  ])
+    expect(screen.getByText(blocked).tagName).toBe("SPAN");
+  expect(ownerFile).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("link", { name: "Outside" }).getAttribute("href"),
+  ).toBe("https://example.com/review");
+});
+
+it("keeps external citation links and leaves same-origin citations non-navigable for guests", () => {
+  render(
+    <GuestAccessContext
+      value={{
+        title: "Shared",
+        grant: {
+          share_id: "share-one",
+          target_id: "thread-one",
+          scope: "thread",
+          permission: "view",
+          created_at: "2026-10-19",
+          expires_at: "2026-10-20",
+        },
+      }}
+    >
+      <GuestThreadIdsContext value={new Set(["thread-one"])}>
+        <MessageText
+          text="Details in the notes."
+          citations={[
+            {
+              sources: [
+                {
+                  kind: "web",
+                  title: "External citation",
+                  url: "https://example.com/notes",
+                },
+                {
+                  kind: "web",
+                  title: "Local citation",
+                  url: `${window.location.origin}/threads/thread-one`,
+                },
+              ],
+            },
+          ]}
+        />
+      </GuestThreadIdsContext>
+    </GuestAccessContext>,
+  );
+  fireEvent.click(screen.getByText("Sources (2)"));
+  expect(
+    screen
+      .getByRole("link", { name: "External citation" })
+      .getAttribute("href"),
+  ).toBe("https://example.com/notes");
+  expect(screen.getByText("Local citation").tagName).toBe("SPAN");
 });

@@ -10,7 +10,7 @@ from a13n_harness_ui.share_models import ShareCreate
 from a13n_harness_ui.storage import ThreadConfiguration
 from a13n_harness_ui.storage.database import short_session, transaction
 from a13n_harness_ui.storage.models import ShareGrantRecord
-from a13n_harness_ui.surfaces import NewThreadDefaults
+from a13n_harness_ui.surfaces import NewThreadDefaults, ThreadMetadataMutation, ThreadMetadataPatch
 
 from .test_app import _settings, _write_configuration
 from .test_coordinators import coordinator_configuration
@@ -101,6 +101,24 @@ async def test_share_survives_restart_without_storing_secret_and_revoke_is_termi
         with pytest.raises(HarnessUiError):
             await app.sharing.update(share_id, "view")
         assert await app.sharing.list("thread", thread.thread_id) == ()
+
+
+async def test_thread_grant_has_no_invented_title(tmp_path):
+    path = _write_configuration(tmp_path)
+    settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
+    async with open_harness_ui_app(settings, configuration_path=path, instrumentation=None) as app:
+        thread = await app.create_thread()
+        created = await app.sharing.create(ShareCreate(scope="thread", target_id=thread.thread_id))
+        for title in (None, "Untitled conversation", "Renamed", None):
+            if title != thread.title:
+                thread = await app.update_thread_metadata(
+                    thread_id=thread.thread_id,
+                    mutation=ThreadMetadataMutation(
+                        expected_version=thread.metadata_version, patch=ThreadMetadataPatch(title=title)
+                    ),
+                )
+            access = await app.sharing.authenticate(created.grant.share_id, created.key)
+            assert access.title == title
 
 
 async def test_thread_scope_rejects_other_threads_and_view_cannot_prompt(tmp_path):

@@ -10050,7 +10050,7 @@ export interface components {
             send_shortcut?: "enter" | "mod-enter";
             grant: components["schemas"]["ShareGrant"];
             /** Title */
-            title: string;
+            title: string | null;
             /** Target Role */
             target_role?: ("ordinary" | "coordinator" | "worker") | null;
         };

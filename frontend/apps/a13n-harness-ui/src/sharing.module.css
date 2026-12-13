@@ -320,6 +320,22 @@
   font-size: var(--a13n-text-body);
   margin: 4px 0 0;
 }
+.scopeContext {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.scopeContext > :not(.scopeName) {
+  flex-shrink: 0;
+}
+.scopeName,
+.scopeLabel,
+.scopePermission {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .access {
   display: flex;
   flex-shrink: 0;
@@ -327,6 +343,32 @@
   align-items: center;
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
+}
+.expiry {
+  color: var(--a13n-secondary);
+  font-weight: 400;
+}
+.expiryIcon {
+  display: none;
+}
+.accessDetails {
+  width: min(280px, var(--available-width));
+  overflow-wrap: anywhere;
+}
+.accessDetails dl {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  font-size: var(--a13n-text-body);
+}
+.accessDetails dt {
+  color: var(--a13n-secondary);
+}
+.accessDetails dd {
+  margin: 0;
+}
+.accessDetails dd + dt {
+  margin-top: 8px;
 }
 .body {
   display: flex;
@@ -445,9 +487,6 @@
     padding-inline-start: 14px;
   }
 }
-.mobileCoordinator {
-  display: none;
-}
 .conversation {
   min-width: 0;
   flex: 1;
@@ -468,7 +507,7 @@
   letter-spacing: -0.02em;
   margin: 24px 0 12px;
 }
-.welcome p,
+.welcome > p,
 .unavailable p {
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
@@ -489,6 +528,17 @@
 .unavailable svg {
   margin: auto;
 }
+.creationError {
+  display: grid;
+  gap: 4px;
+}
+.welcome .creationError {
+  margin-top: 12px;
+  text-align: start;
+}
+.conversation > .creationError {
+  margin: 8px 16px;
+}
 .mobileToggle {
   display: none;
 }
@@ -504,11 +554,6 @@
     display: none;
   }
   .identity h1 {
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow-wrap: anywhere;
     line-height: 1.3;
   }
   .access {
@@ -517,8 +562,31 @@
   .conversation {
     padding: 0 12px;
   }
-  .expiry {
+  .scopeContext {
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .scopeContext > .scopeLabel {
+    flex-shrink: 1;
+  }
+  .scopeContext > .scopePermission {
+    flex-shrink: 0;
+    max-width: 100%;
+  }
+  .scopeName,
+  .scopeSeparator,
+  .expiryDate {
     display: none;
+  }
+  .expiryIcon {
+    display: block;
+  }
+  .expiry {
+    width: 32px;
+    padding: 0;
+  }
+  .welcome {
+    padding: 24px;
   }
   .sidebar {
     display: none;
@@ -534,9 +602,10 @@
   .mobileToggle {
     display: inline-flex;
   }
-  .mobileCoordinator {
-    display: inline-flex;
-    vertical-align: text-bottom;
-    margin-inline-end: 4px;
+}
+@media (pointer: coarse) {
+  .expiry {
+    min-width: 44px;
+    min-height: 44px;
   }
 }

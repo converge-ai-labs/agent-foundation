@@ -66,7 +66,7 @@ export function previewInput(
 
 // A private display fallback, never a metadata write or evidence of saved input.
 export function conversationTitle(
-  thread: Schema<"ThreadSummary"> | undefined,
+  thread: Pick<Schema<"ThreadSummary">, "title" | "excerpt"> | undefined,
   localInputs: readonly LocalInput[] = [],
   fallback = "Untitled chat",
 ) {

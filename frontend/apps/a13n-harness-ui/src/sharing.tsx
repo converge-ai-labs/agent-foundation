@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 import { useTranslation } from "./i18n";
 import {
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -81,6 +82,10 @@ export function ShareButton() {
 }
 
 type ShareGrant = Schema<"ShareGrant">;
+// Cache edits retain this marker; only a complete server read replaces it.
+type GrantList = { rows: ShareGrant[]; read: symbol };
+const MAX_EXPIRY_TIMER_MS = 24 * 60 * 60 * 1_000;
+const PAST_DUE_RECHECK_MS = 5_000;
 type ShareCreated = Schema<"ShareCreated">;
 type ShareCreate = Schema<"ShareCreate">;
 
@@ -90,7 +95,7 @@ const shareQueryKey = (scope: Scope, target: string | null | undefined) =>
 function promptWarning(t: TFunction, scope: Scope, coordinator: boolean) {
   if (scope === "project")
     return t(
-      "People can send messages using your agent’s tools and access. Share only with people you trust. They can also start new chats.",
+      "People can send messages using your agent’s tools and access. Share only with people you trust. They can also start new threads.",
     );
   if (coordinator)
     return t(
@@ -131,17 +136,35 @@ export function SharePanel({
   const grants = useQuery({
     queryKey: shareQueryKey(scope, target),
     enabled: open && !!target,
-    queryFn: ({ signal }) =>
-      result(
+    staleTime: 0,
+    queryFn: async ({ signal }): Promise<GrantList> => ({
+      rows: await result(
         client.GET("/api/shares", {
           params: { query: { scope, target_id: target! } },
           signal,
         }),
       ),
+      read: Symbol(),
+    }),
   });
   const create = useMutation({
-    mutationFn: (body: ShareCreate) =>
-      result(client.POST("/api/shares", { body })),
+    mutationFn: async (body: ShareCreate) => {
+      const link = await result(client.POST("/api/shares", { body }));
+      const queryKey = shareQueryKey(body.scope, body.target_id);
+      await queries.cancelQueries({ queryKey, exact: true });
+      const previous = queries.getQueryData<GrantList>(queryKey);
+      if (previous)
+        queries.setQueryData<GrantList>(queryKey, {
+          ...previous,
+          rows: [
+            link.grant,
+            ...previous.rows.filter(
+              (grant) => grant.share_id !== link.grant.share_id,
+            ),
+          ],
+        });
+      return { link, previousRead: previous?.read };
+    },
     onSettled: (_data, _error, body) => {
       void queries.invalidateQueries({
         queryKey: shareQueryKey(body.scope, body.target_id),
@@ -150,7 +173,8 @@ export function SharePanel({
     retry: false,
     gcTime: 0,
   });
-  const { reset: resetCreate, data: created } = create;
+  const { reset: resetCreate } = create;
+  const created = create.data?.link;
   const currentCreatedId = useRef<string>(undefined);
   const [linksOpen, setLinksOpen] = useState(false);
 
@@ -193,8 +217,68 @@ export function SharePanel({
     }
   }, [open, created]);
 
+  useLayoutEffect(() => {
+    if (
+      open &&
+      created &&
+      created.grant.scope === scope &&
+      created.grant.target_id === target &&
+      currentCreatedId.current === created.grant.share_id &&
+      grants.data &&
+      grants.data.read !== create.data?.previousRead &&
+      !grants.data.rows.some(
+        (grant) => grant.share_id === created.grant.share_id,
+      )
+    ) {
+      refocusForm.current = true;
+      resetCreate();
+    }
+  }, [
+    open,
+    created,
+    scope,
+    target,
+    grants.data,
+    create.data?.previousRead,
+    resetCreate,
+  ]);
+
+  const grantRows = grants.data?.rows;
+  const createdExpiry = created?.grant.expires_at;
+  useEffect(() => {
+    if (!open || !target) return;
+    const nextExpiry = Math.min(
+      ...(grantRows ?? []).map((grant) => Date.parse(grant.expires_at)),
+      createdExpiry ? Date.parse(createdExpiry) : Infinity,
+    );
+    if (!Number.isFinite(nextExpiry)) return;
+    let timer: number;
+    let stopped = false;
+    const schedule = () => {
+      const remaining = nextExpiry - Date.now();
+      // The server still owns whether a past-due grant is active. Allow a
+      // clock-skewed client or failed read to recheck without hiding Revoke.
+      const delay =
+        remaining <= 0
+          ? PAST_DUE_RECHECK_MS
+          : Math.min(remaining, MAX_EXPIRY_TIMER_MS);
+      timer = window.setTimeout(async () => {
+        await queries.invalidateQueries(
+          { queryKey: shareQueryKey(scope, target), exact: true },
+          { cancelRefetch: false },
+        );
+        if (!stopped) schedule();
+      }, delay);
+    };
+    schedule();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, scope, target, grantRows, createdExpiry, queries]);
+
   const mayCreate = !!target && (scope !== "thread" || !!role);
-  const currentGrant = grants.data?.find(
+  const currentGrant = grants.data?.rows.find(
     (grant) => grant.share_id === created?.grant.share_id,
   );
   return (
@@ -378,13 +462,13 @@ function ShareDetails({
   const projectName =
     projects.data?.find((p) => p.project_id === projectId)?.name ??
     t("Project");
-  const chatLabel =
-    role === "coordinator" ? t("This chat & its workers") : t("This chat");
-  const projectLabel = t("All chats in {{name}}", { name: projectName });
-  const scopeLabel = scope === "project" ? projectLabel : chatLabel;
+  const threadLabel =
+    role === "coordinator" ? t("This thread & its workers") : t("This thread");
+  const projectLabel = t("All threads in {{name}}", { name: projectName });
+  const scopeLabel = scope === "project" ? projectLabel : threadLabel;
   const scopeNote =
     scope === "project"
-      ? t("Shares every chat in this project, including new ones.")
+      ? t("Shares every thread in this project, including new ones.")
       : role === "coordinator"
         ? t(
             "Shares this Coordinator and its managed workers, including new ones.",
@@ -448,7 +532,7 @@ function ShareDetails({
               disabled={pending}
               aria-describedby={describedBy}
               options={[
-                { value: "thread", label: chatLabel },
+                { value: "thread", label: threadLabel },
                 { value: "project", label: projectLabel },
               ]}
               onValueChange={(value) => onScopeChange(value as Scope)}
@@ -597,7 +681,7 @@ function ManagedLinks({
   createdId?: string;
   onRevoked: (id: string) => void;
   grants: Pick<
-    ReturnType<typeof useQuery<ShareGrant[]>>,
+    ReturnType<typeof useQuery<GrantList>>,
     "data" | "isPending" | "error" | "refetch"
   >;
   open: boolean;
@@ -622,8 +706,13 @@ function ManagedLinks({
         params: { path: { share_id } },
       }),
     onSuccess: (_response, id) => {
-      queries.setQueryData<ShareGrant[]>(queryKey, (items) =>
-        items?.filter((grant) => grant.share_id !== id),
+      queries.setQueryData<GrantList>(
+        queryKey,
+        (items) =>
+          items && {
+            ...items,
+            rows: items.rows.filter((grant) => grant.share_id !== id),
+          },
       );
     },
     onSettled: () => {
@@ -631,7 +720,8 @@ function ManagedLinks({
     },
   });
 
-  const rows = grants.data ?? [];
+  const activeRows = grants.data?.rows;
+  const rows = activeRows ?? [];
   useLayoutEffect(() => {
     const removed = deletion.current;
     if (
@@ -679,8 +769,8 @@ function ManagedLinks({
           onToggle();
         }}
       >
-        {grants.data
-          ? t("Manage links - {{count, number}}", { count: grants.data.length })
+        {activeRows
+          ? t("Manage links - {{count, number}}", { count: activeRows.length })
           : t("Manage links")}
         <CaretDown aria-hidden size={12} />
       </Button>
@@ -691,10 +781,10 @@ function ManagedLinks({
             {t("Loading links…")}
           </p>
         )}
-        {grants.data?.length === 0 && (
+        {activeRows?.length === 0 && (
           <p className={styles.hint}>
             {scope === "thread"
-              ? t("No shared links for this chat yet.")
+              ? t("No shared links for this thread yet.")
               : t("No shared links for this project yet.")}
           </p>
         )}
@@ -816,8 +906,15 @@ function GrantRow({
         }),
       ),
     onSuccess: (saved) => {
-      queries.setQueryData<ShareGrant[]>(queryKey, (items) =>
-        items?.map((item) => (item.share_id === saved.share_id ? saved : item)),
+      queries.setQueryData<GrantList>(
+        queryKey,
+        (items) =>
+          items && {
+            ...items,
+            rows: items.rows.map((item) =>
+              item.share_id === saved.share_id ? saved : item,
+            ),
+          },
       );
     },
     onSettled: () => {

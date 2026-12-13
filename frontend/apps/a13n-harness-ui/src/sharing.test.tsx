@@ -11,7 +11,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { createTransport, type Schema } from "./transport/client";
 import { TransportContext } from "./transport/context";
 import { canShareThread, SharePanel } from "./sharing";
@@ -25,6 +29,8 @@ afterEach(async () => {
   cleanup();
   disposals.splice(0).forEach((dispose) => dispose());
   vi.unstubAllGlobals();
+  vi.useRealTimers();
+  focusManager.setFocused(undefined);
   await i18n.changeLanguage("en");
 });
 
@@ -34,6 +40,8 @@ function renderSharing({
   failRevoke = false,
   holdMethod,
   initialGrants = [],
+  expiryOffsets = [],
+  createdExpiry = 86_400_000,
   threadId = "thread-one",
   projectId = "project-one",
   projectName = "Design studio",
@@ -44,6 +52,8 @@ function renderSharing({
   failRevoke?: boolean;
   holdMethod?: "POST" | "PATCH" | "DELETE" | "thread";
   initialGrants?: string[];
+  expiryOffsets?: number[];
+  createdExpiry?: number;
   threadId?: string | null;
   projectId?: string | null;
   projectName?: string;
@@ -69,18 +79,42 @@ function renderSharing({
     value: { writeText: clipboard },
   });
   const writes: { method: string; body?: unknown }[] = [];
+  const time = Date.now();
   const template = {
     share_id: "share-test",
     scope: "thread",
     target_id: "thread-one",
     permission: "view",
-    created_at: "2026-10-19T12:00:00Z",
-    expires_at: "2026-10-20T12:00:00Z",
+    created_at: new Date(time).toISOString(),
+    expires_at: new Date(time + createdExpiry).toISOString(),
   };
   const grants = new Map(
-    initialGrants.map((share_id) => [share_id, { ...template, share_id }]),
+    initialGrants.map((share_id, index) => [
+      share_id,
+      {
+        ...template,
+        share_id,
+        expires_at: new Date(
+          time + (expiryOffsets[index] ?? createdExpiry),
+        ).toISOString(),
+      },
+    ]),
   );
   let postCount = 0;
+  const reads: Request[] = [];
+  let nextRead: { start: () => void; done: Promise<void> } | undefined;
+  const holdNextRead = () => {
+    let start!: () => void;
+    let complete!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const done = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    nextRead = { start, done };
+    return { started, complete };
+  };
   let revokeFailed = false;
   vi.stubGlobal(
     "fetch",
@@ -145,26 +179,32 @@ function renderSharing({
         return new Response(null, { status: 204 });
       }
       if (path === "/api/shares") {
+        reads.push(request);
         if (failList)
           return new Response(JSON.stringify({ error: { message: "Share" } }), {
             status: 400,
             headers: { "Content-Type": "application/json" },
           });
         const query = new URL(request.url).searchParams;
-        return json(
-          [...grants.values()].filter(
-            (grant) =>
-              grant.scope === query.get("scope") &&
-              grant.target_id === query.get("target_id"),
-          ),
+        const rows = [...grants.values()].filter(
+          (grant) =>
+            grant.scope === query.get("scope") &&
+            grant.target_id === query.get("target_id"),
         );
+        const held = nextRead;
+        nextRead = undefined;
+        if (held) {
+          held.start();
+          await held.done;
+        }
+        return json(rows);
       }
       throw new Error(path);
     }),
   );
   const transport = createTransport("test-owner", vi.fn());
   const queries = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
   });
   disposals.push(() => {
     transport.close();
@@ -193,7 +233,19 @@ function renderSharing({
       </TransportContext>
     </QueryClientProvider>,
   );
-  return { writes, clipboard, user, release };
+  return {
+    writes,
+    clipboard,
+    user,
+    release,
+    reads,
+    holdNextRead,
+    grants,
+    queries,
+    setFailList: (value: boolean) => {
+      failList = value;
+    },
+  };
 }
 
 it("creates only on request, copies the issued link, saves permission and revokes", async () => {
@@ -270,7 +322,7 @@ it("sets Project access and expiry, preserves the link on copy failure and reset
   await user.click(screen.getByRole("combobox", { name: "Include" }));
   await user.click(
     await screen.findByRole("option", {
-      name: "All chats in Design studio",
+      name: "All threads in Design studio",
     }),
   );
   await user.click(screen.getByRole("combobox", { name: "Link access" }));
@@ -282,7 +334,7 @@ it("sets Project access and expiry, preserves the link on copy failure and reset
       /People can send messages using your agent’s tools and access/,
     ),
   ).toBeTruthy();
-  expect(screen.getByText(/They can also start new chats/)).toBeTruthy();
+  expect(screen.getByText(/They can also start new threads/)).toBeTruthy();
   await user.click(screen.getByRole("combobox", { name: "Expires after" }));
   await user.click(await screen.findByRole("option", { name: "7 days" }));
   expect(writes).toEqual([]);
@@ -329,14 +381,14 @@ it("keeps grant management available after an unknown creation outcome without r
     screen.getByText("无法连接服务器。请检查网络连接后重试。"),
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "管理链接 - 0" }));
-  expect(screen.getByText("此对话暂无分享链接。")).toBeTruthy();
+  expect(screen.getByText("此 Thread 暂无分享链接。")).toBeTruthy();
   expect(vi.mocked(fetch).mock.calls).toHaveLength(calls);
   expect(writes).toHaveLength(1);
 });
 
 it("explains Coordinator scope and prompt authority without changing the grant schema", async () => {
   const { user, writes } = renderSharing({ role: "coordinator" });
-  await screen.findByText("This chat & its workers");
+  await screen.findByText("This thread & its workers");
   expect(screen.getByText(/including new ones/)).toBeTruthy();
   await user.click(screen.getByRole("combobox", { name: "Link access" }));
   await user.click(
@@ -377,7 +429,7 @@ it("waits for the chat role and exposes the prompt warning as a field descriptio
   await user.click(create);
   expect(writes).toEqual([]);
   await act(async () => release());
-  expect(await screen.findByText("This chat & its workers")).toBeTruthy();
+  expect(await screen.findByText("This thread & its workers")).toBeTruthy();
   expect(
     screen.getByRole("combobox", {
       name: "Link access",
@@ -549,4 +601,120 @@ it("excludes both hidden and visible App Threads from Thread sharing", () => {
   }
   expect(canShareThread({ ...thread, memory_scope: "global" })).toBe(false);
   expect(canShareThread({ ...thread, thread_id: "thread_bot" })).toBe(false);
+});
+
+function refocusWindow() {
+  return act(async () => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+}
+
+it("cancels a pre-create read, keeps the issued key on refresh failure, and retires it after confirmed omission", async () => {
+  const { reads, holdNextRead, setFailList, grants, queries } = renderSharing();
+  await screen.findByRole("button", { name: "Manage links - 0" });
+  const delayed = holdNextRead();
+  await refocusWindow();
+  await delayed.started;
+  const slowRead = reads.at(-1)!;
+  setFailList(true);
+  fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+  const link = await screen.findByRole("textbox", { name: "Sharing link" });
+  await screen.findByRole("button", { name: "Manage links - 1" });
+  expect(slowRead.signal.aborted).toBe(true);
+  await act(async () => delayed.complete());
+  expect(
+    JSON.stringify(queries.getQueriesData({ queryKey: ["shares"] })),
+  ).not.toContain("test-link-key");
+  fireEvent.click(screen.getByRole("button", { name: "Manage links - 1" }));
+  await screen.findByRole("button", { name: "Retry" });
+  expect(screen.getByRole("textbox", { name: "Sharing link" })).toBe(link);
+
+  setFailList(false);
+  grants.delete("share-test");
+  await refocusWindow();
+  await screen.findByRole("button", { name: "Manage links - 0" });
+  expect(screen.queryByRole("textbox", { name: "Sharing link" })).toBeNull();
+});
+
+async function advanceExpiryTime(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+it("uses successive expiry reads to retire grants confirmed absent by the server", async () => {
+  vi.useFakeTimers();
+  const { grants, reads } = renderSharing({
+    initialGrants: ["older-link"],
+    expiryOffsets: [1_000],
+    createdExpiry: 2_000,
+  });
+  await advanceExpiryTime(100);
+  fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+  await advanceExpiryTime(100);
+  expect(screen.getByRole("button", { name: "Manage links - 2" })).toBeTruthy();
+  const beforeExpiry = reads.length;
+  grants.delete("older-link");
+  await advanceExpiryTime(850);
+  expect(screen.getByRole("button", { name: "Manage links - 1" })).toBeTruthy();
+  expect(reads).toHaveLength(beforeExpiry + 1);
+  grants.delete("share-test");
+  await advanceExpiryTime(1_000);
+  expect(screen.getByRole("button", { name: "Manage links - 0" })).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Sharing link" })).toBeNull();
+  expect(reads).toHaveLength(beforeExpiry + 2);
+  await advanceExpiryTime(10_000);
+  expect(reads).toHaveLength(beforeExpiry + 2);
+});
+
+it("keeps a server-active grant revocable with a fast client clock, then retries a failed expiry read", async () => {
+  vi.useFakeTimers();
+  const { grants, reads, setFailList } = renderSharing({
+    createdExpiry: -1_000,
+  });
+  await advanceExpiryTime(100);
+  fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+  await advanceExpiryTime(100);
+  await refocusWindow();
+  await advanceExpiryTime(100);
+  fireEvent.click(screen.getByRole("button", { name: "Manage links - 1" }));
+  expect(screen.getByRole("button", { name: "Revoke" })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Sharing link" })).toBeTruthy();
+
+  setFailList(true);
+  const beforeExpiry = reads.length;
+  await advanceExpiryTime(4_000);
+  expect(reads).toHaveLength(beforeExpiry);
+  await advanceExpiryTime(1_000);
+  expect(reads).toHaveLength(beforeExpiry + 1);
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Revoke" })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Sharing link" })).toBeTruthy();
+
+  setFailList(false);
+  grants.delete("share-test");
+  await advanceExpiryTime(4_000);
+  expect(reads).toHaveLength(beforeExpiry + 1);
+  await advanceExpiryTime(1_000);
+  expect(reads).toHaveLength(beforeExpiry + 2);
+  expect(screen.getByRole("button", { name: "Manage links - 0" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Revoke" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Sharing link" })).toBeNull();
+});
+
+it("caps a far-future expiry timer when the client clock is far behind", async () => {
+  vi.useFakeTimers();
+  const day = 86_400_000;
+  const { reads } = renderSharing({
+    initialGrants: ["active-link"],
+    expiryOffsets: [30 * day],
+  });
+  await advanceExpiryTime(1_000);
+  expect(reads).toHaveLength(1);
+  await advanceExpiryTime(day);
+  expect(reads).toHaveLength(2);
+  expect(screen.getByRole("button", { name: "Manage links - 1" })).toBeTruthy();
+  await advanceExpiryTime(10_000);
+  expect(reads).toHaveLength(2);
 });

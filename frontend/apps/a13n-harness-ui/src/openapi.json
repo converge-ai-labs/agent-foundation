@@ -29230,7 +29230,14 @@
             "$ref": "#/components/schemas/ShareGrant"
           },
           "title": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Title"
           },
           "target_role": {
