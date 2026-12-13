@@ -87,7 +87,9 @@ async def test_mcp_manages_projects_and_threads_on_the_webui_listener(tmp_path: 
             steer = await call("send_thread_message", thread_id=thread_id, message="Steer this Run")
             assert steer["ok"] and steer["mode"] == "steer" and steer["receipt_id"] == receipt_id
 
-            async def reject_steer(*, receipt_id, message):
+            async def reject_steer(*, receipt_id, message, allow_acp_queue, worker_settlement_id):
+                assert message == "Do not start another Run"
+                assert allow_acp_queue is True and worker_settlement_id is None
                 return RootControlResult(receipt_id=receipt_id, accepted=False)
 
             monkeypatch.setattr(app._root_runs, "steer", reject_steer)
