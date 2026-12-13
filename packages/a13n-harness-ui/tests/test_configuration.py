@@ -6,7 +6,7 @@ from pathlib import Path
 import a13n_harness_ui.configuration.loader as configuration_loader
 import pytest
 from a13n_harness_ui.configuration import load_harness_ui_configuration
-from a13n_harness_ui.configuration.models import WebUiConfiguration
+from a13n_harness_ui.configuration.models import HarnessUiDocument, WebUiConfiguration
 from a13n_harness_ui.errors import ConfigurationError
 from pydantic import ValidationError
 
@@ -634,3 +634,21 @@ async def test_acp_resource_rejects_missing_custom_command(tmp_path: Path) -> No
     )
     with pytest.raises(ConfigurationError):
         await load_harness_ui_configuration(root)
+
+
+async def test_input_prediction_validates_model_reference_even_when_disabled(tmp_path: Path) -> None:
+    path = _write_source_tree(tmp_path, root='schema_version: "1"\ninput_prediction: {model: model-missing}\n')
+    with pytest.raises(ConfigurationError) as missing:
+        await load_harness_ui_configuration(path)
+    assert missing.value.code == "configuration_invalid"
+    assert "input_prediction" not in HarnessUiDocument(schema_version="1").model_dump()
+    document = HarnessUiDocument.model_validate(
+        {"schema_version": "1", "input_prediction": {"model": "model-alternate", "include_workers": True}}
+    )
+    assert document.model_dump()["input_prediction"] == {
+        "enabled": False,
+        "model": "model-alternate",
+        "include_workers": True,
+    }
+    assert not document.input_prediction.acp_enabled and not document.input_prediction.workers_enabled
+    assert "instructions" not in type(document.input_prediction).model_fields

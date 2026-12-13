@@ -741,7 +741,7 @@ export function ResourceFields({
                   controlId="input-prediction-enabled"
                   stackOnNarrow={false}
                   description={t(
-                    "An empty composer can use one extra request to the chat’s model after a reply. Accept a suggestion to fill the composer; nothing is sent automatically.",
+                    "After a reply, one extra model request can suggest a follow-up for an empty composer. Accept the suggestion to fill the composer; nothing is sent automatically.",
                   )}
                 >
                   <Switch
@@ -749,6 +749,40 @@ export function ResourceFields({
                     checked={get(["input_prediction", "enabled"]) === true}
                     onCheckedChange={(enabled) =>
                       set(["input_prediction", "enabled"], enabled)
+                    }
+                  />
+                </SettingsRow>
+                <ResourceChoice
+                  label={t("ACP follow-up model")}
+                  description={t(
+                    "Choose a model to enable suggestions in ACP chats. Native chats keep using the model and request context from their last reply.",
+                  )}
+                  value={text(["input_prediction", "model"])}
+                  disabled={get(["input_prediction", "enabled"]) !== true}
+                  options={[
+                    { value: "", label: t("No ACP suggestions") },
+                    ...models,
+                  ]}
+                  onValueChange={(value) =>
+                    set(["input_prediction", "model"], value || undefined)
+                  }
+                />
+                <SettingsRow
+                  label={t("Suggest follow-ups in Coordinator workers")}
+                  controlId="input-prediction-workers"
+                  stackOnNarrow={false}
+                >
+                  <Switch
+                    id="input-prediction-workers"
+                    disabled={get(["input_prediction", "enabled"]) !== true}
+                    checked={
+                      get(["input_prediction", "include_workers"]) === true
+                    }
+                    onCheckedChange={(enabled) =>
+                      set(
+                        ["input_prediction", "include_workers"],
+                        enabled || undefined,
+                      )
                     }
                   />
                 </SettingsRow>

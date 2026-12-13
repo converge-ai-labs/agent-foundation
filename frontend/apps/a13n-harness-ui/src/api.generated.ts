@@ -4762,6 +4762,16 @@ export interface components {
              */
             input_prediction_enabled?: boolean;
             /**
+             * Input Prediction Acp Enabled
+             * @default false
+             */
+            input_prediction_acp_enabled?: boolean;
+            /**
+             * Input Prediction Include Workers
+             * @default false
+             */
+            input_prediction_include_workers?: boolean;
+            /**
              * Send Shortcut
              * @default enter
              * @enum {string}
@@ -9949,6 +9959,16 @@ export interface components {
              * @default false
              */
             input_prediction_enabled?: boolean;
+            /**
+             * Input Prediction Acp Enabled
+             * @default false
+             */
+            input_prediction_acp_enabled?: boolean;
+            /**
+             * Input Prediction Include Workers
+             * @default false
+             */
+            input_prediction_include_workers?: boolean;
             /**
              * Send Shortcut
              * @default enter

@@ -94,6 +94,12 @@ security:
 
 在 `a13n-harness-ui.yaml` 或**设置 → 聊天 → 收件箱**中配置实例级收件箱开关（`inbox.enabled` 和 `inbox.auto_mark_read`，默认为 `true`）。各开关的作用见[查看收件箱](webui.md#read-your-inbox)。
 
+## 后续消息建议
+
+打开**设置 → 聊天 → 上下文与后续建议**，开启**建议后续消息**。助手回复后，空白输入框里可能出现建议。按 Tab 填入，按 Esc 关闭；是否发送由你决定。
+
+原生聊天使用上一次回复的模型和上下文。ACP 聊天需要选择 **ACP 后续消息模型**；Harness UI 会向该模型发送一小段聊天内容，以及可用的指导和记忆摘要。如需在协调器 Worker 的聊天中也显示建议，请开启**为协调器 Worker 建议后续消息**。这三项分别对应 `a13n-harness-ui.yaml` 的 `input_prediction.enabled`、`input_prediction.model` 和 `input_prediction.include_workers`。
+
 ## 聊天标题
 
 打开**设置 → 聊天 → 聊天标题**，可以选择生成标题的模型，或添加指令，例如“统一使用中文，不超过十个字”。这项设置对应 `a13n-harness-ui.yaml` 中的 `chat_title_instructions`，同时适用于新聊天的自动命名和**重命名聊天 → 生成标题**。关闭自动命名后，仍可手动生成标题。

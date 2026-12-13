@@ -1,22 +1,40 @@
 import asyncio
+import re
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
+import yaml
+from a13n_harness import PluginPostRunContext
+from a13n_harness.content import ContentMetadata
 from a13n_harness.models.transport import create_model_http_client
 from a13n_harness.providers.model import routes
-from a13n_harness_ui.app import open_harness_ui_app
+from a13n_harness_ui.app import HarnessUiIntegrations, open_harness_ui_app
 from a13n_harness_ui.chat_titles import TitleMessage
-from a13n_harness_ui.input_prediction import PREDICTION_PROMPT, InputPredictionPlugin
+from a13n_harness_ui.input_prediction import (
+    PREDICTION_PROMPT,
+    STANDALONE_PREDICTION_PROMPT,
+    InputPredictionPlugin,
+    conversation_reference,
+)
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.shared_drafts import composer_options, options_document
-from a13n_harness_ui.surfaces import RootOperationStatus, ThreadMetadataMutation, ThreadMetadataPatch
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from a13n_harness_ui.surfaces import (
+    RootOperationStatus,
+    ThreadMetadataMutation,
+    ThreadMetadataPatch,
+    TranscriptEntry,
+    TranscriptPart,
+)
+from pydantic_ai.messages import ModelMessage, TextPart, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.openai import OpenAIResponsesModelSettings
 
-from .test_app import _settings, _write_configuration
+from .app_test_support import _settings, _write_configuration
+from .test_acp_execution import _ui_peer_config
+from .test_model_provider_plugins import ExampleProvider
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -24,11 +42,17 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 LONG_PREDICTION = "Please add an example for each of the proposed changes. " * 12
 
 
+async def _published(app, thread_id):
+    return (await app.shared_draft(thread_id)).prediction
+
+
 @pytest.mark.parametrize("native_search", [False, True], ids=["plain", "native-search"])
 @pytest.mark.parametrize("answer", [TextPart(LONG_PREDICTION), ToolCallPart("not_executed", {}), RuntimeError])
 async def test_prediction_replays_settled_prefix_and_persists_only_text(tmp_path, monkeypatch, answer, native_search):
     root = _write_configuration(tmp_path)
-    root.write_text(root.read_text() + "auto_chat_title: false\ninput_prediction: {enabled: true}\n")
+    root.write_text(
+        root.read_text() + "auto_chat_title: false\ninput_prediction: {enabled: true, model: model-primary}\n"
+    )
     if native_search:
         with (tmp_path / "agents/assistant.yaml").open("a") as agent:
             agent.write("capabilities:\n  - capability: NativeTool\n    configuration: {kind: web_search}\n")
@@ -57,17 +81,20 @@ async def test_prediction_replays_settled_prefix_and_persists_only_text(tmp_path
         await release.wait()
         if answer is RuntimeError:
             raise RuntimeError("Provider failed")
-        return ModelResponse(parts=[answer])
+        if isinstance(answer, ToolCallPart):
+            yield {0: DeltaToolCall(name=answer.tool_name, json_args="{}", tool_call_id="call-invalid")}
+        else:
+            yield answer.content
+
+    defaults = OpenAIResponsesModelSettings(openai_native_tools=({"type": "web_search"},)) if native_search else None
 
     async def run_model(self, context, model_id):
-        return FunctionModel(stream_function=stream)
+        return FunctionModel(stream_function=stream, settings=defaults)
 
-    async def prediction_model(self, model_id, *, thread_id, prediction=False, prediction_account=None):
-        # Model.prepare_request merges its defaults back into the direct request.
-        defaults = (
-            OpenAIResponsesModelSettings(openai_native_tools=({"type": "web_search"},)) if native_search else None
-        )
-        return FunctionModel(function=sample, settings=defaults)
+    async def prediction_model(
+        self, model_id, *, thread_id, prediction=False, prediction_account=None, notify_selection=True
+    ):
+        return FunctionModel(stream_function=sample, settings=defaults)
 
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", run_model)
     monkeypatch.setattr(HarnessUiModelResolver, "resolve", prediction_model)
@@ -90,12 +117,13 @@ async def test_prediction_replays_settled_prefix_and_persists_only_text(tmp_path
         assert await app.suggest_chat_title(thread_id, model_id="model-primary") == "Manual title"
         latest_root = await app._store.usage.latest_root_request(thread_id=thread_id)
         assert latest_root is not None and latest_root.source == "agent"
-        assert await app.predict_input(thread_id, "stale") is None
-        assert await app.predict_input(thread_id, continuation_id) is None
+        assert await _published(app, thread_id) is None
         release.set()
         await asyncio.wait_for(finished.wait(), timeout=2)
-        assert await app.predict_input(thread_id, continuation_id) == expected
-        assert await app.predict_input(thread_id, continuation_id) == expected
+        draft_prediction = await _published(app, thread_id)
+        assert (draft_prediction.text if draft_prediction else None) == expected
+        if draft_prediction:
+            assert draft_prediction.continuation_id == continuation_id
         assert len(samples) == 1
         usage = await app.thread_usage(thread_id=thread_id)
         prediction_groups = [group for group in usage.groups if group.source == "input_prediction"]
@@ -108,18 +136,20 @@ async def test_prediction_replays_settled_prefix_and_persists_only_text(tmp_path
         assert messages[-2].parts[0].content == "I wrote the draft."
         assert messages[-1].parts[0].content == PREDICTION_PROMPT
         foreground_settings = foreground[0][1].model_settings
-        expected_settings = (
-            {**(foreground_settings or {}), "openai_native_tools": ()} if native_search else foreground_settings
-        )
+        expected_settings = {**(foreground_settings or {}), "tool_choice": "none"}
         assert info.model_settings == expected_settings
         assert bool(foreground[0][1].model_request_parameters.native_tools) == native_search
-        assert not info.model_request_parameters.native_tools
-        assert info.function_tools == [replace(tool, metadata=None) for tool in foreground[0][1].function_tools]
+        assert info.model_request_parameters.native_tools == foreground[0][1].model_request_parameters.native_tools
+        foreground_info = foreground[0][1]
+        assert info.function_tools == [
+            replace(tool, metadata=None) for tool in (*foreground_info.function_tools, *foreground_info.output_tools)
+        ]
         draft = await app.shared_draft(thread_id)
         assert draft.unsent_since is None
         assert (draft.prediction.text if draft.prediction else None) == expected
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-        assert await app.predict_input(thread_id, continuation_id) == expected
+        draft_prediction = await _published(app, thread_id)
+        assert (draft_prediction.text if draft_prediction else None) == expected
         assert len(samples) == 1
         usage = await app.thread_usage(thread_id=thread_id)
         if answer is not RuntimeError:
@@ -139,13 +169,27 @@ async def test_prediction_replays_settled_prefix_and_persists_only_text(tmp_path
             options = options_document()
             options.apply_update(stored.options_update)
             assert composer_options(options).prediction is None
-        assert await app.predict_input(thread_id, continuation_id) is None
+        assert await _published(app, thread_id) is None
 
 
-@pytest.mark.parametrize("invalidate", ["new_run", "clear", "archive", "shutdown"])
-async def test_invalidating_a_thread_cancels_pending_prediction(tmp_path, monkeypatch, invalidate):
+def _prediction_config(tmp_path, *, acp, model=True, workers=False):
     root = _write_configuration(tmp_path)
-    root.write_text(root.read_text() + "auto_chat_title: false\ninput_prediction: {enabled: true}\n")
+    if acp:
+        _ui_peer_config(tmp_path)
+        root.write_text(root.read_text() + "  project: project-main\n")
+    fields = "enabled: true"
+    if model:
+        fields += ", model: model-primary"
+    if workers:
+        fields += ", include_workers: true"
+    root.write_text(root.read_text() + f"auto_chat_title: false\ninput_prediction: {{{fields}}}\n")
+    return root
+
+
+@pytest.mark.parametrize("acp", [False, True], ids=["native", "acp"])
+@pytest.mark.parametrize("invalidate", ["new_run", "clear", "archive", "shutdown"])
+async def test_invalidating_a_thread_cancels_pending_prediction(tmp_path, monkeypatch, invalidate, acp):
+    root = _prediction_config(tmp_path, acp=acp)
     started = asyncio.Event()
     cancelled = asyncio.Event()
     calls = 0
@@ -156,7 +200,9 @@ async def test_invalidating_a_thread_cancels_pending_prediction(tmp_path, monkey
     async def run_model(self, context, model_id):
         return FunctionModel(stream_function=stream)
 
-    async def prediction_model(self, model_id, *, thread_id, prediction=False, prediction_account=None):
+    async def prediction_model(
+        self, model_id, *, thread_id, prediction=False, prediction_account=None, notify_selection=True
+    ):
         async def sample(messages, info):
             nonlocal calls
             calls += 1
@@ -166,9 +212,9 @@ async def test_invalidating_a_thread_cancels_pending_prediction(tmp_path, monkey
                     await asyncio.Future()
                 finally:
                     cancelled.set()
-            return ModelResponse(parts=[TextPart("")])
+            yield ""
 
-        return FunctionModel(function=sample)
+        return FunctionModel(stream_function=sample)
 
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", run_model)
     monkeypatch.setattr(HarnessUiModelResolver, "resolve", prediction_model)
@@ -195,11 +241,11 @@ async def test_invalidating_a_thread_cancels_pending_prediction(tmp_path, monkey
             )
         if invalidate != "shutdown":
             await asyncio.wait_for(cancelled.wait(), timeout=2)
-            assert await app.predict_input(thread_id, continuation_id) is None
+            assert await _published(app, thread_id) is None
     assert cancelled.is_set()
     if invalidate == "shutdown":
         async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-            assert await app.predict_input(thread_id, continuation_id) is None
+            assert await _published(app, thread_id) is None
         assert calls == 1
 
 
@@ -241,7 +287,7 @@ async def test_prediction_does_not_retry_failed_provider_request(tmp_path, monke
         continuation_id = (await app.get_thread(thread_id)).continuation_id
         assert continuation_id
         await asyncio.wait_for(finished.wait(), timeout=2)
-        assert await app.predict_input(thread_id, continuation_id) is None
+        assert await _published(app, thread_id) is None
         assert calls == ["/v1/responses"]
 
 
@@ -267,8 +313,226 @@ async def test_disabled_then_enabled_chat_does_not_replay_a_prefix_captured_whil
         continuation_id = (await app.get_thread(thread_id)).continuation_id
         assert continuation_id
         assert not (await app.status()).input_prediction_enabled
-        assert await app.predict_input(thread_id, continuation_id) is None
+        assert await _published(app, thread_id) is None
         root.write_text(root.read_text() + "input_prediction: {enabled: true}\n")
         await app.reload_configuration()
         assert (await app.status()).input_prediction_enabled
-        assert await app.predict_input(thread_id, continuation_id) is None
+        assert await _published(app, thread_id) is None
+
+
+@pytest.mark.parametrize("answer", ["  可以。\n 开始吧。  ", "", "invalid\ufffc", "invalid\x00", None])
+async def test_acp_prediction_uses_bounded_context_and_standalone_stream(tmp_path, monkeypatch, answer):
+    root = _prediction_config(tmp_path, acp=True)
+    (tmp_path / "AGENTS.md").write_text("<GLOBAL> 中文")
+    (tmp_path / "workspace/AGENTS.md").write_text("<PROJECT> conventions")
+    for file, text in {
+        "global/MEMORY.md": "Global memory & terminology",
+        "global/preferences/chat.md": "Keep it brief",
+        "projects/project-main/workflow/review.md": "Ask to merge after a review",
+        "projects/project-main/decisions/deep.md": "decision body is not read",
+    }.items():
+        path = tmp_path / "memory" / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    model_path = tmp_path / "models/primary.yaml"
+    model_source = yaml.safe_load(model_path.read_text())
+    model_source.update(
+        route="example-oauth:example-text",
+        authentication={"kind": "plugin_subscription", "provider": "example-oauth"},
+        model_configuration={"workspace": "review-workspace"},
+        settings={
+            "openai_transport": "websocket",
+            "openai_store": True,
+            "thinking": "high",
+            "openai_service_tier": "priority",
+            "openai_reasoning_summary": "detailed",
+            "openai_native_tools": [{"type": "web_search"}],
+            "extra_body": {"instruction": "secret-settings"},
+        },
+    )
+    model_path.write_text(yaml.safe_dump(model_source))
+    finished = asyncio.Event()
+    generate = InputPredictionPlugin.post_run
+    calls = []
+    errors = []
+
+    async def observe_generation(self, context):
+        assert not context.agent.can_replay_prefix
+        try:
+            await generate(self, context)
+        except Exception as error:
+            errors.append(error)
+            raise
+        finally:
+            finished.set()
+
+    async def sample(messages, info):
+        calls.append((messages, info))
+        if answer is None:
+            yield {0: DeltaToolCall(name="unexpected", json_args="{}", tool_call_id="call-invalid")}
+        else:
+            yield answer
+
+    async def prediction_model(self, model_id, *, thread_id, prediction, notify_selection):
+        recipe = self.configured_models[model_id]
+        assert recipe.model_id == "model-primary"
+        assert recipe.settings == {}
+        assert recipe.model_configuration == {"workspace": "review-workspace"}
+        assert prediction == "standalone" and not notify_selection
+        return FunctionModel(stream_function=sample, profile={"supports_thinking": True})
+
+    monkeypatch.setattr(HarnessUiModelResolver, "resolve", prediction_model)
+    monkeypatch.setattr(InputPredictionPlugin, "post_run", observe_generation)
+    async with open_harness_ui_app(
+        _settings(tmp_path / "state"),
+        configuration_path=root,
+        host_mode="webui",
+        share_computer=True,
+        integrations=HarnessUiIntegrations(model_providers=(ExampleProvider(),)),
+    ) as app:
+        thread = await app.create_thread(title="Review <change>")
+        status = await app.status()
+        assert status.input_prediction_enabled and status.input_prediction_acp_enabled
+        assert not status.input_prediction_include_workers
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="请审核 <改动>。")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        primary = await app._store.usage.latest_root_request(thread_id=thread.thread_id)
+        await asyncio.wait_for(finished.wait(), timeout=5)
+        assert not errors, errors
+        ((messages, info),) = calls
+        assert info.instructions == STANDALONE_PREDICTION_PROMPT
+        assert info.model_settings == {"openai_transport": "http", "openai_store": False, "max_tokens": 512}
+        parameters = info.model_request_parameters
+        assert parameters.thinking is False
+        assert parameters.output_mode == "text" and parameters.allow_text_output and not parameters.allow_image_output
+        assert not (parameters.native_tools or parameters.function_tools or parameters.output_tools)
+        reference = messages[0].parts[0].content
+        assert re.findall(r'^<([\w-]+) trust="reference-only">$', reference, re.MULTILINE) == [
+            "global-guidance",
+            "project-guidance",
+            "memory-context",
+            "thread-context",
+            "conversation",
+        ]
+        assert reference.endswith("\n</conversation>")
+        assert "User: 请审核 &lt;改动&gt;。" in reference and "Assistant: done:" in reference
+        assert "Title: Review &lt;change&gt;" in reference and "Project: Main" in reference
+        assert "&lt;GLOBAL&gt; 中文" in reference and "&lt;PROJECT&gt; conventions" in reference
+        assert "Global memory &amp; terminology" in reference and "Ask to merge after a review" in reference
+        assert "decisions/deep.md" in reference and "decision body is not read" not in reference
+        suggestion = await _published(app, thread.thread_id)
+        if answer and "invalid" not in answer:
+            assert suggestion is not None and suggestion.text == "可以。 开始吧。"
+        else:
+            assert suggestion is None
+        usage = await app.thread_usage(thread_id=thread.thread_id)
+        assert sum(group.totals.model_requests for group in usage.groups if group.source == "input_prediction") == 1
+        assert await app._store.usage.latest_root_request(thread_id=thread.thread_id) == primary
+
+
+async def test_empty_acp_conversation_skips_standalone_model_resolution(tmp_path, monkeypatch):
+    root = _prediction_config(tmp_path, acp=True)
+    resolve = AsyncMock()
+    monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
+    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root, host_mode="webui") as app:
+        thread = await app.create_thread()
+        context = Mock(spec=PluginPostRunContext, thread_id=thread.thread_id)
+        assert await app._predict_acp_input(context) is None
+        resolve.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "acp,model,worker,include_workers,expected",
+    [
+        (True, False, False, False, False),
+        (True, True, True, False, False),
+        (True, True, True, True, True),
+        (False, True, True, False, False),
+        (False, True, True, True, True),
+    ],
+)
+async def test_prediction_admission_tracks_acp_model_and_worker_opt_in(
+    tmp_path, monkeypatch, acp, model, worker, include_workers, expected
+):
+    root = _prediction_config(tmp_path, acp=acp, model=model, workers=include_workers)
+    finished = asyncio.Event()
+    generate = InputPredictionPlugin.post_run
+
+    async def observed(self, context):
+        assert expected, "Ineligible execution attached the prediction plugin"
+        await generate(self, context)
+        finished.set()
+
+    async def stream(messages, info):
+        yield "Ready."
+
+    async def resolver(self, *args, **kwargs):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolver)
+    monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolver)
+    monkeypatch.setattr(InputPredictionPlugin, "post_run", observed)
+    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root, host_mode="webui") as app:
+        owner = (await app.create_thread(coordinator=True)).thread_id if worker else None
+        thread = await app.create_thread(coordinator_thread_id=owner)
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Hello.")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        if expected:
+            await asyncio.wait_for(finished.wait(), timeout=5)
+            assert await _published(app, thread.thread_id) is not None
+        else:
+            assert await _published(app, thread.thread_id) is None
+            detail = await app.get_thread(thread.thread_id)
+            assert detail.continuation_id and detail.thread.last_execution
+            assert not await app._prediction_eligible(
+                thread.thread_id,
+                detail.continuation_id,
+                detail.thread.last_execution.execution_id,
+                "acp_agent" if acp else "agent",
+            )
+
+
+async def test_prediction_context_anchors_human_inputs_and_keeps_the_end_of_the_last_reply():
+    def entry(position, kind, text, **metadata):
+        return TranscriptEntry(
+            position=position,
+            message_kind="response" if kind == "assistant" else "request",
+            parts=(TranscriptPart(kind=kind, text=text, metadata=ContentMetadata(**metadata)),),
+        )
+
+    # ACP keeps the visible metadata and drops the hidden thread-message-context part.
+    leading = [
+        entry(0, "user", "Visible worker", harness_ui={"thread_message": {"source_thread_id": "thread-worker"}}),
+        entry(1, "user", "Hidden marker worker", source_id="a13n-harness-ui.thread-message-context"),
+        entry(
+            2,
+            "user",
+            "First anchor",
+            harness_ui={
+                "selected_skills": [{"name": "review"}],
+                "attachment": {"attachment_id": "file-1", "name": "review.md", "media_type": "text/plain"},
+            },
+        ),
+        entry(3, "assistant", "First reply"),
+        entry(4, "user", "Second anchor"),
+        entry(5, "user", "Third prompt is not an anchor"),
+    ]
+
+    async def anchors():
+        for item in leading:
+            yield item
+
+    tail = [entry(position, "user", f"Recent {position}") for position in range(20, 31)]
+    tail.extend(
+        [
+            entry(31, "user", "Latest worker", harness_ui={"thread_message": {"source_thread_id": "thread-worker"}}),
+            entry(32, "assistant", "Reply intro " + "x" * 3800 + " Ready for merge approval?"),
+        ]
+    )
+    reference = await conversation_reference(anchors(), tail)
+    assert "User: [Skills: review] [Attachments: review.md]" in reference
+    assert "User: Second anchor" in reference
+    assert "Third prompt" not in reference and "Recent 20" not in reference
+    assert "Worker: Latest worker" in reference
+    assert "Reply intro" in reference and "Ready for merge approval?" in reference
+    assert reference.count("x") < 2800

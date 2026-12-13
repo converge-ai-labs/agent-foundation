@@ -94,6 +94,12 @@ Configure instance display preferences and notification sounds in `a13n-harness-
 
 Set instance-wide Inbox options (`inbox.enabled` and `inbox.auto_mark_read`, both defaulting to `true`) in `a13n-harness-ui.yaml` or **Settings → Chats → Inbox**. See [Read your Inbox](webui.md#read-your-inbox) for what each switch controls.
 
+## Follow-up suggestions
+
+Open **Settings → Chats → Context & follow-ups** and turn on **Suggest follow-ups**. After a reply, a suggestion may appear in the empty composer. Press Tab to insert it or Escape to dismiss it. You decide whether to send it.
+
+Native chats use the model and context from the last reply. For ACP chats, pick an **ACP follow-up model**; Harness UI sends a short sample of the chat and available guidance and memory to that model. Turn on **Suggest follow-ups in Coordinator workers** if you also want suggestions in worker chats. These settings correspond to `input_prediction.enabled`, `input_prediction.model`, and `input_prediction.include_workers` in `a13n-harness-ui.yaml`.
+
 ## Chat titles
 
 Open **Settings → Chats → Chat titles** to choose the title model or give it instructions such as “Use English and keep titles under five words.” The same instructions (`chat_title_instructions` in `a13n-harness-ui.yaml`) apply to new chats and **Rename chat → Generate title**. Turning off automatic titles leaves **Generate title** available.

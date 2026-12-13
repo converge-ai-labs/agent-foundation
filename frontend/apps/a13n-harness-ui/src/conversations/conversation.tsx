@@ -1060,6 +1060,8 @@ function ConversationContent({
     resetMetadata();
   }, [dialog, threadId, resetMetadata]);
   const thread = detail.data?.thread;
+  const predictionCapabilities = guest ?? status.data?.app;
+  const sourceKind = thread?.configuration.agent_source.kind;
   const acpAgent =
     thread?.configuration.agent_source.kind === "acp_agent"
       ? thread.configuration.agent_source.id
@@ -1918,14 +1920,17 @@ function ConversationContent({
             onPreparing={setComposerPreparing}
             continuationId={detail.data?.continuation_id}
             predictionEnabled={
-              (guest
-                ? guest.input_prediction_enabled
-                : status.data?.app?.input_prediction_enabled) &&
+              ((sourceKind === "agent" &&
+                predictionCapabilities?.input_prediction_enabled) ||
+                (sourceKind === "acp_agent" &&
+                  predictionCapabilities?.input_prediction_acp_enabled)) &&
               !isBot &&
               !readOnly &&
               !thread?.archived &&
+              !thread?.app_id &&
+              (thread?.role !== "worker" ||
+                predictionCapabilities?.input_prediction_include_workers) &&
               thread?.last_execution?.status === "completed" &&
-              thread?.configuration.agent_source.kind === "agent" &&
               !detail.data?.deferred_requests?.length
             }
             canClearContext={

@@ -675,3 +675,49 @@ it("edits advanced steering, background compaction (preserving threshold), and C
     ),
   ).toBeTruthy();
 });
+
+it("configures ACP and worker follow-up suggestions without discarding them when disabled", async () => {
+  renderFields('schema_version: "1"\n', "chats");
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const source = () => parse(screen.getByTestId("source").textContent!);
+  const enable = screen.getByRole("switch", { name: "Suggest follow-ups" });
+  const workers = screen.getByRole("switch", {
+    name: "Suggest follow-ups in Coordinator workers",
+  });
+  const model = screen.getByRole<HTMLButtonElement>("combobox", {
+    name: "ACP follow-up model",
+  });
+  expect(workers.getAttribute("aria-checked")).toBe("false");
+  expect(model.disabled).toBe(true);
+  expect(workers.hasAttribute("data-disabled")).toBe(true);
+  await user.click(enable);
+  expect(model.disabled).toBe(false);
+  expect(workers.hasAttribute("data-disabled")).toBe(false);
+  await user.click(model);
+  await user.click(await screen.findByRole("option", { name: "Alternate" }));
+  await user.click(workers);
+  expect(source().input_prediction).toEqual({
+    enabled: true,
+    model: "model-alternate",
+    include_workers: true,
+  });
+  await user.click(enable);
+  expect(model.disabled).toBe(true);
+  expect(workers.hasAttribute("data-disabled")).toBe(true);
+  expect(source().input_prediction).toEqual({
+    enabled: false,
+    model: "model-alternate",
+    include_workers: true,
+  });
+  await user.click(enable);
+  expect(model.disabled).toBe(false);
+  expect(model.textContent).toContain("Alternate");
+  expect(workers.hasAttribute("data-disabled")).toBe(false);
+  expect(workers.getAttribute("aria-checked")).toBe("true");
+  await user.click(model);
+  await user.click(
+    await screen.findByRole("option", { name: "No ACP suggestions" }),
+  );
+  await user.click(workers);
+  expect(source().input_prediction).toEqual({ enabled: true });
+});

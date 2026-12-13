@@ -416,8 +416,10 @@ class InspectionRepository:
             raise ThreadError("The selected history changed.", code="thread_history_continuation_changed")
         return await to_thread.run_sync(_decompress_entries, blobs)
 
-    async def title_entries(self, thread_id: str, source_id: str) -> tuple[str, ...]:
-        """Read the first and last conversation entries with title context."""
+    async def title_entries(
+        self, thread_id: str, source_id: str, *, after_position: int | None = None
+    ) -> tuple[str, ...]:
+        """Read the conversation edges, or a leading page when scanning for anchors."""
         async with short_session(self._sessions) as session:
             position = TranscriptEntryRecord.position
             query = (
@@ -429,10 +431,14 @@ class InspectionRepository:
                     TranscriptEntryRecord.has_title_context.is_(True),
                 )
             )
-            first = query.order_by(position).limit(2).subquery()
-            last = query.order_by(position.desc()).limit(24).subquery()
-            edges = select(first).union(select(last)).subquery()
-            blobs = tuple(await session.scalars(select(edges.c.value_zstd).order_by(edges.c.position)))
+            if after_position is None:
+                first = query.order_by(position).limit(2).subquery()
+                last = query.order_by(position.desc()).limit(24).subquery()
+                edges = select(first).union(select(last)).subquery()
+                blobs = tuple(await session.scalars(select(edges.c.value_zstd).order_by(edges.c.position)))
+            else:
+                page = query.where(position > after_position).order_by(position).limit(16).subquery()
+                blobs = tuple(await session.scalars(select(page.c.value_zstd).order_by(page.c.position)))
         return await to_thread.run_sync(_decompress_entries, blobs)
 
     async def matching_entries(self, thread_id: str, source_id: str, reference: str) -> tuple[str, ...]:

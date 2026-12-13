@@ -14272,6 +14272,16 @@
             "title": "Input Prediction Enabled",
             "default": false
           },
+          "input_prediction_acp_enabled": {
+            "type": "boolean",
+            "title": "Input Prediction Acp Enabled",
+            "default": false
+          },
+          "input_prediction_include_workers": {
+            "type": "boolean",
+            "title": "Input Prediction Include Workers",
+            "default": false
+          },
           "send_shortcut": {
             "type": "string",
             "enum": [
@@ -28951,6 +28961,16 @@
           "input_prediction_enabled": {
             "type": "boolean",
             "title": "Input Prediction Enabled",
+            "default": false
+          },
+          "input_prediction_acp_enabled": {
+            "type": "boolean",
+            "title": "Input Prediction Acp Enabled",
+            "default": false
+          },
+          "input_prediction_include_workers": {
+            "type": "boolean",
+            "title": "Input Prediction Include Workers",
             "default": false
           },
           "send_shortcut": {

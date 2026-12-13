@@ -695,6 +695,16 @@ class BrowserConfiguration(ConfigurationModel):
 
 class InputPredictionConfiguration(ConfigurationModel):
     enabled: bool = False
+    model: ResourceId | None = Field(default=None, exclude_if=lambda value: value is None)
+    include_workers: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    @property
+    def acp_enabled(self) -> bool:
+        return self.enabled and self.model is not None
+
+    @property
+    def workers_enabled(self) -> bool:
+        return self.enabled and self.include_workers
 
 
 class InboxConfiguration(ConfigurationModel):
@@ -764,7 +774,7 @@ class HarnessUiDocument(ConfigurationModel):
     chat_title_model: ResourceId | None = Field(default=None, exclude_if=lambda value: value is None)
     chat_title_instructions: str = Field(default="", max_length=16 * 1024, exclude_if=lambda value: not value.strip())
     input_prediction: InputPredictionConfiguration = Field(
-        default_factory=InputPredictionConfiguration, exclude_if=lambda value: not value.enabled
+        default_factory=InputPredictionConfiguration, exclude_if=lambda value: value == InputPredictionConfiguration()
     )
     inbox: InboxConfiguration = Field(
         default_factory=InboxConfiguration, exclude_if=lambda value: value == InboxConfiguration()
@@ -1723,6 +1733,7 @@ class LoadedHarnessUiConfiguration(ConfigurationModel):
             if kind not in self.models[model_id].media_capabilities():
                 raise ValueError(f"{field} requires a Model declaring {kind}_understanding: {model_id}")
         _require_reference(self.document.chat_title_model, self.models, "chat_title_model")
+        _require_reference(self.document.input_prediction.model, self.models, "input_prediction.model")
         dictation = self.document.dictation
         if dictation.model:
             _require_reference(dictation.model, self.models, "dictation.model")

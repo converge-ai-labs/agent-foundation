@@ -3284,9 +3284,12 @@ def create_webui(
     async def shared_access(share_id: str, request: Request) -> ShareAccess:
         access = await app().sharing.authenticate(share_id, request.headers["authorization"][7:])
         source = await app().current_configuration()
+        prediction = source.document.input_prediction if source is not None else None
         return access.model_copy(
             update={
-                "input_prediction_enabled": source is not None and source.document.input_prediction.enabled,
+                "input_prediction_enabled": prediction is not None and prediction.enabled,
+                "input_prediction_acp_enabled": prediction is not None and prediction.acp_enabled,
+                "input_prediction_include_workers": prediction is not None and prediction.workers_enabled,
                 "send_shortcut": source.document.webui.send_shortcut if source is not None else "enter",
             }
         )

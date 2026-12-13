@@ -224,7 +224,15 @@ Wide layouts place the side conversation in the temporary right pane and leave t
 
 ### Composer input predictions
 
-When enabled, the WebUI Host runs one background attempt via the [Harness post-run hook](../../a13n-harness/05-plugin-system.md#post-run-hooks-and-forked-inference) after an eligible root Run completes and releases its slot (no native tools; excludes Bot, memory, child, observation-only, and provider-managed stateful requests; usage attributed to `input_prediction`). Shared composer options store the published `{continuation_id, text}`. The draft WebSocket delivers it in the initial frame when available and in subsequent updates to owners and guests with prompt access. The WebUI shows ghost text only in an idle, runnable, empty synchronized composer (Tab or accept button inserts as one undoable edit; Escape dismisses; Enter never accepts).
+The [input prediction settings](../01-configuration-and-resource-catalog.md#input-predictions) govern one background attempt after an eligible root Run completes, settles its continuation, and releases its slot. Bot, memory organization, child, App, hidden, and observation-only Threads or Runs are excluded. Coordinator workers require explicit opt-in. Deferred, suspended, and failed Runs do not produce suggestions.
+
+The ACP Model and Coordinator worker controls are disabled while suggestions are off. Turning suggestions off preserves both settings.
+
+Both routes use the [Harness post-run lifecycle](../../a13n-harness/05-plugin-system.md#post-run-hooks-and-forked-inference). Native chats replay the settled provider prefix when eligible. ACP chats with visible conversation content use the configured standalone Model with its provider connection configuration and a streamed text-only request with no tools.
+
+The ACP request starts with bounded excerpts of available global guidance, project guidance, and enabled memory, followed by Thread metadata and task context. It ends with a bounded conversation sample, including user anchors, worker attribution, and the end of the final reply. Project guidance comes from the default local workspace when Host file access is enabled. The Host escapes these reference blocks and instructs the Model to use them as data, including when predicting a reply to an approval or review request. Usage is attributed to `input_prediction` separately from the settled Run's primary model request.
+
+A new Run, context clear, archive, or shutdown cancels in-flight prediction. The Host publishes only valid text for the current completed execution and continuation. Shared composer options store `{continuation_id, text}`; the draft WebSocket delivers it in the initial frame when available and in subsequent updates to owners and guests with prompt access. The WebUI shows ghost text only in an idle, runnable, empty synchronized composer. Tab or the accept button inserts it as one undoable edit, Escape dismisses it, and Enter never accepts it.
 
 ### Activity
 

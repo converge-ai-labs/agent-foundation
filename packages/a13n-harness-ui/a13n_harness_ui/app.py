@@ -20,7 +20,7 @@ from uuid import uuid4
 import httpx2
 from a13n_envd_client.eip.v1 import DirectoryListResult
 from a13n_envd_client.websocket import WebSocketConnection
-from a13n_harness import HarnessInstrumentation
+from a13n_harness import HarnessInstrumentation, PluginPostRunContext
 from a13n_harness.content import ContentItem, ContentMetadata
 from a13n_harness.environment import EnvironmentRunExtensionFactory
 from a13n_harness.errors import ModelResolutionError
@@ -223,7 +223,16 @@ from a13n_harness_ui.host_files import (
 from a13n_harness_ui.host_git import GitCaptureRequest, GitDiff, GitDiffRequest, GitDiscovery, GitStatus, HostGit
 from a13n_harness_ui.host_terminal import HostTerminal, TerminalCreate, TerminalSession, TerminalView
 from a13n_harness_ui.inbox import InboxController
-from a13n_harness_ui.input_prediction import InputPredictionPlugin
+from a13n_harness_ui.input_prediction import (
+    InputPredictionPlugin,
+    PredictionSource,
+    conversation_reference,
+    memory_reference,
+    predict_standalone,
+    prediction_reference,
+    thread_reference,
+    thread_supports_prediction,
+)
 from a13n_harness_ui.live import (
     HarnessUiLiveHub,
     HarnessUiSummaryHub,
@@ -412,7 +421,7 @@ from a13n_harness_ui.storage import (
 )
 from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration, ThreadExecution
 from a13n_harness_ui.storage.shares import ShareRepository
-from a13n_harness_ui.storage.usage import ThreadUsageView
+from a13n_harness_ui.storage.usage import ThreadUsageReporter, ThreadUsageView
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsView, UsageQuery
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from a13n_harness_ui.surface_context import append_surface_provenance
@@ -504,6 +513,17 @@ from a13n_harness_ui.working_directories import project_working_directories
 _DICTATION_REFERENCE_SECONDS = 0.1
 
 
+def _global_guidance(source: LoadedHarnessUiConfiguration) -> str:
+    return next(
+        (
+            item.content
+            for item in source.sources
+            if item.relative_path == "AGENTS.md" and item.resource_kind == "instructions"
+        ),
+        "",
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class HarnessUiIntegrations:
     """Explicit trusted Host registrations fixed for one App lifetime."""
@@ -542,6 +562,8 @@ class AppStatus(BaseModel):
     app_plugin_diagnostics: tuple[AppPluginDiagnostic, ...] = ()
     memory_organization: MemoryOrganizationStatus | None = None
     input_prediction_enabled: bool = False
+    input_prediction_acp_enabled: bool = False
+    input_prediction_include_workers: bool = False
     send_shortcut: ComposerSendShortcut = "enter"
     shortcuts: WebUiShortcutsConfiguration = Field(default_factory=WebUiShortcutsConfiguration)
     coordinator_by_default: bool = False
@@ -863,14 +885,7 @@ class HarnessUiApp:
             return DictationResult(text=await transcribe_audio(request, model, recipe.settings, reference=reference))
 
     async def _dictation_reference(self, request: DictationInput, source: LoadedHarnessUiConfiguration) -> str:
-        global_guidance = next(
-            (
-                item.content
-                for item in source.sources
-                if item.relative_path == "AGENTS.md" and item.resource_kind == "instructions"
-            ),
-            "",
-        )
+        global_guidance = _global_guidance(source)
         project = root = project_guidance = ""
         roots: tuple[str, ...] = ()
         directories: list[str] = []
@@ -952,40 +967,104 @@ class HarnessUiApp:
         finally:
             scope.cancel()
 
-    async def _prediction_eligible(self, thread_id: str, continuation_id: str, execution_id: str | None = None) -> bool:
+    async def _prediction_eligible(
+        self, thread_id: str, continuation_id: str, execution_id: str, kind: PredictionSource
+    ) -> bool:
         source = await self._configurations.current()
-        if source is None or not source.document.input_prediction.enabled or thread_id == BOT_THREAD_ID:
+        if source is None or not source.document.input_prediction.enabled:
             return False
-        thread = await self._threads.get(thread_id)
+        row = await self._store.threads.get_with_roles(thread_id)
+        if row is None:
+            return False
+        thread, owner, _, _ = row
         return (
-            not thread.archived
-            and thread.memory_scope is None
-            and thread.parent_thread_id is None
+            thread.configuration.agent_source.kind == kind
+            and thread_supports_prediction(
+                source.document.input_prediction, thread, kind=kind, worker=owner is not None
+            )
             and thread.last_execution is not None
             and thread.last_execution.status == "completed"
-            and (execution_id is None or thread.last_execution.execution_id == execution_id)
+            and thread.last_execution.execution_id == execution_id
+            and (thread.read_model is None or thread.read_model.deferred_requests is None)
             and thread.continuation is not None
             and thread.continuation.logical_digest == continuation_id
             and await self._root_runs.active(thread_id) is None
         )
 
-    async def predict_input(self, thread_id: str, continuation_id: str) -> str | None:
-        """Read a published suggestion without starting or waiting on inference."""
-        async with self._operation():
-            if not await self._prediction_eligible(thread_id, continuation_id):
-                return None
-            async with self._shared_drafts_lock:
-                draft = await self._load_shared_draft(thread_id)
-                cached = draft.prediction
-            if cached is not None and cached.continuation_id == continuation_id:
-                return cached.text if await self._prediction_eligible(thread_id, continuation_id) else None
+    async def _predict_acp_input(self, context: PluginPostRunContext) -> str | None:
+        source = await self._configurations.current()
+        if source is None or not source.document.input_prediction.acp_enabled:
             return None
+        model_id = source.document.input_prediction.model
+        assert model_id is not None
+        row = await self._store.threads.get_with_roles(context.thread_id)
+        if row is None:
+            return None
+        thread, owner, coordinator, _ = row
+        configuration = await self._threads.effective_configuration(thread, generation=source)
+        project_id = configuration.project_id
+        project = source.projects.get(project_id or "")
+        conversation = await conversation_reference(
+            self._projections.leading_title_entries(thread.thread_id),
+            await self._projections.title_entries(thread.thread_id),
+        )
+        if not conversation.strip():
+            return None
+        work = await self._work.snapshot(thread.thread_id, ("tasks",))
+        project_guidance = ""
+        if self._host_files.enabled and (
+            root := default_local_root(
+                configuration.local_roots,
+                configuration.default_environment,
+                reserved=(binding.alias for binding in configuration.environment_bindings),
+            )
+        ):
+            with move_on_after(_DICTATION_REFERENCE_SECONDS):
+                _, project_guidance = await local_workspace_reference(Path(root))
+        memory = ""
+        if self._configuration_path is not None and source.document.memory.enabled:
+            memory = await memory_reference(self._configuration_path.parent, project_id)
+        reference = prediction_reference(
+            conversation=conversation,
+            thread=thread_reference(
+                thread.title,
+                project.name if project else "",
+                "worker" if owner else "coordinator" if coordinator else "ordinary",
+                work,
+            ),
+            guidance=_global_guidance(source),
+            project_guidance=project_guidance,
+            memory=memory,
+        )
+        recipe = AgentCompositionResolver(self._catalog).model_recipe(source.models[model_id], source)
+        recipe = recipe.model_copy(
+            update={
+                "settings": {},
+                "thinking_override": None,
+                "automatic_cache_keys": (),
+                "model_characteristics": None,
+            }
+        )
+        key = model_recipe_id(recipe)
+        resolver = HarnessUiModelResolver(
+            {key: recipe},
+            api_keys=self._api_keys,
+            subscription_sources=self._subscription_sources,
+            configuration=source.document.run_configuration,
+        )
+        model = await resolver.resolve(key, thread_id=thread.thread_id, prediction="standalone", notify_selection=False)
+        cost = await to_thread.run_sync(resolver.pricing, None)
+        if isinstance(reporter := context.usage_reporter, ThreadUsageReporter):
+            context = replace(
+                context, usage_reporter=replace(reporter, configured={**reporter.configured, key: recipe})
+            )
+        return await predict_standalone(context, model, key, cost, reference)
 
     async def _publish_input_prediction(
-        self, thread_id: str, continuation_id: str, execution_id: str, text: str
+        self, thread_id: str, continuation_id: str, execution_id: str, text: str, kind: PredictionSource
     ) -> None:
         async with self._root_runs.require_inactive(thread_id, clear_interaction=False):
-            if not await self._prediction_eligible(thread_id, continuation_id, execution_id):
+            if not await self._prediction_eligible(thread_id, continuation_id, execution_id, kind):
                 return
             async with self._shared_drafts_lock:
                 draft = await self._load_shared_draft(thread_id)
@@ -1029,14 +1108,7 @@ class HarnessUiApp:
             model, recipe = await self._utility_model(source, model_id, thread_id)
         except ModelResolutionError as exc:
             raise HarnessUiError(str(exc), code=exc.code) from None
-        global_guidance = next(
-            (
-                item.content
-                for item in source.sources
-                if item.relative_path == "AGENTS.md" and item.resource_kind == "instructions"
-            ),
-            "",
-        )
+        global_guidance = _global_guidance(source)
         return await generate_title(
             messages,
             model,
@@ -1270,12 +1342,15 @@ class HarnessUiApp:
         async with self._operation():
             current_digest = await self._store.configurations.current_digest()
             configuration = await self._configurations.current()
+            prediction = configuration.document.input_prediction if configuration is not None else None
             return AppStatus(
                 content_plugin_diagnostics=(() if configuration is None else configuration.content_plugin_diagnostics),
                 capability_warnings=self._configurations.capability_warnings,
                 app_plugin_diagnostics=self.app_plugins.diagnostics,
                 memory_organization=self._memory_organizer.status(configuration),
-                input_prediction_enabled=configuration is not None and configuration.document.input_prediction.enabled,
+                input_prediction_enabled=prediction is not None and prediction.enabled,
+                input_prediction_acp_enabled=prediction is not None and prediction.acp_enabled,
+                input_prediction_include_workers=prediction is not None and prediction.workers_enabled,
                 send_shortcut=configuration.document.webui.send_shortcut if configuration is not None else "enter",
                 shortcuts=(
                     configuration.document.webui.shortcuts
@@ -6201,18 +6276,26 @@ async def open_harness_ui_app(
             resources.push_async_callback(browsers.close)
             work = ThreadWorkService(store, summary_hub, operator.active_execution_ids)
 
-            async def prediction_eligible(thread_id: str, continuation_id: str, execution_id: str) -> bool:
+            async def prediction_eligible(
+                thread_id: str, continuation_id: str, execution_id: str, kind: PredictionSource
+            ) -> bool:
                 assert app is not None
-                return await app._prediction_eligible(thread_id, continuation_id, execution_id)
+                return await app._prediction_eligible(thread_id, continuation_id, execution_id, kind)
 
-            async def publish_prediction(thread_id: str, continuation_id: str, execution_id: str, text: str) -> None:
+            async def publish_prediction(
+                thread_id: str, continuation_id: str, execution_id: str, text: str, kind: PredictionSource
+            ) -> None:
                 assert app is not None
-                await app._publish_input_prediction(thread_id, continuation_id, execution_id, text)
+                await app._publish_input_prediction(thread_id, continuation_id, execution_id, text, kind)
+
+            async def predict_acp(context: PluginPostRunContext) -> str | None:
+                assert app is not None
+                return await app._predict_acp_input(context)
 
             root_executor = RootRunExecutor(
                 acp_inputs=mcp_inputs,
                 unattended=unattended,
-                input_prediction=InputPredictionPlugin(prediction_eligible, publish_prediction)
+                input_prediction=InputPredictionPlugin(prediction_eligible, publish_prediction, predict_acp)
                 if host_mode == "webui"
                 else None,
                 browsers=browsers,

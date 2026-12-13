@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
@@ -670,6 +670,18 @@ class ThreadProjectionService:
         _, header = await self._inspection_header(thread)
         entries = await self._store.inspections.title_entries(thread_id, header.source_id)
         return tuple(TranscriptEntry.model_validate_json(entry) for entry in entries)
+
+    async def leading_title_entries(self, thread_id: str) -> AsyncIterator[TranscriptEntry]:
+        thread = await self._required_thread(thread_id)
+        _, header = await self._inspection_header(thread)
+        position = -1
+        while entries := await self._store.inspections.title_entries(
+            thread_id, header.source_id, after_position=position
+        ):
+            for raw in entries:
+                entry = TranscriptEntry.model_validate_json(raw)
+                position = entry.position
+                yield entry
 
     async def transcript_inputs(
         self,

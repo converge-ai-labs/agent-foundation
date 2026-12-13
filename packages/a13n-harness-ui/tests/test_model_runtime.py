@@ -284,3 +284,22 @@ async def test_unsupported_ui_subscription_reports_definition_error():
     with pytest.raises(DefinitionError) as info:
         await HarnessUiModelResolver({recipe.model_id: recipe}).resolve(recipe.model_id, thread_id="fixture")
     assert info.value.code == "media_profile_unsupported"
+
+
+async def test_standalone_prediction_resolves_managed_group_without_foreground_account():
+    from a13n_harness_ui.model_accounts.codex import CodexAccountStore
+    from a13n_harness_ui.model_accounts.routing import SubscriptionGroupModel
+    from a13n_harness_ui.model_runtime import ManagedSubscriptionSource
+
+    accounts = Mock()
+    accounts.store.return_value = Mock(spec=CodexAccountStore)
+    selected = Mock()
+    source = ManagedSubscriptionSource(accounts, Mock(), selected=selected)
+    recipe = _recipe(CodexSubscriptionAuthentication(kind="codex_subscription"))
+    resolver = HarnessUiModelResolver({recipe.model_id: recipe}, subscription_sources={"codex_subscription": source})
+    model = await resolver.resolve(
+        recipe.model_id, thread_id="thread-test", prediction="standalone", notify_selection=False
+    )
+    assert isinstance(model, SubscriptionGroupModel)
+    accounts.get.assert_not_called()
+    selected.assert_not_called()
