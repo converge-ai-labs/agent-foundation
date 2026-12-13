@@ -266,8 +266,10 @@ def bounded_live_item(item: Item) -> Item:
             if name in content and _json_size(content[name]) > MAX_FIELD_CHARS - MAX_OBSERVATION_BYTES:
                 del content[name]
                 content["truncated"] = True
-    if item.kind == "observation" and (value := content.get("value")) is not None:
-        if value is not _OMITTED and _json_size(value) > MAX_OBSERVATION_BYTES:
+    if item.kind == "observation" and (value := content.get("value")) is not None and value is not _OMITTED:
+        # The JSON-encoded value takes at least one byte per argument character.
+        text = _argument_text(value)
+        if (isinstance(text, str) and len(text) > MAX_OBSERVATION_BYTES) or _json_size(value) > MAX_OBSERVATION_BYTES:
             content["value"] = _OMITTED
     return item.model_copy(update={"content": content})
 
@@ -582,13 +584,16 @@ class DisplayFold:
         ).model_copy(deep=True)
 
     @staticmethod
-    def restore(snapshot: DisplaySnapshot, *, processor: AguiEventProcessor | None = None) -> DisplayFold:
+    def restore(
+        snapshot: DisplaySnapshot, *, retain_content: bool = False, processor: AguiEventProcessor | None = None
+    ) -> DisplayFold:
         state = snapshot.continuation
         return DisplayFold(
             state.run_id,
             snapshot.items,
             attempt=state.position.attempt,
             full_content=state.full_content,
+            retain_content=retain_content,
             processor=processor,
             continuation=state,
         )
@@ -685,27 +690,25 @@ class DisplayFold:
         for index, payload in enumerate(events, start=1):
             if sequence_progress or payload.get("name") != TOOL_PROGRESS_EVENT:
                 self.sequence += 1
-            if not (index == last_index and source is not None and failed is not None):
-                fast = self._try_fast_append(payload)
-                if fast is not None:
-                    observed.append(Observed(sequence=self.sequence, event=payload, item=fast))
-                    continue
-            self._before.clear()
-            self._fold(payload)
-            if index == last_index and source is not None and failed is not None:
-                self._fail_tool_call(
-                    *failed,
-                    at=_occurred(payload),
-                    subagent_run_id=source.run_id if source.run_id != self.observer.run_id else None,
+            patch = None if index == last_index and failed is not None else self._try_fast_append(payload)
+            if patch is None:
+                self._before.clear()
+                self._fold(payload)
+                if index == last_index and source is not None and failed is not None:
+                    self._fail_tool_call(
+                        *failed,
+                        at=_occurred(payload),
+                        subagent_run_id=source.run_id if source.run_id != self.observer.run_id else None,
+                    )
+                changes = tuple(
+                    change
+                    for key, before in self._before.items()
+                    if (change := item_change(before, self.patch_item(key))) is not None
                 )
-            changes = tuple(
-                change
-                for key, before in self._before.items()
-                if (change := item_change(before, self.patch_item(key))) is not None
-            )
-            observed.append(
-                Observed(sequence=self.sequence, event=payload, item=ItemPatch(changes=changes) if changes else None)
-            )
+                patch = ItemPatch(changes=changes) if changes else None
+            if self.arguments is not None and self.arguments.sequence != self.sequence:
+                self.arguments = None
+            observed.append(Observed(sequence=self.sequence, event=payload, item=patch))
         self._before.clear()
         return observed
 
