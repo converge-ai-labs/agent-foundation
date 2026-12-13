@@ -308,7 +308,7 @@ async function reviewConfiguration() {
   );
 }
 
-it("uses server model choices, saves, reconciles and creates exactly one chat without sending input", async () => {
+it("uses server model choices, saves and creates exactly one chat without sending input", async () => {
   mount();
   await reviewConfiguration();
   expect(
@@ -331,6 +331,45 @@ it("uses server model choices, saves, reconciles and creates exactly one chat wi
     ),
   ).toBe(false);
   expect(readWizardDraft(status.draft_scope!)).toBeUndefined();
+});
+
+it("trusts the completed setup receipt and its agent ID after reviewed source bytes change", async () => {
+  override = async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/setup/apply") {
+      published = true;
+      return json({
+        completed: true,
+        published_paths: Object.keys(files),
+        agent_id: "agent-published",
+      });
+    }
+    if (path.startsWith("/api/configuration/sources/"))
+      return json({ content: "# Updated by another editor\n" });
+    if (path.startsWith("/api/threads/") && created)
+      return json({
+        thread: {
+          thread_id: creationId,
+          configuration: {
+            agent_source: { kind: "agent", id: "agent-published" },
+            environment_profile_id: "environment-native",
+            project_id: null,
+          },
+        },
+      });
+  };
+  mount();
+  await reviewConfiguration();
+  fireEvent.click(screen.getByRole("button", { name: "Save and start" }));
+  await screen.findByText("First chat");
+  expect(
+    calls.some(({ path }) => path.startsWith("/api/configuration/sources/")),
+  ).toBe(false);
+  expect(
+    calls.find(({ path }) => path === "/api/threads")?.body?.defaults,
+  ).toMatchObject({
+    agent_id: "agent-published",
+  });
 });
 
 it.each(["_"])(
@@ -382,17 +421,24 @@ it("keeps partial publication pending across reload and never automatically retr
       return json({
         completed: false,
         error_message: "Partial save",
-        published_paths: [],
+        published_paths: ["config.yaml"],
       });
   };
   const view = mount();
   await reviewConfiguration();
   fireEvent.click(screen.getByRole("button", { name: "Save and start" }));
-  await screen.findByText("Not saved");
+  await screen.findByText("Partial save");
+  expect(
+    screen.getByRole("list", { name: "Published paths" }).textContent,
+  ).toBe("config.yaml");
   expect(readWizardDraft(status.draft_scope!)?.pending?.files).toEqual(files);
   view.unmount();
   mount();
-  await screen.findByText("Resume your saved setup");
+  await screen.findByText("Partial save");
+  expect(screen.queryByRole("button", { name: "Resume setup" })).toBeNull();
+  expect(
+    calls.some(({ path }) => path.startsWith("/api/configuration/sources/")),
+  ).toBe(false);
   expect(calls.filter((c) => c.path === "/api/setup/apply")).toHaveLength(1);
   expect(calls.some((c) => c.path === "/api/threads")).toBe(false);
 });
@@ -783,6 +829,10 @@ it("resumes interrupted reconciliation without duplicating the global connection
   await reviewConfiguration();
   override = async (request) => {
     const path = new URL(request.url).pathname;
+    if (path === "/api/setup/apply") {
+      published = true;
+      throw new TypeError("Acknowledgement lost");
+    }
     if (path.startsWith("/api/configuration/sources/"))
       throw new TypeError("Connection interrupted");
     return undefined;

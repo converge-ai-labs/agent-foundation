@@ -17,6 +17,13 @@ export type WizardDraft = {
     selection: Schema<"SetupSelection">;
     files: Record<string, string>;
     agentId?: string;
+    receipt?:
+      | { completed: true }
+      | {
+          completed: false;
+          message: string;
+          paths: string[];
+        };
   };
 };
 const key = (scope: string) => `setup.${scope}`;

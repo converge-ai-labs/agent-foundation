@@ -1,23 +1,9 @@
-.sectionTitle,
-.subsectionTitle,
 .inlineLabel {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.sectionTitle > svg {
-  width: 20px;
-  height: 20px;
-  flex-shrink: 0;
-  color: var(--a13n-secondary);
-}
-.subsectionTitle {
-  margin: 0;
-  font-size: var(--a13n-text-body);
-  font-weight: 500;
-}
-.subsectionTitle > svg,
 .inlineLabel > svg,
 .metadata > svg {
   width: 16px;

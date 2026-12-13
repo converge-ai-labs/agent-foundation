@@ -3,7 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { DebugProvider } from "../shell/debug";
 import type { Schema } from "../transport/client";
-import { ContextDetails, TokenDetails } from "./usage-details";
+import { ContextDetails, UsageDetails } from "./usage-details";
 
 afterEach(() => {
   cleanup();
@@ -60,7 +60,7 @@ it("switches model scope without treating a subagent media source as extra usage
   const child = { ...root, model_requests: 1, model_cost_usd: "0.3" };
   render(
     <DebugProvider>
-      <TokenDetails
+      <UsageDetails
         usage={{
           ...usage,
           model_scopes: [
@@ -124,7 +124,7 @@ it("shows reported zero cache rates for models and attributes ACP usage to the e
     ],
   };
   render(
-    <TokenDetails
+    <UsageDetails
       usage={{
         ...usage,
         model_scopes: [

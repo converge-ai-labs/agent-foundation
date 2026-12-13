@@ -18,7 +18,7 @@ import { CreateConnector } from "./create";
 import { ConnectorSetup } from "./setup";
 import { ConnectorOffer } from "./offers";
 import { ConnectorsSection } from "./connections";
-import { clearSecrets, defaultValue, type FormSchema } from "./schema";
+import { clearSecrets, defaultValue, type FormSchema } from "../forms/schema";
 
 const transport = vi.hoisted(() => ({
   client: { GET: vi.fn(), POST: vi.fn(), PUT: vi.fn(), DELETE: vi.fn() },

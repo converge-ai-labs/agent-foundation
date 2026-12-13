@@ -38,7 +38,6 @@ const clipboardManifest = z
   );
 
 export type ComposerClipboard = z.infer<typeof clipboardManifest>;
-export type ComposerClipboardPart = z.infer<typeof clipboardPart>;
 
 export function readComposerClipboard(
   data: string,

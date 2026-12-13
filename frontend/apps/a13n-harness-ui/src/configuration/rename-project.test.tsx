@@ -20,6 +20,7 @@ let content: string;
 let writes: Request[];
 let writable: boolean;
 let failSave: boolean;
+let sourceDigest: string;
 let queries: QueryClient;
 let drafts: Map<string, SourceDraft>;
 const close = vi.fn();
@@ -35,6 +36,7 @@ beforeEach(() => {
   writes = [];
   writable = true;
   failSave = false;
+  sourceDigest = "v1";
   drafts = new Map();
   queries = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -51,7 +53,10 @@ beforeEach(() => {
       if (request.method === "PUT") {
         writes.push(request.clone());
         if (failSave)
-          return json({ error: { message: "Configuration is invalid." } }, 422);
+          return json(
+            { error: { message: "Project source changed elsewhere." } },
+            409,
+          );
         return json({ source_digest: "saved" });
       }
       if (url.pathname === "/api/configuration/sources")
@@ -72,7 +77,7 @@ beforeEach(() => {
           content,
           writable,
           content_available: true,
-          source_digest: "v1",
+          source_digest: sourceDigest,
         });
       throw new Error(`Unexpected request: ${url}`);
     }),
@@ -111,6 +116,7 @@ it("renames through the actual source path using fresh fields and preserves IDs,
   const save = screen.getByRole("button", { name: "Save name" });
   await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
   content = content.replace("position: 9", "position: 12");
+  sourceDigest = "v2";
   const latest = parse(content);
   fireEvent.click(save);
   await waitFor(() => expect(close).toHaveBeenCalledOnce());
@@ -118,7 +124,8 @@ it("renames through the actual source path using fresh fields and preserves IDs,
   expect(decodeURIComponent(new URL(writes[0].url).pathname)).toBe(
     `/api/configuration/sources/${path}`,
   );
-  const submitted = (await writes[0].json()).content;
+  const { content: submitted, expected_source_digest } = await writes[0].json();
+  expect(expected_source_digest).toBe("v2");
   expect(parse(submitted)).toEqual({ ...latest, name: "New: name" });
   expect(submitted).toContain("# Keep this comment");
   expect(drafts.get(path)).toEqual({
@@ -160,7 +167,7 @@ it("keeps failed names editable and does not claim publication succeeded", async
   const save = screen.getByRole("button", { name: "Save name" });
   await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(save);
-  await screen.findByText("Configuration is invalid.");
+  await screen.findByText("Project source changed elsewhere.");
   expect(
     (screen.getByRole("textbox", { name: "Project name" }) as HTMLInputElement)
       .value,

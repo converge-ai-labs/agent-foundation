@@ -1421,43 +1421,133 @@ function LoadedModelEditor({
   );
 }
 
-export function ModelFields({
-  nameField,
-  source,
-  onChange,
-  onReady,
-  onDefaultsAvailable,
-}: {
+function isMapping(value: unknown): value is Record<string, Json> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isModelAuthentication(
+  value: unknown,
+): value is Recipe["authentication"] {
+  if (!isMapping(value)) return false;
+  const optionalString = (field: unknown) =>
+    field == null || typeof field === "string";
+  switch (value.kind) {
+    case "api_key":
+      return optionalString(value.env) && optionalString(value.credential_ref);
+    case "plugin_subscription":
+      return typeof value.provider === "string" && optionalString(value.group);
+    case "codex_subscription":
+    case "grok_subscription":
+      return optionalString(value.group);
+    case "chatgpt_subscription":
+    case "copilot_subscription":
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function ModelFields(props: {
   source: string;
   onChange: (source: string) => void;
   onReady?: (ready: boolean) => void;
   onDefaultsAvailable?: (available: boolean) => void;
   nameField?: ReactNode;
 }) {
-  const raw = readDocument(source)?.toJS();
-  const characteristics = raw?.model_characteristics
-    ? { ...raw.model_characteristics }
-    : raw?.model_characteristics;
-  const contextAlias =
+  const raw = readDocument(props.source)?.toJS();
+  const recipe = readModelDraft(raw);
+  return recipe.kind === "malformed" ? (
+    <MalformedModelFields {...props} />
+  ) : (
+    <EditableModelFields {...props} raw={raw} value={recipe.value} />
+  );
+}
+
+function MalformedModelFields({
+  onReady,
+  onDefaultsAvailable,
+}: Pick<Parameters<typeof ModelFields>[0], "onReady" | "onDefaultsAvailable">) {
+  const { t } = useTranslation();
+  useEffect(() => {
+    onReady?.(false);
+    onDefaultsAvailable?.(false);
+  }, [onReady, onDefaultsAvailable]);
+  const hint = (
+    <p role="status">
+      {t("Fix the model settings in YAML to resume structured editing.")}
+    </p>
+  );
+  return onDefaultsAvailable ? (
+    <TabsPanel value="connection">{hint}</TabsPanel>
+  ) : (
+    hint
+  );
+}
+
+type ModelDraft =
+  | { kind: "malformed" }
+  | { kind: "empty"; value: null }
+  | { kind: "valid"; value: Recipe };
+
+function readModelDraft(raw: unknown): ModelDraft {
+  if (!isMapping(raw)) return { kind: "malformed" };
+  const {
+    route,
+    authentication,
+    base_model,
+    settings,
+    model_configuration,
+    model_characteristics,
+  } = raw;
+  if (route == null && authentication == null)
+    return { kind: "empty", value: null };
+  if (
+    typeof route !== "string" ||
+    !route ||
+    !isModelAuthentication(authentication) ||
+    (base_model != null && typeof base_model !== "string") ||
+    (settings !== undefined && !isMapping(settings)) ||
+    (model_configuration !== undefined && !isMapping(model_configuration)) ||
+    (model_characteristics != null && !isMapping(model_characteristics))
+  )
+    return { kind: "malformed" };
+  const characteristics = model_characteristics
+    ? { ...model_characteristics }
+    : model_characteristics;
+  if (
     characteristics &&
     "context_window" in characteristics &&
     (!("context_window_tokens" in characteristics) ||
-      characteristics.context_window_tokens === characteristics.context_window);
-  if (contextAlias) {
+      characteristics.context_window_tokens === characteristics.context_window)
+  ) {
     characteristics.context_window_tokens = characteristics.context_window;
     delete characteristics.context_window;
   }
-  const value: Recipe | null =
-    typeof raw?.route === "string" && raw.route && raw?.authentication
-      ? {
-          route: raw.route,
-          base_model: raw.base_model,
-          authentication: raw.authentication,
-          settings: raw.settings,
-          model_configuration: raw.model_configuration,
-          model_characteristics: characteristics,
-        }
-      : null;
+  return {
+    kind: "valid",
+    value: {
+      route,
+      authentication,
+      base_model,
+      settings,
+      model_configuration,
+      model_characteristics: characteristics as Recipe["model_characteristics"],
+    },
+  };
+}
+
+function EditableModelFields({
+  nameField,
+  source,
+  onChange,
+  onReady,
+  onDefaultsAvailable,
+  raw,
+  value,
+}: Parameters<typeof ModelFields>[0] & {
+  raw: Record<string, Json>;
+  value: Recipe | null;
+}) {
   return (
     <ModelEditor
       nameField={nameField}

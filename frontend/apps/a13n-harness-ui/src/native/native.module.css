@@ -1232,12 +1232,6 @@
   white-space: nowrap;
   padding: 8px 0;
 }
-.locationFields {
-  display: grid;
-  gap: 12px;
-  padding: 8px 0 12px;
-}
-
 .diffSummary {
   display: inline-flex;
   align-items: center;

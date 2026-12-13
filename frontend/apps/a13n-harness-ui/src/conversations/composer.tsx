@@ -98,8 +98,12 @@ import {
 import styles from "./conversation.module.css";
 import { useTrackUnsent } from "./unsent";
 import { previewInput, type LocalInput } from "./local-input";
-import type { OrderedInputPart } from "./inline-attachments";
-import { beginInput, submitDraft } from "./submit-draft";
+import {
+  submitDraft,
+  type SubmissionAttempt,
+  type SubmissionPreparation,
+  type SubmitDraftOptions,
+} from "./submit-draft";
 import { ComposerDrafts } from "./composer-drafts";
 export { ComposerDrafts, submitDraft };
 export function useDraft(threadId: string, historyOnly = false) {
@@ -167,29 +171,26 @@ export function submitContinuation(
   draft: ThreadDraft,
   transport: Transport,
   threadId: string,
-  prepare?: () => Promise<void>,
-  captureAppContext?: () => Schema<"AppContextReference">[],
-  retryParts?: OrderedInputPart[],
+  {
+    prepare,
+    captureAppContext,
+    retryParts,
+  }: Pick<
+    SubmitDraftOptions,
+    "prepare" | "captureAppContext" | "retryParts"
+  > = {},
 ) {
-  return submitDraft(
-    draft,
-    transport,
-    threadId,
-    "send",
-    undefined,
-    undefined,
-    undefined,
-    () => loadThreadSkills(transport, threadId),
-    undefined,
-    "Continue completing the previous task.",
-    async () => {
-      if (prepare) await prepare();
+  return submitDraft(draft, transport, threadId, "send", {
+    loadSkills: () => loadThreadSkills(transport, threadId),
+    preset: "Continue completing the previous task.",
+    prepare: async (attempt) => {
+      await prepare?.(attempt);
       if (!draft.synchronized)
-        await waitForSynchronization(draft, new AbortController().signal);
+        await waitForSynchronization(draft, attempt.signal);
     },
     captureAppContext,
     retryParts,
-  );
+  });
 }
 
 export type ComposerOwner = {
@@ -397,15 +398,15 @@ export function Composer({
   skillCoordinator?: { id: string; configurationVersion?: number };
   materializeDraft?: () => Promise<void>;
   prepareDirectThread?: (
-    coordinator: boolean,
-    signal: AbortSignal,
-    capture: () => void,
-    hasAttachments: boolean,
+    options: Pick<SubmissionPreparation, "signal" | "captureInput"> & {
+      coordinator: boolean;
+      hasAttachments: boolean;
+    },
   ) => Promise<{ threadId: string; skipSubmit: boolean }> | undefined;
   prepareThread?: (
-    coordinator: boolean,
-    sourceId: string,
-    signal: AbortSignal,
+    options: Pick<SubmissionPreparation, "signal" | "sourceId"> & {
+      coordinator: boolean;
+    },
   ) => Promise<{ threadId: string; skipSubmit: boolean }>;
   onCoordinatorChange?: (enabled: boolean) => void;
   queuedInput?: { pending: boolean; locked: boolean; submit: () => void };
@@ -447,7 +448,7 @@ export function Composer({
   const [preparing, setPreparing] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [contextCleared, setContextCleared] = useState(false);
-  const preparation = useRef<AbortController | null>(null);
+  const preparation = useRef<SubmissionAttempt | null>(null);
   const pendingUploads = useRef(new Map<string, Promise<void>>());
   const composing = useRef(false);
   const composerBusy = useRef(false);
@@ -958,11 +959,6 @@ export function Composer({
       draft.submission.kind === "unknown"
     )
       return;
-    const controller = new AbortController();
-    preparation.current = controller;
-    restoreEditorFocus.current =
-      !!editor.current?.hasFocus ||
-      document.activeElement === sendButton.current;
     const attachmentMetadata = () =>
       new Map(
         attachmentSelections(draft.doc).flatMap(({ id }) => {
@@ -982,136 +978,121 @@ export function Composer({
       !coordinatorActive &&
       !prepareThread;
     const metadata = attachmentMetadata();
-    const excludedSlashNames = acpCommands?.length
-      ? new Set(acpCommands.map((command) => command.name))
-      : undefined;
-    const localInput = beginInput(
-      draft,
-      action,
-      metadata,
-      undefined,
-      queries.getQueryData<Schema<"SkillCatalogView">>([
-        "thread",
-        threadId,
-        "skills",
-        skillContext,
-      ]),
-      !externalAgent,
-      excludedSlashNames,
-    );
+    let attempt: SubmissionAttempt | undefined;
     try {
-      setPreparing(true);
-      setContextCleared(false);
-      onPreparing?.(true);
-      setError("");
-      const handoff: { result?: { threadId: string; skipSubmit: boolean } } =
-        {};
-      const submitted = await submitDraft(
-        draft,
-        transport,
-        threadId,
-        action,
-        activity.receipt_id ?? undefined,
-        localInput,
-        metadata,
+      await submitDraft(draft, transport, threadId, action, {
+        receipt: activity.receipt_id ?? undefined,
+        attachments: metadata,
+        previewCatalog: queries.getQueryData<Schema<"SkillCatalogView">>([
+          "thread",
+          threadId,
+          "skills",
+          skillContext,
+        ]),
         loadSkills,
-        controller.signal,
-        undefined,
-        prepareThread || promote || !draft.synchronized
-          ? async (captureInput) => {
-              if (prepareThread) {
-                transport.connectivity?.assertCanSubmit();
-                const direct =
-                  action === "send"
-                    ? prepareDirectThread?.(
-                        coordinatorRequested,
-                        controller.signal,
-                        () => captureInput("local"),
-                        attachmentSelections(draft.doc).length > 0,
-                      )
-                    : undefined;
-                if (direct) {
-                  handoff.result = await direct;
-                  return handoff.result;
-                }
-                await materializeDraft?.();
-                controller.signal.throwIfAborted();
-                await Promise.all(
-                  attachmentSelections(draft.doc).flatMap(({ key }) => {
-                    const value = draft.uploads.get(key);
-                    const upload = pendingUploads.current.get(key);
-                    if (upload) return [upload];
-                    return value?.status === "staged"
-                      ? [uploadOne(key, value.file)]
-                      : [];
-                  }),
-                );
-                await waitForSynchronization(draft, controller.signal, true);
-                captureInput();
-                handoff.result = await prepareThread(
-                  coordinatorRequested,
-                  localInput.id,
-                  controller.signal,
-                );
-              } else if (!draft.synchronized) {
-                await waitForSynchronization(draft, controller.signal);
-              }
-              controller.signal.throwIfAborted();
-              for (const [id, attachment] of attachmentMetadata())
-                metadata.set(id, attachment);
-              if (promote) {
-                // The role write is separate from admission. A lost response is
-                // not a rejection, and turning off local intent cannot undo it.
-                draft.coordinatorUncertain = true;
-                draft.notify();
-                try {
+        prepare:
+          prepareThread || promote || !draft.synchronized
+            ? async ({ captureInput, sourceId, signal }) => {
+                let handoff:
+                  | Awaited<ReturnType<NonNullable<typeof prepareThread>>>
+                  | undefined;
+                if (prepareThread) {
                   transport.connectivity?.assertCanSubmit();
-                  await promotion.mutateAsync(undefined);
-                  draft.coordinatorUncertain = false;
+                  const direct =
+                    action === "send"
+                      ? prepareDirectThread?.({
+                          coordinator: coordinatorRequested,
+                          signal,
+                          captureInput,
+                          hasAttachments:
+                            attachmentSelections(draft.doc).length > 0,
+                        })
+                      : undefined;
+                  if (direct) return direct;
+                  await materializeDraft?.();
+                  signal.throwIfAborted();
+                  await Promise.all(
+                    attachmentSelections(draft.doc).flatMap(({ key }) => {
+                      const value = draft.uploads.get(key);
+                      const upload = pendingUploads.current.get(key);
+                      if (upload) return [upload];
+                      return value?.status === "staged"
+                        ? [uploadOne(key, value.file)]
+                        : [];
+                    }),
+                  );
+                  await waitForSynchronization(draft, signal, true);
+                  captureInput();
+                  handoff = await prepareThread({
+                    coordinator: coordinatorRequested,
+                    sourceId,
+                    signal,
+                  });
+                } else if (!draft.synchronized) {
+                  await waitForSynchronization(draft, signal);
+                }
+                signal.throwIfAborted();
+                for (const [id, attachment] of attachmentMetadata())
+                  metadata.set(id, attachment);
+                if (promote) {
+                  // The role write is separate from admission. A lost response is
+                  // not a rejection, and turning off local intent cannot undo it.
+                  draft.coordinatorUncertain = true;
                   draft.notify();
-                } catch (error) {
-                  if (
-                    error instanceof SubmissionOfflineError ||
-                    (error instanceof ApiError &&
-                      error.status >= 400 &&
-                      error.status < 500)
-                  ) {
+                  try {
+                    transport.connectivity?.assertCanSubmit();
+                    await promotion.mutateAsync(undefined);
                     draft.coordinatorUncertain = false;
                     draft.notify();
+                  } catch (error) {
+                    if (
+                      error instanceof SubmissionOfflineError ||
+                      (error instanceof ApiError &&
+                        error.status >= 400 &&
+                        error.status < 500)
+                    ) {
+                      draft.coordinatorUncertain = false;
+                      draft.notify();
+                    }
+                    throw error;
                   }
-                  throw error;
                 }
+                return handoff;
               }
-              return handoff.result;
-            }
-          : undefined,
-        () => appContexts?.capture(threadId) ?? [],
-        undefined,
+            : undefined,
+        captureAppContext: () => appContexts?.capture(threadId) ?? [],
         acpCommands,
-        () =>
+        projectId: () =>
           queries.getQueryData<Schema<"ThreadDetail">>([
             "thread",
             threadId,
             "detail",
           ])?.thread.configuration?.project_id ?? skillDefaults?.project_id,
-        !!externalAgent,
-      );
-      reconcile();
-      if (
-        (submitted ||
-          handoff.result?.skipSubmit ||
-          !!handoff.result?.threadId) &&
-        !controller.signal.aborted
-      )
-        await onSubmitted?.(handoff.result?.threadId);
+        retainSubmittedParts: !!externalAgent,
+        onStart: (current) => {
+          attempt = current;
+          preparation.current = current;
+          restoreEditorFocus.current =
+            !!editor.current?.hasFocus ||
+            document.activeElement === sendButton.current;
+          setPreparing(true);
+          setContextCleared(false);
+          onPreparing?.(true);
+          setError("");
+          return () => {
+            if (preparation.current !== current) return;
+            preparation.current = null;
+            setPreparing(false);
+            onPreparing?.(false);
+          };
+        },
+        onSettled: reconcile,
+        onSubmitted,
+      });
     } catch (failure) {
       // A failed follow-up observation cannot undo an admission receipt.
-      if (localInput.state === "preparing") {
-        localInput.state = "rejected";
-        draft.notify();
-      }
       if (
-        !controller.signal.aborted &&
+        !attempt?.signal.aborted &&
         !(failure instanceof SubmissionOfflineError) &&
         !owns(failure)
       )
@@ -1122,10 +1103,6 @@ export function Composer({
           undefined,
           failure instanceof Error,
         );
-    } finally {
-      preparation.current = null;
-      setPreparing(false);
-      onPreparing?.(false);
     }
   };
   const sendInput = () => void submit(busy ? "steer" : "send");

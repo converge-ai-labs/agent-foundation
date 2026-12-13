@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentType } from "react";
 import type { components } from "../api.generated";
 import type { AppIcon } from "./icons";
 
@@ -197,4 +197,3 @@ export type AppContribution = {
 export function defineApp(contribution: AppContribution): AppContribution {
   return contribution;
 }
-export type AppViewFallback = ReactNode;

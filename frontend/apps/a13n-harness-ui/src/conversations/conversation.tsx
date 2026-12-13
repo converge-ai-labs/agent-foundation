@@ -116,8 +116,11 @@ import { PauseConversationFollowing } from "./execution-details";
 import { inputSource, conversationTitle, type LocalInput } from "./local-input";
 import { InputNavigation } from "./input-navigation";
 import {
+  capturePrependAnchor,
   captureReadingAnchor,
+  restorePrependAnchor,
   restoreReadingAnchor,
+  type PrependAnchor,
   type ReadingAnchor,
 } from "./reading-anchor";
 import { AsyncQuestions } from "./async-questions";
@@ -384,20 +387,6 @@ function ConversationContent({
   const showEarlierError =
     (history.isFetchNextPageError && !owns(history.error)) ||
     (publicationHistory?.isError && !owns(publicationHistory.error));
-  const fetchEarlier = useCallback(async () => {
-    if (!canSubmitNow()) return;
-    await Promise.all([
-      history.hasNextPage ? history.fetchNextPage() : undefined,
-      publicationHistory?.hasEarlier
-        ? publicationHistory.fetchEarlier()
-        : undefined,
-    ]);
-  }, [
-    canSubmitNow,
-    history.hasNextPage,
-    history.fetchNextPage,
-    publicationHistory,
-  ]);
   const {
     display,
     connection,
@@ -430,8 +419,12 @@ function ConversationContent({
     if (!open) closeDialog();
   };
   const reader = useRef<HTMLDivElement>(null);
+  const scrollScope = guest ? "session" : "local";
+  const scrollKey = guest
+    ? `share.${guest.grant.share_id}.scroll.${threadId}`
+    : `scroll.${threadId}`;
   const [initialScroll] = useState(() =>
-    readPreference(`scroll.${threadId}`, ""),
+    readPreference(scrollKey, "", scrollScope),
   );
   const restoreScroll = useRef(initialScroll);
   const follow = useRef(true);
@@ -511,7 +504,39 @@ function ConversationContent({
     follow.current = false;
     if (reader.current) rememberReadingPosition(reader.current);
   };
-  const olderAnchor = useRef<{ height: number; top: number } | null>(null);
+  const olderAnchor = useRef<PrependAnchor | null>(null);
+  const requestEarlier = useCallback(
+    (trigger: "fill" | "scroll" | "retry") => {
+      const element = reader.current;
+      if (
+        !pageReady ||
+        !element ||
+        !canSubmitNow() ||
+        !hasEarlier ||
+        (trigger !== "retry" &&
+          (fetchingHistory ||
+            olderAnchor.current ||
+            earlierError ||
+            element.scrollTop >= 160)) ||
+        (trigger === "fill" && element.clientHeight <= 0)
+      )
+        return;
+      olderAnchor.current = capturePrependAnchor(element);
+      if (history.hasNextPage) void history.fetchNextPage();
+      if (publicationHistory?.hasEarlier)
+        void publicationHistory.fetchEarlier();
+    },
+    [
+      pageReady,
+      canSubmitNow,
+      hasEarlier,
+      fetchingHistory,
+      earlierError,
+      history.hasNextPage,
+      history.fetchNextPage,
+      publicationHistory,
+    ],
+  );
   const [newOutput, setNewOutput] = useState(false);
   const backToLatest = () => {
     pendingJump.current = undefined;
@@ -886,15 +911,9 @@ function ConversationContent({
       restoreReadingAnchor(element, readingAnchor.current);
     // The recovery sweep re-enters the same directional fetch without a click.
     if (fetchingEarlier && !follow.current && !olderAnchor.current)
-      olderAnchor.current = {
-        top: element.scrollTop,
-        height: element.scrollHeight,
-      };
+      olderAnchor.current = capturePrependAnchor(element);
     if (olderAnchor.current && !fetchingEarlier) {
-      element.scrollTop =
-        olderAnchor.current.top +
-        element.scrollHeight -
-        olderAnchor.current.height;
+      restorePrependAnchor(element, olderAnchor.current);
       olderAnchor.current = null;
     } else if (follow.current) {
       // Streaming commits and late layout use one bottom-follow policy. Only
@@ -990,46 +1009,21 @@ function ConversationContent({
     return () => observer.disconnect();
   }, [pageReady, scheduleReaderLayout]);
   useEffect(() => {
-    const element = reader.current;
-    // Also retry the top-edge observation after an in-flight refetch settles.
-    // Short/context-only pages need no scroll gesture to fill the viewport.
-    // Turn-boundary cursors skip gaps with their own explicit message loader.
-    if (
-      pageReady &&
-      element &&
-      element.clientHeight > 0 &&
-      element.scrollTop < 160 &&
-      hasEarlier &&
-      !fetchingHistory &&
-      !earlierError &&
-      !olderAnchor.current
-    ) {
-      olderAnchor.current = {
-        height: element.scrollHeight,
-        top: element.scrollTop,
-      };
-      void fetchEarlier();
-    }
-  }, [
-    pageReady,
-    history.data,
-    publicationHistory?.revision,
-    hasEarlier,
-    fetchingHistory,
-    earlierError,
-    fetchEarlier,
-  ]);
+    // Short/context-only pages can fill the viewport without a scroll gesture.
+    requestEarlier("fill");
+  }, [requestEarlier, history.data, publicationHistory?.revision]);
   useLayoutEffect(() => {
     const element = reader.current;
     if (!pageReady) return;
     return () => {
       if (element)
         writePreference(
-          `scroll.${threadId}`,
+          scrollKey,
           JSON.stringify({ top: element.scrollTop, follow: follow.current }),
+          scrollScope,
         );
     };
-  }, [threadId, pageReady]);
+  }, [scrollKey, scrollScope, pageReady]);
   useEffect(() => {
     if (!guest && detail.data && !detail.data.thread?.archived)
       writePreference("last-thread", threadId);
@@ -1489,14 +1483,10 @@ function ConversationContent({
           ? undefined
           : () => {
               if (!canSubmitNow()) return;
-              void submitContinuation(
-                draft,
-                transport,
-                threadId,
-                undefined,
-                () => appContexts?.capture(threadId) ?? [],
-                acpSetupFailure ? retryParts : undefined,
-              ).finally(reconcile);
+              void submitContinuation(draft, transport, threadId, {
+                captureAppContext: () => appContexts?.capture(threadId) ?? [],
+                retryParts: acpSetupFailure ? retryParts : undefined,
+              }).finally(reconcile);
             }
       }
       retryDisabled={
@@ -1650,19 +1640,7 @@ function ConversationContent({
                 follow.current = !hasLater && atReaderBottom(element);
               if (follow.current) setNewOutput(false);
               rememberReadingPosition(element);
-              if (
-                element.scrollTop < 160 &&
-                hasEarlier &&
-                !fetchingHistory &&
-                !earlierError &&
-                !olderAnchor.current
-              ) {
-                olderAnchor.current = {
-                  height: element.scrollHeight,
-                  top: element.scrollTop,
-                };
-                void fetchEarlier();
-              }
+              requestEarlier("scroll");
             }}
           >
             <div className={styles.transcript} data-harness-region="transcript">
@@ -1672,18 +1650,7 @@ function ConversationContent({
                 </small>
               )}
               {showEarlierError && !fetchingEarlier && (
-                <Button
-                  variant="ghost"
-                  onClick={() => {
-                    const element = reader.current;
-                    if (element)
-                      olderAnchor.current = {
-                        height: element.scrollHeight,
-                        top: element.scrollTop,
-                      };
-                    void fetchEarlier();
-                  }}
-                >
+                <Button variant="ghost" onClick={() => requestEarlier("retry")}>
                   {t("Retry loading")}
                 </Button>
               )}

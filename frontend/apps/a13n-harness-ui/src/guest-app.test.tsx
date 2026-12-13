@@ -359,6 +359,82 @@ it("mounts the shared composer for prompt guests without owner controls", async 
   );
 });
 
+it.each(["view", "denied", "scope refusal"])(
+  "does not restore prompt access when an older poll resolves after %s",
+  async (outcome) => {
+    vi.useFakeTimers();
+    permission = "prompt";
+    const original = fetch;
+    let finishPoll!: (response: Response) => void;
+    const delayedPoll = new Promise<Response>((resolve) => {
+      finishPoll = resolve;
+    });
+    let stalePrompt: Response | undefined;
+    let pollSignal: AbortSignal | undefined;
+    let draftSocket: WebSocket | undefined;
+    const MockSocket = WebSocket;
+    vi.stubGlobal(
+      "WebSocket",
+      class extends MockSocket {
+        constructor(url: string) {
+          super(url);
+          if (String(url).endsWith("/draft/connect")) draftSocket = this;
+        }
+      },
+    );
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        if (!request.url.endsWith("/access")) return original(request);
+        if (++reads === 2) {
+          stalePrompt = await original(request);
+          pollSignal = request.signal;
+          return delayedPoll;
+        }
+        return original(request);
+      }),
+    );
+    render(<BrowserApp />);
+    await vi.waitFor(() =>
+      screen.getByRole("textbox", { name: "Shared prompt" }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await vi.waitFor(() => expect(stalePrompt).toBeDefined());
+    if (outcome === "scope refusal") {
+      await vi.waitFor(() => expect(draftSocket?.onclose).toBeDefined());
+      permission = "view";
+      act(() =>
+        draftSocket!.onclose?.call(
+          draftSocket!,
+          new CloseEvent("close", { code: 4403 }),
+        ),
+      );
+    } else {
+      const online = vi
+        .spyOn(navigator, "onLine", "get")
+        .mockReturnValue(false);
+      act(() => window.dispatchEvent(new Event("offline")));
+      permission = "view";
+      if (outcome === "denied") accessStatus = 410;
+      online.mockReturnValue(true);
+      act(() => window.dispatchEvent(new Event("online")));
+    }
+    const downgraded =
+      outcome === "denied"
+        ? "This link is unavailable"
+        : "View-only link - Following this thread live.";
+    await vi.waitFor(() => screen.getByText(downgraded));
+    expect(pollSignal?.aborted).toBe(true);
+    await act(async () => {
+      finishPoll(stalePrompt!);
+      await delayedPoll;
+    });
+    expect(screen.getByText(downgraded)).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Shared prompt" })).toBeNull();
+  },
+);
+
 it("protects a prompt guest's unsynchronized input without enabling the owner preference", async () => {
   permission = "prompt";
   vi.stubGlobal("matchMedia", (query: string) => ({
@@ -631,6 +707,90 @@ it("keeps a shared chat list after a refresh failure and gives only the read a R
   expect(failedReads).toBe(1);
   expect(creates).toBe(1);
 });
+
+it.each([false, true])(
+  "preserves failed pagination after creating a chat (lost receipt: %s)",
+  async (loseReceipt) => {
+    scope = "project";
+    permission = "prompt";
+    const original = fetch;
+    const cursors: (string | null)[] = [];
+    let createdId = "";
+    let failPage = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/api/shared/share-one/threads") {
+          if (request.method === "POST") {
+            createdId = (await request.json()).thread_id;
+            if (loseReceipt)
+              throw new TypeError("Creation acknowledged too late");
+            return json({
+              ...thread,
+              thread_id: createdId,
+              title: "New shared chat",
+            });
+          }
+          const cursor = url.searchParams.get("cursor");
+          cursors.push(cursor);
+          if (!cursor)
+            return json({
+              threads: [thread],
+              total: 2,
+              next_cursor: "page-two",
+            });
+          if (failPage) return json({}, 500);
+          return json({
+            threads: [
+              { ...thread, thread_id: "thread-two", title: "Second chat" },
+            ],
+            total: 2,
+          });
+        }
+        if (createdId && url.pathname.endsWith(`/threads/${createdId}`))
+          return json({
+            thread: {
+              ...thread,
+              thread_id: createdId,
+              title: "New shared chat",
+            },
+            available_actions: ["run"],
+            continuation_id: "saved",
+          });
+        if (createdId && url.pathname.includes(createdId))
+          return original(
+            new Request(request.url.replace(createdId, "thread-one"), request),
+          );
+        return original(request);
+      }),
+    );
+    render(<BrowserApp />);
+    const sidebar = await screen.findByRole("complementary", {
+      name: "Threads in Design studio",
+    });
+    fireEvent.click(
+      await within(sidebar).findByRole("button", { name: "Show more" }),
+    );
+    await within(sidebar).findByText("Couldn't load more items.");
+    fireEvent.click(
+      within(sidebar).getByRole("button", { name: "New thread" }),
+    );
+    await screen.findByRole("textbox", { name: "Shared prompt" });
+    expect(window.location.pathname).toBe(
+      `/share/share-one/threads/${createdId}`,
+    );
+    expect(cursors).toEqual([null, "page-two"]);
+    expect(within(sidebar).getByText("Couldn't load more items.")).toBeTruthy();
+    expect(
+      within(sidebar).getByRole("link", { name: /New shared chat/ }),
+    ).toBeTruthy();
+    failPage = false;
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Show more" }));
+    await within(sidebar).findByRole("link", { name: /Second chat/ });
+    expect(cursors).toEqual([null, "page-two", "page-two"]);
+  },
+);
 
 it("keeps a shared pagination failure across the polling interval and retries only that cursor", async () => {
   scope = "project";

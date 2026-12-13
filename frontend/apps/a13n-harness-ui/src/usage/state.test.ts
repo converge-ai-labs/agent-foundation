@@ -5,7 +5,6 @@ import {
   rangeError,
   shiftDay,
   usageFilters,
-  usageLink,
 } from "./state";
 
 it("restores UTC presets and custom scopes from URLs", () => {
@@ -16,7 +15,7 @@ it("restores UTC presets and custom scopes from URLs", () => {
   });
   const filters = usageFilters(
     new URLSearchParams(
-      "range=custom&start=2026-09-01&end=2026-09-08&projectless=true&thread_id=memory&model=historical&group_by=model&order_by=cost&offset=25",
+      "range=custom&start=2026-09-01&end=2026-09-08&projectless=true&thread_id=thread%2Fa&model=historical&group_by=model&order_by=cost&offset=25",
     ),
     now,
   );
@@ -24,7 +23,7 @@ it("restores UTC presets and custom scopes from URLs", () => {
     start: "2026-09-01",
     end: "2026-09-08",
     projectless: true,
-    thread_id: "memory",
+    thread_id: "thread/a",
     model: "historical",
     group_by: "model",
     order_by: "cost",
@@ -32,10 +31,6 @@ it("restores UTC presets and custom scopes from URLs", () => {
   });
   expect(rangeError(filters)).toBeUndefined();
   expect(shiftDay("2024-02-28", 1)).toBe("2024-02-29");
-  expect(usageLink({ projectId: null })).toBe("/usage?projectless=true");
-  expect(usageLink({ threadId: "thread/a" })).toBe(
-    "/usage?thread_id=thread%2Fa",
-  );
 });
 it("rejects malformed and oversized ranges and conflicting scopes", () => {
   for (const search of [

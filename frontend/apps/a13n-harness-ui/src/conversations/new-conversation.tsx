@@ -48,6 +48,7 @@ import { ApiError, result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import type { Profile } from "../shell/presence";
 import { Composer, useDraft, type ComposerBlock } from "./composer";
+import type { SubmissionPreparation } from "./submit-draft";
 import { ComposerDrafts, NewConversationDrafts } from "./composer-drafts";
 import { isNewDraftId } from "./attachment-path";
 import {
@@ -704,15 +705,21 @@ function NewConversation({
         acpAgent && savedAcp?.scope === acp.data?.scope ? savedAcp : undefined,
     };
   }
-  function prepareDirectThread(
-    coordinator: boolean,
-    signal: AbortSignal,
-    capture: () => void,
-    hasAttachments: boolean,
-  ) {
+  function prepareDirectThread({
+    coordinator,
+    signal,
+    captureInput,
+    hasAttachments,
+  }: Pick<SubmissionPreparation, "signal" | "captureInput"> & {
+    coordinator: boolean;
+    hasAttachments: boolean;
+  }) {
     signal.throwIfAborted();
     const recovering = session.directSendReserved;
-    if (!recovering && (hasAttachments || !session.startDirectSend(capture)))
+    if (
+      !recovering &&
+      (hasAttachments || !session.startDirectSend(() => captureInput("local")))
+    )
       return;
     const target = threadIdForNewDraft(threadId);
     const params = { path: { thread_id: target } };
@@ -768,11 +775,13 @@ function NewConversation({
       }
     })();
   }
-  async function promote(
-    coordinator: boolean,
-    sourceId: string,
-    signal: AbortSignal,
-  ) {
+  async function promote({
+    coordinator,
+    sourceId,
+    signal,
+  }: Pick<SubmissionPreparation, "sourceId" | "signal"> & {
+    coordinator: boolean;
+  }) {
     const params = { path: { draft_id: threadId } };
     const next = submissionSettings(coordinator);
     if (

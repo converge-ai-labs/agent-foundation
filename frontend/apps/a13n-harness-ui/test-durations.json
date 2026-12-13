@@ -70,7 +70,6 @@
   "src/conversations/composer-editor.test.tsx": 900,
   "src/conversations/composer-language.test.tsx": 1700,
   "src/conversations/composer-messages.test.ts": 100,
-  "src/conversations/composer-run-choices.test.tsx": 100,
   "src/conversations/composer-settings.test.tsx": 1900,
   "src/conversations/composer-status.test.tsx": 200,
   "src/conversations/composer-word-motion.test.ts": 100,

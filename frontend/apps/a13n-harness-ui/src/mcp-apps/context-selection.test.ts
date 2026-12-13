@@ -52,22 +52,13 @@ it("captures this browser's exact selected context before preparation, only on o
         reference: { ...context.reference, context_id: "second" },
       },
     });
-    await submitDraft(
-      draft,
-      transport,
-      "root",
-      action,
-      "receipt",
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      async () => {
+    await submitDraft(draft, transport, "root", action, {
+      receipt: "receipt",
+      prepare: async () => {
         await session.updateContext({ structuredContent: { area: "south" } });
       },
-      () => browser.capture("root"),
-    );
+      captureAppContext: () => browser.capture("root"),
+    });
     const body = POST.mock.lastCall?.[1].body;
     expect(body.parts).toEqual(["Keep ordered authored text"]);
     expect(body).not.toHaveProperty("prompt");

@@ -16,6 +16,7 @@ import {
 } from "react-router";
 import {
   QueryClientProvider,
+  type QueryClient,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -118,6 +119,59 @@ function isAccessDenied(error: unknown) {
   );
 }
 
+const shareAccessKey = ["share-access"] as const;
+
+async function readShareAccess(
+  client: ReturnType<typeof createTransport>["client"],
+  shareId: string,
+  signal: AbortSignal,
+) {
+  const access = await result(
+    client.GET("/api/shared/{share_id}/access", {
+      params: { path: { share_id: shareId } },
+      signal,
+    }),
+  );
+  if (access.grant?.share_id !== shareId)
+    throw new Error("The access response did not match this shared link.");
+  return access;
+}
+
+async function invalidateSharedThreads(
+  queries: QueryClient,
+  {
+    coordinatorId,
+    afterCreate,
+  }: { coordinatorId?: string; afterCreate?: boolean } = {},
+) {
+  const filter = {
+    queryKey: coordinatorId
+      ? ["shared-threads", coordinatorId]
+      : ["shared-threads"],
+    predicate: (query: Parameters<typeof isSidebarPaginationFailure>[0]) =>
+      !isSidebarPaginationFailure(query),
+  };
+  const previousReads = afterCreate
+    ? new Set(
+        queries
+          .getQueryCache()
+          .findAll({ ...filter, type: "active", fetchStatus: "fetching" }),
+      )
+    : undefined;
+  await queries.invalidateQueries(filter, { cancelRefetch: false });
+  // An in-flight read may predate creation. Let it finish without disrupting
+  // directional pagination, then refresh again if it did not fail paginating.
+  if (previousReads?.size)
+    await queries.invalidateQueries(
+      {
+        ...filter,
+        predicate: (query) =>
+          previousReads.has(query) && filter.predicate(query),
+      },
+      { cancelRefetch: false },
+    );
+}
+
 export function GuestApp({ shareId }: { shareId: string }) {
   const [key] = useState(() => guestKey(shareId));
   const [unavailable, setUnavailable] = useState(!key);
@@ -139,12 +193,15 @@ export function GuestApp({ shareId }: { shareId: string }) {
     void queries.cancelQueries();
     queries.clear();
   }, [queries]);
+  const accessProbe = useRef<AbortSignal | undefined>(undefined);
+  const recheckAfterProbe = useRef(false);
   const recheckScope = useCallback(
-    (realtime: boolean) => {
-      void queries.invalidateQueries(
-        { queryKey: ["share-access"] },
-        { cancelRefetch: false },
-      );
+    (realtime = false) => {
+      // A scoped refusal must not join a read that started before the refusal.
+      // Let a bounded connectivity probe settle before asking for a fresh read.
+      if (accessProbe.current && !accessProbe.current.aborted)
+        recheckAfterProbe.current = true;
+      else void queries.invalidateQueries({ queryKey: shareAccessKey });
       // A missing focus can close the socket even when the grant is valid.
       if (realtime) void queries.invalidateQueries({ queryKey: ["thread"] });
     },
@@ -163,20 +220,31 @@ export function GuestApp({ shareId }: { shareId: string }) {
     const stopRecovery = recoverQueries(queries, transport.connectivity);
     const stop = transport.connectivity.start(
       async (signal) => {
-        const next = await result(
-          transport.probeClient.GET("/api/shared/{share_id}/access", {
-            params: { path: { share_id: shareId } },
-            signal,
-          }),
-        );
-        if (next.grant?.share_id !== shareId)
-          throw new Error(
-            "The access response did not match this shared link.",
-          );
-        return () => {
-          setBootstrapError(undefined);
-          queries.setQueryData(["share-access"], next);
-        };
+        // Replace any older poll before the probe starts. Subsequent polls join
+        // this fetch, so only the current query attempt can publish permissions.
+        accessProbe.current = signal;
+        recheckAfterProbe.current = false;
+        try {
+          await queries.cancelQueries({ queryKey: shareAccessKey });
+          signal.throwIfAborted();
+          await queries.fetchQuery({
+            queryKey: shareAccessKey,
+            staleTime: 0,
+            queryFn: ({ signal: querySignal }) =>
+              readShareAccess(
+                transport.probeClient,
+                shareId,
+                AbortSignal.any([signal, querySignal]),
+              ),
+          });
+          return () => {
+            setBootstrapError(undefined);
+            if (recheckAfterProbe.current)
+              void queries.invalidateQueries({ queryKey: shareAccessKey });
+          };
+        } finally {
+          if (accessProbe.current === signal) accessProbe.current = undefined;
+        }
       },
       (failure) => {
         if (isAccessDenied(failure)) unauthorized();
@@ -202,6 +270,7 @@ export function GuestApp({ shareId }: { shareId: string }) {
                   shareId={shareId}
                   bootstrapError={bootstrapError}
                   unauthorized={unauthorized}
+                  refreshAccess={recheckScope}
                 />
               </ChildControlsProvider>
             </ComposerDrafts>
@@ -239,27 +308,24 @@ function GuestSession({
   shareId,
   bootstrapError,
   unauthorized,
+  refreshAccess,
 }: {
   shareId: string;
   bootstrapError: unknown;
   unauthorized: () => void;
+  refreshAccess: () => void;
 }) {
   const { retryNow } = useConnectivity();
   const { t } = useTranslation();
   const { client } = useTransport();
   const queries = useQueryClient();
   const access = useQuery({
-    queryKey: ["share-access"],
+    queryKey: shareAccessKey,
     queryFn: async ({ signal }) => {
       try {
-        return await result(
-          client.GET("/api/shared/{share_id}/access", {
-            params: { path: { share_id: shareId } },
-            signal,
-          }),
-        );
+        return await readShareAccess(client, shareId, signal);
       } catch (error) {
-        if (isAccessDenied(error)) unauthorized();
+        if (!signal.aborted && isAccessDenied(error)) unauthorized();
         throw error;
       }
     },
@@ -270,9 +336,6 @@ function GuestSession({
   useEffect(() => {
     void queries.invalidateQueries({ queryKey: ["thread"] });
   }, [permission, queries]);
-  const refresh = useCallback(() => {
-    void queries.invalidateQueries({ queryKey: ["share-access"] });
-  }, [queries]);
   if (!access.data || bootstrapError != null)
     return (
       <main className={styles.unavailable}>
@@ -291,7 +354,7 @@ function GuestSession({
       <BrowserRouter basename={`/share/${shareId}`}>
         <LiveThreadsProvider>
           <SendShortcutContext value={access.data.send_shortcut}>
-            <GuestShell access={access.data} refreshAccess={refresh} />
+            <GuestShell access={access.data} refreshAccess={refreshAccess} />
           </SendShortcutContext>
         </LiveThreadsProvider>
       </BrowserRouter>
@@ -393,10 +456,26 @@ function GuestShell({
     enabled: project,
     search: search.trim(),
   });
-  const threads = useMemo(
+  const [createdRows, setCreatedRows] = useState<ThreadSummary[]>([]);
+  const listedThreads = useMemo(
     () => sharedThreadRows(list.data?.pages),
     [list.data],
   );
+  const unfilteredList = !search.trim();
+  useEffect(() => {
+    if (!unfilteredList || !createdRows.length) return;
+    const known = new Set(listedThreads.map((item) => item.thread_id));
+    const unlisted = createdRows.filter((item) => !known.has(item.thread_id));
+    if (unlisted.length !== createdRows.length) setCreatedRows(unlisted);
+  }, [unfilteredList, createdRows, listedThreads]);
+  const threads = useMemo(() => {
+    if (!unfilteredList || !createdRows.length) return listedThreads;
+    const known = new Set(listedThreads.map((item) => item.thread_id));
+    return [
+      ...createdRows.filter((item) => !known.has(item.thread_id)),
+      ...listedThreads,
+    ];
+  }, [unfilteredList, createdRows, listedThreads]);
   const sidebarRows = useMemo(
     () => [
       ...threads,
@@ -493,11 +572,13 @@ function GuestShell({
   const createLatch = useRef(false);
   const createPath = useRef<string>(undefined);
   const openCreated = useCallback(
-    (id: string) => {
+    (thread: ThreadSummary) => {
       setUncertain(undefined);
       setNewThreadId(`thread_${crypto.randomUUID().replaceAll("-", "")}`);
-      void queries.invalidateQueries({ queryKey: ["shared-threads"] });
-      navigate(`/threads/${id}?compose=1`);
+      // Add the confirmed row independently of the list, so a failed page keeps its cursor.
+      setCreatedRows((rows) => [thread, ...rows]);
+      void invalidateSharedThreads(queries, { afterCreate: true });
+      navigate(`/threads/${thread.thread_id}?compose=1`);
     },
     [navigate, queries],
   );
@@ -511,7 +592,7 @@ function GuestShell({
         }),
       );
     },
-    onSuccess: (thread) => openCreated(thread.thread_id),
+    onSuccess: openCreated,
     onError: (error, id) => {
       if (error instanceof SubmissionOfflineError) {
         create.reset();
@@ -549,7 +630,7 @@ function GuestShell({
       .then(({ thread }) => {
         if (signal.signal.aborted || thread.thread_id !== uncertain) return;
         resetCreate();
-        openCreated(thread.thread_id);
+        openCreated(thread);
       })
       .catch(() => {
         // Explicit retry uses the same reserved ID; recovery never creates.
@@ -718,7 +799,7 @@ function GuestShell({
               {list.isPending && (
                 <p className={styles.hint}>{t("Loading threads…")}</p>
               )}
-              {list.data?.pages[0]?.total === 0 && (
+              {list.data?.pages[0]?.total === 0 && threads.length === 0 && (
                 <p className={styles.hint}>
                   {search ? t("No matching threads.") : t("No threads yet.")}
                 </p>
@@ -961,13 +1042,7 @@ function useSharedThreads(
       count != null &&
       previous !== count
     )
-      void queries.invalidateQueries(
-        {
-          queryKey: ["shared-threads", coordinatorId],
-          predicate: (query) => !isSidebarPaginationFailure(query),
-        },
-        { cancelRefetch: false },
-      );
+      void invalidateSharedThreads(queries, { coordinatorId });
   }, [coordinatorId, count, queries]);
   return useInfiniteQuery({
     queryKey: ["shared-threads", coordinatorId || null, search],

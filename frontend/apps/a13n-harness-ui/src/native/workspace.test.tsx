@@ -601,6 +601,20 @@ it("does not replay a native deep link when switching away from an App tab", asy
   expect(screen.getByTestId("chat").dataset.location).toBe("/threads/current");
 });
 
+it("restores the App deep link after closing the active native tab", async () => {
+  const app = appTabSearch("", { appId: "fixture", tabId: "panel-2" });
+  const { nativeActions } = setup(`/threads/current${app}`);
+  await screen.findByRole("tab", { name: "App tab", selected: true });
+  act(() => nativeActions!.openNativeTab("browser"));
+  await screen.findByRole("tab", { name: "Browser", selected: true });
+  expect(screen.getByTestId("chat").dataset.location).toBe("/threads/current");
+  fireEvent.click(screen.getByRole("button", { name: "Close tab: Browser" }));
+  await screen.findByRole("tab", { name: "App tab", selected: true });
+  expect(screen.getByTestId("chat").dataset.location).toBe(
+    `/threads/current${app}`,
+  );
+});
+
 it("opens Bot in the existing native workspace before activation without loading a missing Thread", async () => {
   localStorage.setItem("a13n-harness-ui.native-panel.thread_bot", "open");
   const { get } = setup("/bot");

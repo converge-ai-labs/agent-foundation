@@ -98,9 +98,6 @@ export function breadcrumbs(path: string): string[] {
 export function supportsLineRanges(text: string) {
   return !/[\v\f\x1c-\x1e\u0085\u2028\u2029]/.test(text);
 }
-export function mixedLineEndings(text: string) {
-  return new Set(text.match(/\r\n|\r|\n/g)).size > 1;
-}
 export type LineRange = { start_line: number; end_line: number };
 
 export function gitPath(root: string, relative: string) {

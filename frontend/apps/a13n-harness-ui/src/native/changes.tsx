@@ -171,6 +171,53 @@ function entryStatusText(
   return `${status}${submodule}`;
 }
 
+function ChangeRow({
+  entry,
+  tree,
+  axis,
+  selected,
+  reveal,
+  select,
+}: {
+  entry: ChangeEntry;
+  tree?: ChangeTreeFileNode<ChangeEntry>;
+  axis: DiffSelection["comparison"];
+  selected: boolean;
+  reveal: boolean;
+  select: (row: HTMLButtonElement) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      className={`${styles.changeRow} ${selected ? styles.selected : ""}`}
+      data-selected-change={selected || undefined}
+      ref={selected && reveal ? scrollSelectedRow : undefined}
+      title={changeRowTitle(entry)}
+      onClick={(event) => select(event.currentTarget)}
+    >
+      <ChangeEntryIcon path={entry.path} />
+      {tree ? (
+        <span className={styles.changeLabel}>
+          <span className={styles.changeName}>
+            {tree.sameDirectoryFrom ? `${tree.sameDirectoryFrom} → ` : ""}
+            {tree.name}
+          </span>
+          {tree.movedFrom && (
+            <span className={styles.changeOrigin}>{`← ${tree.movedFrom}`}</span>
+          )}
+        </span>
+      ) : (
+        <span>
+          {entry.original_path ? `${entry.original_path} → ` : ""}
+          {entry.path}
+        </span>
+      )}
+      <small>{entryStatusText(entry, axis, t)}</small>
+    </button>
+  );
+}
+
 function ChangeEntryIcon({ path }: { path: string }) {
   return path.endsWith("/") ? (
     <Folder size={16} aria-hidden className={styles.changeFolderIcon} />
@@ -658,6 +705,33 @@ export const Changes = memo(function Changes({
           )}
           {groups.map(({ axis, rows, tree }) => {
             const groupOpen = isGroupOpen(axis, rows.length);
+            const renderRow = (
+              entry: ChangeEntry,
+              tree?: ChangeTreeFileNode<ChangeEntry>,
+            ) => (
+              <ChangeRow
+                key={entry.path}
+                entry={entry}
+                tree={tree}
+                axis={axis}
+                selected={
+                  activeSelection?.path === entry.path &&
+                  activeSelection.comparison === axis &&
+                  activeSelection.repository_path === repository.root
+                }
+                reveal={scrollSelectionIntoView}
+                select={(row) =>
+                  selectChange(
+                    {
+                      repository_path: repository.root,
+                      path: entry.path,
+                      comparison: axis,
+                    },
+                    row,
+                  )
+                }
+              />
+            );
             return (
               <details
                 className={styles.changeGroup}
@@ -685,94 +759,10 @@ export const Changes = memo(function Changes({
                       nodes={tree}
                       collapsed={activeCollapsed}
                       onToggle={toggleDirectory}
-                      renderFile={(node) => {
-                        const entry = node.entry;
-                        const isSelected =
-                          activeSelection?.path === entry.path &&
-                          activeSelection.comparison === axis &&
-                          activeSelection.repository_path === repository.root;
-                        return (
-                          <button
-                            type="button"
-                            className={`${styles.changeRow} ${isSelected ? styles.selected : ""}`}
-                            data-selected-change={isSelected || undefined}
-                            ref={
-                              isSelected && scrollSelectionIntoView
-                                ? scrollSelectedRow
-                                : undefined
-                            }
-                            key={entry.path}
-                            title={changeRowTitle(entry)}
-                            onClick={(event) =>
-                              selectChange(
-                                {
-                                  repository_path: repository.root,
-                                  path: entry.path,
-                                  comparison: axis,
-                                },
-                                event.currentTarget,
-                              )
-                            }
-                          >
-                            <ChangeEntryIcon path={entry.path} />
-                            <span className={styles.changeLabel}>
-                              <span className={styles.changeName}>
-                                {node.sameDirectoryFrom
-                                  ? `${node.sameDirectoryFrom} → `
-                                  : ""}
-                                {node.name}
-                              </span>
-                              {node.movedFrom && (
-                                <span className={styles.changeOrigin}>
-                                  {`← ${node.movedFrom}`}
-                                </span>
-                              )}
-                            </span>
-                            <small>{entryStatusText(entry, axis, t)}</small>
-                          </button>
-                        );
-                      }}
+                      renderFile={(node) => renderRow(node.entry, node)}
                     />
                   ) : (
-                    rows.map((entry) => {
-                      const isSelected =
-                        activeSelection?.path === entry.path &&
-                        activeSelection.comparison === axis &&
-                        activeSelection.repository_path === repository.root;
-                      return (
-                        <button
-                          type="button"
-                          className={`${styles.changeRow} ${isSelected ? styles.selected : ""}`}
-                          data-selected-change={isSelected || undefined}
-                          ref={
-                            isSelected && scrollSelectionIntoView
-                              ? scrollSelectedRow
-                              : undefined
-                          }
-                          key={entry.path}
-                          title={changeRowTitle(entry)}
-                          onClick={(event) =>
-                            selectChange(
-                              {
-                                repository_path: repository.root,
-                                path: entry.path,
-                                comparison: axis,
-                              },
-                              event.currentTarget,
-                            )
-                          }
-                        >
-                          <ChangeEntryIcon path={entry.path} />
-                          <span>
-                            {entry.original_path
-                              ? `${entry.original_path} → `
-                              : ""}
-                            {entry.path}
-                          </span>
-                          <small>{entryStatusText(entry, axis, t)}</small>
-                        </button>
-                      );
-                    })
+                    rows.map((entry) => renderRow(entry))
                   ))}
               </details>
             );

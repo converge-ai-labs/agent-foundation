@@ -40,10 +40,11 @@ import {
   WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { useTransport } from "../transport/context";
-import { result, type Schema } from "../transport/client";
+import { ApiError, result, type Schema } from "../transport/client";
 import { EmptyList, ErrorNotice, SearchField } from "../shell/ui";
 import { TextField as ModalTextField } from "../shell/ui";
 import styles from "./subscriptions.module.css";
+import { readDocument } from "../configuration/documents";
 import { accountStatus, subscriptionPollInterval } from "./account-status";
 import layout from "../configuration/settings.module.css";
 import {
@@ -63,6 +64,11 @@ import {
 type Account = Schema<"SubscriptionAccount">;
 type AccountView = Schema<"SubscriptionAccountView">;
 type Group = Schema<"SubscriptionGroupResource">;
+type VoucherAttempt = {
+  voucher: Schema<"ResetCredit">;
+  accountId: string;
+  requestId: string;
+};
 
 export function useSubscriptions(enabled = true) {
   const { client } = useTransport();
@@ -543,6 +549,16 @@ export function SubscriptionAccounts({
   const [login, setLogin] = useState<Account | null>(null);
   const [deleting, setDeleting] = useState<Account | null>(null);
   const [reset, setReset] = useState<Account | null>(null);
+  const [pendingRedemptions, setPendingRedemptions] = useState<
+    Record<string, VoucherAttempt>
+  >({});
+  const rememberRedemption = (accountId: string, attempt?: VoucherAttempt) =>
+    setPendingRedemptions((previous) => {
+      const next = { ...previous };
+      if (attempt) next[accountId] = attempt;
+      else delete next[accountId];
+      return next;
+    });
   const [filter, setFilter] = useState("");
   const invalidate = () =>
     queries.invalidateQueries({ queryKey: ["subscriptions"] });
@@ -1048,7 +1064,15 @@ export function SubscriptionAccounts({
       >
         <ErrorNotice error={remove.error} />
       </ModalFrame>
-      {reset && <ResetVoucher account={reset} close={() => setReset(null)} />}
+      {reset && (
+        <ResetVoucher
+          key={reset.id}
+          account={reset}
+          pending={pendingRedemptions[reset.id]}
+          remember={(attempt) => rememberRedemption(reset.id, attempt)}
+          close={() => setReset(null)}
+        />
+      )}
     </section>
   );
 }
@@ -1075,18 +1099,17 @@ export function AccountGroups() {
   const [filter, setFilter] = useState("");
   const id = params.get("group");
   const accounts = catalog.data?.accounts ?? [];
-  const group = catalog.data?.groups.find((item) => item.id === id);
   const groups =
     catalog.data?.groups.filter((item) =>
       `${item.name} ${item.provider}`
         .toLowerCase()
         .includes(filter.toLowerCase()),
     ) ?? [];
-  if (id && (group || id === "new"))
+  if (id)
     return (
-      <GroupEditor
+      <GroupEditorEntry
         key={id}
-        initial={group}
+        id={id}
         accounts={accounts}
         connections={connections}
         close={() => setParams({ tab: "groups" })}
@@ -1096,9 +1119,6 @@ export function AccountGroups() {
     <section className={styles.section} aria-label={t("Account groups")}>
       <ErrorNotice error={catalog.error} />
       {catalog.isPending && <p role="status">{t("Loading groups…")}</p>}
-      {id && !catalog.isPending && !group && (
-        <p role="status">{t("Group not found.")}</p>
-      )}
       <div className={styles.listToolbar}>
         {!catalog.data?.groups.length && (
           <p className={styles.help}>
@@ -1189,19 +1209,21 @@ export function AccountGroups() {
 
 function ResetVoucher({
   account,
+  pending,
+  remember,
   close,
 }: {
   account: Account;
+  pending?: VoucherAttempt;
+  remember: (attempt?: VoucherAttempt) => void;
   close: () => void;
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();
   const queries = useQueryClient();
-  const [selection, setSelection] = useState<{
-    voucher: Schema<"ResetCredit">;
-    accountId: string;
-    requestId: string;
-  } | null>(null);
+  const [selection, setSelection] = useState<VoucherAttempt | undefined>(
+    pending,
+  );
   const vouchers = useQuery({
     queryKey: ["reset-vouchers", account.id],
     queryFn: () =>
@@ -1213,20 +1235,24 @@ function ResetVoucher({
     retry: false,
   });
   const redeem = useMutation({
-    mutationFn: () =>
+    mutationFn: (attempt: VoucherAttempt) =>
       result(
         client.POST("/api/subscriptions/accounts/{account_id}/reset", {
           params: { path: { account_id: account.id } },
           body: {
-            account_id: selection!.accountId,
-            credit_id: selection!.voucher.id,
-            redeem_request_id: selection!.requestId,
+            account_id: attempt.accountId,
+            credit_id: attempt.voucher.id,
+            redeem_request_id: attempt.requestId,
           },
         }),
       ),
     retry: false,
     onSuccess: () => {
+      remember();
       void queries.invalidateQueries({ queryKey: ["subscriptions"] });
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.status < 500) remember();
     },
   });
   const available = availableVouchers(vouchers.data?.reset_credits);
@@ -1237,8 +1263,10 @@ function ResetVoucher({
   return (
     <ModalFrame
       open
-      onOpenChange={(open) => {
-        if (!open) close();
+      onOpenChange={(open, details) => {
+        if (open) return;
+        if (redeem.isPending) details.cancel();
+        else close();
       }}
       title={
         redeem.isSuccess
@@ -1266,17 +1294,22 @@ function ResetVoucher({
             <Button
               variant="ghost"
               ref={cancelRef}
-              disabled={!redeem.isIdle}
-              onClick={() => setSelection(null)}
+              disabled={!!pending || !redeem.isIdle}
+              onClick={() => setSelection(undefined)}
             >
               {t("Cancel")}
             </Button>
             <Button
               disabled={redeem.isPending}
               loading={redeem.isPending}
-              onClick={() => redeem.mutate()}
+              onClick={() => {
+                remember(selection);
+                redeem.mutate(selection);
+              }}
             >
-              {redeem.isError ? t("Retry use voucher") : t("Use voucher")}
+              {(pending && redeem.isIdle) || redeem.isError
+                ? t("Retry use voucher")
+                : t("Use voucher")}
             </Button>
           </>
         )
@@ -1362,20 +1395,86 @@ function VoucherDetails({ voucher }: { voucher: Schema<"ResetCredit"> }) {
   );
 }
 
-function GroupEditor({
-  initial,
-  accounts,
-  connections,
-  close,
-}: {
-  initial?: Group;
+type GroupEditorProps = {
   accounts: AccountView[];
   connections: Schema<"AccountConnection">[];
   close: () => void;
-}) {
+};
+type GroupSource = {
+  group: Group;
+  path: string;
+  digest: string;
+  writable: boolean;
+};
+
+function GroupEditorEntry({ id, ...props }: GroupEditorProps & { id: string }) {
+  const { t } = useTranslation();
+  const { client } = useTransport();
+  const sources = useQuery({
+    queryKey: ["configuration-sources"],
+    queryFn: ({ signal }) =>
+      result(client.GET("/api/configuration/sources", { signal })),
+    enabled: id !== "new",
+  });
+  const path = sources.data?.sources.find(
+    (item) =>
+      item.resource_kind === "subscription_group" &&
+      item.resource_ids.includes(id),
+  )?.relative_path;
+  const source = useQuery({
+    queryKey: ["subscription-group-source", id],
+    enabled: !!path,
+    gcTime: 0,
+    queryFn: async ({ signal }): Promise<GroupSource> => {
+      const saved = await result(
+        client.GET("/api/configuration/sources/{relative_path}", {
+          params: { path: { relative_path: path! } },
+          signal,
+        }),
+      );
+      const group = readDocument(saved.content ?? "")?.toJS() as
+        Group | undefined;
+      if (group?.id !== id || group.kind !== "subscription_group")
+        throw new Error(t("Group not found."));
+      return {
+        group,
+        path: path!,
+        digest: saved.source_digest,
+        writable: saved.writable,
+      };
+    },
+  });
+  if (id === "new" || source.data)
+    return <GroupEditor {...props} source={source.data} />;
+  return (
+    <section className={styles.groupDetail}>
+      <Button variant="ghost" className={styles.back} onClick={props.close}>
+        <ArrowLeftIcon />
+        {t("Account groups")}
+      </Button>
+      <ErrorNotice error={sources.error || source.error} />
+      {(sources.isPending || (path && source.isPending)) && (
+        <p role="status">{t("Loading groups…")}</p>
+      )}
+      {sources.isSuccess && !path && (
+        <p role="status">{t("Group not found.")}</p>
+      )}
+    </section>
+  );
+}
+
+function GroupEditor({
+  source,
+  accounts,
+  connections,
+  close,
+}: GroupEditorProps & { source?: GroupSource }) {
   const { t } = useTranslation();
   const { client } = useTransport();
   const queries = useQueryClient();
+  // Freeze the source and its digest together when opening this edit session.
+  const [baseline] = useState(source);
+  const initial = baseline?.group;
   const [draft, setDraft] = useState<Group>(
     () =>
       initial ?? {
@@ -1390,18 +1489,8 @@ function GroupEditor({
       },
   );
   const [deleteConfirm, setDeleteConfirm] = useState(false);
-  const sources = useQuery({
-    queryKey: ["configuration-sources"],
-    queryFn: () => result(client.GET("/api/configuration/sources")),
-  });
-  const source = sources.data?.sources.find(
-    (item) =>
-      item.resource_ids.includes(draft.id) &&
-      item.resource_kind === "subscription_group",
-  );
-  const relativePath =
-    source?.relative_path ?? `subscription_groups/${draft.id}.yaml`;
-  const writable = !initial || !!source?.writable;
+  const relativePath = baseline?.path ?? `subscription_groups/${draft.id}.yaml`;
+  const writable = baseline?.writable ?? true;
   const saved = () => {
     void queries.invalidateQueries();
     close();
@@ -1411,7 +1500,10 @@ function GroupEditor({
       result(
         client.PUT("/api/configuration/sources/{relative_path}", {
           params: { path: { relative_path: relativePath } },
-          body: { content: JSON.stringify(draft, null, 2) },
+          body: {
+            content: JSON.stringify(draft, null, 2),
+            ...(baseline && { expected_source_digest: baseline.digest }),
+          },
         }),
       ),
     onSuccess: saved,
@@ -1457,7 +1549,16 @@ function GroupEditor({
           <p>{t("Choose accounts for future runs.")}</p>
         </div>
       </header>
-      <ErrorNotice error={sources.error || save.error || remove.error} />
+      <ErrorNotice
+        error={save.error || remove.error}
+        message={
+          save.error instanceof ApiError && save.error.status === 409
+            ? t(
+                "The group changed elsewhere. Your edits are still here. Reopen the group to edit the saved version.",
+              )
+            : undefined
+        }
+      />
       <fieldset className={styles.groupFields} disabled={!writable || busy}>
         <SettingsSection>
           <TextField
@@ -1666,12 +1767,7 @@ function GroupEditor({
           </Button>
           <Button
             loading={save.isPending}
-            disabled={
-              !draft.name.trim() ||
-              !writable ||
-              sources.isPending ||
-              remove.isPending
-            }
+            disabled={!draft.name.trim() || !writable || remove.isPending}
             onClick={() => save.mutate()}
           >
             {t("Save")}

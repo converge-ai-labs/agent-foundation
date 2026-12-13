@@ -108,8 +108,9 @@ let earlierHistoryFailure: boolean;
 let detailMissing: boolean;
 let rootSource: string;
 let configurationWrites: string[];
+let configurationDigests: string[];
 let writable: boolean;
-let saveFailure: "validation" | "unknown" | null;
+let saveFailure: "validation" | "unknown" | "conflict" | null;
 let saveGate: Promise<void> | undefined;
 let savedDrafts: Map<string, SourceDraft>;
 let queries: QueryClient;
@@ -185,6 +186,7 @@ beforeEach(() => {
   rootSource =
     '# Keep this comment\nschema_version: "1"\ndefaults: {agent: agent-assistant}\nwebui:\n  bot: {enabled: false}\n';
   configurationWrites = [];
+  configurationDigests = [];
   writable = true;
   saveFailure = null;
   saveGate = undefined;
@@ -401,7 +403,14 @@ beforeEach(() => {
               { error: { message: "Invalid configuration" } },
               { status: 422 },
             );
-          const submitted = (await request.json()).content;
+          const { content: submitted, expected_source_digest } =
+            await request.json();
+          configurationDigests.push(expected_source_digest);
+          if (saveFailure === "conflict")
+            return Response.json(
+              { error: { message: "Global settings changed elsewhere." } },
+              { status: 409 },
+            );
           configurationWrites.push(submitted);
           await saveGate;
           rootSource = submitted;
@@ -1265,6 +1274,23 @@ it.each([[true, true]])(
     );
   },
 );
+
+it("uses the reviewed root digest and keeps Bot setup edits after a source conflict", async () => {
+  snapshot.enabled = false;
+  saveFailure = "conflict";
+  mount();
+  const enable = await screen.findByRole("button", { name: "Turn on Bot" });
+  await waitFor(() => expect(enable.hasAttribute("disabled")).toBe(false));
+  const input = screen.getByRole<HTMLInputElement>("textbox", {
+    name: "Custom instructions",
+  });
+  fireEvent.change(input, { target: { value: "Preserve my instructions" } });
+  fireEvent.click(enable);
+  await screen.findByText("Global settings changed elsewhere.");
+  expect(configurationDigests).toEqual(["saved"]);
+  expect(input.value).toBe("Preserve my instructions");
+  expect(screen.queryByRole("button", { name: "Check Bot status" })).toBeNull();
+});
 
 it("preserves actionable Bot failures outside Debug", async () => {
   snapshot.state.last_error =

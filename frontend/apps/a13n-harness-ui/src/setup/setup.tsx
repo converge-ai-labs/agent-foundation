@@ -1,62 +1,12 @@
 import { useTranslation } from "../i18n";
 import { SettingsRow, SettingsSection } from "../shell/settings";
-import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router";
-import { useMutation } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
-import { useSetup, useTransport } from "../transport/context";
-import { result } from "../transport/client";
+import { useSetup } from "../transport/context";
 import { ErrorNotice, PageHeader } from "../shell/ui";
 import { SetupWizard } from "./wizard";
 import { readWizardDraft } from "./wizard-state";
 import styles from "../shell/workbench.module.css";
-
-export function Preflight({
-  profile,
-  projectPath,
-}: {
-  profile: "environment-native" | "environment-sandbox";
-  projectPath?: string;
-}) {
-  const { t } = useTranslation();
-  const { client } = useTransport();
-  const preflight = useMutation({
-    mutationFn: () =>
-      result(
-        client.POST("/api/environments/preflight", {
-          body: { profile_id: profile, project_path: projectPath || "." },
-        }),
-      ),
-  });
-  useEffect(() => {
-    preflight.reset();
-  }, [profile, projectPath]);
-  return (
-    <div className={styles.stack}>
-      <Button
-        variant="outline"
-        loading={preflight.isPending}
-        onClick={() => preflight.mutate()}
-      >
-        {t("Check environments")}
-      </Button>
-      <ErrorNotice error={preflight.error} />
-      {preflight.data && (
-        <div role="status" className={styles.notice}>
-          <strong>
-            {preflight.data.ready
-              ? t("Environment ready")
-              : t("Action required")}
-          </strong>
-          <p>{preflight.data.message}</p>
-          {preflight.data.instructions?.map((instruction) => (
-            <p key={instruction}>{instruction}</p>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
 export function SetupPage() {
   const { t } = useTranslation();

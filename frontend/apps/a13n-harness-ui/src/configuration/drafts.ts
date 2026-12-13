@@ -141,12 +141,6 @@ export function useDraftStoreVersion(): number {
   );
 }
 
-export function useDraft(path?: string): SourceDraft | undefined {
-  const drafts = useContext(DraftContext);
-  useDraftStoreVersion();
-  return path ? drafts.get(path) : undefined;
-}
-
 export function hasAnyDirtyDrafts(drafts: Map<string, SourceDraft>): boolean {
   for (const draft of drafts.values()) {
     if (isDraftDirty(draft)) return true;

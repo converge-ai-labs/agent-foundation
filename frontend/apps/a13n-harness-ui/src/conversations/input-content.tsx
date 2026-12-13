@@ -343,12 +343,6 @@ function joinInputPieces(pieces: { text: string; inline: boolean }[]) {
     .join("");
 }
 
-export function inputCopyText(parts: InputPart[]) {
-  return joinInputPieces(
-    inputMessagePieces(parts, false).filter((piece) => !piece.longText),
-  );
-}
-
 function editContent(
   parts: InputPart[],
 ): Pick<InlineEdit, "text" | "attachments"> | null {

@@ -3,11 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
-import {
-  ParticipantAvatars,
-  WorkspacePeopleMenu,
-  threadParticipants,
-} from "./participant-avatars";
+import { ParticipantAvatars, WorkspacePeopleMenu } from "./participant-avatars";
 import type { Schema } from "../transport/client";
 
 afterEach(cleanup);
@@ -22,32 +18,6 @@ const participant = (
   availability: "available",
   focus: { target: { kind: "conversation", thread_id: "thread-one" } },
   ...overrides,
-});
-
-it("groups by root Thread context, retaining distinct tabs and separating inactive and unavailable members", () => {
-  const peers = [
-    participant("away", { foreground: false }),
-    participant("own"),
-    participant("same-name"),
-    participant("file", {
-      focus: {
-        root_thread_id: "thread-one",
-        target: { kind: "file", path: "/notes" },
-      },
-    }),
-    participant("other", {
-      focus: { target: { kind: "conversation", thread_id: "thread-other" } },
-    }),
-    participant("missing", { availability: "unavailable" }),
-  ];
-  const frame = { participants: peers, participant_id: "own" };
-  expect(
-    threadParticipants(frame, "thread-one").map((item) => item.participant_id),
-  ).toEqual(["file", "own", "same-name", "away"]);
-  expect(threadParticipants(null, "thread-one")).toEqual([]);
-  expect(threadParticipants({ ...frame, closed: true }, "thread-one")).toEqual(
-    [],
-  );
 });
 
 it("supports keyboard opening and removes the stack when disconnected", async () => {

@@ -14,6 +14,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parse } from "yaml";
 import { MemoryRouter } from "react-router";
 import { ModelFields } from "./model-editor";
+import { ResourceEditorTabs } from "./resource-editor-shell";
 import { normalizeModelSourceForSave } from "./documents";
 import { AddModelButton } from "./models";
 import { i18n } from "../i18n";
@@ -271,6 +272,69 @@ function mount(initial = original, onReady = vi.fn()) {
     </MemoryRouter>,
   );
 }
+
+it("keeps malformed authentication editable on the YAML tab and recovers the structured view", async () => {
+  const onReady = vi.fn();
+  const checkSettings = vi.fn();
+  const user = userEvent.setup();
+  function Editor() {
+    const [source, setSource] = useState(original);
+    const [tab, setTab] = useState("connection");
+    const [defaultsAvailable, setDefaultsAvailable] = useState(false);
+    return (
+      <>
+        <button onClick={() => checkSettings(source)}>Check settings</button>
+        <ResourceEditorTabs
+          value={tab}
+          onValueChange={setTab}
+          model={{ defaultsAvailable }}
+          source={
+            <textarea
+              aria-label="Advanced source"
+              value={source}
+              onChange={(event) => setSource(event.target.value)}
+            />
+          }
+        >
+          <ModelFields
+            source={source}
+            onChange={setSource}
+            onReady={onReady}
+            onDefaultsAvailable={setDefaultsAvailable}
+          />
+        </ResourceEditorTabs>
+      </>
+    );
+  }
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <Editor />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(onReady).toHaveBeenLastCalledWith(true));
+  await user.click(screen.getByRole("tab", { name: "YAML" }));
+  const source = screen.getByRole("textbox", { name: "Advanced source" });
+  const malformed = original.replace(
+    /authentication:.*/,
+    "authentication: custom",
+  );
+  fireEvent.change(source, { target: { value: malformed } });
+  expect(onReady).toHaveBeenLastCalledWith(false);
+  expect(
+    screen.getByRole("tab", { name: "YAML", selected: true }),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Check settings" }));
+  expect(checkSettings).toHaveBeenCalledWith(malformed);
+  await user.click(screen.getByRole("tab", { name: "Connection" }));
+  expect(screen.getByRole("status").textContent).toContain(
+    "Fix the model settings in YAML",
+  );
+  await user.click(screen.getByRole("tab", { name: "YAML" }));
+  fireEvent.change(source, { target: { value: original } });
+  await waitFor(() => expect(onReady).toHaveBeenLastCalledWith(true));
+});
 
 it("selects a base model and returns to automatic without editing the gateway route", async () => {
   mount();

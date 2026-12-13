@@ -12,7 +12,7 @@ import { useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { ConfirmAction } from "../shell/confirm-action";
-import { SchemaForm } from "./form";
+import { SchemaForm } from "../forms/schema-form";
 import { McpAuthorization } from "../configuration/mcp-authorization";
 import {
   ConnectorIcon,
@@ -24,7 +24,7 @@ import {
   defaultValue,
   type FormSchema,
   type Json,
-} from "./schema";
+} from "../forms/schema";
 import styles from "./connectors.module.css";
 
 function stepValues(step: Schema<"Step">): Json {
