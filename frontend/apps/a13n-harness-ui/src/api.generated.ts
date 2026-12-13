@@ -1265,23 +1265,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/threads/{thread_id}/browser/setup": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Browser Setup */
-        get: operations["browser_setup_api_threads__thread_id__browser_setup_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/threads/{thread_id}/browser/start": {
         parameters: {
             query?: never;
@@ -1548,26 +1531,8 @@ export interface paths {
         };
         /** Host File Text */
         get: operations["host_file_text_api_host_files_text_get"];
-        /** Save Host Text */
-        put: operations["save_host_text_api_host_files_text_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/host/files/directories": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
         put?: never;
-        /** Create Host Directory */
-        post: operations["create_host_directory_api_host_files_directories_post"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1791,23 +1756,6 @@ export interface paths {
         put?: never;
         /** Dictate */
         post: operations["dictate_api_dictation_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/threads/{thread_id}/input-prediction": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Predict Input */
-        post: operations["predict_input_api_threads__thread_id__input_prediction_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3315,23 +3263,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/threads/{thread_id}/children/{execution_id}/steer": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Steer Child */
-        post: operations["steer_child_api_threads__thread_id__children__execution_id__steer_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/threads/{thread_id}/tool-executions": {
         parameters: {
             query?: never;
@@ -3754,23 +3685,6 @@ export interface paths {
         get: operations["shared_thread_api_shared__share_id__threads__thread_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/shared/{share_id}/threads/{thread_id}/input-prediction": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Shared Predict Input */
-        post: operations["shared_predict_input_api_shared__share_id__threads__thread_id__input_prediction_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7743,13 +7657,6 @@ export interface components {
             needs_you: number;
             /** Updates */
             updates: number;
-        };
-        /** InputPredictionResponse */
-        InputPredictionResponse: {
-            /** Continuation Id */
-            continuation_id: string;
-            /** Text */
-            text: string | null;
         };
         /** Instance */
         Instance: {
@@ -13302,20 +13209,6 @@ export interface components {
             /** Project Id */
             project_id?: string | null;
         };
-        /** FileWriteRequest */
-        FileWriteRequest: {
-            /** Path */
-            path: string;
-            /** Expected Revision */
-            expected_revision?: string | null;
-            /** Text */
-            text: string;
-        };
-        /** DirectoryCreateRequest */
-        DirectoryCreateRequest: {
-            /** Path */
-            path: string;
-        };
         /** FileMoveRequest */
         FileMoveRequest: {
             /** Path */
@@ -13429,11 +13322,6 @@ export interface components {
              */
             context?: string;
             draft?: components["schemas"]["DictationDraft"];
-        };
-        /** InputPredictionRequest */
-        InputPredictionRequest: {
-            /** Continuation Id */
-            continuation_id: string;
         };
         /** ModelOptionsRequest */
         ModelOptionsRequest: {
@@ -13866,11 +13754,6 @@ export interface components {
             memory?: boolean;
             /** Thread Ids */
             thread_ids: string[];
-        };
-        /** SteerRequest */
-        SteerRequest: {
-            /** Prompt */
-            prompt: string;
         };
         /** ToolExecutionResponse */
         ToolExecutionResponse: {
@@ -16000,6 +15883,15 @@ export interface operations {
                     "application/json": components["schemas"]["NewDraftDetail"];
                 };
             };
+            /** @description Draft created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewDraftDetail"];
+                };
+            };
         };
     };
     get_new_draft_api_new_drafts__draft_id__get: {
@@ -16222,6 +16114,15 @@ export interface operations {
                     "application/json": components["schemas"]["NewDraftPromoted"];
                 };
             };
+            /** @description Thread created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewDraftPromoted"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -16353,37 +16254,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BrowserState"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    browser_setup_api_threads__thread_id__browser_setup_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                thread_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BrowserSetup"];
                 };
             };
             /** @description Validation Error */
@@ -16957,54 +16827,6 @@ export interface operations {
             };
         };
     };
-    save_host_text_api_host_files_text_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["FileWriteRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FileEntry"];
-                };
-            };
-        };
-    };
-    create_host_directory_api_host_files_directories_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DirectoryCreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FileEntry"];
-                };
-            };
-        };
-    };
     move_host_file_api_host_files_move_post: {
         parameters: {
             query?: never;
@@ -17463,41 +17285,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DictationResult"];
-                };
-            };
-        };
-    };
-    predict_input_api_threads__thread_id__input_prediction_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                thread_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["InputPredictionRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InputPredictionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -20707,42 +20494,6 @@ export interface operations {
             };
         };
     };
-    steer_child_api_threads__thread_id__children__execution_id__steer_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                thread_id: string;
-                execution_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SteerRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ChildControlResult"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     tool_executions_api_threads__thread_id__tool_executions_get: {
         parameters: {
             query?: {
@@ -21653,42 +21404,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThreadDetail"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    shared_predict_input_api_shared__share_id__threads__thread_id__input_prediction_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                share_id: string;
-                thread_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["InputPredictionRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InputPredictionResponse"];
                 };
             };
             /** @description Validation Error */

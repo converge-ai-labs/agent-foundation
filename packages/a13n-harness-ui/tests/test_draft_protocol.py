@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import re
 from pathlib import Path
@@ -14,11 +13,11 @@ import yaml
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.shared_drafts import composer_document, composer_values
 from anyio import Event, fail_after, sleep
-from pycrdt import Doc, Map, Text
+from pycrdt import Map, Text
 from pydantic_ai.models.function import FunctionModel
 from websockets.asyncio.client import ClientConnection, connect
 
-from .protocol_test_support import frame_until, listener, listener_with_app
+from .protocol_test_support import draft_document, frame_until, join_draft, listener, listener_with_app, sync_draft
 from .test_app import _write_configuration
 from .test_host_git import git, repository
 from .test_shared_drafts import replica, sync
@@ -26,25 +25,8 @@ from .test_shared_drafts import replica, sync
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
-async def join(connection: ClientConnection) -> dict[str, Any]:
-    await connection.send('{"api_key":"test-only-key"}')
-    return await frame_until(connection, lambda frame: frame.get("kind") == "draft")
-
-
-def document(frame: dict[str, Any]) -> Doc:
-    result = composer_document()
-    result.apply_update(base64.b64decode(frame["update_base64"]))
-    return result
-
-
-async def send(connection: ClientConnection, draft_id: str, doc: Doc) -> None:
-    await connection.send(
-        json.dumps({"kind": "sync", "draft_id": draft_id, "update_base64": base64.b64encode(doc.get_update()).decode()})
-    )
-
-
 async def containing(connection: ClientConnection, text: str) -> dict[str, Any]:
-    return await frame_until(connection, lambda f: f.get("kind") == "draft" and text in str(document(f)["text"]))
+    return await frame_until(connection, lambda f: f.get("kind") == "draft" and text in str(draft_document(f)["text"]))
 
 
 async def test_bot_draft_authentication_precedes_lazy_room_and_rejects_scoped_guests(tmp_path: Path) -> None:
@@ -85,16 +67,16 @@ async def test_bot_shared_composer_capture_steer_rejection_and_peer_edits(tmp_pa
             connect(path, proxy=None, origin=http) as first,
             connect(path, proxy=None, origin=http) as second,
         ):
-            a, b = await join(first), await join(second)
+            a, b = await join_draft(first), await join_draft(second)
             assert a["draft_id"] == b["draft_id"]
             assert (await app.get_thread("thread_bot")).thread.last_execution is None
-            authored = document(a)
+            authored = draft_document(a)
             authored.get("text", type=Text).insert(0, "Keep working")
-            await send(first, a["draft_id"], authored)
+            await sync_draft(first, a["draft_id"], authored)
             captured = await containing(second, "Keep working")
-            peer = document(captured)
+            peer = draft_document(captured)
             peer.get("text", type=Text).insert(0, "NEXT ")
-            await send(second, a["draft_id"], peer)
+            await sync_draft(second, a["draft_id"], peer)
             await containing(first, "NEXT ")
             command = {
                 "input_id": "shared-first",
@@ -113,7 +95,7 @@ async def test_bot_shared_composer_capture_steer_rejection_and_peer_edits(tmp_pa
             with fail_after(5):
                 await started.wait()
             cleared = await frame_until(
-                first, lambda f: f.get("kind") == "draft" and str(document(f)["text"]) == "NEXT "
+                first, lambda f: f.get("kind") == "draft" and str(draft_document(f)["text"]) == "NEXT "
             )
             # Exact retry consumes the same old identities, never the peer's next input or later Inbox items.
             later = await app.inbox().post_from_mcp(
@@ -134,10 +116,10 @@ async def test_bot_shared_composer_capture_steer_rejection_and_peer_edits(tmp_pa
             assert steered.status_code == 200, steered.text
             assert steered.json()["receipt_id"] == receipt
             assert all(post["read_at"] for post in (await api.get(inbox_posts)).json())
-            empty = await frame_until(second, lambda f: f.get("kind") == "draft" and not str(document(f)["text"]))
-            rejected_doc = document(empty)
+            empty = await frame_until(second, lambda f: f.get("kind") == "draft" and not str(draft_document(f)["text"]))
+            rejected_doc = draft_document(empty)
             rejected_doc.get("text", type=Text).insert(0, "Retain rejected input")
-            await send(second, a["draft_id"], rejected_doc)
+            await sync_draft(second, a["draft_id"], rejected_doc)
             retained = await containing(first, "Retain rejected input")
 
             async def reject(**kwargs):
@@ -157,9 +139,9 @@ async def test_bot_shared_composer_capture_steer_rejection_and_peer_edits(tmp_pa
             assert str(app._shared_drafts["thread_bot"].document["text"]) == "Retain rejected input"
             await app.cancel_root_operation(receipt)
         async with connect(path, proxy=None, origin=http) as rejoined:
-            restored = await join(rejoined)
+            restored = await join_draft(rejoined)
             assert restored["draft_id"] == a["draft_id"]
-            assert str(document(restored)["text"]) == "Retain rejected input"
+            assert str(draft_document(restored)["text"]) == "Retain rejected input"
 
 
 async def test_corrupt_saved_composer_reports_a_sanitized_protocol_error(tmp_path: Path) -> None:
@@ -247,25 +229,26 @@ async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
                 connect(path, proxy=None, origin=http) as first,
                 connect(path, proxy=None, origin=http) as second,
             ):
-                first_frame, second_frame = await join(first), await join(second)
+                first_frame, second_frame = await join_draft(first), await join_draft(second)
                 draft_id = first_frame["draft_id"]
                 assert draft_id == second_frame["draft_id"]
-                a, b = document(first_frame), document(second_frame)
+                a, b = draft_document(first_frame), draft_document(second_frame)
                 a.get("text", type=Text).insert(0, "review ")
                 context_key, diff_key = "inline-" + "1" * 36, "inline-" + "2" * 36
                 a.get("attachments", type=Map[str])[context_key] = attachment
                 a.get("attachments", type=Map[str])[diff_key] = patch_attachment
                 a.get("text", type=Text).insert(7, f"\ufffc{context_key}\ufffc\ufffc{diff_key}\ufffc")
                 b.get("text", type=Text).insert(0, "please ")
-                await send(first, draft_id, a)
-                await send(second, draft_id, b)
+                await sync_draft(first, draft_id, a)
+                await sync_draft(second, draft_id, b)
                 merged = await frame_until(
                     first,
                     lambda f: (
-                        f.get("kind") == "draft" and all(s in str(document(f)["text"]) for s in ("please", "review"))
+                        f.get("kind") == "draft"
+                        and all(s in str(draft_document(f)["text"]) for s in ("please", "review"))
                     ),
                 )
-                captured = document(merged)
+                captured = draft_document(merged)
                 prompt, ids = composer_values(captured)
                 response = await api.post(
                     prefix + "/submit",
@@ -283,7 +266,7 @@ async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
                 # Execution is immutable while another participant prepares the next input.
                 next_input = replica(captured)
                 next_input.get("text", type=Text).insert(0, "NEXT")
-                await send(second, draft_id, next_input)
+                await sync_draft(second, draft_id, next_input)
                 await containing(first, "NEXT")
                 await app.inbox().post_from_mcp(thread_id=thread_id, kind="result", title="Earlier", message="Waiting")
                 inbox_posts = f"/api/inbox/threads/{thread_id}"
@@ -315,11 +298,11 @@ async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
                 # Positive submit ack permits clearing only captured item identities.
                 with captured.transaction():
                     del captured.get("text", type=Text)[:]
-                await send(first, draft_id, captured)
+                await sync_draft(first, draft_id, captured)
                 cleared = await frame_until(
-                    first, lambda f: f.get("kind") == "draft" and composer_values(document(f)) == ("NEXT", ())
+                    first, lambda f: f.get("kind") == "draft" and composer_values(draft_document(f)) == ("NEXT", ())
                 )
-                assert composer_values(document(cleared)) == ("NEXT", ())
+                assert composer_values(draft_document(cleared)) == ("NEXT", ())
                 await first.send(
                     json.dumps(
                         {"kind": "presence", "draft_id": draft_id, "presence": {"name": "Alice", "color": "#112233"}}
@@ -329,22 +312,22 @@ async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
                     second, lambda f: any(p["name"] == "Alice" for p in f.get("participants", {}).values())
                 )
             async with connect(path, proxy=None, origin=http) as rejoined:
-                current = await join(rejoined)
-                assert current["draft_id"] == draft_id and composer_values(document(current)) == ("NEXT", ())
+                current = await join_draft(rejoined)
+                assert current["draft_id"] == draft_id and composer_values(draft_document(current)) == ("NEXT", ())
                 assert len(current["participants"]) == 1
                 # Existing Thread-scoped attachment identities cannot cross drafts.
                 foreign = (
                     await api.post(f"/api/threads/{other}/attachments", params={"name": "other.txt"}, content=b"other")
                 ).json()
-                invalid = document(current)
+                invalid = draft_document(current)
                 invalid.get("text", type=Text).insert(0, "reject whole edit")
                 foreign_key = "inline-" + "f" * 36
                 invalid.get("attachments", type=Map[str])[foreign_key] = foreign["attachment_id"]
                 invalid.get("text", type=Text).insert(0, f"\ufffc{foreign_key}\ufffc")
-                await send(rejoined, draft_id, invalid)
+                await sync_draft(rejoined, draft_id, invalid)
                 assert (await frame_until(rejoined, lambda f: "error" in f))["error"]["code"] == "draft_invalid"
             async with connect(ws + f"/api/threads/{other}/draft/connect", proxy=None, origin=http) as isolated:
-                assert composer_values(document(await join(isolated))) == ("", ())
+                assert composer_values(draft_document(await join_draft(isolated))) == ("", ())
             release.set()
             with fail_after(10):
                 while (outcome := (await api.get(f"/api/operations/{receipt}")).json())["status"] in {
@@ -358,10 +341,10 @@ async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
             assert "reviewed patch bytes" in transcript.text and "changed patch after capture" not in transcript.text
     async with listener(tmp_path, configuration_path=root) as (http, ws):
         async with connect(ws + prefix + "/draft/connect", proxy=None, origin=http) as restarted:
-            current = await join(restarted)
+            current = await join_draft(restarted)
             assert current["draft_id"] == draft_id
-            assert composer_values(document(current)) == ("NEXT", ())
-            await send(restarted, "draft-expired", composer_document())
+            assert composer_values(draft_document(current)) == ("NEXT", ())
+            await sync_draft(restarted, "draft-expired", composer_document())
             assert (await frame_until(restarted, lambda f: "error" in f))["error"]["code"] == "draft_instance_conflict"
         async with httpx.AsyncClient(base_url=http, headers=headers, trust_env=False) as api:
             assert "reviewed bytes" in (await api.get(prefix + "/transcript")).text
@@ -402,17 +385,17 @@ async def test_accepted_input_clears_peer_draft_without_the_submitting_editor(
                     await started.wait()
             path = ws + prefix + "/draft/connect"
             async with connect(path, proxy=None, origin=http) as peer:
-                await join(peer)
+                await join_draft(peer)
                 async with connect(path, proxy=None, origin=http) as author:
-                    initial = await join(author)
-                    authored = document(initial)
+                    initial = await join_draft(author)
+                    authored = draft_document(initial)
                     authored.get("text", type=Text).insert(0, submitted)
-                    await send(author, initial["draft_id"], authored)
+                    await sync_draft(author, initial["draft_id"], authored)
                     accepted = await containing(author, submitted)
                     capture = {"draft_id": accepted["draft_id"], "update_base64": accepted["update_base64"]}
-                    next_input = document(accepted)
+                    next_input = draft_document(accepted)
                     next_input.get("text", type=Text).insert(0, "NEXT ")
-                    await send(peer, initial["draft_id"], next_input)
+                    await sync_draft(peer, initial["draft_id"], next_input)
                     await containing(peer, "NEXT ")
                 # Navigation/closure has detached the submitting editor. Only the
                 # HTTP admission can now consume its snapshot; no client clear follows.
@@ -431,7 +414,7 @@ async def test_accepted_input_clears_peer_draft_without_the_submitting_editor(
                     assert busy.status_code == 409, busy.text
                 # Rejections leave the synchronized shared input unchanged.
                 async with connect(path, proxy=None, origin=http) as observer:
-                    assert composer_values(document(await join(observer))) == ("NEXT " + submitted, ())
+                    assert composer_values(draft_document(await join_draft(observer))) == ("NEXT " + submitted, ())
                 response = await api.post(endpoint, json=body)
                 assert response.status_code == 200, response.text
                 if action == "steer":
@@ -439,15 +422,15 @@ async def test_accepted_input_clears_peer_draft_without_the_submitting_editor(
                 else:
                     receipt = response.json()["receipt_id"]
                 cleared = await frame_until(
-                    peer, lambda f: f.get("kind") == "draft" and composer_values(document(f)) == ("NEXT ", ())
+                    peer, lambda f: f.get("kind") == "draft" and composer_values(draft_document(f)) == ("NEXT ", ())
                 )
                 assert cleared["draft_id"] == initial["draft_id"]
                 assert (await api.get("/api/drafts")).json()[0]["thread_id"] == thread_id
                 # A stale reconnect cannot resurrect already-consumed item identities.
-                await send(peer, initial["draft_id"], authored)
+                await sync_draft(peer, initial["draft_id"], authored)
                 async with connect(path, proxy=None, origin=http) as observer:
-                    current = await join(observer)
-                    assert composer_values(document(current)) == ("NEXT ", ())
+                    current = await join_draft(observer)
+                    assert composer_values(draft_document(current)) == ("NEXT ", ())
                 release.set()
                 with fail_after(10):
                     while (await api.get(f"/api/operations/{receipt}")).json()["status"] in {"preparing", "running"}:
@@ -461,4 +444,4 @@ async def test_accepted_input_clears_peer_draft_without_the_submitting_editor(
                 )
                 assert rejected.status_code == 200 and not rejected.json()["accepted"]
                 async with connect(path, proxy=None, origin=http) as observer:
-                    assert composer_values(document(await join(observer))) == ("NEXT ", ())
+                    assert composer_values(draft_document(await join_draft(observer))) == ("NEXT ", ())

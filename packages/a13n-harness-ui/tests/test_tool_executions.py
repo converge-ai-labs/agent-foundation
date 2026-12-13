@@ -926,7 +926,8 @@ async def test_http_execution_status_is_non_consuming_and_cancel_is_thread_scope
     from contextlib import asynccontextmanager
 
     import httpx
-    from a13n_harness_ui.surfaces import ChildControlResult, RootControlResult
+    from a13n_harness.capabilities import SubagentSteerResult
+    from a13n_harness_ui.surfaces import RootControlResult
     from a13n_harness_ui.webui import create_webui
 
     path = _write_configuration(tmp_path)
@@ -971,12 +972,9 @@ async def test_http_execution_status_is_non_consuming_and_cancel_is_thread_scope
             calls.append(kwargs)
             return RootControlResult(receipt_id=kwargs["receipt_id"], accepted=True)
 
-        async def steer_child(**kwargs):
-            calls.append(kwargs)
-            return ChildControlResult(execution_id=kwargs["execution_id"], accepted=True)
-
         monkeypatch.setattr(app, "steer_root_operation", steer_root)
-        monkeypatch.setattr(app, "steer_child_execution", steer_child)
+        steer_child = AsyncMock(return_value=SubagentSteerResult(execution_id="child-a", accepted=True))
+        monkeypatch.setattr(app._subagent_operator, "steer_execution", steer_child)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url="http://localhost") as client:
             endpoint = f"/api/threads/{first.thread_id}/tool-executions"
             assert (await client.get(endpoint)).status_code == 401
@@ -994,10 +992,16 @@ async def test_http_execution_status_is_non_consuming_and_cancel_is_thread_scope
             assert (
                 await owner.runtime.wait(first.thread_id, running.execution_id, timeout_seconds=10)
             ).record.status == "cancelled"
-            for route in ("/api/operations/receipt-a/steer", f"/api/threads/{first.thread_id}/children/child-a/steer"):
-                body = {"parts": ["Focus"]} if "/operations/" in route else {"prompt": "Focus"}
-                assert (await client.post(route, json=body)).status_code == 200
-            assert len(calls) == 2 and all("immediate" not in call for call in calls)
+            steered = await client.post("/api/operations/receipt-a/steer", json={"parts": ["Focus"]})
+            assert steered.status_code == 200
+            assert len(calls) == 1 and "immediate" not in calls[0]
+
+        child = await app.steer_child_execution(
+            parent_thread_id=first.thread_id, execution_id="child-a", message="Focus"
+        )
+        assert child.accepted and child.execution_id == "child-a"
+        steer_child.assert_awaited_once()
+        assert steer_child.await_args.kwargs["parent_thread_id"] == first.thread_id
 
 
 async def test_tool_wait_policy_is_captured_and_old_compositions_default_inline(tmp_path):

@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request, Response
 from pydantic import Field, JsonValue
 
 from a13n_harness_ui.connector_models import ConnectorConfiguration, ConnectorGroupName, ConnectorRule
+from a13n_harness_ui.http_transport import json_body, read_json
 
 from .models import CatalogItem, Instance, SetupCommand, SetupOffer, SetupSnapshot, Value
 
@@ -36,8 +37,6 @@ class Begin(Value):
 
 
 def register_connector_routes(server: FastAPI, get_app: Callable[[], HarnessUiApp]) -> None:
-    from a13n_harness_ui.webui import _body, _document
-
     @server.get("/api/connectors/catalog", response_model=tuple[CatalogItem, ...])
     async def connector_catalog() -> tuple[CatalogItem, ...]:
         return tuple(get_app().connectors().catalog.items.values())
@@ -50,9 +49,9 @@ def register_connector_routes(server: FastAPI, get_app: Callable[[], HarnessUiAp
     async def connector_instance(connector_id: str) -> Instance:
         return await get_app().connectors().instance(connector_id)
 
-    @server.put("/api/connectors/{connector_id}", response_model=Instance, openapi_extra=_body(Save))
+    @server.put("/api/connectors/{connector_id}", response_model=Instance, openapi_extra=json_body(Save))
     async def save_connector(connector_id: str, request: Request) -> Instance:
-        command = await _document(request, Save)
+        command = await read_json(request, Save)
         configuration = ConnectorConfiguration(
             connector_id=connector_id,
             kind=command.kind,
@@ -65,15 +64,15 @@ def register_connector_routes(server: FastAPI, get_app: Callable[[], HarnessUiAp
         )
         return await get_app().configure_connector(configuration, expected_version=command.expected_version)
 
-    @server.delete("/api/connectors/{connector_id}", status_code=204, openapi_extra=_body(Delete))
+    @server.delete("/api/connectors/{connector_id}", status_code=204, openapi_extra=json_body(Delete))
     async def delete_connector(connector_id: str, request: Request) -> Response:
-        command = await _document(request, Delete)
+        command = await read_json(request, Delete)
         await get_app().delete_connector(connector_id, expected_version=command.expected_version)
         return Response(status_code=204)
 
-    @server.post("/api/connectors/{connector_id}/setup", response_model=SetupSnapshot, openapi_extra=_body(Begin))
+    @server.post("/api/connectors/{connector_id}/setup", response_model=SetupSnapshot, openapi_extra=json_body(Begin))
     async def begin_connector_setup(connector_id: str, request: Request) -> SetupSnapshot:
-        command = await _document(request, Begin)
+        command = await read_json(request, Begin)
         return await get_app().begin_connector_setup(connector_id, intent=command.intent)
 
     @server.get("/api/connector-setups/{session_id}", response_model=SetupSnapshot)
@@ -81,10 +80,12 @@ def register_connector_routes(server: FastAPI, get_app: Callable[[], HarnessUiAp
         return await get_app().connectors().setup(session_id)
 
     @server.post(
-        "/api/connector-setups/{session_id}/actions", response_model=SetupSnapshot, openapi_extra=_body(SetupCommand)
+        "/api/connector-setups/{session_id}/actions",
+        response_model=SetupSnapshot,
+        openapi_extra=json_body(SetupCommand),
     )
     async def connector_setup_action(session_id: str, request: Request) -> SetupSnapshot:
-        return await get_app().act_connector_setup(session_id, await _document(request, SetupCommand))
+        return await get_app().act_connector_setup(session_id, await read_json(request, SetupCommand))
 
     @server.get("/api/threads/{thread_id}/connector-setup-offers", response_model=tuple[SetupOffer, ...])
     async def connector_setup_offers(thread_id: str) -> tuple[SetupOffer, ...]:

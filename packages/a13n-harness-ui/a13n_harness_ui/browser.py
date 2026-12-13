@@ -470,12 +470,6 @@ class HostBrowsers:
         except (OSError, TimeoutError):
             raise failure("Could not open Screen Recording settings on this Mac.", "settings_unavailable") from None
 
-    async def setup(self, thread_id: str) -> BrowserSetup:
-        await self.authorize(thread_id)
-        result = await self.inspect(self.configuration)
-        await self.authorize(thread_id)
-        return result
-
     async def enable(self, thread_id: str) -> BrowserState:
         await self.authorize(thread_id)
         if self.driver is None:

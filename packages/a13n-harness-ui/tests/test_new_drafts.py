@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import base64
-import json
 from copy import copy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
@@ -24,31 +22,31 @@ from a13n_harness_ui.storage.database import transaction
 from a13n_harness_ui.storage.models import WebuiNewDraftRecord
 from a13n_harness_ui.thread_files import AttachmentUpload
 from anyio import Event, create_task_group, fail_after, sleep, wait_all_tasks_blocked
-from pycrdt import Doc, Map, Text
-from websockets.asyncio.client import ClientConnection, connect
+from pycrdt import Map, Text
+from websockets.asyncio.client import connect
 from websockets.typing import Origin
 
-from .protocol_test_support import frame_until, listener_with_app
+from .protocol_test_support import draft_document, frame_until, join_draft, listener_with_app, sync_draft
 from .test_app import _write_configuration
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
-async def _join(connection: ClientConnection) -> dict[str, Any]:
-    await connection.send('{"api_key":"test-only-key"}')
-    return await frame_until(connection, lambda frame: frame.get("kind") == "draft")
+def test_openapi_documents_creation_and_replay_statuses() -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings
+    from a13n_harness_ui.webui import create_webui, openapi_document
 
-
-def _doc(frame: dict[str, Any]) -> Doc:
-    result = composer_document()
-    result.apply_update(base64.b64decode(frame["update_base64"]))
-    return result
-
-
-async def _sync(connection: ClientConnection, draft_id: str, doc: Doc) -> None:
-    await connection.send(
-        json.dumps({"kind": "sync", "draft_id": draft_id, "update_base64": base64.b64encode(doc.get_update()).decode()})
-    )
+    schema = openapi_document(create_webui(lambda: open_harness_ui_app(HarnessUiSettings()), api_key=None))
+    for path, model in (
+        ("/api/new-drafts", "NewDraftDetail"),
+        ("/api/new-drafts/{draft_id}/promote", "NewDraftPromoted"),
+    ):
+        responses = schema["paths"][path]["post"]["responses"]
+        for status in ("200", "201"):
+            assert responses[status]["content"]["application/json"]["schema"] == {
+                "$ref": f"#/components/schemas/{model}"
+            }
 
 
 async def test_unsent_listing_excludes_hidden_app_threads(tmp_path: Path) -> None:
@@ -194,12 +192,12 @@ async def test_new_draft_crdt_collaborative_edit_concurrent_promote_and_attachme
                 connect(ws_url, proxy=None, origin=Origin(http)) as peer_a,
                 connect(ws_url, proxy=None, origin=Origin(http)) as peer_b,
             ):
-                frame_a = await _join(peer_a)
-                frame_b = await _join(peer_b)
+                frame_a = await join_draft(peer_a)
+                frame_b = await join_draft(peer_b)
                 assert frame_a["draft_id"] == draft_id
                 assert frame_b["draft_id"] == draft_id
 
-                doc_a = _doc(frame_a)
+                doc_a = draft_document(frame_a)
                 live_key = "inline-11111111-1111-1111-1111-111111111111"
                 dormant_key = "inline-22222222-2222-2222-2222-222222222222"
                 attachments = doc_a.get("attachments", type=Map)
@@ -207,12 +205,12 @@ async def test_new_draft_crdt_collaborative_edit_concurrent_promote_and_attachme
                 attachments[dormant_key] = dormant_id
                 text_a = doc_a.get("text", type=Text)
                 text_a.insert(len(str(text_a)), f"prompt \ufffc{live_key}\ufffc")
-                await _sync(peer_a, draft_id, doc_a)
+                await sync_draft(peer_a, draft_id, doc_a)
 
                 synced_b = await frame_until(
-                    peer_b, lambda f: f.get("kind") == "draft" and "prompt" in str(_doc(f)["text"])
+                    peer_b, lambda f: f.get("kind") == "draft" and "prompt" in str(draft_document(f)["text"])
                 )
-                prompt_text, live_refs = composer_values(_doc(synced_b))
+                prompt_text, live_refs = composer_values(draft_document(synced_b))
                 assert "Initial prompt" in prompt_text
                 assert live_refs == (live_id,)
 
@@ -257,9 +255,9 @@ async def test_new_draft_crdt_collaborative_edit_concurrent_promote_and_attachme
             async with connect(
                 ws + f"/api/threads/{thread_id}/draft/connect", proxy=None, origin=Origin(http)
             ) as thread_ws:
-                handed = await _join(thread_ws)
+                handed = await join_draft(thread_ws)
                 assert handed["draft_id"] == draft_id
-                assert "Initial prompt" in str(_doc(handed)["text"])
+                assert "Initial prompt" in str(draft_document(handed)["text"])
 
             # Explicit discard on promoted draft fails 409 without deleting the created Thread.
             assert (await api.delete(f"/api/new-drafts/{draft_id}")).status_code == 409
@@ -291,11 +289,11 @@ async def test_empty_new_draft_auto_cleans_after_last_editor_leaves_and_coordina
                 )
             ).status_code == 201
             async with connect(ws + f"/api/new-drafts/{empty_id}/connect", proxy=None, origin=Origin(http)) as conn:
-                frame = await _join(conn)
-                doc = _doc(frame)
+                frame = await join_draft(conn)
+                doc = draft_document(frame)
                 del doc.get("text", type=Text)[:]
-                await _sync(conn, empty_id, doc)
-                await frame_until(conn, lambda f: f.get("kind") == "draft" and str(_doc(f)["text"]) == "")
+                await sync_draft(conn, empty_id, doc)
+                await frame_until(conn, lambda f: f.get("kind") == "draft" and str(draft_document(f)["text"]) == "")
                 # While editor is still connected, draft exists in DB (for undo) even though absent from active list.
                 assert (await api.get("/api/new-drafts")).json() == []
                 assert (await api.get(f"/api/new-drafts/{empty_id}")).status_code == 200
@@ -368,13 +366,15 @@ async def test_submit_immediately_after_promoting_without_thread_editor(
                 peer = await editors.enter_async_context(
                     connect(ws + f"/api/new-drafts/{draft_id}/connect", proxy=None, origin=Origin(http))
                 )
-                initial = await _join(peer)
-                doc = _doc(initial)
+                initial = await join_draft(peer)
+                doc = draft_document(initial)
                 doc.get("text", type=Text).insert(0, "Edited: ")
-                await _sync(peer, draft_id, doc)
+                await sync_draft(peer, draft_id, doc)
                 synced = await frame_until(
                     peer,
-                    lambda frame: frame.get("kind") == "draft" and composer_values(_doc(frame))[0].startswith("Edited"),
+                    lambda frame: (
+                        frame.get("kind") == "draft" and composer_values(draft_document(frame))[0].startswith("Edited")
+                    ),
                 )
                 update = synced["update_base64"]
             else:
@@ -412,9 +412,9 @@ async def test_submit_immediately_after_promoting_without_thread_editor(
             assert composer_values(cleared) == ("", ())
             assert (await api.get("/api/drafts")).json() == []
             async with connect(ws + f"/api/threads/{thread_id}/draft/connect", proxy=None, origin=Origin(http)) as peer:
-                frame = await _join(peer)
+                frame = await join_draft(peer)
                 assert frame["draft_id"] == draft_id
-                assert composer_values(_doc(frame)) == ("", ())
+                assert composer_values(draft_document(frame)) == ("", ())
 
 
 async def test_cold_promotion_fences_editor_join(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -546,11 +546,13 @@ async def test_failed_promotion_removes_only_its_staged_target(tmp_path: Path, m
         await app.create_new_draft(_draft_command(draft_id))
         attachment = await app.stage_new_draft_attachment(draft_id, AttachmentUpload(name="file.txt", data=b"data"))
         async with connect(ws + f"/api/new-drafts/{draft_id}/connect", proxy=None, origin=Origin(http)) as peer:
-            doc = _doc(await _join(peer))
+            doc = draft_document(await join_draft(peer))
             key = "inline-11111111-1111-1111-1111-111111111111"
             doc.get("attachments", type=Map)[key] = attachment.attachment_id
-            await _sync(peer, draft_id, doc)
-            await frame_until(peer, lambda f: f.get("kind") == "draft" and key in _doc(f).get("attachments", type=Map))
+            await sync_draft(peer, draft_id, doc)
+            await frame_until(
+                peer, lambda f: f.get("kind") == "draft" and key in draft_document(f).get("attachments", type=Map)
+            )
             failed = []
 
             async def refuse(*, thread_id, **_kwargs):

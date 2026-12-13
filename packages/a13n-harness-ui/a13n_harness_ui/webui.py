@@ -10,7 +10,6 @@ import ipaddress
 import json
 import os
 import secrets
-import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, asynccontextmanager
 from pathlib import Path
@@ -35,7 +34,6 @@ from anyio import (
     current_time,
     fail_after,
     move_on_after,
-    run_process,
     sleep,
     to_thread,
 )
@@ -43,7 +41,7 @@ from anyio.abc import TaskStatus
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
-from pydantic import BaseModel, Field, JsonValue, ValidationError, model_validator
+from pydantic import Field, JsonValue, ValidationError, model_validator
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketDisconnect
@@ -97,6 +95,7 @@ from a13n_harness_ui.configuration.views import (
     ConfigurationValidation,
 )
 from a13n_harness_ui.configuration_inspection import ThreadConfigurationInspection
+from a13n_harness_ui.connectors.api import register_connector_routes
 from a13n_harness_ui.device_transport import DeviceWebSocket
 from a13n_harness_ui.devices import DeviceInfo, DeviceSummary
 from a13n_harness_ui.dictation import DictationInput, DictationResult
@@ -106,6 +105,7 @@ from a13n_harness_ui.environment_monitoring import MonitoringCatalog, Monitoring
 from a13n_harness_ui.environment_profiles import LocalProfileId
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.extensions import CatalogReference
+from a13n_harness_ui.host_file_manager import FileManager, pick_directory, platform_file_manager, reveal_file
 from a13n_harness_ui.host_file_transfers import (
     TRANSFER_PATH,
     FileTransferAccess,
@@ -114,7 +114,6 @@ from a13n_harness_ui.host_file_transfers import (
     stream_response,
 )
 from a13n_harness_ui.host_files import (
-    DirectoryCreateRequest,
     DirectoryPage,
     FileCapture,
     FileCaptureRequest,
@@ -125,7 +124,6 @@ from a13n_harness_ui.host_files import (
     FileMoveRequest,
     FileReadRequest,
     FileText,
-    FileWriteRequest,
     NativePath,
     Revision,
 )
@@ -139,6 +137,9 @@ from a13n_harness_ui.host_git import (
     GitStatus,
 )
 from a13n_harness_ui.host_terminal import TerminalCommand, TerminalCreate, TerminalFrame, TerminalView
+from a13n_harness_ui.http_transport import MAX_JSON_BODY as _MAX_BODY
+from a13n_harness_ui.http_transport import json_body as _body
+from a13n_harness_ui.http_transport import read_json as _document
 from a13n_harness_ui.inbox_models import (
     InboxItem,
     InboxItemMutation,
@@ -149,7 +150,6 @@ from a13n_harness_ui.inbox_models import (
     ThreadInboxMarkReadRequest,
     ThreadInboxPost,
 )
-from a13n_harness_ui.input_prediction import InputPredictionRequest, InputPredictionResponse
 from a13n_harness_ui.interactive_transport import (
     InteractiveAuthentication,
     InteractiveOutput,
@@ -229,6 +229,7 @@ from a13n_harness_ui.shared_drafts import (
     NewDraftPromoted,
     NewDraftPromoteRequest,
     NewDraftSummary,
+    SharedDraft,
 )
 from a13n_harness_ui.sharing import GuestToolEvents, forbidden, guest_thread_summary, guest_transcript
 from a13n_harness_ui.side import SideCancel, SideDelta, SideEvent, SideFrame, SideQuestion, SideTurn
@@ -299,7 +300,6 @@ from a13n_harness_ui.web_providers import WebProviderCatalogView
 from a13n_harness_ui.webui_lifecycle import ErrorResponse, RequestLog, WebUIServer
 
 API_VERSION = "1"
-_MAX_BODY = 1024 * 1024
 _STATIC = Path(__file__).parent / "static"
 AppFactory = Callable[[], AbstractAsyncContextManager[HarnessUiApp]]
 
@@ -364,10 +364,6 @@ class PromptRequest(SurfaceModel):
 
 class MessageEditRequest(PromptRequest):
     selection: MessageEditSelection
-
-
-class SteerRequest(SurfaceModel):
-    prompt: str = Field(min_length=1, max_length=256 * 1024)
 
 
 class BotSubmitRequest(BotSubmit):
@@ -614,32 +610,6 @@ class AccessBoundary:
         await self.app(scope, receive, send)
 
 
-async def _document[T: BaseModel](request: Request, model: type[T], *, max_bytes: int = _MAX_BODY) -> T:
-    data = bytearray()
-    async for chunk in request.stream():
-        data.extend(chunk)
-        if len(data) > max_bytes:
-            raise HarnessUiError(
-                f"Request exceeds the {max_bytes // (1024 * 1024)} MiB limit.", code="request_too_large"
-            )
-    try:
-        return model.model_validate_json(data)
-    except ValidationError:
-        # Validation diagnostics can contain the original input; never echo it.
-        raise HarnessUiError("Request does not match the API schema.", code="request_invalid") from None
-
-
-def _body(model: type[BaseModel]) -> dict[str, Any]:
-    return {
-        "requestBody": {
-            "required": True,
-            "content": {
-                "application/json": {"schema": model.model_json_schema(ref_template="#/components/schemas/{model}")}
-            },
-        }
-    }
-
-
 def create_webui(
     app_factory: AppFactory,
     *,
@@ -781,8 +751,6 @@ def create_webui(
         return plugin_runtime().asset(app_id, version, filename)
 
     register_voice_routes(server, lambda: app().voice(), api_key)
-    from a13n_harness_ui.connectors.api import register_connector_routes
-
     register_connector_routes(server, app)
 
     @server.get("/api/bot", response_model=BotSnapshot)
@@ -1020,7 +988,7 @@ def create_webui(
         await app().sharing.revoke(share_id)
         return Response(status_code=204)
 
-    def local_file_manager(request: Request) -> Literal["finder", "explorer"] | None:
+    def local_file_manager(request: Request) -> FileManager | None:
         local_hosts = {"127.0.0.1", "::1", "localhost"}
         if (
             not app().shares_computer
@@ -1031,9 +999,7 @@ def create_webui(
             or any(header in request.headers for header in ("forwarded", "x-forwarded-for", "x-forwarded-host"))
         ):
             return None
-        if sys.platform == "darwin":
-            return "finder"
-        return "explorer" if sys.platform == "win32" else None
+        return platform_file_manager()
 
     @server.get("/api/status", response_model=ListenerStatus)
     async def status(request: Request) -> ListenerStatus:
@@ -1403,7 +1369,12 @@ def create_webui(
     async def list_new_drafts() -> tuple[NewDraftSummary, ...]:
         return await app().list_new_drafts()
 
-    @server.post("/api/new-drafts", response_model=NewDraftDetail, openapi_extra=_body(NewDraftCreate))
+    @server.post(
+        "/api/new-drafts",
+        response_model=NewDraftDetail,
+        responses={201: {"model": NewDraftDetail, "description": "Draft created"}},
+        openapi_extra=_body(NewDraftCreate),
+    )
     async def create_new_draft(request: Request, response: Response) -> NewDraftDetail:
         command = await _document(request, NewDraftCreate, max_bytes=1_500_000)
         try:
@@ -1490,6 +1461,7 @@ def create_webui(
     @server.post(
         "/api/new-drafts/{draft_id}/promote",
         response_model=NewDraftPromoted,
+        responses={201: {"model": NewDraftPromoted, "description": "Thread created"}},
         openapi_extra=_body(NewDraftPromoteRequest),
     )
     async def promote_new_draft(draft_id: str, request: Request, response: Response) -> NewDraftPromoted:
@@ -1498,25 +1470,32 @@ def create_webui(
         response.status_code = 201 if promoted.created_now else 200
         return promoted
 
-    @server.websocket("/api/new-drafts/{draft_id}/connect")
-    async def connect_new_draft(socket: WebSocket, draft_id: str) -> None:
-        if not await authenticate_browser(socket):
-            return
+    async def draft_socket(
+        socket: WebSocket,
+        editor: AbstractAsyncContextManager[tuple[SharedDraft, str]],
+        edit: Callable[[str, DraftCommand], Awaitable[None]],
+        *,
+        include_options: bool,
+        authorize: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         delivery = InteractiveOutput(socket)
         editors = AsyncExitStack()
         try:
-            draft, participant = await editors.enter_async_context(app().new_draft_editor(draft_id))
-        except HarnessUiError as exc:
-            await delivery.send(ErrorEnvelope(error=ErrorBody(code=exc.code, message=str(exc))))
-            await delivery.close(code=4404)
-            return
-        try:
+            try:
+                if authorize is not None:
+                    await authorize()
+                draft, participant = await editors.enter_async_context(editor)
+            except HarnessUiError as exc:
+                await delivery.send(ErrorEnvelope(error=ErrorBody(code=exc.code, message=str(exc))))
+                await delivery.close(code=4404)
+                return
+
             async with create_task_group() as group:
 
                 async def output() -> None:
                     while True:
                         changed = draft.changed
-                        frame = draft.frame(participant, include_options=True)
+                        frame = draft.frame(participant, include_options=include_options)
                         await delivery.send(frame)
                         if frame.closed:
                             await delivery.close()
@@ -1527,78 +1506,16 @@ def create_webui(
                                 await changed.wait()
                             draft.expire_presence()
 
+                if authorize is not None:
+                    group.start_soon(guard_guest, socket, delivery, authorize, group.cancel_scope)
                 group.start_soon(output)
                 try:
                     while True:
                         try:
-                            command = DraftCommand.model_validate_json(await receive_text(socket, limit=710000))
-                            await app().edit_new_draft(draft_id, participant, command)
-                        except (ValidationError, ValueError):
-                            await delivery.send(
-                                ErrorEnvelope(
-                                    error=ErrorBody(
-                                        code="draft_invalid",
-                                        message="Invalid shared draft; local edits were not accepted.",
-                                    )
-                                )
-                            )
-                        except HarnessUiError as exc:
-                            await delivery.send(ErrorEnvelope(error=ErrorBody(code=exc.code, message=str(exc))))
-                except WebSocketDisconnect:
-                    pass
-                finally:
-                    group.cancel_scope.cancel()
-        finally:
-            with CancelScope(shield=True):
-                await editors.aclose()
-
-    @server.websocket("/api/shared/{share_id}/threads/{thread_id}/draft/connect")
-    @server.websocket("/api/threads/{thread_id}/draft/connect")
-    async def connect_draft(socket: WebSocket, thread_id: str) -> None:
-        if not await authenticate_browser(socket):
-            return
-        delivery = InteractiveOutput(socket)
-        editors = AsyncExitStack()
-        try:
-            await guest_check(socket, thread_id, prompt=True)
-            draft, participant = await editors.enter_async_context(app().shared_draft_editor(thread_id))
-        except HarnessUiError as exc:
-            await delivery.send(ErrorEnvelope(error=ErrorBody(code=exc.code, message=str(exc))))
-            await delivery.close(code=4404)
-            return
-        try:
-            async with create_task_group() as group:
-
-                async def output() -> None:
-                    while True:
-                        changed = draft.changed
-                        frame = draft.frame(participant, include_options=not bool(socket.path_params.get("share_id")))
-                        await delivery.send(frame)
-                        if frame.closed:
-                            await delivery.close()
-                            group.cancel_scope.cancel()
-                            return
-                        while not changed.is_set():
-                            with move_on_after(1):
-                                await changed.wait()
-                            draft.expire_presence()
-
-                async def check_draft() -> None:
-                    await guest_check(socket, thread_id, prompt=True)
-
-                group.start_soon(guard_guest, socket, delivery, check_draft, group.cancel_scope)
-                group.start_soon(output)
-                try:
-                    while True:
-                        try:
-                            command = DraftCommand.model_validate_json(await receive_text(socket, limit=710000))
-                            await guest_check(socket, thread_id, prompt=True)
-                            await app().edit_shared_draft(
-                                thread_id,
-                                participant,
-                                command,
-                                edit_options=not bool(socket.path_params.get("share_id")),
-                            )
+                            command = DraftCommand.model_validate_json(await receive_text(socket, limit=710_000))
+                            if authorize is not None:
+                                await authorize()
+                            await edit(participant, command)
                         except (ValidationError, ValueError):
                             await delivery.send(
                                 ErrorEnvelope(
@@ -1617,7 +1534,39 @@ def create_webui(
         except* (WebSocketDisconnect, TimeoutError):
             pass
         finally:
-            await editors.aclose()
+            with CancelScope(shield=True):
+                await editors.aclose()
+
+    @server.websocket("/api/new-drafts/{draft_id}/connect")
+    async def connect_new_draft(socket: WebSocket, draft_id: str) -> None:
+        if not await authenticate_browser(socket):
+            return
+
+        async def edit(participant: str, command: DraftCommand) -> None:
+            await app().edit_new_draft(draft_id, participant, command)
+
+        await draft_socket(socket, app().new_draft_editor(draft_id), edit, include_options=True)
+
+    @server.websocket("/api/shared/{share_id}/threads/{thread_id}/draft/connect")
+    @server.websocket("/api/threads/{thread_id}/draft/connect")
+    async def connect_draft(socket: WebSocket, thread_id: str) -> None:
+        if not await authenticate_browser(socket):
+            return
+        guest = "share_id" in socket.path_params
+
+        async def authorize() -> None:
+            await guest_check(socket, thread_id, prompt=True)
+
+        async def edit(participant: str, command: DraftCommand) -> None:
+            await app().edit_shared_draft(thread_id, participant, command, edit_options=not guest)
+
+        await draft_socket(
+            socket,
+            app().shared_draft_editor(thread_id),
+            edit,
+            include_options=not guest,
+            authorize=authorize if guest else None,
+        )
 
     @server.get("/api/browser", response_model=BrowserRuntimeState)
     async def browser_runtime() -> BrowserRuntimeState:
@@ -1643,10 +1592,6 @@ def create_webui(
     @server.get("/api/threads/{thread_id}/browser", response_model=BrowserState)
     async def browser_state(thread_id: str) -> BrowserState:
         return await app().browser_state(thread_id)
-
-    @server.get("/api/threads/{thread_id}/browser/setup", response_model=BrowserSetup)
-    async def browser_setup(thread_id: str) -> BrowserSetup:
-        return await app().browser_setup(thread_id)
 
     @server.post("/api/threads/{thread_id}/browser/start", response_model=BrowserState)
     async def start_browser(thread_id: str) -> BrowserState:
@@ -1878,33 +1823,8 @@ def create_webui(
         manager = local_file_manager(request)
         if not manager:
             raise HarnessUiError("Local file manager unavailable.", code="host_files_permission_denied")
-        if manager == "finder":
-            command = [
-                "/usr/bin/osascript",
-                "-e",
-                'try\nactivate\nreturn POSIX path of (choose folder)\non error number -128\nreturn ""\nend try',
-            ]
-        else:
-            command = [
-                str(
-                    Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-                ),
-                "-NoProfile",
-                "-STA",
-                "-Command",
-                "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Windows.Forms; "
-                "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
-                "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; "
-                "if ($dialog.ShowDialog() -eq 'OK') { [Console]::Write($dialog.SelectedPath) }",
-            ]
-        try:
-            selection = await run_process(command, check=False)
-        except OSError as exc:
-            raise HarnessUiError("Could not open the folder picker.", code="host_files_io_error") from exc
-        if selection.returncode:
-            raise HarnessUiError("Could not open the folder picker.", code="host_files_io_error")
-        path = selection.stdout.decode().removesuffix("\n")
-        return str(Path(path)) if path else None
+
+        return await pick_directory(manager)
 
     @server.post("/api/host/files/reveal", status_code=204)
     async def reveal_host_file(request: Request, path: NativePath) -> Response:
@@ -1915,17 +1835,7 @@ def create_webui(
         entry = await app().host_file_metadata(path)
         if entry.kind not in {"file", "directory"}:
             raise HarnessUiError("Select a regular file or folder.", code="request_invalid")
-        try:
-            if manager == "finder":
-                process = await asyncio.create_subprocess_exec("/usr/bin/open", "-R", entry.path)
-                if await process.wait():
-                    raise OSError("Finder could not reveal the item.")
-            else:
-                await asyncio.create_subprocess_exec(
-                    str(Path(os.environ.get("SystemRoot", "C:/Windows")) / "explorer.exe"), "/select,", entry.path
-                )
-        except OSError as exc:
-            raise HarnessUiError("Could not reveal the item.", code="host_files_io_error") from exc
+        await reveal_file(manager, entry.path)
         return Response(status_code=204)
 
     @server.get("/api/host/files/metadata", response_model=FileEntry)
@@ -1948,16 +1858,6 @@ def create_webui(
     @server.get("/api/host/files/text", response_model=FileText)
     async def host_file_text(path: NativePath, expected_revision: Revision | None = None) -> FileText:
         return await app().read_host_file(FileReadRequest(path=path, expected_revision=expected_revision))
-
-    @server.put("/api/host/files/text", response_model=FileEntry, openapi_extra=_body(FileWriteRequest))
-    async def save_host_text(request: Request) -> FileEntry:
-        app().require_host_files()
-        return await app().write_host_file(await _document(request, FileWriteRequest))
-
-    @server.post("/api/host/files/directories", response_model=FileEntry, openapi_extra=_body(DirectoryCreateRequest))
-    async def create_host_directory(request: Request) -> FileEntry:
-        app().require_host_files()
-        return await app().create_host_directory(await _document(request, DirectoryCreateRequest))
 
     @server.post("/api/host/files/move", response_model=FileEntry, openapi_extra=_body(FileMoveRequest))
     async def move_host_file(request: Request) -> FileEntry:
@@ -2091,19 +1991,6 @@ def create_webui(
     @server.post("/api/dictation", response_model=DictationResult, openapi_extra=_body(DictationInput))
     async def dictate(request: Request) -> DictationResult:
         return await app().transcribe(await _document(request, DictationInput, max_bytes=16 * _MAX_BODY))
-
-    async def input_prediction(request: Request, thread_id: str) -> InputPredictionResponse:
-        document = await _document(request, InputPredictionRequest)
-        text = await app().predict_input(thread_id, document.continuation_id)
-        return InputPredictionResponse(continuation_id=document.continuation_id, text=text)
-
-    @server.post(
-        "/api/threads/{thread_id}/input-prediction",
-        response_model=InputPredictionResponse,
-        openapi_extra=_body(InputPredictionRequest),
-    )
-    async def predict_input(request: Request, thread_id: str) -> InputPredictionResponse:
-        return await input_prediction(request, thread_id)
 
     @server.post("/api/threads/{thread_id}/title-suggestion", response_model=str)
     async def suggest_chat_title(thread_id: str, model_id: str | None = None) -> str:
@@ -2862,17 +2749,6 @@ def create_webui(
             parent_thread_id=thread_id, execution_id=execution_id, cursor=cursor, limit=limit, latest=latest
         )
 
-    @server.post(
-        "/api/threads/{thread_id}/children/{execution_id}/steer",
-        response_model=ChildControlResult,
-        openapi_extra=_body(SteerRequest),
-    )
-    async def steer_child(thread_id: str, execution_id: str, request: Request) -> ChildControlResult:
-        body = await _document(request, SteerRequest)
-        return await app().steer_child_execution(
-            parent_thread_id=thread_id, execution_id=execution_id, message=body.prompt
-        )
-
     @server.get("/api/threads/{thread_id}/tool-executions", response_model=tuple[ToolExecutionView, ...])
     async def tool_executions(
         thread_id: str,
@@ -3467,18 +3343,6 @@ def create_webui(
     @guest.get("/threads/{thread_id}", response_model=ThreadDetail)
     async def shared_thread(share_id: str, thread_id: str) -> ThreadDetail:
         return await app().sharing.thread(share_id, thread_id, include_display=True)
-
-    @guest.post(
-        "/threads/{thread_id}/input-prediction",
-        response_model=InputPredictionResponse,
-        openapi_extra=_body(InputPredictionRequest),
-        dependencies=[Depends(require_prompt)],
-    )
-    async def shared_predict_input(request: Request, share_id: str, thread_id: str) -> InputPredictionResponse:
-        await app().sharing.thread(share_id, thread_id, prompt=True)
-        response = await input_prediction(request, thread_id)
-        await app().sharing.thread(share_id, thread_id, prompt=True)
-        return response
 
     @guest.post(
         "/threads/{thread_id}/submit",
