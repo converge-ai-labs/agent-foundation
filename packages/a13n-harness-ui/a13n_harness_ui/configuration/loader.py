@@ -37,6 +37,7 @@ from .models import (
     McpServerResource,
     ModelResource,
     ProjectResource,
+    SourceAliasWarnings,
     SourceDocument,
     SubscriptionGroupResource,
     WebProviderResource,
@@ -54,7 +55,7 @@ _STABLE_READ_ATTEMPTS = 3
 # The final generation digest also covers normalized content, including defaults.
 _NORMALIZATION_VERSION = "2"
 logger = logging.getLogger(__name__)
-_YAML_DIRECTORIES = (
+CONFIGURATION_RESOURCE_DIRECTORIES = (
     "models",
     "extensions",
     "mcp",
@@ -64,6 +65,7 @@ _YAML_DIRECTORIES = (
     "devices",
     "subscription_groups",
     "web_providers",
+    "subagents",
 )
 _RESOURCE_TYPES: dict[str, type[Any]] = {
     "models": ModelResource,
@@ -118,33 +120,8 @@ async def load_harness_ui_configuration(
     for _attempt in range(_STABLE_READ_ATTEMPTS):
         plugin_before = () if plugin_store is None else await plugin_store.fingerprint()
         content_plugins = () if plugin_store is None else await plugin_store.list()
-        before = await to_thread.run_sync(_scan_tree, selected)
-        captured: list[tuple[str, bytes, tuple[int, int, int, int]]] = []
-        total_bytes = 0
-        changed = False
-        for relative_path, source_path, expected in before:
-            content, fingerprint = await to_thread.run_sync(
-                _read_bounded_stable,
-                source_path,
-                _MAX_SOURCE_BYTES,
-            )
-            if fingerprint != expected:
-                changed = True
-                break
-            total_bytes += len(content)
-            if total_bytes > _MAX_TOTAL_BYTES:
-                raise _error(
-                    "configuration_source_limit",
-                    "The Harness UI configuration tree exceeds its total size limit.",
-                    selected,
-                )
-            captured.append((relative_path, content, fingerprint))
-        if changed:
-            continue
-        after = await to_thread.run_sync(_scan_tree, selected)
-        if before != after:
-            continue
-        parsed, legacy_agent_creation = _parse_complete_tree(selected, captured, content_plugins)
+        captured = await to_thread.run_sync(_capture_tree, selected)
+        parsed, alias_warnings = _parse_complete_tree(selected, captured, content_plugins)
         if plugin_store is not None:
             parsed = parsed.model_copy(
                 update={
@@ -160,18 +137,18 @@ async def load_harness_ui_configuration(
         if plugin_before != plugin_after:
             continue
         _warn_unknown_fields(parsed)
-        if legacy_agent_creation:
-            logger.warning(
-                "Deprecated configuration fields at configuration.document.subagents.dynamic were lifted into "
-                "agent_creation: %s",
-                ", ".join(repr(name) for name in legacy_agent_creation),
-            )
+        for message in alias_warnings.messages:
+            logger.warning(message)
         return _with_normalized_digest(parsed)
 
-    raise _error(
+    raise _unstable_tree(selected)
+
+
+def _unstable_tree(path: Path) -> ConfigurationError:
+    return _error(
         "settings_source_unstable",
         "Harness UI configuration sources changed during bounded reads.",
-        selected,
+        path,
     )
 
 
@@ -213,13 +190,42 @@ def _with_normalized_digest(source: LoadedHarnessUiConfiguration) -> LoadedHarne
     return source.model_copy(update={"source_digest": canonical_digest(source)})
 
 
-def _scan_tree(path: Path) -> tuple[tuple[str, Path, tuple[int, int, int, int]], ...]:
-    root = (path.name, path, _regular_file_fingerprint(path))
-    entries: list[tuple[str, Path, tuple[int, int, int, int]]] = [root]
+def _capture_tree(
+    path: Path, *, allow_missing_root: bool = False
+) -> list[tuple[str, bytes, tuple[int, int, int, int]]]:
+    """Read one stable source tree with the same bounds for loading and setup."""
+    for _attempt in range(_STABLE_READ_ATTEMPTS):
+        before = _scan_tree(path, allow_missing_root=allow_missing_root)
+        captured: list[tuple[str, bytes, tuple[int, int, int, int]]] = []
+        total_bytes = 0
+        for relative, source, expected in before:
+            content, fingerprint = _read_bounded_stable(source, _MAX_SOURCE_BYTES)
+            if fingerprint != expected:
+                break
+            total_bytes += len(content)
+            if total_bytes > _MAX_TOTAL_BYTES:
+                raise _error(
+                    "configuration_source_limit",
+                    "The Harness UI configuration tree exceeds its total size limit.",
+                    path,
+                )
+            captured.append((relative, content, fingerprint))
+        else:
+            if before == _scan_tree(path, allow_missing_root=allow_missing_root):
+                return captured
+    raise _unstable_tree(path)
+
+
+def _scan_tree(
+    path: Path, *, allow_missing_root: bool = False
+) -> tuple[tuple[str, Path, tuple[int, int, int, int]], ...]:
+    entries: list[tuple[str, Path, tuple[int, int, int, int]]] = []
+    if not allow_missing_root or os.path.lexists(path):
+        entries.append((path.name, path, _regular_file_fingerprint(path)))
     guidance = path.parent / "AGENTS.md"
     if os.path.lexists(guidance):
         entries.append(("AGENTS.md", guidance, _regular_file_fingerprint(guidance)))
-    for directory_name in (*_YAML_DIRECTORIES, "subagents"):
+    for directory_name in CONFIGURATION_RESOURCE_DIRECTORIES:
         directory = path.parent / directory_name
         entries.extend(_scan_directory(directory, markdown=directory_name == "subagents"))
         if len(entries) > _MAX_FILES:
@@ -282,30 +288,21 @@ def _scan_directory(
     return tuple(sorted(selected, key=lambda item: item[0]))
 
 
-def _legacy_agent_creation_keys(raw_document: object) -> tuple[str, ...]:
-    if not isinstance(raw_document, dict):
-        return ()
-    subagents = raw_document.get("subagents")
-    dynamic = subagents.get("dynamic") if isinstance(subagents, dict) else None
-    if not isinstance(dynamic, dict):
-        return ()
-    return tuple(key for key in ("allowed_models", "default_model") if key in dynamic)
-
-
 def _parse_complete_tree(
     root_path: Path,
     captured: list[tuple[str, bytes, tuple[int, int, int, int]]],
     content_plugins: tuple[InstalledContentPlugin, ...],
-) -> tuple[LoadedHarnessUiConfiguration, tuple[str, ...]]:
+) -> tuple[LoadedHarnessUiConfiguration, SourceAliasWarnings]:
     if not captured or captured[0][0] != root_path.name:
         raise RuntimeError("configuration capture omitted its root")
     raw_document = _parse_yaml_mapping(root_path, captured[0][1], code="settings_invalid")
-    legacy_agent_creation = _legacy_agent_creation_keys(raw_document)
+    alias_warnings = SourceAliasWarnings()
     document = _validate_model(
         HarnessUiDocument,
         raw_document,
         root_path,
         code="settings_invalid",
+        alias_warnings=alias_warnings,
     )
     models: dict[str, ModelResource] = {}
     web_providers: dict[str, WebProviderResource] = {}
@@ -388,6 +385,7 @@ def _parse_complete_tree(
                     raw,
                     source_path,
                     code="configuration_resource_invalid",
+                    alias_warnings=alias_warnings,
                 )
                 expected_kind = {
                     "models": "model",
@@ -479,7 +477,7 @@ def _parse_complete_tree(
             projects=projects,
             devices=devices,
         )
-        return loaded, legacy_agent_creation
+        return loaded, alias_warnings
     except ValidationError as exc:
         raise _validation_error(
             "configuration_invalid",
@@ -793,10 +791,17 @@ def _validate_extension(raw: dict[str, Any], path: Path) -> ExtensionResource:
         raise _error("configuration_resource_invalid", "An extension resource is invalid.", path) from exc
 
 
-def _validate_model(model_type: type[Any], raw: dict[str, Any], path: Path, *, code: str) -> Any:
+def _validate_model(
+    model_type: type[Any],
+    raw: dict[str, Any],
+    path: Path,
+    *,
+    code: str,
+    alias_warnings: SourceAliasWarnings | None = None,
+) -> Any:
     try:
         serialized = json.dumps(raw, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        return model_type.model_validate_json(serialized, strict=True)
+        return model_type.model_validate_json(serialized, strict=True, context=alias_warnings)
     except (TypeError, ValueError, ValidationError) as exc:
         if isinstance(exc, ValidationError):
             raise _validation_error(code, "A configuration document is invalid.", path, exc) from exc

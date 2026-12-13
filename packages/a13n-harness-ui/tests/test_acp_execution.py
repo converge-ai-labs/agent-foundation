@@ -1556,6 +1556,59 @@ async def test_acp_does_not_persist_an_unconfirmed_model_change(tmp_path: Path) 
         assert saved.explicit_options == {"model"}
 
 
+@pytest.mark.parametrize("fence_fails", [True, False], ids=["before-dispatch", "after-dispatch"])
+async def test_acp_failed_completion_offer_settles_once_without_resending(tmp_path: Path, fence_fails: bool) -> None:
+    import json
+
+    from a13n_harness.acp import AcpError
+    from a13n_harness_ui.background_input import background_input
+
+    journal = tmp_path / "wire.jsonl"
+    resource = _resource().model_copy(update={"args": (str(_PEER), "ui", f"steer-journal={journal}")})
+    sessions = AcpSessions()
+    events: list[dict[str, Any]] = []
+    states: list[AcpSessionState] = []
+    fenced: list[tuple[str, ...]] = []
+    restored: list[tuple[str, ...]] = []
+    ids = ("execution-fixture",)
+
+    async def persist(state: AcpSessionState) -> None:
+        states.append(state)
+
+    async def mark_uncertain(execution_ids: tuple[str, ...]) -> None:
+        fenced.append(execution_ids)
+        if fence_fails:
+            raise AcpError("fixture_fence_failed", "Could not fence completion before dispatch.")
+
+    async def restore_unoffered(execution_ids: tuple[str, ...]) -> None:
+        restored.append(execution_ids)
+
+    turn = AcpTurn(
+        sessions,
+        resource,
+        "digest",
+        AcpSessionSetup(cwd=str(tmp_path)),
+        events.append,
+        persist=persist,
+        mark_completion_uncertain=mark_uncertain,
+        restore_completion_unoffered=restore_unoffered,
+    )
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, plugins=(turn,))
+    try:
+        expected_error = AcpError if fence_fails else ConnectionError
+        with pytest.raises(expected_error):
+            await executable.run(background_input("disconnect-prompt", ids, source="tool_execution"))
+        assert states[-1].prompted is not fence_fails
+        assert fenced == [ids]
+        assert restored == ([ids] if fence_fails else [])
+        assert (turn.failed_state is None) is fence_fails
+        frames = [json.loads(line) for line in journal.read_text().splitlines()]
+        assert sum(frame["kind"] == "session/prompt" for frame in frames) == (0 if fence_fails else 1)
+        assert [event["type"] for event in events if event["type"] in {"RUN_FINISHED", "RUN_ERROR"}] == ["RUN_ERROR"]
+    finally:
+        await sessions.close()
+
+
 async def test_acp_first_prompt_recovery_distinguishes_rejection_from_progress_or_unknown_outcome(
     tmp_path: Path,
 ) -> None:

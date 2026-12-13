@@ -250,11 +250,12 @@ async def test_legacy_subagents_dynamic_models_lift_into_agent_creation_for_stor
 
     # Simulate a historical ResolvedRunComposition storing allowed_models/default_model under subagents.dynamic.
     comp_payload = composition.model_dump(mode="json")
-    comp_payload.pop("agent_creation", None)
+    comp_payload["agent_creation"] = {"allowed_models": ["model-primary"]}
     comp_payload["subagents"] = {
         "include": [],
         "max_concurrent": 8,
-        "dynamic": {"enabled": True, "allowed_models": ["model-primary"], "default_model": "model-primary"},
+        # Keep the canonical list, while filling the missing default from the old location.
+        "dynamic": {"enabled": True, "allowed_models": [], "default_model": "model-primary"},
     }
     store, _ = _object_store(tmp_path / "state")
     comp_env = await store.publish(
@@ -342,6 +343,58 @@ async def test_legacy_subagents_dynamic_yaml_lifts_with_deprecation_warning_and_
     )
     with pytest.raises(HarnessUiError):
         await load_harness_ui_configuration(path)
+
+
+async def test_source_aliases_warn_and_snapshot_aliases_decode_silently(tmp_path, caplog):
+    root = _write_configuration(tmp_path)
+    model_path = tmp_path / "models/primary.yaml"
+    document = yaml.safe_load(root.read_text())
+    model = yaml.safe_load(model_path.read_text())
+    document["tools"] = {"ask_user_question_timeout_seconds": 45}
+    model["model_characteristics"] = {"context_window": 128000}
+    root.write_text(yaml.safe_dump(document))
+    model_path.write_text(yaml.safe_dump(model))
+
+    loaded = await load_harness_ui_configuration(root)
+    assert "Deprecated configuration field tools.ask_user_question_timeout_seconds" in caplog.text
+    assert "Deprecated configuration field model_characteristics.context_window" in caplog.text
+    assert "preserved but not applied" not in caplog.text
+    payload = loaded.model_dump(mode="json")
+    tools = payload["document"]["tools"]
+    characteristics = payload["models"]["model-primary"]["model_characteristics"]
+    assert tools["interaction_timeout_seconds"] == 45
+    assert "ask_user_question_timeout_seconds" not in tools
+    assert characteristics["context_window_tokens"] == 128000
+    assert "context_window" not in characteristics
+
+    # Historical generations kept the canonical tool value when both keys were present.
+    tools["ask_user_question_timeout_seconds"] = 60
+    characteristics["context_window"] = characteristics.pop("context_window_tokens")
+    caplog.clear()
+    original = json.dumps(payload)
+    restored = LoadedHarnessUiConfiguration.model_validate(payload)
+    assert restored == loaded
+    assert json.dumps(payload) == original
+    assert "Deprecated configuration" not in caplog.text
+
+    # An integer and a float representing the same timeout agree.
+    document["tools"]["interaction_timeout_seconds"] = 45.0
+    root.write_text(yaml.safe_dump(document))
+    assert (await load_harness_ui_configuration(root)).document.tools.interaction_timeout_seconds == 45
+
+    # Editable sources reject ambiguity at either alias site.
+    document["tools"]["interaction_timeout_seconds"] = 60
+    root.write_text(yaml.safe_dump(document))
+    with pytest.raises(HarnessUiError) as conflict:
+        await load_harness_ui_configuration(root)
+    assert conflict.value.code == "settings_invalid"
+    del document["tools"]["interaction_timeout_seconds"]
+    root.write_text(yaml.safe_dump(document))
+    model["model_characteristics"]["context_window_tokens"] = 64_000
+    model_path.write_text(yaml.safe_dump(model))
+    with pytest.raises(HarnessUiError) as conflict:
+        await load_harness_ui_configuration(root)
+    assert conflict.value.code == "configuration_resource_invalid"
 
 
 async def test_additive_configuration_fields_survive_nested_snapshot_round_trip(tmp_path, caplog):

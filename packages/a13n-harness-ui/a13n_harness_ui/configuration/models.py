@@ -7,6 +7,7 @@ import ipaddress
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal, Self, get_args, get_origin
 from unicodedata import category
@@ -26,7 +27,6 @@ from a13n_harness.spec import FileUnderstandingPolicy, HarnessModelCharacteristi
 from a13n_harness.tools.tool_search import ToolSearchConfiguration, validate_group
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from pydantic import (
-    AliasChoices,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -91,9 +91,9 @@ class StrictModel(BaseModel):
         if not isinstance(value, dict):
             return value
         normalized = dict(value)
-        for name, field in cls.model_fields.items():
+        for name, model_field in cls.model_fields.items():
             raw = normalized.get(name)
-            if isinstance(raw, list) and _contains_tuple(field.annotation):
+            if isinstance(raw, list) and _contains_tuple(model_field.annotation):
                 normalized[name] = tuple(raw)
         return normalized
 
@@ -161,6 +161,27 @@ class ToolExecutionConfiguration(ToolExecutionConfig):
     """Harness UI waits inline by default while retaining immediate handoff support."""
 
 
+@dataclass
+class SourceAliasWarnings:
+    """Validation context supplied only when loading editable source documents."""
+
+    messages: list[str] = field(default_factory=list)
+
+
+def _normalize_legacy_alias(
+    value: dict[str, object], legacy: str, canonical: str, *, reject_conflicts: bool
+) -> dict[str, object]:
+    if legacy not in value:
+        return value
+    old = value[legacy]
+    if reject_conflicts and canonical in value and not _alias_values_agree(canonical, old, value[canonical]):
+        raise ValueError(f"{legacy} and {canonical} must agree")
+    normalized = value.copy()
+    del normalized[legacy]
+    normalized.setdefault(canonical, old)
+    return normalized
+
+
 class ToolsConfiguration(ConfigurationModel):
     """Application-owned tool switches and uniform interactive waiting policy."""
 
@@ -170,7 +191,6 @@ class ToolsConfiguration(ConfigurationModel):
         default=120.0,
         gt=0,
         allow_inf_nan=False,
-        validation_alias=AliasChoices("interaction_timeout_seconds", "ask_user_question_timeout_seconds"),
     )
     enable_codeact: bool = True
     execution: ToolExecutionConfiguration = Field(default_factory=ToolExecutionConfiguration)
@@ -181,10 +201,20 @@ class ToolsConfiguration(ConfigurationModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _no_obsolete_question_policy(cls, value: object) -> object:
-        if isinstance(value, dict) and {"enable_user_input", "user_input_timeout_seconds"} & value.keys():
+    def _read_question_policy(cls, value: object, info: ValidationInfo) -> object:
+        if not isinstance(value, dict):
+            return value
+        if {"enable_user_input", "user_input_timeout_seconds"} & value.keys():
             raise ValueError("Obsolete question settings must be replaced with ask_user_question settings")
-        return value
+        source = info.context
+        legacy = "ask_user_question_timeout_seconds"
+        canonical = "interaction_timeout_seconds"
+        normalized = _normalize_legacy_alias(
+            value, legacy, canonical, reject_conflicts=isinstance(source, SourceAliasWarnings)
+        )
+        if normalized is not value and isinstance(source, SourceAliasWarnings):
+            source.messages.append(f"Deprecated configuration field tools.{legacy}; use tools.{canonical}.")
+        return normalized
 
 
 class AgentCreationConfiguration(ConfigurationModel):
@@ -260,7 +290,9 @@ class DynamicSubagentsConfiguration(ConfigurationModel):
         return value
 
 
-def _agent_creation_values_agree(key: str, legacy: object, canonical: object) -> bool:
+def _alias_values_agree(key: str, legacy: object, canonical: object) -> bool:
+    if key == "interaction_timeout_seconds" and type(legacy) in (int, float) and type(canonical) in (int, float):
+        return legacy == canonical
     if key == "allowed_models" and isinstance(legacy, (list, tuple)) and isinstance(canonical, (list, tuple)):
         return len(legacy) == len(canonical) and all(
             type(left) is type(right) and left == right for left, right in zip(legacy, canonical, strict=True)
@@ -268,36 +300,32 @@ def _agent_creation_values_agree(key: str, legacy: object, canonical: object) ->
     return type(legacy) is type(canonical) and legacy == canonical
 
 
-def lift_legacy_agent_creation(data: dict[str, object], *, check_conflicts: bool = True) -> dict[str, object]:
-    """Lift historical subagents.dynamic model policy into top-level agent_creation."""
+def normalize_legacy_agent_creation(
+    data: dict[str, object], *, mode: Literal["source", "snapshot"]
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    """Lift historical subagents.dynamic model policy without mutating the input."""
     subagents = data.get("subagents")
     if not isinstance(subagents, dict):
-        return data
+        return data, ()
     dynamic = subagents.get("dynamic")
     if not isinstance(dynamic, dict):
-        return data
-    if "allowed_models" not in dynamic and "default_model" not in dynamic:
-        return data
-    cleaned_dynamic = {key: item for key, item in dynamic.items() if key not in {"allowed_models", "default_model"}}
+        return data, ()
+    keys = tuple(key for key in ("allowed_models", "default_model") if key in dynamic)
+    if not keys:
+        return data, ()
+    cleaned_dynamic = {key: item for key, item in dynamic.items() if key not in keys}
     updated: dict[str, object] = {**data, "subagents": {**subagents, "dynamic": cleaned_dynamic}}
-    if "agent_creation" not in data:
-        updated["agent_creation"] = {key: dynamic[key] for key in ("allowed_models", "default_model") if key in dynamic}
-        return updated
-    existing = data["agent_creation"]
+    existing = data.get("agent_creation", {})
     if not isinstance(existing, dict):
-        return updated
+        return updated, keys  # The configured canonical value still has to pass validation.
     merged = dict(existing)
-    for key in ("allowed_models", "default_model"):
-        if key not in dynamic:
-            continue
+    for key in keys:
         legacy = dynamic[key]
-        if key in merged:
-            if check_conflicts and not _agent_creation_values_agree(key, legacy, merged[key]):
-                raise ValueError(f"subagents.dynamic.{key} and agent_creation.{key} must agree")
-        else:
-            merged[key] = legacy
+        if mode == "source" and key in merged and not _alias_values_agree(key, legacy, merged[key]):
+            raise ValueError(f"subagents.dynamic.{key} and agent_creation.{key} must agree")
+        merged.setdefault(key, legacy)
     updated["agent_creation"] = merged
-    return updated
+    return updated, keys
 
 
 class SubagentsConfiguration(ConfigurationModel):
@@ -754,10 +782,16 @@ class HarnessUiDocument(ConfigurationModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _lift_legacy_agent_creation(cls, value: object) -> object:
-        if isinstance(value, dict):
-            return lift_legacy_agent_creation(value, check_conflicts=True)
-        return value
+    def _read_agent_creation_policy(cls, value: object, info: ValidationInfo) -> object:
+        if not isinstance(value, dict):
+            return value
+        normalized, legacy = normalize_legacy_agent_creation(value, mode="source")
+        if legacy and isinstance(info.context, SourceAliasWarnings):
+            info.context.messages.append(
+                "Deprecated configuration fields at configuration.document.subagents.dynamic were lifted into "
+                f"agent_creation: {', '.join(repr(name) for name in legacy)}"
+            )
+        return normalized
 
 
 class WebProviderResource(ConfigurationModel):
@@ -812,19 +846,18 @@ type ModelAuthentication = Annotated[
 ]
 
 
-def _native_model_characteristics(value: object) -> object:
+def _native_model_characteristics(value: object, info: ValidationInfo) -> object:
     # Parent document normalizers turn JSON arrays into Python values before
     # nested validation. Preserve native JSON semantics for its frozenset field.
     if isinstance(value, dict):
-        value = value.copy()
-        if "context_window" in value:
-            legacy = value.pop("context_window")
-            if "context_window_tokens" in value and (
-                type(value["context_window_tokens"]) is not type(legacy) or value["context_window_tokens"] != legacy
-            ):
-                raise ValueError("context_window and context_window_tokens must agree")
-            value["context_window_tokens"] = legacy
-        return HarnessModelCharacteristics.model_validate_json(json.dumps(value), strict=True)
+        legacy = "context_window"
+        canonical = "context_window_tokens"
+        normalized = _normalize_legacy_alias(value, legacy, canonical, reject_conflicts=True)
+        if normalized is not value and isinstance(info.context, SourceAliasWarnings):
+            info.context.messages.append(
+                f"Deprecated configuration field model_characteristics.{legacy}; use model_characteristics.{canonical}."
+            )
+        return HarnessModelCharacteristics.model_validate_json(json.dumps(normalized), strict=True)
     return value
 
 
@@ -1623,7 +1656,7 @@ class LoadedHarnessUiConfiguration(ConfigurationModel):
     @classmethod
     def _read_previous_generation(cls, value: object) -> object:
         if isinstance(value, dict) and isinstance(value.get("document"), dict):
-            document = lift_legacy_agent_creation(value["document"], check_conflicts=False)
+            document, _ = normalize_legacy_agent_creation(value["document"], mode="snapshot")
             if document is not value["document"]:
                 return {**value, "document": document}
         return value
