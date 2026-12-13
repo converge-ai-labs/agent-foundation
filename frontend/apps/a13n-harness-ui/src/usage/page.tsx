@@ -66,8 +66,12 @@ export function UsagePage() {
   const extraFilters = Number(!!filters.thread_id) + Number(!!filters.model);
   const query = useQuery({
     queryKey: ["usage-analytics", filters],
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/usage", { params: { query: filters }, signal })),
+    queryFn: async ({ signal }) => ({
+      report: await result(
+        client.GET("/api/usage", { params: { query: filters }, signal }),
+      ),
+      groupBy: filters.group_by ?? "project",
+    }),
     enabled: !invalid,
     placeholderData: keepPreviousData,
     staleTime: Infinity,
@@ -75,7 +79,8 @@ export function UsagePage() {
     refetchOnReconnect: false,
     refetchOnMount: "always",
   });
-  const data = query.data;
+  const data = query.data?.report;
+  const displayedGroup = query.data?.groupBy;
   function change(values: Record<string, string | undefined>, paging = false) {
     setParams((previous) => {
       const next = new URLSearchParams(previous);
@@ -88,14 +93,14 @@ export function UsagePage() {
     });
   }
   function narrow(group: Schema<"UsageGroup">) {
-    if (filters.group_by === "project")
+    if (displayedGroup === "project")
       change({
         project_id: group.project_id ?? undefined,
         projectless: group.project_id ? undefined : "true",
         thread_id: undefined,
         group_by: "thread",
       });
-    else if (filters.group_by === "thread")
+    else if (displayedGroup === "thread")
       change({ thread_id: group.thread_id ?? undefined, group_by: "model" });
     else change({ model: group.model ?? undefined, group_by: "thread" });
   }
@@ -355,9 +360,9 @@ export function UsagePage() {
                 <thead>
                   <tr>
                     <th scope="col">
-                      {filters.group_by === "model"
+                      {displayedGroup === "model"
                         ? t("Model")
-                        : filters.group_by === "thread"
+                        : displayedGroup === "thread"
                           ? t("Chat")
                           : t("Project")}
                     </th>
@@ -393,7 +398,7 @@ export function UsagePage() {
                               name: group.label,
                             })}
                           >
-                            {filters.group_by === "model" ? (
+                            {displayedGroup === "model" ? (
                               <ModelIdentity name={group.label} />
                             ) : (
                               group.label

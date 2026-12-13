@@ -11,7 +11,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MessageBranches } from "./message-branch";
 import { CopyMessage } from "./copy-message";
-import { InputContent, inputCopyText, type InputPart } from "./input-content";
+import { InputContent, type InputPart } from "./input-content";
 import { previewInput } from "./local-input";
 import { ConversationTranscript, LiveOutput } from "./transcript";
 import type { Schema } from "../transport/client";
@@ -72,7 +72,7 @@ it("reports unavailable clipboard access and permits a deliberate retry", async 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("preserves authored text around repeated attachments and excludes their expansions", () => {
+it("preserves authored text around repeated attachments and excludes their expansions", async () => {
   const attachment: Schema<"ThreadAttachment"> = {
     attachment_id: "attachment-one",
     name: "notes.txt",
@@ -101,14 +101,31 @@ it("preserves authored text around repeated attachments and excludes their expan
     { kind: "user", text: "Injected context", metadata: { display: false } },
     { kind: "system", text: "System context" },
   ];
-  expect(inputCopyText(expanded)).toBe("  Before\n and [notes.txt]\nafter  ");
-  expect(inputCopyText([parts[1]])).toBe("");
-  expect(
-    inputCopyText([
-      { kind: "user", text: "First" },
-      { kind: "user", text: "Second" },
-    ]),
-  ).toBe("First\n\nSecond");
+  const write = clipboard();
+  const view = render(
+    <InputContent parts={expanded} renderText={(text) => text} />,
+  );
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "Copy message" })),
+  );
+  expect(write).toHaveBeenCalledWith("  Before\n and [notes.txt]\nafter  ");
+  view.rerender(
+    <InputContent parts={[parts[1]]} renderText={(text) => text} />,
+  );
+  expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
+  view.rerender(
+    <InputContent
+      parts={[
+        { kind: "user", text: "First" },
+        { kind: "user", text: "Second" },
+      ]}
+      renderText={(text) => text}
+    />,
+  );
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: /copy/i })),
+  );
+  expect(write).toHaveBeenLastCalledWith("First\n\nSecond");
 });
 
 it("does not offer copy for empty or hidden input", () => {

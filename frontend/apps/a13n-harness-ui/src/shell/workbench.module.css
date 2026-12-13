@@ -37,9 +37,6 @@
   gap: 4px;
   margin-left: auto;
 }
-.usageSelected {
-  background: var(--a13n-selected);
-}
 .brand {
   display: flex;
   align-items: center;
@@ -63,12 +60,6 @@
   gap: 8px;
   font-size: calc(var(--a13n-text-body) * 16 / 14);
   font-weight: 500;
-}
-.sidebarCaption {
-  font-size: var(--a13n-text-body);
-  font-weight: 500;
-  color: var(--a13n-secondary);
-  padding: 0 12px 12px;
 }
 .navLink {
   composes: row from "./navigation-row.module.css";
@@ -142,8 +133,7 @@
   font-size: var(--a13n-text-body);
   font-weight: 500;
 }
-.personInfo > span,
-.personYou {
+.personInfo > span {
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
   font-weight: 400;
@@ -167,21 +157,6 @@
   display: block;
   padding: 0 8px 0 34px;
   line-height: 20px;
-}
-.peopleButton {
-  composes: row from "./navigation-row.module.css";
-  flex: 0 1 auto;
-}
-.footerRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-}
-.footerIcons {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 .workspace {
   flex: 1;
@@ -346,11 +321,6 @@
 }
 .hero p {
   max-width: 480px;
-}
-.eyebrow {
-  font-size: var(--a13n-text-body);
-  font-weight: 500;
-  color: var(--a13n-secondary);
 }
 .heroStats {
   min-width: 105px;
@@ -1156,7 +1126,6 @@ body:has(.settingsContent) [data-slot="select-list"] {
   color: var(--a13n-tertiary);
   font-size: var(--a13n-text-body);
 }
-.debugMenuLabel,
 .debugIndicator {
   display: inline-flex;
   align-items: center;

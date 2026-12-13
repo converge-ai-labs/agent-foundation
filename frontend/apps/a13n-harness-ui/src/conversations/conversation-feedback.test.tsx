@@ -19,7 +19,8 @@ import {
   type Schema,
   type Transport,
 } from "../transport/client";
-import { TransportContext } from "../transport/context";
+import { GuestAccessContext, TransportContext } from "../transport/context";
+import { preferenceStorageKey } from "../shell/preferences";
 import { Conversation } from "./conversation";
 import { acpOptionsKey } from "./acp-options";
 import { ComposerDrafts } from "./composer";
@@ -499,6 +500,122 @@ it.each(acpRecoveryCases)("recovers ACP sends: %s", async (scenario) => {
     view.unmount();
     query.clear();
     draft.doc.destroy();
+  }
+});
+
+it("keeps owner and shared-route scroll positions separate for the same chat", async () => {
+  const threadId = "scroll-isolation";
+  const ownerKey = preferenceStorageKey(`scroll.${threadId}`);
+  const guestKey = preferenceStorageKey(
+    `share.scroll-share.scroll.${threadId}`,
+  );
+  const sharedAccess = {
+    grant: { share_id: "scroll-share", permission: "view" },
+  } as Schema<"ShareAccess">;
+  const GET = vi.fn(async (path: string) => {
+    if (path === "/api/selectors")
+      return { data: { agents: [], models: [], environments: [] } };
+    if (path === "/api/threads/{thread_id}")
+      return {
+        data: {
+          thread: {
+            thread_id: threadId,
+            title: "Scroll together",
+            role: "ordinary",
+            archived: false,
+            root_activity: { state: "inactive" },
+            configuration: {
+              agent_source: { kind: "agent", id: "assistant" },
+            },
+          },
+          continuation_id: "saved",
+          available_actions: [],
+        },
+      };
+    if (path === "/api/threads/{thread_id}/transcript")
+      return { data: { entries: [], turns: [], next_cursor: null } };
+    throw new ApiError("Not part of this fixture", 404);
+  });
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  const mountRoute = async (guest: boolean) => {
+    const query = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const draft = new ThreadDraft();
+    vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
+    const view = render(
+      <QueryClientProvider client={query}>
+        <TransportContext
+          value={
+            {
+              client: { GET },
+              shareId: guest ? "scroll-share" : undefined,
+            } as unknown as Transport
+          }
+        >
+          <GuestAccessContext value={guest ? sharedAccess : null}>
+            <ComposerDrafts value={new Map([[threadId, draft]])}>
+              <MemoryRouter
+                basename={guest ? "/share/scroll-share" : "/"}
+                initialEntries={[
+                  `${guest ? "/share/scroll-share" : ""}/threads/${threadId}`,
+                ]}
+              >
+                <Conversation
+                  threadId={threadId}
+                  profile={{ display_name: "Tester", color: "#666666" }}
+                  unauthorized={() => {}}
+                />
+              </MemoryRouter>
+            </ComposerDrafts>
+          </GuestAccessContext>
+        </TransportContext>
+      </QueryClientProvider>,
+    );
+    const reader = await waitFor(() => {
+      const transcript = view.container.querySelector(
+        '[data-harness-region="transcript"]',
+      );
+      expect(transcript?.parentElement).toBeTruthy();
+      return transcript!.parentElement!;
+    });
+    return {
+      reader,
+      close: () => {
+        view.unmount();
+        query.clear();
+        draft.doc.destroy();
+      },
+    };
+  };
+  try {
+    const owner = await mountRoute(false);
+    fireEvent.wheel(owner.reader, { deltaY: -10 });
+    owner.reader.scrollTop = 111;
+    owner.close();
+    expect(JSON.parse(localStorage.getItem(ownerKey)!)).toMatchObject({
+      top: 111,
+      follow: false,
+    });
+    const guest = await mountRoute(true);
+    expect(guest.reader.scrollTop).not.toBe(111);
+    fireEvent.wheel(guest.reader, { deltaY: -10 });
+    guest.reader.scrollTop = 222;
+    guest.close();
+    expect(JSON.parse(sessionStorage.getItem(guestKey)!)).toMatchObject({
+      top: 222,
+      follow: false,
+    });
+    const reopened = await mountRoute(false);
+    await waitFor(() => expect(reopened.reader.scrollTop).toBe(111));
+    reopened.close();
+  } finally {
+    localStorage.removeItem(ownerKey);
+    sessionStorage.removeItem(guestKey);
   }
 });
 

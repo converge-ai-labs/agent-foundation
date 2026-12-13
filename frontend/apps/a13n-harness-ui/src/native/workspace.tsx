@@ -758,10 +758,9 @@ export function NativeWorkspace({
   const closeTab = (id: string) => {
     const action = { type: "close" as const, id, emptyId: nextTabId() };
     const next = workspaceTabs(tabs, action);
-    if (tabs.active === id && activeTab.kind === "app") {
-      const selected = next.items.find((item) => item.id === next.active);
-      updateAppTabUrl(selected?.kind === "app" ? selected : undefined);
-    }
+    const selected = next.items.find((item) => item.id === next.active)!;
+    if (tabs.active === id)
+      updateAppTabUrl(selected.kind === "app" ? selected : undefined);
     if (tabs.items.length === 1) {
       animateLayout(() => {
         dispatchTabs(action);
@@ -773,7 +772,7 @@ export function NativeWorkspace({
     }
     dispatchTabs(action);
     if (tabs.active === id) {
-      applyTab(next.items.find((tab) => tab.id === next.active)!);
+      applyTab(selected);
       requestAnimationFrame(() => {
         viewTabsElement.current
           ?.querySelector<HTMLElement>('[aria-selected="true"]')

@@ -16,29 +16,6 @@ import styles from "./participant-avatars.module.css";
 
 type Participant = Schema<"ParticipantPresence">;
 
-export function threadParticipants(
-  presence: Schema<"PresenceFrame"> | null,
-  threadId: string,
-): Participant[] {
-  if (presence?.closed) return [];
-  return (presence?.participants ?? [])
-    .filter((participant) => {
-      const focus = participant.focus;
-      return (
-        participant.availability === "available" &&
-        focus &&
-        (focus.root_thread_id === threadId ||
-          (focus.target.kind === "conversation" &&
-            focus.target.thread_id === threadId))
-      );
-    })
-    .sort(
-      (a, b) =>
-        Number(!!b.foreground) - Number(!!a.foreground) ||
-        a.participant_id.localeCompare(b.participant_id),
-    );
-}
-
 export function ParticipantAvatar({
   participant,
 }: {

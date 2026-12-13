@@ -1,3 +1,4 @@
+import type { SubmissionAttempt } from "./submit-draft";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -529,7 +530,9 @@ it("uses distinct source identities for consecutive steering of one receipt and 
       participants: {},
       update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
     });
-    await submitDraft(draft, transport, "thread-one", "steer", "same-receipt");
+    await submitDraft(draft, transport, "thread-one", "steer", {
+      receipt: "same-receipt",
+    });
   }
   expect(POST).toHaveBeenCalledTimes(2);
   const ids = POST.mock.calls.map((call) => call[1].body.source_id);
@@ -587,23 +590,23 @@ it("submits captured skill references for steer without legacy settings (speed u
     { client: { POST } } as unknown as Transport,
     "thread-one",
     "steer",
-    "receipt",
-    undefined,
-    undefined,
-    async () => {
-      draft.optionsDoc.getMap("options").set("model", {
-        thinking: "high",
-        fast: true,
-        reasoning_mode: "pro",
-      });
-      draft.optionsDoc.getMap("options").set("environment", {
-        environment_profile_id: "environment-native",
-        local_roots: [],
-      });
-      draft.doc
-        .getText("text")
-        .insert(draft.doc.getText("text").length, " later");
-      return catalog;
+    {
+      receipt: "receipt",
+      loadSkills: async () => {
+        draft.optionsDoc.getMap("options").set("model", {
+          thinking: "high",
+          fast: true,
+          reasoning_mode: "pro",
+        });
+        draft.optionsDoc.getMap("options").set("environment", {
+          environment_profile_id: "environment-native",
+          local_roots: [],
+        });
+        draft.doc
+          .getText("text")
+          .insert(draft.doc.getText("text").length, " later");
+        return catalog;
+      },
     },
   );
   expect(POST.mock.calls[0][1].body.skill_references).toEqual([
@@ -813,20 +816,21 @@ it("does not submit after navigation cancels a pending skill catalog read", asyn
     update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
   });
   const POST = vi.fn();
-  const abort = new AbortController();
+  let abort: SubmissionAttempt;
   await submitDraft(
     draft,
     { client: { POST } } as unknown as Transport,
     "thread-one",
     "send",
-    undefined,
-    undefined,
-    undefined,
-    async () => {
-      abort.abort();
-      return { catalog_id: "a".repeat(64), context_kind: "idle", items: [] };
+    {
+      loadSkills: async () => {
+        abort.abort();
+        return { catalog_id: "a".repeat(64), context_kind: "idle", items: [] };
+      },
+      onStart: (active) => {
+        abort = active;
+      },
     },
-    abort.signal,
   );
   expect(POST).not.toHaveBeenCalled();
   expect(values(draft.doc).prompt).toBe("$review");
@@ -852,14 +856,7 @@ it("continues with the shared draft and attachments and clears only accepted inp
     }),
   );
   const transport = { client: { POST: post } } as unknown as Transport;
-  const pending = submitContinuation(
-    draft,
-    transport,
-    "thread-one",
-    undefined,
-    undefined,
-    undefined,
-  );
+  const pending = submitContinuation(draft, transport, "thread-one");
   await submitContinuation(draft, transport, "thread-one");
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
   expect(post).toHaveBeenCalledWith("/api/threads/{thread_id}/submit", {
@@ -904,21 +901,11 @@ it("consumes only an uncertain local Send capture when saved input confirms its 
   draft.mode = "goal";
   const post = vi.fn().mockRejectedValue(new Error("Response lost"));
   const transport = { client: { POST: post } } as unknown as Transport;
-  const pending = submitDraft(
-    draft,
-    transport,
-    "thread-one",
-    "send",
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    async (capture) => {
+  const pending = submitDraft(draft, transport, "thread-one", "send", {
+    prepare: async ({ captureInput: capture }) => {
       capture("local");
     },
-  );
+  });
   text.insert(text.length, " later edit");
   await pending;
   const sent = post.mock.calls[0][1].body;
@@ -953,16 +940,9 @@ it("excludes Retry while skills load and retains uncertain acknowledgement owner
   });
   const post = vi.fn().mockRejectedValue(new Error("Response lost"));
   const transport = { client: { POST: post } } as unknown as Transport;
-  const pending = submitDraft(
-    draft,
-    transport,
-    "thread-one",
-    "send",
-    undefined,
-    undefined,
-    undefined,
-    () => catalog,
-  );
+  const pending = submitDraft(draft, transport, "thread-one", "send", {
+    loadSkills: () => catalog,
+  });
   expect(draft.submission.kind).toBe("pending");
   await submitContinuation(draft, transport, "thread-one");
   expect(post).not.toHaveBeenCalled();
@@ -993,12 +973,9 @@ it("owns continuation preparation and does not repeat an uncertain acknowledgeme
   const preparation = new Promise<void>((resolve) => {
     prepared = resolve;
   });
-  const pending = submitContinuation(
-    draft,
-    transport,
-    "thread-one",
-    () => preparation,
-  );
+  const pending = submitContinuation(draft, transport, "thread-one", {
+    prepare: () => preparation,
+  });
   expect(draft.submission.kind).toBe("pending");
   await submitDraft(draft, transport, "thread-one", "send");
   await submitContinuation(draft, transport, "thread-one");
@@ -1236,19 +1213,9 @@ it.each(["accepted", "unknown"] as const)(
     const prepare = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const pending = submitDraft(
-      draft,
-      transport,
-      "thread-goal",
-      "send",
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      () => prepare,
-    );
+    const pending = submitDraft(draft, transport, "thread-goal", "send", {
+      prepare: () => prepare,
+    });
     expect(draft.submission.kind).toBe("pending");
     expect(post).not.toHaveBeenCalled();
     release();
@@ -1512,11 +1479,13 @@ it("continues with selected App context and skill references from the captured d
     draft,
     { client: { GET, POST } } as unknown as Transport,
     "thread-one",
-    async () => {
-      expect(capture).toHaveBeenCalledOnce();
-      reference.context_id = "later-selection";
+    {
+      prepare: async () => {
+        expect(capture).toHaveBeenCalledOnce();
+        reference.context_id = "later-selection";
+      },
+      captureAppContext: capture,
     },
-    capture,
   );
   expect(POST.mock.calls[0][1].body).toMatchObject({
     parts: [
@@ -1722,20 +1691,9 @@ it("retains input and translates a pending selected App context rejection on lan
     defaultOptions: { queries: { retry: false } },
   });
   try {
-    await submitDraft(
-      draft,
-      transport,
-      "thread-one",
-      "send",
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      () => selection.capture("thread-one"),
-    );
+    await submitDraft(draft, transport, "thread-one", "send", {
+      captureAppContext: () => selection.capture("thread-one"),
+    });
     expect(post).not.toHaveBeenCalled();
     expect(values(draft.doc).prompt).toBe("Keep this draft");
     render(
@@ -2131,22 +2089,10 @@ it("attaches skill_references for direct leading /skill-name submits while prese
     participants: {},
     update_base64: encode(Y.encodeStateAsUpdate(skillDraft.doc)),
   });
-  await submitDraft(
-    skillDraft,
-    transport,
-    "t1",
-    "send",
-    undefined,
-    undefined,
-    undefined,
+  await submitDraft(skillDraft, transport, "t1", "send", {
     loadSkills,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
     acpCommands,
-  );
+  });
   expect(loadSkills).toHaveBeenCalledTimes(1);
   expect(post.mock.calls[0][1].body.skill_references).toEqual([
     {
@@ -2164,22 +2110,10 @@ it("attaches skill_references for direct leading /skill-name submits while prese
     participants: {},
     update_base64: encode(Y.encodeStateAsUpdate(cmdDraft.doc)),
   });
-  await submitDraft(
-    cmdDraft,
-    transport,
-    "t1",
-    "send",
-    undefined,
-    undefined,
-    undefined,
+  await submitDraft(cmdDraft, transport, "t1", "send", {
     loadSkills,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
     acpCommands,
-  );
+  });
   expect(loadSkills).toHaveBeenCalledTimes(1);
   expect(post.mock.calls[1][1].body.skill_references).toBeUndefined();
 });
@@ -2662,23 +2596,9 @@ it("dispatches prompt metadata synchronously with Send, once per source and only
   const transport = { client: { POST: post } } as unknown as Transport;
   const stop = observePrompts(transport, listener);
   expect(listener).not.toHaveBeenCalled();
-  const accepted = await submitDraft(
-    draft,
-    transport,
-    "thread-one",
-    "send",
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    () => "project-one",
-  );
+  const accepted = await submitDraft(draft, transport, "thread-one", "send", {
+    projectId: () => "project-one",
+  });
   expect(accepted).toBe(true);
   const { sourceId } = listener.mock.calls[0]![0];
   promptSubmitted(transport, { threadId: "thread-one", sourceId });

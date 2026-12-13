@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import type { Schema } from "../transport/client";
-import { inputCopyText, InputContent } from "./input-content";
+import { InputContent } from "./input-content";
 import { ConversationTranscript } from "./transcript";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const parts: Schema<"TranscriptPart">[] = [
   {
@@ -70,7 +73,10 @@ it("shows attributed live input without the template and navigates to its source
   expect(disclosure.getAttribute("aria-expanded")).toBe("true");
   expect(content.hidden).toBe(false);
   expect(screen.getByText("Show less")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+  const write = vi.spyOn(navigator.clipboard, "writeText");
+  await user.click(screen.getByRole("button", { name: "Copy message" }));
+  await waitFor(() => expect(write).toHaveBeenCalledWith(parts[1].text));
+  disclosure.focus();
   await user.keyboard(" ");
   expect(disclosure.getAttribute("aria-expanded")).toBe("false");
   expect(content.hidden).toBe(true);
@@ -81,7 +87,7 @@ it("shows attributed live input without the template and navigates to its source
     name: "From thread Release review",
   });
   expect(link.getAttribute("href")).toBe("/threads/thread-origin");
-  expect(inputCopyText(parts)).toBe(parts[1].text);
+
   await user.click(link);
   expect(screen.getByRole("heading", { name: "Source chat" })).toBeTruthy();
 });
@@ -111,7 +117,6 @@ it("uses the source ID without a title and does not infer provenance from ordina
   expect(screen.getByText(legacy.text!)).toBeTruthy();
   expect(screen.queryByRole("link")).toBeNull();
   expect(screen.queryByRole("button", { name: "Message details" })).toBeNull();
-  expect(inputCopyText([legacy])).toBe(legacy.text);
 });
 
 it("reveals rich content only after keyboard expansion and copies the complete message", async () => {

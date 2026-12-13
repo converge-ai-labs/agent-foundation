@@ -104,6 +104,7 @@ export function SetupWizard({
   const [phase, setPhase] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const finished = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const patch = (change: Partial<WizardDraft>) =>
     setDraft((value) => ({ ...value, ...change }));
@@ -113,7 +114,7 @@ export function SetupWizard({
       selection: { ...value.selection, ...change },
     }));
   useEffect(() => {
-    setStorageAvailable(saveWizardDraft(scope, draft));
+    if (!finished.current) setStorageAvailable(saveWizardDraft(scope, draft));
   }, [scope, draft]);
   useEffect(() => {
     heading.current?.focus();
@@ -353,6 +354,7 @@ export function SetupWizard({
     pending: NonNullable<WizardDraft["pending"]>,
   ) => {
     if (draft.returnTo || pending.selection.set_as_default === false) {
+      finished.current = true;
       finishWizard(scope);
       void queries.invalidateQueries();
       navigate(draft.returnTo ?? "/settings/agents", { replace: true });
@@ -412,6 +414,7 @@ export function SetupWizard({
       throw new Error(
         "The first chat already uses different settings. Check its agent, project and environment before continuing. Setup hasn't changed it.",
       );
+    finished.current = true;
     finishWizard(scope);
     navigate(`/threads/${encodeURIComponent(draft.threadId)}?compose=1`, {
       replace: true,
@@ -441,19 +444,37 @@ export function SetupWizard({
         );
       setDraft(next);
       setPhase("Saving configuration…");
+      let publication: Schema<"SetupPublication">;
       try {
-        const publication = await result(
+        publication = await result(
           client.POST("/api/setup/apply", { body: { selection } }),
         );
-        if (!publication.completed)
-          throw new Error(
-            publication.error_message || t("Setup was only partially saved."),
-          );
-      } catch {
-        // A transport failure is not evidence of rollback. Reconcile ordinary files.
+      } catch (failure) {
+        if (failure instanceof ApiError && failure.status < 500) {
+          patch({ pending: undefined });
+          throw failure;
+        }
+        // Without a receipt, matching source files can establish completion.
+        await reconcile(pending);
+        await openConversation(pending);
+        return;
       }
-      await reconcile(pending);
-      await openConversation(pending);
+      const acknowledged: NonNullable<WizardDraft["pending"]> = {
+        ...pending,
+        agentId: publication.agent_id ?? pending.agentId,
+        receipt: publication.completed
+          ? { completed: true }
+          : {
+              completed: false,
+              message:
+                publication.error_message ?? "Setup was only partially saved.",
+              paths: publication.published_paths,
+            },
+      };
+      const checkpoint = { ...next, pending: acknowledged };
+      saveWizardDraft(scope, checkpoint);
+      setDraft(checkpoint);
+      if (publication.completed) await openConversation(acknowledged);
     });
   const close = () => {
     if (busyRef.current) return;
@@ -534,22 +555,40 @@ export function SetupWizard({
             {draft.pending ? (
               <div className={styles.stack}>
                 <h3>{t("Resume your saved setup")}</h3>
-                <p>
-                  {t(
-                    "Your settings may already be saved. Resume to check the saved files and first chat. No message will be sent.",
-                  )}
-                </p>
-                <Button
-                  loading={busy}
-                  onClick={() =>
-                    void run(async () => {
-                      await reconcile(draft.pending!);
-                      await openConversation(draft.pending!);
-                    })
-                  }
-                >
-                  {t("Resume setup")}
-                </Button>
+                {draft.pending.receipt?.completed === false ? (
+                  <>
+                    <p role="alert">{t(draft.pending.receipt.message)}</p>
+                    {draft.pending.receipt.paths.length > 0 && (
+                      <ul aria-label={t("Published paths")}>
+                        {draft.pending.receipt.paths.map((path) => (
+                          <li key={path}>{path}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {!draft.pending.receipt && (
+                      <p>
+                        {t(
+                          "Your settings may already be saved. Resume to check the saved files and first chat. No message will be sent.",
+                        )}
+                      </p>
+                    )}
+                    <Button
+                      loading={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          const pending = draft.pending!;
+                          if (!pending.receipt) await reconcile(pending);
+                          await openConversation(pending);
+                        })
+                      }
+                    >
+                      {t("Resume setup")}
+                    </Button>
+                  </>
+                )}
                 <Button
                   variant="outline"
                   disabled={busy}

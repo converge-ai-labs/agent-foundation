@@ -68,7 +68,6 @@ function useBotSetup() {
         throw new Error(
           t("Save or discard your global settings changes first."),
         );
-      // Patch the latest source. The shared configuration API has no write precondition.
       const content = updateDocument(
         applyEdits(latest.content),
         ["webui", "bot", "enabled"],
@@ -77,7 +76,7 @@ function useBotSetup() {
       const publication = await result(
         client.PUT("/api/configuration/sources/{relative_path}", {
           params: { path: { relative_path: path } },
-          body: { content },
+          body: { content, expected_source_digest: latest.source_digest },
         }),
       );
       // Keep a newer Settings draft and its original conflict metadata together:

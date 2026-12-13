@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -31,8 +32,9 @@ const group = {
   allow_credits: false,
   accounts: [{ account: account.id, weight: 1 }],
 };
-const json = (body: unknown) =>
+const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
+    status,
     headers: { "Content-Type": "application/json" },
   });
 const voucherCredits: Schema<"ResetCredit">[] = [
@@ -57,6 +59,8 @@ const voucherCredits: Schema<"ResetCredit">[] = [
 function mount({
   credits = voucherCredits,
   failResetOnce = false,
+  resetGate = Promise.resolve(),
+  groupConflict = false,
   groups = false,
   usable = true,
   enabled = true,
@@ -86,6 +90,13 @@ function mount({
             required_action: null,
           };
         }
+        if (path.endsWith("/reset")) await resetGate;
+        if (
+          path.endsWith("custom-name.yaml") &&
+          request.method === "PUT" &&
+          groupConflict
+        )
+          return json({ error: { message: "Stale digest" } }, 409);
         if (path.endsWith("/reset") && failResetOnce) {
           failResetOnce = false;
           return new Response(JSON.stringify({ detail: "Outcome unknown" }), {
@@ -139,9 +150,16 @@ function mount({
               resource_ids: [group.id],
               resource_kind: "subscription_group",
               relative_path: "subscription_groups/custom-name.yaml",
+              source_digest: "catalog-digest",
               writable: true,
             },
           ],
+        });
+      if (path.endsWith("custom-name.yaml"))
+        return json({
+          content: JSON.stringify({ ...group, name: "Authoritative group" }),
+          source_digest: "group-document-digest",
+          writable: true,
         });
       if (path.endsWith("/reset-vouchers"))
         return json({
@@ -286,9 +304,9 @@ it("saves a group to its owning source path with credits still opt-in", async ()
   const writes = mount({ groups: true });
   fireEvent.click(await screen.findByRole("button", { name: "Manage group" }));
   expect(screen.queryByRole("dialog")).toBeNull();
-  fireEvent.change(screen.getByLabelText("Group name"), {
-    target: { value: "Team" },
-  });
+  const name = await screen.findByLabelText<HTMLInputElement>("Group name");
+  expect(name.value).toBe("Authoritative group");
+  fireEvent.change(name, { target: { value: "Team" } });
   await waitFor(() =>
     expect(
       (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
@@ -300,11 +318,25 @@ it("saves a group to its owning source path with credits still opt-in", async ()
   expect(writes[0].path).toBe(
     "/api/configuration/sources/subscription_groups/custom-name.yaml",
   );
+  expect(writes[0].body.expected_source_digest).toBe("group-document-digest");
   expect(JSON.parse(writes[0].body.content)).toMatchObject({
     name: "Team",
     allow_credits: false,
     accounts: group.accounts,
   });
+});
+
+it("keeps the group edit and its reviewed digest when another writer saves first", async () => {
+  const writes = mount({ groups: true, groupConflict: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Manage group" }));
+  const name = await screen.findByLabelText<HTMLInputElement>("Group name");
+  fireEvent.change(name, { target: { value: "My group" } });
+  const save = screen.getByRole("button", { name: "Save" });
+  fireEvent.click(save);
+  await screen.findByText(/The group changed elsewhere/);
+  expect(name.value).toBe("My group");
+  expect(writes).toHaveLength(1);
+  expect(writes[0].body.expected_source_digest).toBe("group-document-digest");
 });
 
 it("can cancel group deletion and deletes only the reviewed source after confirmation", async () => {
@@ -372,24 +404,40 @@ it("lists vouchers by expiry and requires confirmation after choosing Use", asyn
   expect(screen.queryByRole("button", { name: "Use voucher" })).toBeNull();
 });
 
-it("retries an uncertain redemption with the same account, voucher, and request ID", async () => {
-  const writes = mount({ failResetOnce: true });
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Manage account" }),
-  );
-  fireEvent.click(
-    await screen.findByRole("menuitem", { name: "Reset voucher…" }),
-  );
+it("blocks dismissal in flight and retries the same redemption after closing an unknown result", async () => {
+  let resolve!: () => void;
+  const resetGate = new Promise<void>((done) => {
+    resolve = done;
+  });
+  const writes = mount({ failResetOnce: true, resetGate });
+  const open = async () => {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Manage account" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Reset voucher…" }),
+    );
+  };
+  await open();
   fireEvent.click((await screen.findAllByRole("button", { name: "Use" }))[0]);
   fireEvent.click(screen.getByRole("button", { name: "Use voucher" }));
-  const retry = await screen.findByRole("button", {
-    name: "Retry use voucher",
-  });
+  await waitFor(() => expect(writes).toHaveLength(1));
+  const dialog = screen.getByRole("dialog");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(screen.getByRole("dialog")).toBe(dialog);
   expect(
-    (screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement)
+    within(dialog).getByRole<HTMLButtonElement>("button", { name: "Cancel" })
       .disabled,
   ).toBe(true);
-  fireEvent.click(retry);
+  await act(async () => resolve());
+  await screen.findByRole("button", { name: "Retry use voucher" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await open();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Retry use voucher" }),
+  );
   await screen.findByText(/1 windows reset/);
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);

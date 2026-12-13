@@ -79,13 +79,3 @@ export function estimatedCost(
         : `$${cost.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: cost < 1 ? 4 : 2 })}`;
   return `${value}${totals.unknown_model_costs ? "+" : ""}`;
 }
-export function usageLink(scope: {
-  projectId?: string | null;
-  threadId?: string;
-}) {
-  const params = new URLSearchParams();
-  if (scope.threadId) params.set("thread_id", scope.threadId);
-  else if (scope.projectId) params.set("project_id", scope.projectId);
-  else if (scope.projectId === null) params.set("projectless", "true");
-  return `/usage${params.size ? `?${params}` : ""}`;
-}

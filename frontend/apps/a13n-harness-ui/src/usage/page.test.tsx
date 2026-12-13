@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -122,6 +123,54 @@ it("paginates without changing summary, narrows rows and restores URL filters on
   await screen.findByRole("button", { name: "Next project" });
   expect(screen.getByTestId("location").textContent).toContain("offset=25");
 });
+it("keeps table headers and identities attached to the rendered report during a group switch", async () => {
+  let resolveModel!: (response: Response) => void;
+  const model = new Promise<Response>((resolve) => {
+    resolveModel = resolve;
+  });
+  const fetch = vi.fn(async (request: Request) =>
+    new URL(request.url).searchParams.get("group_by") === "model"
+      ? model
+      : json(payload),
+  );
+  vi.stubGlobal("fetch", fetch);
+  mount();
+  const project = await screen.findByRole("button", {
+    name: "Example project",
+  });
+  fireEvent.click(screen.getByText("Models"));
+  await waitFor(() =>
+    expect(
+      fetch.mock.calls.some(([request]) =>
+        request.url.includes("group_by=model"),
+      ),
+    ).toBe(true),
+  );
+  expect(screen.getByRole("columnheader", { name: "Project" })).toBeTruthy();
+  expect(project.querySelector("svg")).toBeNull();
+  expect(screen.queryByRole("columnheader", { name: "Model" })).toBeNull();
+  await act(async () =>
+    resolveModel(
+      json({
+        ...payload,
+        groups: [
+          {
+            ...payload.groups[0],
+            key: "openai:gpt-5",
+            label: "OpenAI GPT-5",
+            model: "openai:gpt-5",
+          },
+        ],
+      }),
+    ),
+  );
+  expect(
+    await screen.findByRole("columnheader", { name: "Model" }),
+  ).toBeTruthy();
+  const displayedModel = screen.getByRole("button", { name: "OpenAI GPT-5" });
+  expect(displayedModel.querySelector("svg, img")).toBeTruthy();
+});
+
 it("retains results on refresh failure and recovers explicitly", async () => {
   let fail = false;
   vi.stubGlobal(

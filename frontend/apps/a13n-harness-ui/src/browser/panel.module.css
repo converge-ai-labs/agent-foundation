@@ -8,12 +8,6 @@
 .optionsMenu {
   width: 240px;
 }
-.menuValue {
-  margin-inline-start: auto;
-  color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
-  white-space: nowrap;
-}
 .controlOverlay {
   position: absolute;
   inset: 0;

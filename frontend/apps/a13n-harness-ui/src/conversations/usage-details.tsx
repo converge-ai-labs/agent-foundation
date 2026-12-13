@@ -470,6 +470,3 @@ export function UsageDetails({ usage }: { usage?: ThreadUsage }) {
     </div>
   );
 }
-
-export const TokenDetails = UsageDetails;
-export const CostDetails = UsageDetails;

@@ -72,7 +72,7 @@ export function RenameProject({
       const publication = await result(
         client.PUT("/api/configuration/sources/{relative_path}", {
           params: { path: { relative_path: path } },
-          body: { content },
+          body: { content, expected_source_digest: latest.source_digest },
         }),
       );
       return { ...latest, content, source_digest: publication.source_digest };

@@ -770,23 +770,6 @@
   min-height: 0;
   height: 100%;
 }
-.activityBar {
-  position: absolute;
-  top: 0;
-  right: 8px;
-  z-index: 2;
-  max-width: calc(100% - 16px);
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--a13n-surface);
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  font-size: var(--a13n-text-body);
-  color: var(--a13n-secondary);
-}
 .toolbar {
   display: flex;
   gap: 8px;
@@ -1484,10 +1467,6 @@ summary:is(:hover, :focus-visible) > .logCaret {
   flex-shrink: 0;
   border-radius: 50%;
   box-shadow: none;
-}
-.composerContext {
-  font-size: var(--a13n-text-body);
-  color: var(--harness-log-text);
 }
 .executionLoad {
   padding-block: 8px;
