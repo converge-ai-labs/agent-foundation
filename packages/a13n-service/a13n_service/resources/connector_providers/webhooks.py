@@ -95,7 +95,9 @@ async def configure(
     # Validate the adapter before claiming an operation whose upstream outcome may be unknown.
     async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "admin")
-        provider = await resolve_provider(session, actor, ConnectorProviderRow, scope, provider_id)
+        provider = await resolve_provider(
+            session, actor, ConnectorProviderRow, scope, provider_id, registry=runtime.registry
+        )
         require_match(if_match, provider.id, provider.version)
     operation_id = None
     try:

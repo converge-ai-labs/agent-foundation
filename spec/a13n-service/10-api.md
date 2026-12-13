@@ -283,18 +283,18 @@ Paths are relative to `/api/v1` unless they start at the root. `{org}` is an org
 
 `{kind}-providers` stands for each of `model-providers`, `environment-providers`, `web-providers`, `connector-providers`, `memory-providers` and `browser-providers`.
 
-| Path                                             | Methods    | Owner                                                         |
-| ------------------------------------------------ | ---------- | ------------------------------------------------------------- |
-| `/provider-types/{kind}`                         | GET        | [08](08-providers.md#provider-type-descriptions) (deployment) |
-| `/{kind}-providers`                              | GET, POST  | [04](04-resources.md#provider-resources)                      |
-| `/{kind}-providers/{provider}`                   | GET, PATCH | [04](04-resources.md#provider-resources)                      |
-| `/{kind}-providers/{provider}/test`              | POST       | [04](04-resources.md#provider-resources)                      |
-| `/model-catalog`                                 | GET        | [08](08-providers.md#model-catalog) (deployment)              |
-| `/models`                                        | GET, POST  | [04](04-resources.md#models)                                  |
-| `/models/{model}`                                | GET, PATCH | [04](04-resources.md#models)                                  |
-| `/models/{model}/pricing`                        | GET        | [04](04-resources.md#model-pricing-policy)                    |
-| `/model-providers/{provider_id}/catalog-pricing` | GET        | [08](08-providers.md#runtime-pricing-catalog)                 |
-| `/media-understanding-defaults`                  | GET, PUT   | [04](04-resources.md#models)                                  |
+| Path                                             | Methods    | Owner                                                        |
+| ------------------------------------------------ | ---------- | ------------------------------------------------------------ |
+| `/provider-types/{kind}`                         | GET        | [08](08-providers.md#provider-type-descriptions) (workspace) |
+| `/{kind}-providers`                              | GET, POST  | [04](04-resources.md#provider-resources)                     |
+| `/{kind}-providers/{provider}`                   | GET, PATCH | [04](04-resources.md#provider-resources)                     |
+| `/{kind}-providers/{provider}/test`              | POST       | [04](04-resources.md#provider-resources)                     |
+| `/model-catalog`                                 | GET        | [08](08-providers.md#model-catalog) (workspace)              |
+| `/models`                                        | GET, POST  | [04](04-resources.md#models)                                 |
+| `/models/{model}`                                | GET, PATCH | [04](04-resources.md#models)                                 |
+| `/models/{model}/pricing`                        | GET        | [04](04-resources.md#model-pricing-policy)                   |
+| `/model-providers/{provider_id}/catalog-pricing` | GET        | [08](08-providers.md#runtime-pricing-catalog)                |
+| `/media-understanding-defaults`                  | GET, PUT   | [04](04-resources.md#models)                                 |
 
 `GET /models/{model}/pricing` requires Model `read` and works on disabled models. `GET /model-providers/{provider_id}/catalog-pricing` requires workspace and Provider `read`; it accepts the exact `model_name` and an optional `model_api` (the provider type's default when omitted). Preview uses provider type and configuration and does not open credentials. Both return `{status, effective_pricing, source}` without an ETag: `priced` carries the entry and `catalog` or `custom`; `missing` (no matching catalog rate) and `off` (pricing disabled) carry null for both. Preview reports `off` for types that default to `none`.
 

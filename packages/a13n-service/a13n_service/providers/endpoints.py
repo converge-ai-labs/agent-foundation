@@ -12,8 +12,6 @@ from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolic
 from a13n_harness.providers.environment.docker.provider import DockerConnectionConfiguration
 from pydantic import BaseModel
 
-from a13n_service.providers.environment.cloudflare import Account as CloudflareAccount
-
 # A remote Docker engine's scheme, and the one its API is spoken over.
 _REMOTE_ENGINE = {"tcp": "http", "https": "https"}
 
@@ -43,15 +41,6 @@ def configured_docker_host(configuration: BaseModel) -> str | None:
     """The explicitly named engine, even when its address equals the operator default."""
     if isinstance(configuration, DockerConnectionConfiguration) and "docker_host" in configuration.model_fields_set:
         return configuration.docker_host
-    return None
-
-
-def dialed_endpoint(configuration: BaseModel) -> str | None:
-    """The endpoint named by an account, rather than inherited from the operator."""
-    if (docker_host := configured_docker_host(configuration)) is not None:
-        return engine_endpoint(docker_host)
-    if isinstance(configuration, CloudflareAccount):
-        return configuration.endpoint
     return None
 
 

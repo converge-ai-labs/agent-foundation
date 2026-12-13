@@ -1,19 +1,11 @@
+import { useProviderTypesQuery } from "../providers/discovery";
 import { useQuery } from "@tanstack/react-query";
-import { useClient } from "../../auth/context";
 import { realtimeModelApis } from "./model-options";
-import { data, type Schema } from "../../shared/api";
+import { type Schema } from "../../shared/api";
 
 export function useModelProviderDefinitions() {
-  const client = useClient();
   return useQuery({
-    queryKey: ["model-provider-types"],
-    queryFn: ({ signal }) =>
-      client.http
-        .GET("/api/v1/provider-types/{kind}", {
-          params: { path: { kind: "model" } },
-          signal,
-        })
-        .then(data),
+    ...useProviderTypesQuery("model"),
   });
 }
 

@@ -28,6 +28,7 @@ async def create_space(
             workspace_id,
             body,
             settings=runtime.settings.memory,
+            registry=runtime.registry,
         ),
     )
 
@@ -88,5 +89,6 @@ async def update_space(
             body,
             if_match=if_match,
             settings=runtime.settings.memory,
+            registry=runtime.registry,
         ),
     )

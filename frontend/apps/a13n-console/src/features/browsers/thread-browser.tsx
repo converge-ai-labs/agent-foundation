@@ -13,7 +13,6 @@ import { Link } from "react-router";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import {
-  allPages,
   data,
   ifMatch,
   representation,
@@ -27,7 +26,6 @@ import {
   invalidateConversation,
 } from "../conversations/api";
 import { useInteractiveThread } from "../conversations/transcript/run-actions";
-import { useProviderTypes } from "../providers/kind-providers";
 import { useBrowser, useBrowserOptions } from "./api";
 import { BrowserLifecycle } from "./page";
 import { BrowserViewer } from "./viewer";
@@ -296,7 +294,10 @@ function BindingForm({
   const [items, setItems] = useState(initial);
   const options = useBrowserOptions();
   const available = (options.data ?? []).filter(
-    (item) => !["deleted", "deleting", "lost"].includes(item.status),
+    (item) =>
+      !["deleted", "deleting", "lost"].includes(item.status) &&
+      item.provider_availability !== "app_disabled" &&
+      item.provider_availability !== "unavailable",
   );
   const selected = new Set(items.map((item) => item.browser_id));
   const add = available.find((item) => !selected.has(item.id));
@@ -528,28 +529,9 @@ function BrowserControl({
   const cache = useQueryClient();
   const { workspace } = useWorkspace();
   const [viewing, setViewing] = useState(false);
-  const managed = browser.source === "managed";
-  const providers = useQuery({
-    queryKey: ["browser-providers", workspace.id, "options"],
-    queryFn: ({ signal }) =>
-      allPages((cursor) =>
-        client
-          .workspace(workspace.id)
-          .GET("/api/v1/browser-providers", {
-            params: { query: { cursor, limit: 100 } },
-            signal,
-          })
-          .then(data),
-      ),
-    enabled: managed,
-  });
-  const types = useProviderTypes("browser", managed);
-  const provider = providers.data?.find(
-    (item) => item.id === browser.provider_id,
-  );
-  const definition = types.data?.items.find(
-    (item) => item.type === provider?.type,
-  );
+  const blocked =
+    browser.provider_availability === "app_disabled" ||
+    browser.provider_availability === "unavailable";
   const operation = useMutation({
     mutationFn: (action: "takeover" | "handback") =>
       client
@@ -574,19 +556,10 @@ function BrowserControl({
         {t("External CDP browsers do not provide a viewer or human control.")}
       </p>
     );
-  if (providers.isPending || types.isPending) return <Loading variant="form" />;
-  if (providers.error || types.error)
-    return (
-      <ErrorNotice
-        error={providers.error ?? types.error}
-        retry={() => {
-          void providers.refetch();
-          void types.refetch();
-        }}
-      />
-    );
-  if (!definition) return null;
-  if (!definition.supports_viewer)
+  if (
+    !browser.supports_viewer &&
+    !["draining", "human", "returning"].includes(browser.control)
+  )
     return (
       <p className="text-sm text-muted-foreground">
         {t("This browser provider does not support a viewer or human control.")}
@@ -603,16 +576,18 @@ function BrowserControl({
           })}
         </span>
         <div className="flex flex-wrap gap-2">
-          {browser.control === "automation" && browser.status === "ready" && (
-            <Button
-              size="sm"
-              loading={operation.isPending}
-              onClick={() => operation.mutate("takeover")}
-            >
-              {t("Take control")}
-            </Button>
-          )}
-          {browser.control === "human" && (
+          {!blocked &&
+            browser.control === "automation" &&
+            browser.status === "ready" && (
+              <Button
+                size="sm"
+                loading={operation.isPending}
+                onClick={() => operation.mutate("takeover")}
+              >
+                {t("Take control")}
+              </Button>
+            )}
+          {browser.control === "human" && (!blocked || viewing) && (
             <Button
               size="sm"
               variant="outline"
@@ -636,11 +611,13 @@ function BrowserControl({
           )}
         </div>
       </div>
-      {browser.control === "automation" && browser.status === "ready" && (
-        <p className="text-xs text-muted-foreground">
-          {t("Take control to pause automation in this browser.")}
-        </p>
-      )}
+      {!blocked &&
+        browser.control === "automation" &&
+        browser.status === "ready" && (
+          <p className="text-xs text-muted-foreground">
+            {t("Take control to pause automation in this browser.")}
+          </p>
+        )}
       {browser.control === "draining" && (
         <p role="status" className="text-sm text-muted-foreground">
           {t("Preparing the viewer…")}

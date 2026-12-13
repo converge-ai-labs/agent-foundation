@@ -150,6 +150,9 @@ class EnvironmentView(BaseModel):
     kind: Literal["managed", "external_http", "external"]
     client_connection: ClientConnectionObservation | None = None
     desktop_preview: Literal["supported", "connection_unsupported", "not_configured"] = "not_configured"
+    supports_stop: bool = False
+    supports_destroy: bool = False
+    provider_availability: Literal["available", "app_disabled", "unavailable"] = "available"
     organization_id: str
     workspace_id: str
     # NULL for an external target.

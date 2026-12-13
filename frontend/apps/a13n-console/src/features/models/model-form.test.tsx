@@ -1408,3 +1408,17 @@ it.each(["runtime", "directory", "warning"] as const)(
     ).toBeNull();
   },
 );
+
+it("opens an existing model read-only when its App Provider is disabled", async () => {
+  state.providers = [{ ...provider, availability: "app_disabled" }];
+  state.types = [];
+  mount({ modelKey: model.key });
+  expect(
+    await screen.findByText(/The App Plugin for this provider is disabled/),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  expect(state.PATCH).not.toHaveBeenCalled();
+  expect(
+    state.GET.mock.calls.some(([path]) => path.endsWith("/catalog-pricing")),
+  ).toBe(false);
+});

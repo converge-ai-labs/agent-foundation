@@ -81,7 +81,7 @@ async def prepare_in_session(
         .with_for_update()
     )
     if head is None:
-        model = await _model(session, actor, scope, None, preferred)
+        model = await _model(session, actor, scope, None, preferred, registry)
         body = AgentCreate(name=name, description=description, config=configuration(model))
         head = await insert_head(
             session,
@@ -166,7 +166,7 @@ async def prepare_in_session(
             await session.flush()
             await session.refresh(head)
         return agent_view(head)
-    model = await _model(session, actor, scope, current, preferred)
+    model = await _model(session, actor, scope, current, preferred, registry)
     config = await validate_config(
         session,
         actor,
@@ -191,6 +191,7 @@ async def _model(
     scope: WorkspaceScope,
     current: AgentRevisionRow | None,
     preferred: Sequence[str],
+    registry: Registry,
 ) -> str:
     """The current revision's model while usable, else the most preferred usable model, else the first by key."""
     kept = None if current is None else stored.read(AgentConfig, current.config, kind=current.KIND, id=current.id).model
@@ -206,7 +207,7 @@ async def _model(
 
     for row in sorted(rows, key=rank):
         try:
-            await resolve_model(session, actor, scope, row.key, verb="read")
+            await resolve_model(session, actor, scope, row.key, verb="read", registry=registry)
         except ServiceError:
             continue
         return row.key

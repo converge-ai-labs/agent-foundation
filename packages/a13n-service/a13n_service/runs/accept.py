@@ -385,11 +385,59 @@ async def start_run(
     scope = WorkspaceScope(thread.organization_id, thread.workspace_id)
     await require_active_workspace(session, thread.workspace_id)
     principal, revision, options = source.principal, source.revision, source.options
+    organization = await session.get_one(OrganizationRow, thread.organization_id)
+    app_activation = runtime.apps.capture(app_policy(organization.settings), organization.version)
     from a13n_service.providers.realtime import PROTOCOLS
     from a13n_service.resources.models.service import resolve_model
 
     effective = stored.require_effective(revision.config, options.overrides, revision_id=revision.definition_id)
-    model = await resolve_model(session, principal, scope, effective.model, authority=source.authority)
+    model = await resolve_model(
+        session,
+        principal,
+        scope,
+        effective.model,
+        authority=source.authority,
+        registry=runtime.registry,
+        activation=app_activation,
+    )
+    if runtime.registry.app_owners:
+        from a13n_service.resources.agents.definition import discovered_connections
+        from a13n_service.resources.agents.toolsets import web_tools
+        from a13n_service.resources.connections.runtime import resolve_connections
+        from a13n_service.runs.agent import resolve as resolve_agent
+        from a13n_service.runs.web import resolve_web
+
+        resolved = await resolve_agent(
+            session,
+            principal,
+            scope,
+            revision,
+            authority=source.authority,
+            override=options.overrides,
+            registry=runtime.registry,
+            activation=app_activation,
+        )
+        for node in resolved.agents():
+            await resolve_connections(
+                session,
+                principal,
+                scope,
+                node.config.connection_tools,
+                thread.mcp_headers,
+                authority=source.authority,
+                discovered=discovered_connections(node.config),
+                registry=runtime.registry,
+                activation=app_activation,
+            )
+            await resolve_web(
+                session,
+                principal,
+                scope,
+                web_tools(node.config.toolsets),
+                authority=source.authority,
+                registry=runtime.registry,
+                activation=app_activation,
+            )
     if (source.trigger == "realtime") != (model.config.model_api in PROTOCOLS):
         raise invalid("model", "Realtime models require a realtime conversation")
     if realtime_transport == "webrtc" and not PROTOCOLS[model.config.model_api].webrtc:
@@ -426,6 +474,8 @@ async def start_run(
         principal,
         thread,
         source.authority,
+        registry=runtime.registry,
+        activation=app_activation,
         inherited=parent if source.trigger == "resume" else None,
         handback_origin=(
             await _run(session, source.entry.origin_run_id)
@@ -443,6 +493,8 @@ async def start_run(
                 principal,
                 scope,
                 selection.template_id,
+                registry=runtime.registry,
+                activation=app_activation,
                 limit=runtime.settings.environments.managed_count,
                 provenance=AppProvenance(thread.app_id, thread.app_context) if thread.app_id else None,
             )
@@ -465,6 +517,8 @@ async def start_run(
                 thread,
                 [primary],
                 principal=principal,
+                registry=runtime.registry,
+                activation=app_activation,
                 default_session_configuration=revision.config.default_session_configuration,
             )
         elif isinstance(primary, EnvironmentMount):
@@ -475,6 +529,8 @@ async def start_run(
                 principal,
                 thread,
                 template_id=primary,
+                registry=runtime.registry,
+                activation=app_activation,
                 limit=runtime.settings.environments.managed_count,
                 session_configuration=revision.config.default_session_configuration,
             )
@@ -487,6 +543,7 @@ async def start_run(
         omit_primary=selection is not None and selection.mode == "none",
         default_session_configuration=revision.config.default_session_configuration,
         authority=source.authority,
+        activation=app_activation,
         # A desktop handback requires the original target and already holds its exclusive lock.
         recreation_limit=None if source.trigger == "desktop_handback" else runtime.settings.environments.managed_count,
     )
@@ -509,6 +566,7 @@ async def start_run(
             authority=source.authority,
             primary=has_primary(mounts),
             registry=runtime.registry,
+            activation=app_activation,
         )
     run_id = preallocated_id or new_object_id("run")
     if runtime.admission is not None:
@@ -530,13 +588,16 @@ async def start_run(
     if thread.purpose == "conversation":
         await inherit_defaults(session, thread.session_id, revision.config.memory)
     memories = await freeze_memories(
-        session, thread, revision.config.memory_mounts, limit=runtime.settings.memory.mounts_per_thread
+        session,
+        thread,
+        effective.memory_mounts,
+        limit=runtime.settings.memory.mounts_per_thread,
+        registry=runtime.registry,
+        activation=app_activation,
     )
     from a13n_service.runs.environments.contexts import prepare as prepare_context
 
     await prepare_context(session, thread)
-    organization = await session.get_one(OrganizationRow, thread.organization_id)
-    app_activation = runtime.apps.capture(app_policy(organization.settings), organization.version)
     current = await now(session)
     run = RunRow(
         id=run_id,

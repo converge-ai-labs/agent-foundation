@@ -409,6 +409,7 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
         options = stored.require(RunOptions, run.options, kind="run", id=run.id)
         app_id = run.app_id
         app_activation = stored.require(AppActivation, run.app_activation, kind="run", id=run.id)
+        app_activation.require_installed(runtime.apps)
         revision = await definitions.resolve(
             session, thread, run.agent_id, run.agent_revision_id, options.overrides, accepting=False
         )
@@ -421,8 +422,18 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
             override=options.overrides,
             registry=runtime.registry,
             catalog=catalog,
+            activation=app_activation,
         )
-        host = await resolve_host(session, run, principal, scope, resolved, authority=authority)
+        host = await resolve_host(
+            session,
+            run,
+            principal,
+            scope,
+            resolved,
+            authority=authority,
+            registry=runtime.registry,
+            activation=app_activation,
+        )
         assigned = [Offered.of(entry) for entry in await inbox.assigned_entries(session, run.id)]
         used = (await totals(session, run.id))["requests"]
         root = (await delegation(session, thread, run.id)).root_run_id
@@ -493,7 +504,6 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
         retain_tools = thread.purpose == "conversation"
         root_compaction = thread.origin != "child" and thread.agent_snapshot is None and retain_tools
         background_compaction = root_compaction and resolved.config.background_compaction.enabled
-    app_activation.require_installed(runtime.apps)
     own, base, tail = await asyncio.gather(
         checkpoints.load_state(runtime.objects, checkpoint),
         checkpoints.load_state(runtime.objects, baseline_checkpoint),
@@ -646,6 +656,8 @@ def _post_seal_model_resolver(
                 WorkspaceScope(run.organization_id, run.workspace_id),
                 model_id,
                 authority=ExecutionAuthority.model_validate(run.authority),
+                registry=runtime.registry,
+                activation=stored.require(AppActivation, run.app_activation, kind="run", id=run.id),
             )
             if (current.id, current.provider.id) != (model.id, model.provider.id):
                 raise AuthorityRevoked()

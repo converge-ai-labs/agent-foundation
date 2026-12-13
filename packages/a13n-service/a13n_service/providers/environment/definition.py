@@ -17,6 +17,7 @@ from .daytona_build import DaytonaDesktopPreparation
 from .e2b_build import E2BDesktopPreparation
 from .management import EnvironmentProvider
 from .modal_build import ModalDesktopPreparation
+from .probe import EnvironmentProbeContext, ProbeResult
 from .vercel_build import VercelDesktopPreparation
 
 
@@ -36,6 +37,8 @@ class EnvironmentManagementDefinition[C: BaseModel, K: BaseModel, E: BaseModel, 
     supports_destroy: bool = False
     requires_keepalive: bool = False
     metrics_launch: Callable[[E], bool] | None = None
+    dialed_endpoint: Callable[[C], str | None] | None = None
+    probe: Callable[[EnvironmentProbeContext[C, K]], Awaitable[ProbeResult]] | None = None
     e2b_desktop_preparation: E2BDesktopPreparation | None = None
     daytona_desktop_preparation: DaytonaDesktopPreparation | None = None
     modal_desktop_preparation: ModalDesktopPreparation | None = None
@@ -52,6 +55,8 @@ class EnvironmentManagementDefinition[C: BaseModel, K: BaseModel, E: BaseModel, 
             raise TypeError("Management requires a provider factory")
         if self.metrics_launch is not None and not callable(self.metrics_launch):
             raise TypeError("Metrics launch capability must be a recipe predicate")
+        if any(hook is not None and not callable(hook) for hook in (self.dialed_endpoint, self.probe)):
+            raise TypeError("Environment endpoint and probe hooks must be callable")
         if any(type(flag) is not bool for flag in (self.supports_stop, self.supports_destroy, self.requires_keepalive)):
             raise TypeError("Management capabilities must be booleans")
         if (
@@ -104,6 +109,8 @@ def management_definition[C: BaseModel, K: BaseModel, E: BaseModel, R](
     supports_destroy: bool = False,
     requires_keepalive: bool = False,
     metrics_launch: Callable[[E], bool] | None = None,
+    dialed_endpoint: Callable[[C], str | None] | None = None,
+    probe: Callable[[EnvironmentProbeContext[C, K]], Awaitable[ProbeResult]] | None = None,
 ) -> EnvironmentManagementDefinition[C, K, E, R]:
     return EnvironmentManagementDefinition(
         type=execution.type,
@@ -120,4 +127,6 @@ def management_definition[C: BaseModel, K: BaseModel, E: BaseModel, R](
         supports_destroy=supports_destroy,
         requires_keepalive=requires_keepalive,
         metrics_launch=metrics_launch,
+        dialed_endpoint=dialed_endpoint,
+        probe=probe,
     )

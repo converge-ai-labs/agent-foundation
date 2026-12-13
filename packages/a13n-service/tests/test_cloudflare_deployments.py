@@ -11,9 +11,9 @@ import pytest
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory, provider_error
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.ids import new_object_id
+from a13n_service.providers.environment import probe as provider_probe
 from a13n_service.resources.environment_templates.schemas import TemplateConfig, TemplateCreate
 from a13n_service.resources.environment_templates.service import insert_template, validate_config
-from a13n_service.resources.providers import probe as provider_probe
 from a13n_service.resources.providers.schemas import ProviderCreate
 from a13n_service.resources.providers.service import insert_provider, read_provider
 from a13n_service.resources.providers.tables import EnvironmentProviderRow

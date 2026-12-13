@@ -16,9 +16,10 @@ from pydantic import JsonValue
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.crypto import Envelope, SecretLocation
 from a13n_service.infra.db import now, short_session, transaction
-from a13n_service.infra.errors import conflict, not_found
+from a13n_service.infra.errors import ServiceError, conflict, not_found
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.outbound import discover_cdp_endpoint
 from a13n_service.providers.browser.definition import (
@@ -28,6 +29,7 @@ from a13n_service.providers.browser.definition import (
     LiveBrowser,
     StagedBrowserProvider,
 )
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.providers.service import ResolvedProvider, read_provider, resolve_provider
 from a13n_service.resources.providers.tables import BrowserProviderRow
 from a13n_service.runs.browsers.tables import (
@@ -39,6 +41,7 @@ from a13n_service.runs.browsers.tables import (
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow, ToolExecutionRow
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope, authorize
+from a13n_service.tenancy.provider_access import require_provider_access
 
 
 async def find(session: AsyncSession, workspace_id: str, browser_id: str, *, lock: bool = False) -> BrowserRow:
@@ -112,11 +115,22 @@ async def authorize_use(
     scope: WorkspaceScope,
     *,
     authority: ExecutionAuthority | None = None,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> None:
     authorize(actor, scope, "run", authority=authority)
     if row.source == "managed":
         assert row.provider_id is not None
-        await resolve_provider(session, actor, BrowserProviderRow, scope, row.provider_id, authority=authority)
+        await resolve_provider(
+            session,
+            actor,
+            BrowserProviderRow,
+            scope,
+            row.provider_id,
+            authority=authority,
+            registry=registry,
+            activation=activation,
+        )
 
 
 def release_intent(row: BrowserRow) -> None:
@@ -293,15 +307,25 @@ async def prepare(
     *,
     policy: EndpointPolicy | None = None,
     inspect_ready: bool = False,
+    activation: AppActivation | None = None,
 ) -> None:
     """Start allocation once. Another caller or maintenance can complete the same intent."""
     async with transaction(runtime.storage) as session:
         row = await find(session, workspace_id, browser_id, lock=True)
+        type_ = row.provider_identity.get("type") if row.source == "managed" else None
+        if isinstance(type_, str):
+            await require_provider_access(
+                session, runtime.registry, row.organization_id, "browser", type_, activation=activation
+            )
         await prepare_intent(session, row)
-    if await reconcile(runtime, workspace_id, browser_id, policy=policy, inspect_ready=inspect_ready):
+    if await reconcile(
+        runtime, workspace_id, browser_id, policy=policy, inspect_ready=inspect_ready, activation=activation
+    ):
         # A staged allocation is inert until its identity is durably recorded.
         # Continue inline so first-use callers can still get a ready Browser.
-        await reconcile(runtime, workspace_id, browser_id, policy=policy, inspect_ready=inspect_ready)
+        await reconcile(
+            runtime, workspace_id, browser_id, policy=policy, inspect_ready=inspect_ready, activation=activation
+        )
 
 
 async def reconcile(
@@ -310,6 +334,7 @@ async def reconcile(
     browser_id: str,
     *,
     inspect_ready: bool = False,
+    activation: AppActivation | None = None,
     policy: EndpointPolicy | None = None,
 ) -> Literal[True] | None:
     """Claim one lifecycle step. A timed-out create enters provider reconciliation."""
@@ -327,6 +352,21 @@ async def reconcile(
         selected = await target(session, runtime, row)
         phase, create = row.status, row.status == "creating" and not row.create_dispatched
         start = phase == "starting" and not row.start_dispatched
+        if selected.account is not None and (create or start or activation is not None):
+            try:
+                await require_provider_access(
+                    session,
+                    runtime.registry,
+                    row.organization_id,
+                    "browser",
+                    selected.account.type,
+                    activation=activation,
+                )
+            except ServiceError as exc:
+                if activation is not None or exc.code != "disabled":
+                    raise
+                # A disabled organization cannot dispatch new work. Keep the durable intent for re-enablement.
+                return
         if phase in {"creating", "starting"} and selected.account is not None and not selected.account.enabled:
             row.failure = "browser_provider_disabled"
             return
@@ -454,10 +494,19 @@ async def record_external_runtime(runtime: Runtime, selected: Target, fingerprin
 
 
 async def ready_target(
-    runtime: Runtime, workspace_id: str, browser_id: str, *, configuration: RunConfiguration | None = None
+    runtime: Runtime,
+    workspace_id: str,
+    browser_id: str,
+    *,
+    configuration: RunConfiguration | None = None,
+    activation: AppActivation | None = None,
 ) -> Target:
     await prepare(
-        runtime, workspace_id, browser_id, policy=runtime.endpoint_policy.for_run(configuration or RunConfiguration())
+        runtime,
+        workspace_id,
+        browser_id,
+        policy=runtime.endpoint_policy.for_run(configuration or RunConfiguration()),
+        activation=activation,
     )
     async with short_session(runtime.storage) as session:
         row = await find(session, workspace_id, browser_id)
@@ -467,6 +516,10 @@ async def ready_target(
         if row.expires_at is not None and row.expires_at <= await now(session):
             raise conflict("browser", browser_id, "browser_expired")
         selected = await target(session, runtime, row)
+        if selected.account is not None:
+            await require_provider_access(
+                session, runtime.registry, row.organization_id, "browser", selected.account.type, activation=activation
+            )
         if selected.account is not None and not selected.account.enabled:
             raise conflict("browser", browser_id, "browser_provider_disabled")
         return selected

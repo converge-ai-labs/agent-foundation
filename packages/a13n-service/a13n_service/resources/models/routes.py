@@ -8,7 +8,7 @@ from a13n_service.infra import reads
 from a13n_service.infra.errors import invalid
 from a13n_service.infra.http import IfMatch, PageLimit, etag_responses, key_tagged, mcp_operation, tagged
 from a13n_service.resources.models import media, read_views, service
-from a13n_service.resources.models.catalog import ModelsDevCatalog
+from a13n_service.resources.models.catalog import ModelsDevCatalog, read_scoped_catalog
 from a13n_service.resources.models.schemas import (
     MediaDefaults,
     MediaUnderstandingSelection,
@@ -125,7 +125,9 @@ async def update_model(
 )
 async def get_model_catalog(
     request: Request,
+    workspace_id: WorkspaceId,
     actor: Actor,
+    runtime: CurrentRuntime,
     provider: Annotated[
         str | None,
         Query(pattern=r"^[a-z0-9][a-z0-9_-]{0,127}$", description="Exact catalog channel ID, such as openrouter."),
@@ -151,7 +153,9 @@ async def get_model_catalog(
     Select characteristics and catalog provenance here. Models follow their exact Harness pricing channel by default.
     """
     catalog: ModelsDevCatalog = request.app.state.model_catalog
-    result = await catalog.read(provider=provider, model=model)
+    result = await read_scoped_catalog(
+        runtime.storage, actor, workspace_id, runtime.registry, catalog, provider=provider, model=model
+    )
     if section is not None:
         return read_views.detail(result, section, offset=offset, limit=text_limit, version=version, query=query)
     if offset or version:
@@ -198,6 +202,6 @@ async def replace_media_defaults(
 ) -> MediaDefaults:
     """Replaces all three kinds; each model must declare it understands its kind. Requires workspace admin."""
     replaced = await media.replace_media_defaults(
-        runtime.storage, runtime.access, actor, workspace_id, body, if_match=if_match
+        runtime.storage, runtime.access, actor, workspace_id, body, if_match=if_match, registry=runtime.registry
     )
     return tagged(response, replaced)

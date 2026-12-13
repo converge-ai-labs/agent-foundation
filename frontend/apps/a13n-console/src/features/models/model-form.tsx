@@ -1,3 +1,5 @@
+import { ProviderAppDisabledNotice } from "../providers/provider-editor";
+import { modelCatalogQuery } from "../providers/discovery";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -93,9 +95,8 @@ export function useModelDraft({
   });
   const definitions = useModelProviderDefinitions();
   const catalog = useQuery({
-    queryKey: ["model-catalog"],
+    ...modelCatalogQuery(client, workspace),
     enabled: active,
-    queryFn: ({ signal }) => api.catalog(signal),
   });
   const selectedProvider = providers.data?.find((item) => item.id === provider);
   const definition = definitions.data?.items.find(
@@ -114,6 +115,8 @@ export function useModelDraft({
     enabled:
       active &&
       !!selectedProvider &&
+      selectedProvider.availability !== "app_disabled" &&
+      !!definition &&
       !!callingApi &&
       !!modelName &&
       (draft.pricing_mode === null || draft.pricing_mode === "catalog"),
@@ -330,6 +333,13 @@ export function EditModelForm({
   const { t } = useTranslation();
   const model = useModelDraft({ resource, close, onSaved });
   const [changing, setChanging] = useState(false);
+  if (model.selectedProvider?.availability === "app_disabled")
+    return (
+      <div className={styles.modelForm}>
+        <ProviderAppDisabledNotice />
+        <FormActions dismiss pending={false} onCancel={close} />
+      </div>
+    );
   if (changing)
     return (
       <CatalogStep

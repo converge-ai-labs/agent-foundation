@@ -105,7 +105,9 @@ async def validate_config(
     )
     definition.agent_output_type(config, plugins)
     with at_field("model"):
-        model = await resolve_model(session, actor, scope, config.model, verb=verb, authority=authority)
+        model = await resolve_model(
+            session, actor, scope, config.model, verb=verb, authority=authority, registry=registry
+        )
     model_settings(model.config, model.provider, config.model_settings, registry=registry, field="model_settings")
     policy = config.subagents.dynamic
     if policy.default_model is not None and policy.default_model not in {config.model, *policy.allowed_models}:
@@ -114,14 +116,20 @@ async def validate_config(
         require_request_model(model, field="subagents.dynamic.default_model")
     for key in policy.allowed_models:
         with at_field("subagents.dynamic.allowed_models"):
-            allowed = await resolve_model(session, actor, scope, key, verb=verb, authority=authority)
+            allowed = await resolve_model(session, actor, scope, key, verb=verb, authority=authority, registry=registry)
             require_request_model(allowed, field="subagents.dynamic.allowed_models")
     if policy.default_thinking is not None:
         target = (
             model
             if policy.default_model in {None, config.model}
             else await resolve_model(
-                session, actor, scope, policy.default_model or config.model, verb=verb, authority=authority
+                session,
+                actor,
+                scope,
+                policy.default_model or config.model,
+                verb=verb,
+                authority=authority,
+                registry=registry,
             )
         )
         model_settings(
@@ -133,7 +141,9 @@ async def validate_config(
         )
     if config.reviewer is not None:
         with at_field("reviewer.model"):
-            reviewer = await resolve_model(session, actor, scope, config.reviewer.model, verb=verb, authority=authority)
+            reviewer = await resolve_model(
+                session, actor, scope, config.reviewer.model, verb=verb, authority=authority, registry=registry
+            )
         require_request_model(reviewer, field="reviewer.model")
         model_settings(
             reviewer.config,
@@ -144,12 +154,16 @@ async def validate_config(
         )
     for kind, model_id in config.media_understanding.selections().items():
         with at_field(f"media_understanding.{kind}"):
-            media = await resolve_media_model(session, actor, scope, kind, model_id, verb=verb, authority=authority)
+            media = await resolve_media_model(
+                session, actor, scope, kind, model_id, verb=verb, authority=authority, registry=registry
+            )
             model_settings(media.config, media.provider, {}, registry=registry, field=f"media_understanding.{kind}")
     types: dict[str, str] = {}
     for index, selection in enumerate(config.connection_tools):
         with at_field(f"connection_tools.{index}"):
-            types[selection.connection_id] = await validate_selection(session, actor, scope, selection)
+            types[selection.connection_id] = await validate_selection(
+                session, actor, scope, selection, registry=registry
+            )
     try:
         definition.tool_permissions(config, types)
     except ValidationError:
@@ -188,7 +202,9 @@ async def validate_config(
         # A run's thread takes default mounts at its first acceptance, which checks them then.
         for index, mount in enumerate(config.memory_mounts):
             with at_field(f"memory_mounts.{index}.memory_id"):
-                await resolve_memory(session, actor, scope, mount.memory_id, verb=verb, authority=authority)
+                await resolve_memory(
+                    session, actor, scope, mount.memory_id, verb=verb, authority=authority, registry=registry
+                )
     await subagent_graph(session, scope.workspace_id, agent_id, config)
     return config
 
@@ -425,7 +441,14 @@ async def _check_web(
                 continue
             with at_field(f"toolsets.web.tools.{operation}.config.backends.{index}"):
                 provider = await resolve_provider(
-                    session, actor, WebProviderRow, scope, provider_id, verb=verb, authority=authority
+                    session,
+                    actor,
+                    WebProviderRow,
+                    scope,
+                    provider_id,
+                    verb=verb,
+                    authority=authority,
+                    registry=registry,
                 )
                 served = registry.get("web", provider.type)
                 if operation not in web_operations(served):

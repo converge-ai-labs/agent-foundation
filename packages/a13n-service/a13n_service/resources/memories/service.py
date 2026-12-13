@@ -17,6 +17,7 @@ from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra import cursors
 from a13n_service.infra.db import Storage, advisory_lock, assign, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid
@@ -24,6 +25,7 @@ from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.labels import label_filter
 from a13n_service.infra.outbox import OutboxKind, OutboxRow, enqueue
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.memories.guidance import FileMemoryGuidance, validate_guidance
 from a13n_service.resources.memories.schemas import POSTGRES, Memory, MemoryCreate, MemoryPage, MemoryUpdate
 from a13n_service.resources.memories.store import file_format
@@ -34,6 +36,7 @@ from a13n_service.resources.rows import audit_row, find_row, given, record_updat
 from a13n_service.settings import MemorySettings
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, Verb, WorkspaceScope, authorize
+from a13n_service.tenancy.provider_access import require_provider_access
 
 PURGE: OutboxKind = "memory_purge"
 
@@ -144,7 +147,13 @@ async def _claim_namespace(session: AsyncSession, provider_id: str, namespace: s
 
 
 async def _backend(
-    session: AsyncSession, actor: Principal, scope: WorkspaceScope, memory_id: str, body: MemoryCreate
+    session: AsyncSession,
+    actor: Principal,
+    scope: WorkspaceScope,
+    memory_id: str,
+    body: MemoryCreate,
+    *,
+    registry: Registry | None = None,
 ) -> tuple[MemoryKind, str | None, str | None]:
     """The new memory's kind, provider and namespace: the Service's own store, or a claimed provider namespace."""
     if body.type == POSTGRES:
@@ -154,7 +163,7 @@ async def _backend(
         return "file", None, None
     if body.provider_id is None:
         raise invalid("provider_id", f"a {body.type} memory needs a memory provider")
-    provider = await resolve_provider(session, actor, MemoryProviderRow, scope, body.provider_id)
+    provider = await resolve_provider(session, actor, MemoryProviderRow, scope, body.provider_id, registry=registry)
     if provider.type != body.type:
         raise invalid("type", f"the memory provider is of type {provider.type}")
     namespace = body.namespace or default_namespace(memory_id)
@@ -163,21 +172,33 @@ async def _backend(
 
 
 async def create_memory(
-    storage: Storage, actor: Principal, workspace_id: str, body: MemoryCreate, *, settings: MemorySettings
+    storage: Storage,
+    actor: Principal,
+    workspace_id: str,
+    body: MemoryCreate,
+    *,
+    settings: MemorySettings,
+    registry: Registry | None = None,
 ) -> Memory:
     """A file memory with its empty store, or a record memory owning a new or adopted provider namespace; the
     provider must be enabled and usable in the workspace."""
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
-        return await insert_memory(session, actor, scope, body, settings=settings)
+        return await insert_memory(session, actor, scope, body, settings=settings, registry=registry)
 
 
 async def insert_memory(
-    session: AsyncSession, actor: Principal, scope: WorkspaceScope, body: MemoryCreate, *, settings: MemorySettings
+    session: AsyncSession,
+    actor: Principal,
+    scope: WorkspaceScope,
+    body: MemoryCreate,
+    *,
+    settings: MemorySettings,
+    registry: Registry | None = None,
 ) -> Memory:
     """Create a memory and its store inside the caller's authorized transaction."""
     memory_id = new_object_id("mem")
-    kind, provider_id, namespace = await _backend(session, actor, scope, memory_id, body)
+    kind, provider_id, namespace = await _backend(session, actor, scope, memory_id, body, registry=registry)
     if kind == "file" and "guide" in body.model_fields_set:
         raise invalid("guide", "file memories use guidance")
     if kind == "record" and body.guidance is not None:
@@ -324,12 +345,41 @@ async def resolve_memory(
     *,
     verb: Verb = "read",
     authority: ExecutionAuthority | None = None,
+    registry: Registry,
 ) -> MemoryRow:
-    """A memory of the workspace the actor may `verb`, read in the caller's session."""
+    """A standalone memory the actor may mount, read in the caller's session."""
     authorize(actor, scope, verb, authority=authority)
     row = await find_row(session, actor, MemoryRow, scope, memory_id, "read")
     await require_standalone(session, memory_id)
+    if row.provider_id is not None:
+        provider = await session.get_one(MemoryProviderRow, row.provider_id)
+        await require_provider_access(session, registry, scope.organization_id, "memory", provider.type)
     return row
+
+
+async def require_mount_providers(
+    session: AsyncSession,
+    scope: WorkspaceScope,
+    memory_ids: Sequence[str],
+    *,
+    registry: Registry | None,
+    activation: AppActivation | None = None,
+) -> None:
+    """Check record backends for an already authorized set of Memory mounts."""
+    if (
+        not memory_ids
+        or registry is None
+        or (not registry.app_owners and not (activation and activation.has_provider_types))
+    ):
+        return
+    types = await session.scalars(
+        select(MemoryProviderRow.type)
+        .join(MemoryRow, MemoryRow.provider_id == MemoryProviderRow.id)
+        .where(MemoryRow.workspace_id == scope.workspace_id, MemoryRow.id.in_(memory_ids))
+        .distinct()
+    )
+    for type_ in types:
+        await require_provider_access(session, registry, scope.organization_id, "memory", type_, activation=activation)
 
 
 async def require_standalone(session: AsyncSession, memory_id: str) -> None:

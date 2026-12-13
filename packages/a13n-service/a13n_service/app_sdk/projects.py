@@ -95,6 +95,7 @@ async def create_memory_space(
             scope,
             MemorySpaceCreate(name=name, description=description),
             settings=runtime.settings.memory,
+            registry=runtime.registry,
             provenance=AppProvenance(app_id, app_context),
         )
     ).id

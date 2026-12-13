@@ -1,3 +1,4 @@
+import { useProviderTypesQuery } from "../providers/discovery";
 import { ProviderDelete } from "../providers/provider-delete";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
@@ -46,17 +47,9 @@ import { webProviderApi } from "./api";
 type Definition = Schema["ProviderType"];
 
 function useWebProviderDefinitions(enabled = true) {
-  const client = useClient();
   return useQuery({
-    queryKey: ["web-provider-types"],
+    ...useProviderTypesQuery("web"),
     enabled,
-    queryFn: ({ signal }) =>
-      client.http
-        .GET("/api/v1/provider-types/{kind}", {
-          params: { path: { kind: "web" } },
-          signal,
-        })
-        .then(data),
   });
 }
 
@@ -133,6 +126,8 @@ export function WebProviderEditor({
   const definition = definitions.data?.items.find(
     (item) => item.type === resource.data?.value.type,
   );
+  const disabledByApp = resource.data?.value.availability === "app_disabled";
+  const viewOnly = readOnly || disabledByApp || !definition;
   return (
     <EditProviderDialog
       modalProps={state.modalProps}
@@ -141,14 +136,26 @@ export function WebProviderEditor({
       id={providerId}
       type={resource.data?.value.type}
       definition={definition?.display_name}
-      readOnly={readOnly}
+      readOnly={viewOnly}
       loading={definitions.isPending || resource.isPending}
       error={definitions.error ?? resource.error}
     >
       {definitions.data &&
         resource.data &&
-        (readOnly ? (
+        (viewOnly ? (
           <ProviderReadOnly
+            unavailable={
+              disabledByApp
+                ? "app_disabled"
+                : !definition
+                  ? "unavailable"
+                  : undefined
+            }
+            disable={
+              disabledByApp
+                ? { kind: "web", id: providerId, etag: resource.data.etag }
+                : undefined
+            }
             enabled={resource.data.value.enabled}
             credentials={webCredentialState(definition, resource.data.value)}
             onClose={() => state.setOpen(false)}

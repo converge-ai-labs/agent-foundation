@@ -1,3 +1,4 @@
+import { providerDiscoveryKey } from "../features/providers/discovery";
 import {
   Button,
   ChoiceField,
@@ -20,7 +21,7 @@ import { catalogKey, useAppCatalog, useAppPlugins } from "./registry";
 export function AppManagement() {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? "en";
-  const { organization, organizationCan } = useAccess();
+  const { organization, organizationCan, workspaces } = useAccess();
   const client = useClient();
   const cache = useQueryClient();
   const catalog = useAppCatalog();
@@ -53,8 +54,37 @@ export function AppManagement() {
         .then(data),
     onSuccess: async (inventory) => {
       const queryKey = catalogKey(inventory.id);
-      await cache.cancelQueries({ queryKey, exact: true });
+      const discovery = { queryKey: providerDiscoveryKey(inventory.id) };
+      const workspaceIds = new Set(workspaces.map((workspace) => workspace.id));
+      const resources = {
+        predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+          typeof queryKey[0] === "string" &&
+          (/^(model|environment|browser|web|connector|memory)-providers?$/.test(
+            queryKey[0],
+          ) ||
+            [
+              "browsers",
+              "environments",
+              "environment-templates",
+              "environment-provider-options",
+              "model-provider-models",
+              "model-provider-authorization",
+              "model-catalog-pricing",
+            ].includes(queryKey[0])) &&
+          queryKey.some(
+            (part) => typeof part === "string" && workspaceIds.has(part),
+          ),
+      };
+      await Promise.all([
+        cache.cancelQueries({ queryKey, exact: true }),
+        cache.cancelQueries(discovery),
+        cache.cancelQueries(resources),
+      ]);
       cache.setQueryData(queryKey, inventory);
+      await Promise.all([
+        cache.invalidateQueries(discovery),
+        cache.invalidateQueries(resources),
+      ]);
     },
   });
   const updateDefaultTheme = useMutation({
@@ -200,6 +230,13 @@ export function AppManagement() {
                     {app.distribution} · {app.version}
                     <br />
                     <span className="select-text">{app.app_id}</span>
+                    {app.provider_types?.length > 0 && (
+                      <span className="block select-text">
+                        {app.provider_types
+                          .map(({ kind, type }) => `${kind}:${type}`)
+                          .join(", ")}
+                      </span>
+                    )}
                     {apps.find((loaded) => loaded.app.app_id === app.app_id)
                       ?.error && (
                       <span className="block text-destructive">

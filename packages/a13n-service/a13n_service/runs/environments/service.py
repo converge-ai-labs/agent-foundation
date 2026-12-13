@@ -64,6 +64,7 @@ from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tables import ThreadRow
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal
+from a13n_service.tenancy.provider_access import organization_policy, require_provider_access
 
 
 async def list_environments(
@@ -95,7 +96,8 @@ async def list_environments(
             cursor=cursor,
             limit=limit,
         )
-    items = [environment_view(row) for row in rows]
+        policy = await organization_policy(session, scope.organization_id) if runtime.registry.app_owners else None
+    items = [environment_view(row, runtime.registry, policy) for row in rows]
     await runtime.client_connections.observe(items)
     return EnvironmentPage(items=items, next_cursor=next_cursor)
 
@@ -105,7 +107,8 @@ async def get_environment(
 ) -> EnvironmentView:
     async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
-        view = environment_view(await find(session, scope, environment_id))
+        policy = await organization_policy(session, scope.organization_id) if runtime.registry.app_owners else None
+        view = environment_view(await find(session, scope, environment_id), runtime.registry, policy)
     await runtime.client_connections.observe([view])
     return view
 
@@ -126,6 +129,7 @@ async def reserve_environment(
                 scope,
                 body.template_id,
                 limit=limit,
+                registry=runtime.registry,
                 name=body.name,
                 recipe_overrides=body.recipe_overrides.model_dump(mode="json", exclude_unset=True) or None,
                 idle_policy=body.idle_policy,
@@ -134,7 +138,7 @@ async def reserve_environment(
         await begin(session, environment, "creating")
         await session.flush()
         audit(session, actor, environment, "create")
-        return environment_view(environment)
+        return environment_view(environment, runtime.registry)
 
 
 async def register_external(
@@ -169,7 +173,7 @@ async def register_external(
         await session.flush()
         audit(session, actor, environment, "register")
         publish_event(session, runtime, environment, "ready", origin="register")
-        return environment_view(environment)
+        return environment_view(environment, runtime.registry)
 
 
 async def select_metrics_source(
@@ -188,7 +192,7 @@ async def select_metrics_source(
         if await select_source(session, actor, environment, body.metrics_data_source_id, body.metrics_labels):
             await session.flush()
             audit(session, actor, environment, "metrics_binding.update")
-        return environment_view(environment)
+        return environment_view(environment, runtime.registry)
 
 
 async def update_environment(
@@ -238,7 +242,7 @@ async def update_environment(
         if assign(environment, changes):
             await session.flush()
             audit(session, actor, environment, "update")
-        return environment_view(environment)
+        return environment_view(environment, runtime.registry)
 
 
 async def _reconnect(
@@ -274,7 +278,7 @@ async def _reconnect(
             environment.name = body.name
         await session.flush()
         audit(session, actor, environment, "update")
-        return environment_view(environment)
+        return environment_view(environment, runtime.registry)
 
 
 async def set_debug_hold(
@@ -320,7 +324,7 @@ async def stop_environment(
         await begin(session, environment, "stopping", environment_hooks=runtime.environment_hooks)
         await session.flush()
         audit(session, actor, environment, "stop")
-        return environment_view(environment)
+        return environment_view(environment, runtime.registry)
 
 
 async def start_environment(
@@ -338,10 +342,13 @@ async def start_environment(
             raise conflict("environment", environment.id, "environment_provider_unavailable")
         if not runtime.registry.get("environment", environment.provider_identity["type"]).supports_stop:
             raise conflict("environment", environment.id, "start_unsupported")
+        await require_provider_access(
+            session, runtime.registry, environment.organization_id, "environment", environment.provider_identity["type"]
+        )
         await begin(session, environment, "starting", environment_hooks=runtime.environment_hooks)
         await session.flush()
         audit(session, actor, environment, "start")
-        return environment_view(environment)
+        return environment_view(environment, runtime.registry)
 
 
 async def delete_environment(
@@ -370,7 +377,7 @@ async def delete_environment(
         require_match(if_match, environment.id, environment.version)
         require_manager(actor, scope, environment)
         if environment.status in {"deleting", "deleted"}:
-            return environment_view(environment)
+            return environment_view(environment, runtime.registry)
         if threads and unusable(environment):
             await session.execute(
                 delete(ThreadEnvironmentRow).where(
@@ -405,7 +412,7 @@ async def delete_environment(
             await begin(session, environment, "deleting", environment_hooks=runtime.environment_hooks)
         await session.flush()
         audit(session, actor, environment, "delete")
-        return environment_view(environment)
+        return environment_view(environment, runtime.registry)
 
 
 async def check_computer(runtime: Runtime, actor: Principal, workspace_id: str, environment_id: str) -> ComputerCheck:
@@ -423,7 +430,9 @@ async def check_computer(runtime: Runtime, actor: Principal, workspace_id: str, 
             target = Target(environment.id, external.account(environment), {}, None)
         else:
             assert environment.provider_id is not None
-            provider = await resolve_provider(session, actor, EnvironmentProviderRow, scope, environment.provider_id)
+            provider = await resolve_provider(
+                session, actor, EnvironmentProviderRow, scope, environment.provider_id, registry=runtime.registry
+            )
             if environment.provider_identity != provider_identity(runtime.registry, provider):
                 raise conflict("environment", environment.id, "provider_identity_changed")
             handle = Handle.model_validate(environment.handle)

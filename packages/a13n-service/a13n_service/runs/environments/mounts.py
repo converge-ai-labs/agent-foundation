@@ -12,17 +12,21 @@ from a13n_harness.environment.models import EnvironmentPermissionSet
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.app_provenance import AppProvenance
 from a13n_service.infra.audit import record
 from a13n_service.infra.db import Storage, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, not_found
 from a13n_service.infra.http import require_match
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents import stored
 from a13n_service.resources.agents.schemas import ChildEnvironmentPolicy
 from a13n_service.resources.agents.service import load_revision
 from a13n_service.resources.egress_credentials.service import validate_references
 from a13n_service.resources.environment_instances.access import lock_environment_rows, lock_environments
 from a13n_service.resources.environment_instances.access import require_usable as require_usable
+from a13n_service.resources.providers.service import resolve_provider
+from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.environments import bindings
 from a13n_service.runs.environments.clients.tables import ClientSettingsRow
 from a13n_service.runs.environments.events import publish_after_commit as publish_event
@@ -158,6 +162,8 @@ async def mount_environments(
     principal: Principal,
     default_session_configuration: SessionConfiguration | None = None,
     run_primary_id: str | None = None,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> list[ThreadEnvironmentRow]:
     """Add desired mounts under the caller's thread lock: each name and instance new to the thread, at most
     `MAX_MOUNTS` in all, and each instance usable by the principal. Lock an existing first-Run primary
@@ -177,8 +183,13 @@ async def mount_environments(
     ids = [mount.environment_id for mount in mounts]
     if run_primary_id is not None:
         ids.append(run_primary_id)
-    await lock_environments(session, thread.workspace_id, ids, principal_id=principal.id)
+    locked = {
+        row.id: row for row in await lock_environments(session, thread.workspace_id, ids, principal_id=principal.id)
+    }
     for mount in mounts:
+        await require_mount_provider(
+            session, principal, locked[mount.environment_id], registry=registry, activation=activation
+        )
         if mount.session_configuration is not None:
             await validate_references(
                 session,
@@ -210,6 +221,32 @@ async def mount_environments(
     return rows
 
 
+async def require_mount_provider(
+    session: AsyncSession,
+    principal: Principal,
+    environment: EnvironmentRow,
+    *,
+    registry: Registry | None,
+    activation: AppActivation | None = None,
+    authority: ExecutionAuthority | None = None,
+) -> None:
+    if (
+        registry is not None
+        and (registry.app_owners or (activation and activation.has_provider_types))
+        and environment.provider_id is not None
+    ):
+        await resolve_provider(
+            session,
+            principal,
+            EnvironmentProviderRow,
+            WorkspaceScope(environment.organization_id, environment.workspace_id),
+            environment.provider_id,
+            registry=registry,
+            activation=activation,
+            authority=authority,
+        )
+
+
 async def reserve_primary(
     session: AsyncSession,
     principal: Principal,
@@ -218,6 +255,8 @@ async def reserve_primary(
     template_id: str,
     limit: int,
     session_configuration: SessionConfiguration | None = None,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> EnvironmentRow:
     """Reserve the primary under the Thread lock."""
     scope = WorkspaceScope(thread.organization_id, thread.workspace_id)
@@ -227,6 +266,8 @@ async def reserve_primary(
         scope,
         template_id,
         limit=limit,
+        registry=registry,
+        activation=activation,
         provenance=AppProvenance(thread.app_id, thread.app_context) if thread.app_id else None,
     )
     await bindings.ensure(session, thread, environment.id, "default", session_configuration)
@@ -278,15 +319,28 @@ async def _recover_primary(
     mount: ThreadEnvironmentRow,
     latest: EnvironmentRow,
     limit: int,
+    activation: AppActivation | None = None,
 ) -> None:
     scope = WorkspaceScope(thread.organization_id, thread.workspace_id)
     if confirmed_loss(latest) or _idle_retired_replacement(latest):
         if latest.template_id is None:
-            latest = await reserve_inline(session, principal, scope, latest, registry=runtime.registry, limit=limit)
+            latest = await reserve_inline(
+                session, principal, scope, latest, registry=runtime.registry, limit=limit, activation=activation
+            )
         else:
-            latest = await reserve(session, principal, scope, latest.template_id, limit=limit, replaces=latest)
+            latest = await reserve(
+                session,
+                principal,
+                scope,
+                latest.template_id,
+                limit=limit,
+                replaces=latest,
+                registry=runtime.registry,
+                activation=activation,
+            )
         publish_event(session, runtime, latest, "recreated")
     require_usable(latest, principal.id)
+    await require_mount_provider(session, principal, latest, registry=runtime.registry, activation=activation)
     record(
         session,
         scope,
@@ -314,6 +368,7 @@ async def freeze_mounts(
     omit_primary: bool = False,
     default_session_configuration: SessionConfiguration | None = None,
     authority: ExecutionAuthority | None = None,
+    activation: AppActivation | None = None,
 ) -> list[dict]:
     """Freeze desired mounts with an optional Run-only primary; lock only the selected instances in ID order."""
     # Read recovery eligibility with the desired mount so its successor joins the same ID-ordered lock set.
@@ -349,9 +404,14 @@ async def freeze_mounts(
             and (confirmed_loss(environment) or _idle_retired_replacement(environment))
         ):
             assert isinstance(mount, ThreadEnvironmentRow) and recreation_limit is not None
-            await _recover_primary(session, runtime, principal, thread, mount, locked[recovery_id], recreation_limit)
+            await _recover_primary(
+                session, runtime, principal, thread, mount, locked[recovery_id], recreation_limit, activation
+            )
         else:
             require_usable(environment, principal.id)
+            await require_mount_provider(
+                session, principal, environment, registry=runtime.registry, activation=activation, authority=authority
+            )
 
     return await admit_mounts(
         session,
@@ -491,7 +551,14 @@ def _audit(
 
 
 async def add_mount(
-    storage: Storage, actor: Principal, workspace_id: str, thread_id: str, body: MountCreate, *, if_match: str | None
+    storage: Storage,
+    actor: Principal,
+    workspace_id: str,
+    thread_id: str,
+    body: MountCreate,
+    *,
+    if_match: str | None,
+    registry: Registry | None = None,
 ) -> tuple[MountView, int]:
     """Mount an environment for the thread's later runs; returns the mount and the new thread version.
 
@@ -502,7 +569,7 @@ async def add_mount(
         thread = await get_thread(session, scope.workspace_id, thread_id, lock=True)
         require_match(if_match, thread.id, thread.version)
         require_open(thread)
-        [mount] = await mount_environments(session, thread, [body], principal=actor)
+        [mount] = await mount_environments(session, thread, [body], principal=actor, registry=registry)
         _audit(session, actor, thread, "create", mount.name, mount.environment_id)
         await refresh_version(session, thread)
         environment = await session.get(EnvironmentRow, mount.environment_id)

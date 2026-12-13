@@ -25,6 +25,7 @@ from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import ColumnElement, SQLColumnExpression, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation, AppPolicy
 from a13n_service.infra import cursors
 from a13n_service.infra.crypto import Envelope, KeyRing, SecretLocation
 from a13n_service.infra.db import Storage, assign, short_session, transaction
@@ -43,6 +44,7 @@ from a13n_service.resources.providers.probe import probe, supports_probe
 from a13n_service.resources.providers.schemas import (
     Credential,
     Provider,
+    ProviderAvailability,
     ProviderCreate,
     ProviderPage,
     ProviderTest,
@@ -62,6 +64,14 @@ from a13n_service.settings import Providers
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, Verb, WorkspaceScope
 from a13n_service.tenancy.cloudflare_deployments import DeploymentRow
+from a13n_service.tenancy.provider_access import (
+    organization_policy,
+    provider_available,
+    require_provider_access,
+    require_provider_available,
+)
+
+CORE_ONLY = AppPolicy()
 
 MANUAL_CLOUDFLARE_UNSUPPORTED = "manual_cloudflare_provider_unsupported"
 
@@ -89,8 +99,19 @@ class ResolvedProvider:
         }
 
 
-def provider_view(row: ProviderRow, *, managed: bool = False) -> Provider:
+def provider_view(
+    row: ProviderRow, *, registry: Registry | None = None, app_policy: AppPolicy = CORE_ONLY, managed: bool = False
+) -> Provider:
+    kind = row.PROVIDER_KIND
+    owner = None if registry is None else registry.owner_app_id(kind, row.type)
+    availability: ProviderAvailability = "available"
+    if owner is not None and owner not in app_policy.enabled:
+        availability = "app_disabled"
+    elif registry is not None and row.type not in registry.catalog(kind):
+        availability = "unavailable"
     return Provider(
+        owner_app_id=owner,
+        availability=availability,
         id=row.id,
         organization_id=row.organization_id,
         workspace_id=row.workspace_id,
@@ -124,7 +145,9 @@ async def create_provider[R: ProviderRow](
         if row_type.PROVIDER_KIND == "environment" and body.type == "cloudflare":
             raise invalid("type", "Cloudflare providers are created through /api/v1/cloudflare-deployments")
         row = await insert_provider(session, actor, row_type, scope, body, registry=registry, keys=keys)
-        return provider_view(row)
+        return provider_view(
+            row, registry=registry, app_policy=await organization_policy(session, scope.organization_id)
+        )
 
 
 async def insert_provider[R: ProviderRow](
@@ -138,6 +161,7 @@ async def insert_provider[R: ProviderRow](
     keys: KeyRing,
 ) -> R:
     """Validate, encrypt, insert and audit in the caller's authorized transaction; None is the system actor."""
+    await require_provider_access(session, registry, scope.organization_id, row_type.PROVIDER_KIND, body.type)
     definition = registry.get(row_type.PROVIDER_KIND, body.type)
     config = _validated_config(
         definition, body.config, body.credential, stored_credential=False, header_names=body.extra_headers.keys()
@@ -163,7 +187,13 @@ async def insert_provider[R: ProviderRow](
 
 
 async def get_provider[R: ProviderRow](
-    storage: Storage, actor: Principal, row_type: type[R], workspace_id: str, provider_id: str
+    storage: Storage,
+    actor: Principal,
+    row_type: type[R],
+    workspace_id: str,
+    provider_id: str,
+    *,
+    registry: Registry | None = None,
 ) -> Provider:
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
@@ -173,11 +203,23 @@ async def get_provider[R: ProviderRow](
             and row.type == "cloudflare"
             and bool(await session.scalar(select(DeploymentRow.id).where(DeploymentRow.provider_id == row.id)))
         )
-        return provider_view(row, managed=managed)
+        selection = (
+            await organization_policy(session, scope.organization_id)
+            if registry and registry.app_owners
+            else AppPolicy()
+        )
+        return provider_view(row, registry=registry, app_policy=selection, managed=managed)
 
 
 async def list_providers[R: ProviderRow](
-    storage: Storage, actor: Principal, row_type: type[R], workspace_id: str, *, limit: int, cursor: str | None
+    storage: Storage,
+    actor: Principal,
+    row_type: type[R],
+    workspace_id: str,
+    *,
+    limit: int,
+    cursor: str | None,
+    registry: Registry | None = None,
 ) -> ProviderPage:
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
@@ -200,8 +242,16 @@ async def list_providers[R: ProviderRow](
             if candidates
             else set()
         )
+        selection = (
+            await organization_policy(session, scope.organization_id)
+            if registry and registry.app_owners
+            else AppPolicy()
+        )
         return ProviderPage(
-            items=[provider_view(row, managed=row.id in managed) for row in rows], next_cursor=next_cursor
+            items=[
+                provider_view(row, registry=registry, app_policy=selection, managed=row.id in managed) for row in rows
+            ],
+            next_cursor=next_cursor,
         )
 
 
@@ -221,6 +271,14 @@ async def update_provider[R: ProviderRow](
 ) -> Provider:
     replaces_credential = body.credential is not MISSING
     supplied_credential = None if body.credential is MISSING else body.credential
+    downgrade = bool(body.model_fields_set) and (
+        body.name is MISSING
+        and body.config is MISSING
+        and (body.enabled is MISSING or body.enabled is False)
+        and (body.credential is MISSING or body.credential is None)
+        and (body.extra_headers is MISSING or all(value is None for value in body.extra_headers.values()))
+    )
+    kind = row_type.PROVIDER_KIND
     verified_version = None
     provider = None
     binding = None
@@ -229,7 +287,13 @@ async def update_provider[R: ProviderRow](
             scope = await workspace_scope(session, actor, workspace_id, "write")
             row = await find_row(session, actor, row_type, scope, provider_id, "write")
             require_match(if_match, row.id, row.version)
-            if row.event_webhook_id is not None:
+            selection = (
+                await organization_policy(session, scope.organization_id) if registry.app_owners else AppPolicy()
+            )
+            available = provider_available(registry, kind, row.type, selection)
+            if not downgrade:
+                require_provider_available(registry, kind, row.type, selection)
+            if available and row.event_webhook_id is not None:
                 await workspace_scope(session, actor, workspace_id, "admin")
                 if policy is None or settings is None:
                     raise conflict(row.KIND, row.id, "event_binding_verification_required")
@@ -259,12 +323,17 @@ async def update_provider[R: ProviderRow](
         scope = await workspace_scope(session, actor, workspace_id, "read")
         row = await find_row(session, actor, row_type, scope, provider_id, "write", lock=True)
         require_match(if_match, row.id, row.version)
+        selection = await organization_policy(session, scope.organization_id) if registry.app_owners else AppPolicy()
+        available = provider_available(registry, kind, row.type, selection)
+        if not downgrade:
+            require_provider_available(registry, kind, row.type, selection)
         if verified_version is not None and row.version != verified_version:
             raise conflict(row.KIND, row.id, "provider_changed")
         if isinstance(row, ConnectorProviderRow) and row.event_operation is not None:
             raise conflict(row.KIND, row.id, "event_operation_in_progress")
         if (
             isinstance(row, ConnectorProviderRow)
+            and available
             and row.event_webhook_id is not None
             and (replaces_credential or body.config is not MISSING)
             and verified_version is None
@@ -282,7 +351,7 @@ async def update_provider[R: ProviderRow](
                     raise conflict(row.KIND, row.id, "managed_cloudflare_provider")
         headers = _updated_headers(keys, row, updates)
         config = row.config if body.config is MISSING else body.config
-        if body.config is not MISSING or replaces_credential or updates:
+        if available and (body.config is not MISSING or replaces_credential or updates):
             config = _validated_config(
                 registry.get(row_type.PROVIDER_KIND, row.type),
                 config,
@@ -296,8 +365,8 @@ async def update_provider[R: ProviderRow](
         if replaces_credential and (supplied_credential is not None or row.credential is not None):
             row.credential = None if supplied_credential is None else _protect(keys, row, supplied_credential)
             changed.append("credential")
-        if isinstance(row, ModelProviderRow):
-            oauth = registry.get("model", row.type).oauth
+        if isinstance(row, ModelProviderRow) and (definition := registry.models.get(row.type)) is not None:
+            oauth = definition.oauth
             # Google Provider config is inference-only. Its OAuth registration is a separate credential.
             if oauth is not None and (replaces_credential or (config_changed and oauth.scheme != GOOGLE_SCHEME)):
                 oauth_row = await session.get(ModelProviderOAuthRow, row.id, with_for_update=True)
@@ -315,7 +384,7 @@ async def update_provider[R: ProviderRow](
         changed += assign(row, {"extra_headers": headers, **given(body, "name", "enabled")})
         if record_update(session, actor, row, changed):
             await session.flush()
-        return provider_view(row, managed=managed is not None)
+        return provider_view(row, registry=registry, app_policy=selection, managed=managed is not None)
 
 
 async def test_provider[R: ProviderRow](
@@ -334,6 +403,7 @@ async def test_provider[R: ProviderRow](
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
         row = await find_row(session, actor, row_type, scope, provider_id, "run")
+        await require_provider_access(session, registry, scope.organization_id, row_type.PROVIDER_KIND, row.type)
         provider = await _resolve_row(session, row)
     result = await probe(
         registry,
@@ -360,6 +430,8 @@ async def resolve_provider[R: ProviderRow](
     *,
     verb: Verb = "run",
     authority: ExecutionAuthority | None = None,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> ResolvedProvider:
     """An enabled provider of the workspace, read in the caller's short session."""
     row = await usable_row(
@@ -372,6 +444,10 @@ async def resolve_provider[R: ProviderRow](
         authority=authority,
         key_share=row_type.PROVIDER_KIND in {"web", "environment"},
     )
+    if registry is not None:
+        await require_provider_access(
+            session, registry, scope.organization_id, row_type.PROVIDER_KIND, row.type, activation=activation
+        )
     return await _resolve_row(session, row)
 
 
@@ -392,8 +468,25 @@ async def _resolve_row(session: AsyncSession, row: ProviderRow) -> ResolvedProvi
     return resolved_provider(row, managed_deployment=managed)
 
 
-def list_provider_types(registry: Registry, kind: ProviderKind) -> ProviderTypePage:
-    return ProviderTypePage(items=[_describe(registry, definition) for definition in registry.types(kind)])
+def list_provider_types(registry: Registry, kind: ProviderKind, policy: AppPolicy = CORE_ONLY) -> ProviderTypePage:
+    return ProviderTypePage(
+        items=[
+            _describe(registry, definition).model_copy(
+                update={"owner_app_id": registry.owner_app_id(kind, definition.type)}
+            )
+            for definition in registry.types(kind)
+            if provider_available(registry, kind, definition.type, policy)
+        ]
+    )
+
+
+async def scoped_provider_types(
+    storage: Storage, actor: Principal, workspace_id: str, registry: Registry, kind: ProviderKind
+) -> ProviderTypePage:
+    async with short_session(storage) as session:
+        scope = await workspace_scope(session, actor, workspace_id, "read")
+        selection = await organization_policy(session, scope.organization_id)
+    return list_provider_types(registry, kind, selection)
 
 
 def _validated_config(

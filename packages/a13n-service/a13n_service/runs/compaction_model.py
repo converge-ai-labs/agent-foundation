@@ -16,6 +16,7 @@ from a13n_logging import exception_details, get_logger
 from pydantic_ai.direct import model_request
 from pydantic_ai.models import ModelRequestContext
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.db import lock, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.resources.models.runtime import open_model
@@ -73,6 +74,8 @@ class _CallCheck:
                 selected.model.provider.id,
                 verb="run",
                 authority=ExecutionAuthority.model_validate(run.authority),
+                registry=runtime.registry,
+                activation=AppActivation.model_validate(run.app_activation),
             )
             if selected.limit is not None:
                 await request_budget.reserve(

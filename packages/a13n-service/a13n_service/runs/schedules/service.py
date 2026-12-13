@@ -121,7 +121,9 @@ async def validate_invocation(
     if len(invocation.memories) > runtime.settings.memory.mounts_per_thread:
         raise invalid("invocation.memories", "memory_mount_limit")
     for mount in invocation.memories:
-        await resolve_memory(session, actor, scope, mount.memory_id, verb="run", authority=authority)
+        await resolve_memory(
+            session, actor, scope, mount.memory_id, verb="run", authority=authority, registry=runtime.registry
+        )
 
 
 def _require_invocation_target(invocation: ScheduleInvocation, *, new_thread: bool) -> None:
@@ -167,7 +169,9 @@ async def resolve_target(
     thread = new_thread(owner, mcp_headers={})
     session.add(thread)
     await session.flush()
-    await mount_memories(session, thread, invocation.memories, limit=runtime.settings.memory.mounts_per_thread)
+    await mount_memories(
+        session, thread, invocation.memories, limit=runtime.settings.memory.mounts_per_thread, registry=runtime.registry
+    )
     return owner.id, thread.id
 
 

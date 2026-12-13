@@ -1,5 +1,7 @@
 """Built-in Browser definitions bound to operator-owned local runtime settings."""
 
+from pathlib import Path
+
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from docker import DockerClient
 from pydantic import BaseModel, model_validator
@@ -10,7 +12,9 @@ from a13n_service.providers.browser.selfhost import Recipe, blocking
 from a13n_service.settings import Browsers
 
 
-def builtins(settings: Browsers, response_bytes: int = 16777216) -> tuple[BrowserProviderDefinition, ...]:
+def builtins(
+    settings: Browsers, response_bytes: int = 16777216, *, include_unconfigured: bool = False
+) -> tuple[BrowserProviderDefinition, ...]:
     async def open_browserbase(
         config: cloud.BrowserbaseConfiguration, credential: cloud.CloudCredential | None, policy: EndpointPolicy
     ):
@@ -77,7 +81,7 @@ def builtins(settings: Browsers, response_bytes: int = 16777216) -> tuple[Browse
         ),
     ]
     clusters = settings.kubernetes_clusters
-    if clusters:
+    if clusters or include_unconfigured:
 
         class Configuration(kubernetes.Configuration):
             @model_validator(mode="after")
@@ -103,9 +107,10 @@ def builtins(settings: Browsers, response_bytes: int = 16777216) -> tuple[Browse
                 supports_resize=True,
             )
         )
-    if settings.root is None:
+    if settings.root is None and not include_unconfigured:
         return tuple(definitions)
-    root = settings.root
+    # Unconfigured definitions are constructed only to reserve their type names.
+    root = settings.root or Path(".")
 
     async def open_docker(config: docker.Configuration, credential: BaseModel | None, policy: EndpointPolicy):
         client = await blocking(
@@ -130,7 +135,7 @@ def builtins(settings: Browsers, response_bytes: int = 16777216) -> tuple[Browse
             supports_resize=True,
         )
     )
-    if settings.native_enabled:
+    if settings.native_enabled or include_unconfigured:
         definitions.append(
             BrowserProviderDefinition(
                 type="native",

@@ -5,21 +5,21 @@ Definitions are the Harness's own, or the Service's qualification of one, so the
 """
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Literal, overload
 
 from a13n_harness.providers.catalog import ProviderCatalog
 from a13n_harness.providers.connector.definition import ConnectorProviderDefinition
-from a13n_harness.providers.definition import ProviderDefinition
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.memory.definition import MemoryProviderDefinition
 from a13n_harness.providers.model.definition import ModelProviderDefinition
 from a13n_harness.providers.web.definition import WebProviderDefinition
-from pydantic import JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 from a13n_service.infra.errors import ServiceError
 from a13n_service.providers.browser.definition import BrowserProviderDefinition
-from a13n_service.providers.endpoints import check_endpoint, dialed_endpoint
+from a13n_service.providers.endpoints import check_endpoint
 from a13n_service.providers.environment.definition import EnvironmentManagementDefinition
 from a13n_service.providers.environment.recipes import TemplateRecipe as TemplateRecipe
 from a13n_service.providers.model_settings import (
@@ -30,10 +30,43 @@ from a13n_service.providers.model_settings import (
 )
 from a13n_service.providers.realtime import PROTOCOLS
 
-type RegisteredProvider = ProviderDefinition
+type RegisteredProvider = (
+    ModelProviderDefinition
+    | EnvironmentManagementDefinition
+    | ConnectorProviderDefinition
+    | WebProviderDefinition
+    | MemoryProviderDefinition
+    | BrowserProviderDefinition
+)
 
 type ProviderKind = Literal["model", "environment", "connector", "web", "memory", "browser"]
 type WebOperation = Literal["search", "scrape"]
+
+
+class ProviderTypeRef(BaseModel):
+    """Public identity of a Provider definition, without its schemas or callbacks."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    kind: ProviderKind
+    type: str
+
+    @classmethod
+    def of(cls, definition: RegisteredProvider) -> "ProviderTypeRef":
+        match definition:
+            case ModelProviderDefinition():
+                return cls(kind="model", type=definition.type)
+            case EnvironmentManagementDefinition():
+                return cls(kind="environment", type=definition.type)
+            case ConnectorProviderDefinition():
+                return cls(kind="connector", type=definition.type)
+            case WebProviderDefinition():
+                return cls(kind="web", type=definition.type)
+            case MemoryProviderDefinition():
+                return cls(kind="memory", type=definition.type)
+            case BrowserProviderDefinition():
+                return cls(kind="browser", type=definition.type)
+            case _:
+                raise ValueError(f"Unsupported provider definition: {type(definition).__name__}")
 
 
 def web_operations(definition: WebProviderDefinition) -> tuple[WebOperation, ...]:
@@ -56,6 +89,7 @@ class Registry:
     # The settings schema of each calling API a model type offers, derived once, at assembly.
     model_settings: Mapping[str, Mapping[str, JsonValue]]
     auto_prompt_cache: AutoPromptCachePolicy = DEFAULT_AUTO_PROMPT_CACHE
+    app_owners: Mapping[ProviderTypeRef, str] = field(default_factory=lambda: MappingProxyType({}))
 
     @classmethod
     def of(
@@ -63,6 +97,8 @@ class Registry:
         definitions: Iterable[RegisteredProvider],
         *,
         auto_prompt_cache: AutoPromptCachePolicy = DEFAULT_AUTO_PROMPT_CACHE,
+        app_providers: Iterable[tuple[str, RegisteredProvider]] = (),
+        reserved: Iterable[ProviderTypeRef] = (),
     ) -> "Registry":
         """Group definitions by domain; a duplicate type within a domain or an unknown domain fails assembly.
 
@@ -74,7 +110,20 @@ class Registry:
         web: list[WebProviderDefinition] = []
         memory: list[MemoryProviderDefinition] = []
         browsers: list[BrowserProviderDefinition] = []
-        for definition in definitions:
+        core = tuple(definitions)
+        apps = tuple(app_providers)
+        reserved_types = {*reserved, *(ProviderTypeRef.of(definition) for definition in core)}
+        owners: dict[ProviderTypeRef, str] = {}
+        for app_id, definition in apps:
+            ref = ProviderTypeRef.of(definition)
+            if ref in reserved_types:
+                raise ValueError(f"App {app_id} Provider type {ref.kind}:{ref.type} is reserved")
+            if ref in owners:
+                raise ValueError(f"Duplicate Provider type {ref.kind}:{ref.type} in Apps {owners[ref]} and {app_id}")
+            if isinstance(definition, ModelProviderDefinition) and definition.oauth is not None:
+                raise ValueError(f"App {app_id} Model Provider {ref.type} cannot declare OAuth")
+            owners[ref] = app_id
+        for definition in (*core, *(definition for _, definition in apps)):
             match definition:
                 case ModelProviderDefinition():
                     models.append(definition)
@@ -89,7 +138,7 @@ class Registry:
                 case BrowserProviderDefinition():
                     browsers.append(definition)
                 case _:
-                    raise ValueError(f"Unsupported provider domain: {definition.DOMAIN}")
+                    raise ValueError(f"Unsupported provider definition: {type(definition).__name__}")
         apis = {api for definition in models for api in definition.supported_model_apis}
         apis.update(
             api for api, protocol in PROTOCOLS.items() if any(model.type == protocol.provider for model in models)
@@ -103,7 +152,11 @@ class Registry:
             ProviderCatalog(browsers),
             {api: settings_schema(api) for api in sorted(apis)},
             auto_prompt_cache=auto_prompt_cache,
+            app_owners=MappingProxyType(owners),
         )
+
+    def owner_app_id(self, kind: ProviderKind, type_: str) -> str | None:
+        return self.app_owners.get(ProviderTypeRef(kind=kind, type=type_))
 
     def catalog(self, kind: ProviderKind) -> Mapping[str, RegisteredProvider]:
         match kind:
@@ -162,7 +215,9 @@ class Registry:
         """The URL of the endpoint an environment account names that Service processes dial, a remote Docker
         engine; None when the account reaches only a backend the operator chose."""
         definition = self.get("environment", type_)
-        return dialed_endpoint(definition.configuration_model.model_validate(config))
+        if definition.dialed_endpoint is None:
+            return None
+        return definition.dialed_endpoint(definition.configuration_model.model_validate(config))
 
     async def check_environment_endpoint(
         self, type_: str, config: Mapping[str, JsonValue], policy: EndpointPolicy

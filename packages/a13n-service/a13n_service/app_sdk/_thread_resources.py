@@ -92,6 +92,7 @@ async def _require_quiescent(session: AsyncSession, threads: list[ThreadRow]) ->
 
 async def _replace_primary(
     session: AsyncSession,
+    runtime: Runtime,
     actor: Principal,
     thread: ThreadRow,
     target: str | None,
@@ -154,7 +155,7 @@ async def _replace_primary(
                 working_directory=old.working_directory,
                 permission_ceiling=EnvironmentPermissionSet.model_validate(old.permission_ceiling),
             )
-        await mounts.mount_environments(session, thread, [mount], principal=actor)
+        await mounts.mount_environments(session, thread, [mount], principal=actor, registry=runtime.registry)
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,7 +219,9 @@ async def update_thread_resources(
             selected_browsers = BrowserBindingsUpdate.model_validate({"items": list(browser_ids)}).items
         except ValidationError:
             raise invalid("browser_ids", "expected up to 16 unique Browser IDs") from None
-        await replace_binding(session, actor, scope, root, selected_browsers, previous=previous_browsers)
+        await replace_binding(
+            session, actor, scope, root, selected_browsers, previous=previous_browsers, registry=runtime.registry
+        )
     resolved_browser_ids = tuple(item.browser_id for item in selected_browsers)
     resolved_browser_id = resolved_browser_ids[0] if len(resolved_browser_ids) == 1 else None
     if not environment_edit:
@@ -233,6 +236,7 @@ async def update_thread_resources(
             scope,
             environment_template_id,
             limit=runtime.settings.environments.managed_count,
+            registry=runtime.registry,
             name=template_name,
             provenance=AppProvenance(app_id, root.app_context),
         )
@@ -259,7 +263,7 @@ async def update_thread_resources(
         session, workspace_id, [target for target in targets if target is not None], principal_id=actor.id
     )
     for thread, target in zip(threads, targets, strict=True):
-        await _replace_primary(session, actor, thread, target, session_configuration)
+        await _replace_primary(session, runtime, actor, thread, target, session_configuration)
     await session.flush()
     return UpdatedThreadResources(targets[0], resolved_browser_id, resolved_browser_ids)
 

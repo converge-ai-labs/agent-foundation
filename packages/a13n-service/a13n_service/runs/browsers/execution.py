@@ -87,7 +87,11 @@ class Backend:
         if self.generation is not None and self.generation != permit.generation:
             await self._runtime_changed()
         selected = await lifecycle.ready_target(
-            self.runtime, self.lease.workspace_id, self.binding.browser_id, configuration=permit.configuration
+            self.runtime,
+            self.lease.workspace_id,
+            self.binding.browser_id,
+            configuration=permit.configuration,
+            activation=permit.activation,
         )
         if selected.generation != permit.generation:
             await self._runtime_changed()
@@ -528,7 +532,11 @@ async def open_backend(
                 )
                 permit = await admission.prepare(runtime, lease, permit)
                 await lifecycle.ready_target(
-                    runtime, lease.workspace_id, binding.browser_id, configuration=permit.configuration
+                    runtime,
+                    lease.workspace_id,
+                    binding.browser_id,
+                    configuration=permit.configuration,
+                    activation=permit.activation,
                 )
             except (BrowserHumanControl, BrowserError, ServiceError):
                 # Readiness is independent of the model loop. The next actual browser call reports it.

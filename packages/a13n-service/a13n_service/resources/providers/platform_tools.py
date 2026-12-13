@@ -20,13 +20,21 @@ type ToolContext = PlatformContext[Runtime]
 async def list_model_providers(ctx: ToolContext, *, limit: PageLimit = 50, cursor: str | None = None) -> ProviderPage:
     """List configured model providers and their credential readiness, without secret values."""
     return await service.list_providers(
-        ctx.runtime.storage, ctx.actor, ModelProviderRow, ctx.workspace_id, limit=limit, cursor=cursor
+        ctx.runtime.storage,
+        ctx.actor,
+        ModelProviderRow,
+        ctx.workspace_id,
+        limit=limit,
+        cursor=cursor,
+        registry=ctx.runtime.registry,
     )
 
 
 async def get_model_provider(ctx: ToolContext, *, provider_id: str) -> Provider:
     """Read model provider configuration and readiness; credentials are never returned."""
-    return await service.get_provider(ctx.runtime.storage, ctx.actor, ModelProviderRow, ctx.workspace_id, provider_id)
+    return await service.get_provider(
+        ctx.runtime.storage, ctx.actor, ModelProviderRow, ctx.workspace_id, provider_id, registry=ctx.runtime.registry
+    )
 
 
 async def test_model_provider(ctx: ToolContext, *, provider_id: str) -> ProviderTest:
@@ -49,14 +57,25 @@ async def list_environment_providers(
 ) -> ProviderPage:
     """List configured environment providers and their credential readiness, without secret values."""
     return await service.list_providers(
-        ctx.runtime.storage, ctx.actor, EnvironmentProviderRow, ctx.workspace_id, limit=limit, cursor=cursor
+        ctx.runtime.storage,
+        ctx.actor,
+        EnvironmentProviderRow,
+        ctx.workspace_id,
+        limit=limit,
+        cursor=cursor,
+        registry=ctx.runtime.registry,
     )
 
 
 async def get_environment_provider(ctx: ToolContext, *, provider_id: str) -> Provider:
     """Read environment provider configuration and readiness; credentials are never returned."""
     return await service.get_provider(
-        ctx.runtime.storage, ctx.actor, EnvironmentProviderRow, ctx.workspace_id, provider_id
+        ctx.runtime.storage,
+        ctx.actor,
+        EnvironmentProviderRow,
+        ctx.workspace_id,
+        provider_id,
+        registry=ctx.runtime.registry,
     )
 
 
@@ -80,14 +99,25 @@ async def list_connector_providers(
 ) -> ProviderPage:
     """List configured connector providers and their credential readiness, without secret values."""
     return await service.list_providers(
-        ctx.runtime.storage, ctx.actor, ConnectorProviderRow, ctx.workspace_id, limit=limit, cursor=cursor
+        ctx.runtime.storage,
+        ctx.actor,
+        ConnectorProviderRow,
+        ctx.workspace_id,
+        limit=limit,
+        cursor=cursor,
+        registry=ctx.runtime.registry,
     )
 
 
 async def get_connector_provider(ctx: ToolContext, *, provider_id: str) -> Provider:
     """Read connector provider configuration and readiness; credentials are never returned."""
     return await service.get_provider(
-        ctx.runtime.storage, ctx.actor, ConnectorProviderRow, ctx.workspace_id, provider_id
+        ctx.runtime.storage,
+        ctx.actor,
+        ConnectorProviderRow,
+        ctx.workspace_id,
+        provider_id,
+        registry=ctx.runtime.registry,
     )
 
 
@@ -109,13 +139,21 @@ async def test_connector_provider(ctx: ToolContext, *, provider_id: str) -> Prov
 async def list_web_providers(ctx: ToolContext, *, limit: PageLimit = 50, cursor: str | None = None) -> ProviderPage:
     """List configured web providers and their credential readiness, without secret values."""
     return await service.list_providers(
-        ctx.runtime.storage, ctx.actor, WebProviderRow, ctx.workspace_id, limit=limit, cursor=cursor
+        ctx.runtime.storage,
+        ctx.actor,
+        WebProviderRow,
+        ctx.workspace_id,
+        limit=limit,
+        cursor=cursor,
+        registry=ctx.runtime.registry,
     )
 
 
 async def get_web_provider(ctx: ToolContext, *, provider_id: str) -> Provider:
     """Read web provider configuration and readiness; credentials are never returned."""
-    return await service.get_provider(ctx.runtime.storage, ctx.actor, WebProviderRow, ctx.workspace_id, provider_id)
+    return await service.get_provider(
+        ctx.runtime.storage, ctx.actor, WebProviderRow, ctx.workspace_id, provider_id, registry=ctx.runtime.registry
+    )
 
 
 async def test_web_provider(ctx: ToolContext, *, provider_id: str) -> ProviderTest:
@@ -136,13 +174,21 @@ async def test_web_provider(ctx: ToolContext, *, provider_id: str) -> ProviderTe
 async def list_browser_providers(ctx: ToolContext, *, limit: PageLimit = 50, cursor: str | None = None) -> ProviderPage:
     """List configured browser providers and their credential readiness, without secret values."""
     return await service.list_providers(
-        ctx.runtime.storage, ctx.actor, BrowserProviderRow, ctx.workspace_id, limit=limit, cursor=cursor
+        ctx.runtime.storage,
+        ctx.actor,
+        BrowserProviderRow,
+        ctx.workspace_id,
+        limit=limit,
+        cursor=cursor,
+        registry=ctx.runtime.registry,
     )
 
 
 async def get_browser_provider(ctx: ToolContext, *, provider_id: str) -> Provider:
     """Read browser provider configuration and readiness; credentials are never returned."""
-    return await service.get_provider(ctx.runtime.storage, ctx.actor, BrowserProviderRow, ctx.workspace_id, provider_id)
+    return await service.get_provider(
+        ctx.runtime.storage, ctx.actor, BrowserProviderRow, ctx.workspace_id, provider_id, registry=ctx.runtime.registry
+    )
 
 
 async def test_browser_provider(ctx: ToolContext, *, provider_id: str) -> ProviderTest:

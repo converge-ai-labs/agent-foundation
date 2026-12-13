@@ -12,6 +12,7 @@ from a13n_service.infra.db import Storage, assign, short_session, transaction
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.labels import label_filter
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.memories.guidance import FileMemoryGuidance, validate_guidance
 from a13n_service.resources.memories.schemas import (
     MemoryCreate,
@@ -31,12 +32,12 @@ from a13n_service.tenancy.authorize import Principal, WorkspaceScope, execution_
 
 
 async def _authority(
-    session: AsyncSession, actor: Principal, scope: WorkspaceScope, policy: OrganizationPolicy
+    session: AsyncSession, actor: Principal, scope: WorkspaceScope, policy: OrganizationPolicy, registry: Registry
 ) -> dict | None:
     if policy.model is None:
         return None
     authority = execution_authority(actor, scope)
-    model = await resolve_model(session, actor, scope, policy.model, verb="run", authority=authority)
+    model = await resolve_model(session, actor, scope, policy.model, verb="run", authority=authority, registry=registry)
     require_request_model(model, field="organization.model")
     return authority.model_dump(mode="json")
 
@@ -83,11 +84,17 @@ async def views(session: AsyncSession, rows: Sequence[MemorySpaceRow]) -> list[M
 
 
 async def create_space(
-    storage: Storage, actor: Principal, workspace_id: str, body: MemorySpaceCreate, *, settings: MemorySettings
+    storage: Storage,
+    actor: Principal,
+    workspace_id: str,
+    body: MemorySpaceCreate,
+    *,
+    settings: MemorySettings,
+    registry: Registry,
 ) -> MemorySpace:
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
-        return await insert_space(session, actor, scope, body, settings=settings)
+        return await insert_space(session, actor, scope, body, settings=settings, registry=registry)
 
 
 async def insert_space(
@@ -97,9 +104,10 @@ async def insert_space(
     body: MemorySpaceCreate,
     *,
     settings: MemorySettings,
+    registry: Registry,
     provenance: AppProvenance | None = None,
 ) -> MemorySpace:
-    authority = await _authority(session, actor, scope, body.organization)
+    authority = await _authority(session, actor, scope, body.organization, registry)
     memory = await insert_memory(
         session,
         actor,
@@ -182,6 +190,7 @@ async def update_space(
     *,
     if_match: str | None,
     settings: MemorySettings,
+    registry: Registry,
 ) -> MemorySpace:
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
@@ -192,7 +201,7 @@ async def update_space(
             values["description"] = body.description
         if body.organization is not MISSING:
             values["organization"] = body.organization.model_dump(mode="json", exclude_none=True)
-            values["authority"] = await _authority(session, actor, scope, body.organization)
+            values["authority"] = await _authority(session, actor, scope, body.organization, registry)
         memory = await session.get_one(MemoryRow, row.memory_id)
         memory_values: dict[str, object] = {}
         if body.guidance is not MISSING:

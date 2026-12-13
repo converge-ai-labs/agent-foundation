@@ -21,6 +21,7 @@ from a13n_service.infra.audit import record
 from a13n_service.infra.db import lock, short_session
 from a13n_service.infra.errors import ServiceError, invalid
 from a13n_service.infra.http import IfMatch, etag_responses, require_match, tagged
+from a13n_service.providers.registry import ProviderTypeRef
 from a13n_service.tenancy.access import OrganizationPath, administering, resolve_organization, workspace_scope
 from a13n_service.tenancy.authorize import Principal, Scope, allowed_verbs, authorize
 from a13n_service.tenancy.requests import (
@@ -59,6 +60,7 @@ class AppView(BaseModel):
     version: str
     enabled: bool
     factory_keys: list[str]
+    provider_types: list[ProviderTypeRef]
     frontend: FrontendView | None
 
 
@@ -121,6 +123,7 @@ def view(row: OrganizationRow, actor: Principal, catalog: AppCatalog) -> AppPlug
                 version=app.version,
                 enabled=app.app_id in enabled_set,
                 factory_keys=sorted(app.factory_keys),
+                provider_types=list(app.provider_types),
                 frontend=FrontendView(
                     bridge=app.frontend.bridge,
                     entry=app.asset_url(app.frontend.entry) if app.frontend.entry is not None else None,

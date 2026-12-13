@@ -113,7 +113,11 @@ function serve(
       return { data: { items: [type], next_cursor: null } };
     if (path.includes("environment-providers")) return { data: provider };
     if (path.includes("environment-templates")) return { data: template };
-    const value = current();
+    const value = {
+      supports_stop: type.supports_stop,
+      supports_destroy: type.supports_destroy,
+      ...current(),
+    };
     return {
       data: value,
       response: new Response(null, {
@@ -289,12 +293,6 @@ it.each([
     const { cache, user } = open();
     await user.click(screen.getByRole("button", { name: "Details" }));
     await screen.findByText("Effective retention policy");
-    await waitFor(() =>
-      expect(http.GET).toHaveBeenCalledWith(
-        "/api/v1/provider-types/{kind}",
-        expect.anything(),
-      ),
-    );
     const actions = supports_stop || supports_destroy;
     if (actions) {
       await user.click(
@@ -454,5 +452,22 @@ it("shows the owning App as a source fact", async () => {
   expect(
     (await screen.findAllByTitle(owned.app_id)).map((item) => item.textContent),
   ).toContain(owned.app_id);
+  cache.clear();
+});
+
+it("shows App-disabled status and keeps teardown on the instance controls", async () => {
+  const current = {
+    ...environment,
+    provider_availability: "app_disabled" as const,
+  };
+  serve(() => current);
+  const { cache, user } = open(current);
+  await user.click(screen.getByRole("button", { name: "Details" }));
+  expect(
+    await screen.findByText(/The App Plugin for this provider is disabled/),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Environment actions" }));
+  expect(await screen.findByRole("menuitem", { name: "Stop" })).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
   cache.clear();
 });

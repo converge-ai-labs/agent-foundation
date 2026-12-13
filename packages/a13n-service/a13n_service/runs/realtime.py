@@ -657,7 +657,9 @@ async def _inspect(
             )
         last = await session.get(RunRow, thread.last_run_id) if thread and thread.last_run_id and not origin else None
         effective = stored.require_effective(revision.config, options.overrides, revision_id=revision.definition_id)
-        model = await resolve_model(session, actor, scope, effective.model, authority=authority)
+        model = await resolve_model(
+            session, actor, scope, effective.model, authority=authority, registry=runtime.registry
+        )
     protocol = PROTOCOLS.get(model.config.model_api)
     if protocol is None:
         return RealtimeAvailability(), authority
@@ -897,8 +899,14 @@ async def _redeem(runtime: Runtime, workspace_id: str, token: str, ticket: Conne
             await session.flush()
             if start.memory is not None:
                 await configure(session, owner, start.memory)
-            await mount_environments(session, thread, start.environments, principal=actor)
-            await mount_memories(session, thread, start.memories, limit=runtime.settings.memory.mounts_per_thread)
+            await mount_environments(session, thread, start.environments, principal=actor, registry=runtime.registry)
+            await mount_memories(
+                session,
+                thread,
+                start.memories,
+                limit=runtime.settings.memory.mounts_per_thread,
+                registry=runtime.registry,
+            )
         await require_message_source(session, thread, start.agent_id)
         if thread.agent_snapshot is not None:
             revision = await definitions.resolve(

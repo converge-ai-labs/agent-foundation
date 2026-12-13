@@ -65,7 +65,9 @@ async def takeover(
         lifecycle.usable(row)
         require_viewer(row)
         assert row.provider_id is not None
-        account = await resolve_provider(session, actor, BrowserProviderRow, scope, row.provider_id)
+        account = await resolve_provider(
+            session, actor, BrowserProviderRow, scope, row.provider_id, registry=runtime.registry
+        )
         if not runtime.registry.get("browser", account.type).supports_viewer:
             raise conflict("browser", row.id, "browser_viewer_unsupported")
         if row.control != "automation":
@@ -117,7 +119,7 @@ async def renew(runtime: Runtime, actor: Principal, workspace_id: str, browser_i
         row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
         lifecycle.usable(row)
         require_viewer(row)
-        await lifecycle.authorize_use(session, actor, row, scope)
+        await lifecycle.authorize_use(session, actor, row, scope, registry=runtime.registry)
         current = await now(session)
         if (
             row.generation != body.generation
@@ -207,7 +209,7 @@ async def viewer(runtime: Runtime, actor: Principal, workspace_id: str, browser_
         assert row.provider_id is not None
         if row.expires_at is not None and row.expires_at <= await now(session):
             raise conflict("browser", row.id, "browser_expired")
-        await resolve_provider(session, actor, BrowserProviderRow, scope, row.provider_id)
+        await resolve_provider(session, actor, BrowserProviderRow, scope, row.provider_id, registry=runtime.registry)
         current = await now(session)
         if (
             row.control != "human"

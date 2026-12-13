@@ -46,6 +46,7 @@ from a13n_harness.tool_execution import current_execution, execution_cleanup_act
 from a13n_logging import exception_details, get_logger
 from sqlalchemy import func, select, update
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.db import lock, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid, not_found
 from a13n_service.providers.environment import envd_policy
@@ -381,7 +382,7 @@ async def _inspect(
 ) -> tuple[PreparedMount | None, Operation | None]:
     """Inspect readiness, beginning and claiming new work atomically under the lease and instance locks."""
     async with transaction(runtime.storage) as session:
-        _, principal = await lock_owner(session, runtime, lease)
+        run, principal = await lock_owner(session, runtime, lease)
         environment_id = mount.environment_id
         environment = await lock(session, EnvironmentRow, environment_id)
         if environment is None:
@@ -403,7 +404,14 @@ async def _inspect(
         assert environment.provider_id is not None, "a managed instance has a provider"
         scope = WorkspaceScope(environment.organization_id, environment.workspace_id)
         provider = await resolve_provider(
-            session, principal, EnvironmentProviderRow, scope, environment.provider_id, authority=authority
+            session,
+            principal,
+            EnvironmentProviderRow,
+            scope,
+            environment.provider_id,
+            authority=authority,
+            registry=runtime.registry,
+            activation=AppActivation.model_validate(run.app_activation),
         )
         if environment.status == "ready":
             # Refused without recording: the known lifecycle phase stays, and restoring the provider heals it.
@@ -468,7 +476,8 @@ async def open_mounts(
     """Publish inert sources. Only activated instances are marked used on completion."""
     sources: list[Source] = []
     async with transaction(runtime.storage) as session:
-        await lock_lease(session, lease)
+        run, _, _ = await lock_lease(session, lease)
+        activation = AppActivation.model_validate(run.app_activation)
         for mount in mounts:
             environment = await session.get(EnvironmentRow, mount.environment_id)
             if environment is None:
@@ -493,6 +502,8 @@ async def open_mounts(
                     WorkspaceScope(environment.organization_id, environment.workspace_id),
                     environment.provider_id,
                     authority=authority,
+                    registry=runtime.registry,
+                    activation=activation,
                 )
                 definition = runtime.registry.get("environment", provider.type)
                 if environment.handle is not None:

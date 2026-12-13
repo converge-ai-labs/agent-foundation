@@ -52,7 +52,9 @@ async def deliver(runtime: Runtime, event_id: str) -> None:
             if actor.kind != "service_account":
                 raise conflict("connector_event", event.id, "service_account_required")
             scope = WorkspaceScope(event.organization_id, event.workspace_id)
-            connection = await resolve_connection(session, actor, scope, snapshot["connection_id"], verb="run")
+            connection = await resolve_connection(
+                session, actor, scope, snapshot["connection_id"], verb="run", registry=runtime.registry
+            )
             if not isinstance(connection, ConnectorConnection):
                 raise conflict("connector_event", event.id, "connection_changed")
             bound = account(runtime, connection)

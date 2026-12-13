@@ -40,6 +40,9 @@ class ProviderUpdate(BaseModel):
     enabled: bool | MISSING = MISSING
 
 
+type ProviderAvailability = Literal["available", "app_disabled", "unavailable"]
+
+
 class Provider(BaseModel):
     id: str
     organization_id: str
@@ -48,6 +51,8 @@ class Provider(BaseModel):
     name: str
     config: dict[str, JsonValue]
     credential_configured: bool
+    owner_app_id: str | None = None
+    availability: ProviderAvailability = "available"
     managed_deployment: bool = False
     # The extra headers a model provider sends; their values are never returned.
     header_names: list[str]
@@ -97,6 +102,7 @@ class ProviderModel(BaseModel):
 
 class ProviderType(BaseModel):
     type: str
+    owner_app_id: str | None = None
     display_name: str
     configuration_schema: dict[str, JsonValue]
     credential_schema: dict[str, JsonValue] | None

@@ -45,11 +45,13 @@ from a13n_service.infra.db import Storage, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.outbound import open_http
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.providers.tables import ModelProviderOAuthRow, ModelProviderRow
 from a13n_service.resources.rows import audit_row, find_row
 from a13n_service.settings import Providers
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal, Verb
+from a13n_service.tenancy.provider_access import require_provider_access
 
 _CREDENTIALS = TypeAdapter(StoredChatGPTCredentials)
 _PENDING = TypeAdapter(ChatGPTAuthorization)
@@ -254,10 +256,19 @@ def _view(
 
 
 async def authorized_provider(
-    session: AsyncSession, actor: Principal, workspace_id: str, provider_id: str, verb: Verb, *, lock: bool = False
+    session: AsyncSession,
+    actor: Principal,
+    workspace_id: str,
+    provider_id: str,
+    verb: Verb,
+    *,
+    lock: bool = False,
+    registry: Registry | None = None,
 ) -> tuple[ModelProviderRow, OAuthScheme]:
     scope = await workspace_scope(session, actor, workspace_id, "read")
     row = await find_row(session, actor, ModelProviderRow, scope, provider_id, verb, lock=lock)
+    if registry is not None:
+        await require_provider_access(session, registry, scope.organization_id, "model", row.type)
     scheme = oauth_scheme(row.type)
     if scheme is None:
         raise invalid("provider_id", "this Model Provider does not support OAuth authorization")
@@ -291,10 +302,13 @@ async def authorize(
     body: ProviderAuthorizationRequest,
     *,
     keys: KeyRing,
+    registry: Registry | None = None,
     settings: Providers,
 ) -> AuthorizationStart:
     async with transaction(storage) as session:
-        provider, scheme = await authorized_provider(session, actor, workspace_id, provider_id, "write", lock=True)
+        provider, scheme = await authorized_provider(
+            session, actor, workspace_id, provider_id, "write", lock=True, registry=registry
+        )
         row = await session.get(ModelProviderOAuthRow, provider_id, with_for_update=True)
         if row is None:
             row = ModelProviderOAuthRow(
@@ -354,13 +368,16 @@ async def complete(
     body: AuthorizationCallback,
     *,
     keys: KeyRing,
+    registry: Registry | None = None,
     settings: Providers | None = None,
 ) -> AuthorizationStatus:
     callback_url = body.callback_url.get_secret_value()
     registration = None
     code = None
     async with transaction(storage) as session:
-        provider, scheme = await authorized_provider(session, actor, workspace_id, provider_id, "write", lock=True)
+        provider, scheme = await authorized_provider(
+            session, actor, workspace_id, provider_id, "write", lock=True, registry=registry
+        )
         row = await session.get(ModelProviderOAuthRow, provider_id, with_for_update=True)
         if row is None or row.pending_id != body.attempt_id or row.pending is None:
             raise conflict("model_provider", provider_id, "authorization_not_pending")

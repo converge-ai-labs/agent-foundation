@@ -79,6 +79,7 @@ async def replace_media_defaults(
     body: MediaUnderstandingSelection,
     *,
     if_match: str | None,
+    registry: Registry,
 ) -> MediaDefaults:
     async with administering_workspace(storage, access, actor, workspace_id, action="workspace.media.replace") as (
         session,
@@ -89,7 +90,7 @@ async def replace_media_defaults(
         require_match(if_match, row.id, row.version)
         for kind, key in body.selections().items():
             with at_field(kind):
-                await resolve_media_model(session, actor, scope, kind, key, verb="read")
+                await resolve_media_model(session, actor, scope, kind, key, verb="read", registry=registry)
         media = body.model_dump(mode="json", exclude_none=True)
         if media != row.settings.get("media", {}):
             row.settings = {**row.settings, "media": media}

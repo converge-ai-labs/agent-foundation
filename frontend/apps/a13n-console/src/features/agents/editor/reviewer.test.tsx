@@ -10,18 +10,28 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { createClient } from "../../../service-client";
 import type { Schema } from "../../../shared/api";
+import { providerTypesQuery } from "../../providers/discovery";
 import { ReviewerSection, ReviewerSettings } from "./reviewer";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock("../../../auth/context", () => ({ useClient: () => ({}) }));
+const workspace = { id: "ws_test", organization_id: "org_test" };
+const client = createClient({
+  baseUrl: "https://service.test",
+  auth: { type: "session" },
+});
+vi.mock("../../../auth/context", () => ({ useClient: () => client }));
+vi.mock("../../../layout/workspace", () => ({
+  useWorkspace: () => ({ workspace }),
+}));
 function render(element: ReactElement) {
   const cache = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity } },
   });
-  cache.setQueryData(["model-provider-types"], {
+  cache.setQueryData(providerTypesQuery(client, workspace, "model").queryKey, {
     items: [{ realtime_model_apis: ["test.voice_protocol"] }],
   });
   return renderUI(

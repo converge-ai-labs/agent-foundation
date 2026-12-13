@@ -11,9 +11,11 @@ from a13n_harness.providers.environment.kubernetes.configuration import (
 )
 from a13n_harness.providers.environment.kubernetes.provider import KUBERNETES as EXECUTION
 from a13n_harness.providers.environment.kubernetes.runtime import KubernetesRuntime, open_runtime
+from anyio import CancelScope, move_on_after
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from a13n_service.providers.environment.definition import EnvironmentManagementDefinition, management_definition
+from a13n_service.providers.environment.probe import EnvironmentProbeContext, ProbeResult
 from a13n_service.providers.environment.recipes.kubernetes import KubernetesRecipe
 
 from .management import KubernetesManagement
@@ -27,8 +29,37 @@ async def open_provider(
     )
 
 
+async def _probe(context: EnvironmentProbeContext[KubernetesConnectionConfiguration, BaseModel]) -> ProbeResult:
+    from a13n_harness.providers.environment.kubernetes.runtime import open_runtime
+    from kubernetes_asyncio.client.exceptions import ApiException
+
+    runtime = await open_runtime(
+        configuration=context.configuration,
+        credential=None,
+    )
+    try:
+        if not runtime.profile.allow_plaintext_envd:
+            return ProbeResult(
+                "failed",
+                "Kubernetes Envd currently requires authenticated HTTP. Ask the operator to enable "
+                "allow_plaintext_envd (Helm: kubernetesEnvironments.allowPlaintextEnvd) "
+                "on a trusted private network, then check again.",
+            )
+        await runtime.call("GET", runtime.path("Pod"), query=[("limit", 1)])
+    except ApiException:
+        return ProbeResult("failed", "kubernetes_namespace_unavailable")
+    finally:
+        with CancelScope(shield=True), move_on_after(5):
+            await runtime.close()
+    return ProbeResult(
+        "succeeded",
+        "Cluster authentication and namespace Pod listing succeeded; "
+        "creation permissions, admission, scheduling, storage and Envd require a smoke environment",
+    )
+
+
 KUBERNETES = management_definition(
-    EXECUTION, environment_model=KubernetesRecipe, provider_factory=open_provider, supports_destroy=True
+    EXECUTION, environment_model=KubernetesRecipe, provider_factory=open_provider, supports_destroy=True, probe=_probe
 )
 
 

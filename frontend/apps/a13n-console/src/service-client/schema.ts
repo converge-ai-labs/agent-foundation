@@ -7229,6 +7229,8 @@ export interface components {
       frontend: components["schemas"]["FrontendView"] | null;
       /** Name */
       name: string;
+      /** Provider Types */
+      provider_types: components["schemas"]["ProviderTypeRef"][];
       /** Version */
       version: string;
     };
@@ -7727,6 +7729,12 @@ export interface components {
       name: string;
       /** Organization Id */
       organization_id: string;
+      /**
+       * Provider Availability
+       * @default available
+       * @enum {string}
+       */
+      provider_availability?: "available" | "app_disabled" | "unavailable";
       /** Provider Id */
       provider_id: string | null;
       /**
@@ -7737,6 +7745,16 @@ export interface components {
       status: components["schemas"]["BrowserStatus"];
       /** Stop After Seconds */
       stop_after_seconds: number | null;
+      /**
+       * Supports Stop
+       * @default false
+       */
+      supports_stop?: boolean;
+      /**
+       * Supports Viewer
+       * @default false
+       */
+      supports_viewer?: boolean;
       /**
        * Updated At
        * Format: date-time
@@ -10404,12 +10422,28 @@ export interface components {
       preparation_deadline?: string | null;
       /** Preparation Failed At */
       preparation_failed_at?: string | null;
+      /**
+       * Provider Availability
+       * @default available
+       * @enum {string}
+       */
+      provider_availability?: "available" | "app_disabled" | "unavailable";
       /** Provider Id */
       provider_id: string | null;
       reclamation?: components["schemas"]["Reclamation"] | null;
       retirement_state?: components["schemas"]["EnvironmentState"] | null;
       /** Status */
       status: string;
+      /**
+       * Supports Destroy
+       * @default false
+       */
+      supports_destroy?: boolean;
+      /**
+       * Supports Stop
+       * @default false
+       */
+      supports_stop?: boolean;
       /** Template Id */
       template_id: string | null;
       /**
@@ -14530,6 +14564,8 @@ export interface components {
     };
     /** Provider */
     Provider: {
+      /** @default available */
+      availability?: components["schemas"]["ProviderAvailability"];
       /** Config */
       config: {
         [key: string]: components["schemas"]["JsonValue"];
@@ -14558,6 +14594,8 @@ export interface components {
       name: string;
       /** Organization Id */
       organization_id: string;
+      /** Owner App Id */
+      owner_app_id?: string | null;
       /** Type */
       type: string;
       /**
@@ -14580,6 +14618,8 @@ export interface components {
        */
       new_registration?: boolean;
     };
+    /** @enum {string} */
+    ProviderAvailability: "available" | "app_disabled" | "unavailable";
     /** ProviderCreate */
     ProviderCreate: {
       /** Config */
@@ -14604,6 +14644,9 @@ export interface components {
       /** Type */
       type: string;
     };
+    /** @enum {string} */
+    ProviderKind:
+      "model" | "environment" | "connector" | "web" | "memory" | "browser";
     /**
      * ProviderModel
      * @description An upstream choice; wire names retain the original account-discovery contract.
@@ -14681,6 +14724,8 @@ export interface components {
       oauth_scheme?: string | null;
       /** Operations */
       operations?: components["schemas"]["WebOperation"][] | null;
+      /** Owner App Id */
+      owner_app_id?: string | null;
       /** Realtime Model Apis */
       realtime_model_apis?: string[] | null;
       /** Settings Schemas */
@@ -14715,6 +14760,15 @@ export interface components {
     ProviderTypePage: {
       /** Items */
       items: components["schemas"]["ProviderType"][];
+    };
+    /**
+     * ProviderTypeRef
+     * @description Public identity of a Provider definition, without its schemas or callbacks.
+     */
+    ProviderTypeRef: {
+      kind: components["schemas"]["ProviderKind"];
+      /** Type */
+      type: string;
     };
     /** ProviderUpdate */
     ProviderUpdate: {
@@ -26283,7 +26337,10 @@ export interface operations {
         /** @description Content version from the first read; required after offset 0. */
         version?: string | null;
       };
-      header?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
       path?: never;
       cookie?: never;
     };
@@ -27600,7 +27657,10 @@ export interface operations {
   list_provider_types: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
       path: {
         kind:
           "model" | "environment" | "connector" | "web" | "memory" | "browser";

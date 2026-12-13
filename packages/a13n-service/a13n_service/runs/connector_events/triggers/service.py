@@ -154,7 +154,9 @@ async def create(
             if existing.request_digest != request_digest:
                 raise conflict("request", request_key, "idempotency_key_reused")
             return view(existing), False
-        connection = await resolve_connection(session, actor, scope, body.connection_id, verb="run")
+        connection = await resolve_connection(
+            session, actor, scope, body.connection_id, verb="run", registry=runtime.registry
+        )
         if not isinstance(connection, ConnectorConnection):
             raise invalid("connection_id", "connector_connection_required")
         bound = account(runtime, connection)
@@ -183,7 +185,9 @@ async def create(
             if existing.request_digest != request_digest:
                 raise conflict("request", request_key, "idempotency_key_reused")
             return view(existing), False
-        current = await resolve_connection(session, actor, scope, body.connection_id, verb="run")
+        current = await resolve_connection(
+            session, actor, scope, body.connection_id, verb="run", registry=runtime.registry
+        )
         if not isinstance(current, ConnectorConnection) or current.version != connection.version:
             raise conflict("connection", body.connection_id, "connection_changed")
         provider = await session.get_one(ConnectorProviderRow, current.provider.id)
@@ -311,7 +315,9 @@ async def transition(
             if row.remote_id is None:
                 raise conflict(row.KIND, row.id, "subscription_not_provisioned", next_action="retire_and_recreate")
             await target_snapshot(session, runtime, actor, scope, TARGET.validate_python(row.target))
-            connection = await resolve_connection(session, actor, scope, row.connection_id, verb="run")
+            connection = await resolve_connection(
+                session, actor, scope, row.connection_id, verb="run", registry=runtime.registry
+            )
             if (
                 not isinstance(connection, ConnectorConnection)
                 or account(runtime, connection).account_ref != row.account_id

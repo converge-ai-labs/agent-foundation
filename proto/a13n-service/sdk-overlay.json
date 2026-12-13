@@ -3144,7 +3144,7 @@
       "success_statuses": [
         200
       ],
-      "workspace_scoped": false
+      "workspace_scoped": true
     },
     "get_model_pricing": {
       "idempotency_key": false,
@@ -4867,7 +4867,7 @@
       "success_statuses": [
         200
       ],
-      "workspace_scoped": false
+      "workspace_scoped": true
     },
     "list_records": {
       "idempotency_key": false,

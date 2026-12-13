@@ -39,6 +39,7 @@ async def add_memory_mount(
         body,
         if_match=if_match,
         limit=runtime.settings.memory.mounts_per_thread,
+        registry=runtime.registry,
     )
     response.headers["ETag"] = etag(thread_id, version)
     return mount

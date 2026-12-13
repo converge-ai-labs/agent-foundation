@@ -1,3 +1,4 @@
+import { ProviderAppDisabledNotice } from "../providers/provider-editor";
 import { DotsThreeOutlineVerticalIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Menu, MenuPopup, MenuTrigger } from "a13n-ui";
@@ -26,7 +27,6 @@ import {
 } from "./instance-actions";
 import { EnvironmentStatus } from "./instance-status";
 import { EnvironmentPolicy } from "./instance-policy";
-import { useEnvironmentTypes } from "./providers";
 import { KubernetesDetails } from "./kubernetes-details";
 import { EnvironmentMonitoring } from "../monitoring/environment";
 import { EnvironmentCredentials } from "../credentials/environment";
@@ -96,7 +96,11 @@ export function EnvironmentPanel({
   });
   // An external target has no provider: it is reached at its own endpoint.
   const provider = useQuery({
-    queryKey: ["environment-provider", environment.provider_id],
+    queryKey: [
+      "environment-provider",
+      environment.workspace_id,
+      environment.provider_id,
+    ],
     enabled: open && can("read") && !!environment.provider_id,
     queryFn: ({ signal }) =>
       client
@@ -124,15 +128,10 @@ export function EnvironmentPanel({
         })
         .then(data),
   });
-  const types = useEnvironmentTypes(open);
   const value = detail.data?.value;
-  const capabilities = types.data?.items.find(
-    (item) => item.type === provider.data?.type,
-  );
   const name = value?.name ?? environment.name;
   const { canStart, canStop, canDelete } = environmentLifecycleAvailability(
     value ?? environment,
-    capabilities,
   );
   const lifecycle =
     can("write") && !!value && (canStart || canStop || canDelete);
@@ -369,12 +368,18 @@ export function EnvironmentPanel({
               <EnvironmentPolicy
                 environment={value}
                 inherited={template.data?.config}
-                capabilities={capabilities}
+                capabilities={value}
+
                 etag={detail.data?.etag}
-                writable={can("write")}
+                writable={
+                  can("write") && value.provider_availability !== "app_disabled"
+                }
               />
             </>
           )
+        )}
+        {value?.provider_availability === "app_disabled" && (
+          <ProviderAppDisabledNotice />
         )}
         {(value?.operation_id || value?.failure) && (
           <section className={styles.factGroup} role="status">

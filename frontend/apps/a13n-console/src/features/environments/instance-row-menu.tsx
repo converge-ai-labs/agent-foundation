@@ -11,16 +11,13 @@ import {
   environmentLifecycleAvailability,
   EnvironmentLifecycleItems,
 } from "./instance-actions";
-import { useEnvironmentTypes } from "./providers";
 
 /** Mounted only while the row menu is open; never fetch every row's detail. */
 export function EnvironmentRowMenu({
   environment,
-  providerType,
   onDetails,
 }: {
   environment: Schema["EnvironmentView"];
-  providerType?: string;
   onDetails: () => void;
 }) {
   const client = useClient(),
@@ -32,23 +29,12 @@ export function EnvironmentRowMenu({
     enabled: writable,
     staleTime: 0,
   });
-  const managed = environment.kind === "managed";
-  const types = useEnvironmentTypes(writable && managed);
   const value = detail.data?.value;
-  const capabilities = types.data?.items.find(
-    (item) => item.type === providerType,
-  );
   const { canStart, canStop, canDelete } = environmentLifecycleAvailability(
     value ?? environment,
-    capabilities,
   );
-  const typeError = managed ? types.error : null;
   const ready =
-    writable &&
-    value &&
-    detail.isFetchedAfterMount &&
-    !detail.error &&
-    !typeError;
+    writable && value && detail.isFetchedAfterMount && !detail.error;
   return (
     <>
       <MenuItem onClick={onDetails}>
@@ -58,10 +44,9 @@ export function EnvironmentRowMenu({
       {writable && detail.isFetching && <InlineLoading width="6rem" />}
       {writable && (
         <ErrorNotice
-          error={detail.error ?? typeError}
+          error={detail.error}
           retry={() => {
             void detail.refetch();
-            void types.refetch();
           }}
         />
       )}

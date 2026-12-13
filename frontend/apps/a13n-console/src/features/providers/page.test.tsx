@@ -32,7 +32,7 @@ vi.mock("../../auth/context", () => ({
 vi.mock("../../layout/workspace", () => ({
   useWorkspace: () => ({
     workspace: state.hasWorkspace
-      ? { id: "ws_test", name: "Research" }
+      ? { id: "ws_test", name: "Research", organization_id: "org_test" }
       : undefined,
     organization: { id: "org_test", name: "Acme" },
     organizationCan: () => state.organizationWrite,
@@ -203,14 +203,20 @@ it("localizes built-in browser and environment type labels without refetching or
       { type: "custom", display_name: "Custom provider" },
     ],
   };
-  cache.setQueryData(["browser-provider-types"], catalog);
+  cache.setQueryData(
+    ["provider-discovery", "org_test", "ws_test", "types", "browser"],
+    catalog,
+  );
   const environmentCatalog = {
     items: [
       { type: "local", display_name: "Local directory (development only)" },
       { type: "custom", display_name: "Custom environment" },
     ],
   };
-  cache.setQueryData(["environment-provider-types"], environmentCatalog);
+  cache.setQueryData(
+    ["provider-discovery", "org_test", "ws_test", "types", "environment"],
+    environmentCatalog,
+  );
   const { result } = renderHook(
     () => ({
       browser: useProviderTypes("browser", false),
@@ -234,10 +240,24 @@ it("localizes built-in browser and environment type labels without refetching or
   expect(
     result.current.environment.data?.items.map((item) => item.display_name),
   ).toEqual(["本地目录（仅用于开发）", "Custom environment"]);
-  expect(cache.getQueryData(["environment-provider-types"])).toEqual(
-    environmentCatalog,
-  );
-  expect(cache.getQueryData(["browser-provider-types"])).toEqual(catalog);
+  expect(
+    cache.getQueryData([
+      "provider-discovery",
+      "org_test",
+      "ws_test",
+      "types",
+      "environment",
+    ]),
+  ).toEqual(environmentCatalog);
+  expect(
+    cache.getQueryData([
+      "provider-discovery",
+      "org_test",
+      "ws_test",
+      "types",
+      "browser",
+    ]),
+  ).toEqual(catalog);
   expect(state.GET).not.toHaveBeenCalled();
 });
 
@@ -478,4 +498,47 @@ it("keeps add available without an empty panel when a deployment is in progress"
   expect(screen.getByRole("button", { name: "Add provider" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Stop and remove" })).toBeTruthy();
   expect(screen.queryByText("No environment providers yet")).toBeNull();
+});
+
+it("keeps an App-disabled provider inspectable and only patches its disabled flag", async () => {
+  const row = {
+    id: "eprov_app",
+    name: "App environment",
+    type: "testing_environment",
+    availability: "app_disabled",
+    owner_app_id: "testing.providers",
+    enabled: true,
+    config: { endpoint: "https://old.test" },
+  };
+  state.GET.mockImplementation(async (path: string) => {
+    if (path === "/api/v1/environment-providers/{provider_id}")
+      return {
+        data: row,
+        response: new Response(null, { headers: { ETag: '"eprov_app:3"' } }),
+      };
+    return {
+      data: {
+        items: path === "/api/v1/environment-providers" ? [row] : [],
+        next_cursor: null,
+      },
+    };
+  });
+  state.PATCH.mockResolvedValue({ data: { ...row, enabled: false } });
+  mount("category=environments");
+  await userEvent.click(await screen.findByText(row.name));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(
+    await dialog.findByText(/The App Plugin for this provider is disabled/),
+  ).toBeTruthy();
+  expect(dialog.queryByRole("button", { name: "Save changes" })).toBeNull();
+  expect(state.PATCH).not.toHaveBeenCalled();
+  await userEvent.click(dialog.getByRole("button", { name: "Disable" }));
+  expect(state.PATCH).toHaveBeenCalledExactlyOnceWith(
+    "/api/v1/environment-providers/{provider_id}",
+    {
+      params: { path: { provider_id: row.id } },
+      headers: { "If-Match": '"eprov_app:3"' },
+      body: { enabled: false },
+    },
+  );
 });

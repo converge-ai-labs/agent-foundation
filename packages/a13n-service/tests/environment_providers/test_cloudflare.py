@@ -1,5 +1,4 @@
 import pytest
-from a13n_service.providers.endpoints import dialed_endpoint
 from a13n_service.providers.environment.cloudflare import Account
 from a13n_service.providers.environments.cloudflare import CLOUDFLARE
 from a13n_service.providers.environments.cloudflare.execution import Recipe
@@ -23,6 +22,7 @@ def test_cloudflare_rejects_unsupported_network_policy():
 
 
 def test_cloudflare_gateway_origin_is_discoverable_for_endpoint_policy():
-    assert dialed_endpoint(Account(endpoint="https://gateway.example/")) == "https://gateway.example"
+    assert CLOUDFLARE.dialed_endpoint is not None
+    assert CLOUDFLARE.dialed_endpoint(Account(endpoint="https://gateway.example/")) == "https://gateway.example"
     with pytest.raises(ValidationError, match="HTTPS gateway origin"):
         Account(endpoint="http://gateway.example")

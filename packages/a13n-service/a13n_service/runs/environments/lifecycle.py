@@ -33,6 +33,7 @@ from sqlalchemy import ColumnElement, SQLColumnExpression, exists, func, or_, se
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.app_provenance import AppProvenance
 from a13n_service.app_sdk.hooks import (
     EnvironmentHookAbort,
@@ -99,6 +100,7 @@ from a13n_service.runs.tables import InboxEntryRow, RunRow, ToolExecutionRow
 from a13n_service.settings import PUBLISH_SECONDS
 from a13n_service.tenancy.app_plugins import policy as app_policy
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope
+from a13n_service.tenancy.provider_access import require_provider_access
 from a13n_service.tenancy.tables import OrganizationRow, WorkspaceRow
 
 logger = get_logger(__name__)
@@ -352,12 +354,22 @@ async def reserve(
     recipe_overrides: dict | None = None,
     idle_policy: IdlePolicy | None = None,
     provenance: AppProvenance | None = None,
+    registry: Registry | None = None,
+    activation: AppActivation | None = None,
 ) -> EnvironmentRow:
     """A new workspace-managed instance in `reserved`, from an enabled template of an enabled provider the principal
     may run. A replacement takes the slot of the locked, confirmed-lost end of its chain. Other reservations
     need a free slot. Nothing external exists until create is dispatched."""
     template = await resolve_template(session, principal, scope, template_id)
-    provider = await resolve_provider(session, principal, EnvironmentProviderRow, scope, template.provider_id)
+    provider = await resolve_provider(
+        session,
+        principal,
+        EnvironmentProviderRow,
+        scope,
+        template.provider_id,
+        registry=registry,
+        activation=activation,
+    )
     if replaces is not None:
         idle_policy = IdlePolicy.model_validate(replaces.idle_policy) if replaces.idle_policy is not None else None
         recipe_overrides = replaces.recipe_overrides
@@ -402,11 +414,20 @@ async def reserve_inline(
     *,
     registry: Registry,
     limit: int,
+    activation: AppActivation | None = None,
 ) -> EnvironmentRow:
     if isinstance(source, EnvironmentRow):
         # Automatic recovery reuses already authorized settings; no caller supplies a new recipe.
         assert source.provider_id is not None and source.template_id is None and source.accepted_recipe is not None
-        await resolve_provider(session, principal, EnvironmentProviderRow, scope, source.provider_id)
+        await resolve_provider(
+            session,
+            principal,
+            EnvironmentProviderRow,
+            scope,
+            source.provider_id,
+            registry=registry,
+            activation=activation,
+        )
         return await _reserve(
             session,
             principal,
@@ -420,7 +441,14 @@ async def reserve_inline(
             replaces=source,
         )
     provider = await resolve_provider(
-        session, principal, EnvironmentProviderRow, scope, source.provider_id, verb="write"
+        session,
+        principal,
+        EnvironmentProviderRow,
+        scope,
+        source.provider_id,
+        verb="write",
+        registry=registry,
+        activation=activation,
     )
     definition = registry.get("environment", provider.type)
     try:
@@ -872,7 +900,13 @@ async def claim_locked(
     try:
         if provider is None:
             provider = await read_provider(session, EnvironmentProviderRow, environment.provider_id)
+            if phase in {"creating", "starting"} and not unresolved and not progress.provider_completed:
+                await require_provider_access(
+                    session, runtime.registry, environment.organization_id, "environment", provider.type
+                )
     except ServiceError as error:
+        if error.code == "disabled" and "app_id" in error.details:
+            return None  # Park new supplier work until the organization re-enables the App.
         if error.details.get("reason") != MANUAL_CLOUDFLARE_UNSUPPORTED:
             raise
         fault = Fault(MANUAL_CLOUDFLARE_UNSUPPORTED, error.message, "not_dispatched", permanent=True)

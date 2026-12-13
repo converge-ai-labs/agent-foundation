@@ -1,3 +1,4 @@
+import { useProviderTypesQuery } from "../providers/discovery";
 import {
   Button,
   DisclosureSection,
@@ -101,14 +102,7 @@ export function AgentToolsets({
       ),
   });
   const webProviderTypes = useQuery({
-    queryKey: ["web-provider-types"],
-    queryFn: ({ signal }) =>
-      client.http
-        .GET("/api/v1/provider-types/{kind}", {
-          params: { path: { kind: "web" } },
-          signal,
-        })
-        .then(data),
+    ...useProviderTypesQuery("web"),
   });
   const providers = webProviders.data ?? [];
   const providerTypes = webProviderTypes.data?.items ?? [];

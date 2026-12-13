@@ -6,22 +6,20 @@ import { useClient } from "../../auth/context";
 import { data, ifMatch, type Schema } from "../../shared/api";
 import { Confirm } from "../../shared/dialogs";
 
-type Capabilities = Pick<
-  Schema["ProviderType"],
-  "supports_stop" | "supports_destroy"
->;
-
 export function environmentLifecycleAvailability(
   environment: Schema["EnvironmentView"],
-  capabilities?: Capabilities,
 ) {
   const managed = environment.kind === "managed";
   const { status } = environment;
   return {
-    canStart: managed && !!capabilities?.supports_stop && status === "stopped",
-    canStop: managed && !!capabilities?.supports_stop && status === "ready",
+    canStart:
+      managed &&
+      !!environment.supports_stop &&
+      environment.provider_availability !== "app_disabled" &&
+      status === "stopped",
+    canStop: managed && !!environment.supports_stop && status === "ready",
     canDelete:
-      (!managed || !!capabilities?.supports_destroy) &&
+      (!managed || !!environment.supports_destroy) &&
       !["deleting", "deleted"].includes(status),
   };
 }

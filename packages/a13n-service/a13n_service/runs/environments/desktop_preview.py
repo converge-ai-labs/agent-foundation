@@ -20,7 +20,7 @@ async def capture(runtime: Runtime, actor: Principal, workspace_id: str, identit
     async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
         row = await find(session, scope, identity)
-        if environment_view(row).desktop_preview != "supported":
+        if environment_view(row, runtime.registry).desktop_preview != "supported":
             raise conflict("environment", identity, "desktop_preview_unsupported")
         target = await provider_target(session, runtime, row, actor=actor)
     execution = None

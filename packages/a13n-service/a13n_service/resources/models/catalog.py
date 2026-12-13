@@ -19,9 +19,14 @@ from a13n_harness.spec import HarnessModelCharacteristics
 from a13n_logging import exception_details, get_logger
 from anyio import to_thread
 
+from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.outbound import open_http
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.models.models_dev import parse_catalog
 from a13n_service.resources.models.schemas import ModelCatalog
+from a13n_service.tenancy.access import workspace_scope
+from a13n_service.tenancy.authorize import Principal
+from a13n_service.tenancy.provider_access import organization_policy, provider_available
 
 logger = get_logger(__name__)
 
@@ -49,6 +54,38 @@ async def run_official_catalog(policy: EndpointPolicy) -> None:
 def catalog_channels(definitions: Iterable[ModelProviderDefinition]) -> frozenset[str]:
     """The catalog channels whose models some registered model provider type serves."""
     return frozenset(channel for definition in definitions for channel in definition.catalog_providers)
+
+
+async def read_scoped_catalog(
+    storage: Storage,
+    actor: Principal,
+    workspace_id: str,
+    registry: Registry,
+    catalog: "ModelsDevCatalog",
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+) -> ModelCatalog:
+    async with short_session(storage) as session:
+        scope = await workspace_scope(session, actor, workspace_id, "read")
+        selection = await organization_policy(session, scope.organization_id)
+    channels = catalog_channels(
+        definition
+        for definition in registry.models.values()
+        if provider_available(registry, "model", definition.type, selection)
+    )
+    snapshot = await catalog.read()
+    return snapshot.model_copy(
+        update={
+            "items": [
+                item
+                for item in snapshot.items
+                if item.ref.provider in channels
+                and (provider is None or item.ref.provider == provider)
+                and (model is None or item.ref.model == model)
+            ]
+        }
+    )
 
 
 def model_characteristics(

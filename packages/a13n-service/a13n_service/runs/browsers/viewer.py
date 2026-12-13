@@ -21,6 +21,7 @@ from a13n_service.runs.browsers import control, lifecycle
 from a13n_service.runs.browsers.schemas import BrowserViewer
 from a13n_service.runs.browsers.tables import BrowserRow
 from a13n_service.runs.runtime import Runtime
+from a13n_service.tenancy.provider_access import require_provider_access
 
 PROTOCOL = "a13n.browser."
 
@@ -62,6 +63,11 @@ async def authorize(runtime: Runtime, browser_id: str, token: str) -> BrowserVie
             or not await control.controller_allowed(session, runtime, row)
         ):
             raise ServiceError("forbidden", "Browser viewer is unavailable")
+        selected = await lifecycle.target(session, runtime, row)
+        if selected.account is not None:
+            await require_provider_access(
+                session, runtime.registry, row.organization_id, "browser", selected.account.type
+            )
         return grant
 
 

@@ -39,6 +39,7 @@ from pydantic_ai.profiles import ModelProfile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.errors import ServiceError, invalid
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.providers.registry import Registry
@@ -256,20 +257,27 @@ async def require_readable(
     authority: ExecutionAuthority,
     primary: bool,
     registry: Registry,
+    activation: AppActivation | None = None,
 ) -> None:
     """Refuse assets the effective run cannot read natively, through an authorized reader, inline or by placement."""
     fields = asset_fields(payload)
     if not fields:
         return
     config = stored.require_effective(revision.config, overrides, revision_id=revision.definition_id)
-    model = await resolve_model(session, principal, scope, config.model, authority=authority)
+    model = await resolve_model(
+        session, principal, scope, config.model, authority=authority, registry=registry, activation=activation
+    )
     policy = config.file_understanding
     readers = {}
     if policy is not None and policy.enabled and model.config.model_api not in PROTOCOLS:
 
         async def load_reader(key: str) -> ResolvedModel:
             return (
-                model if key == model.key else await resolve_model(session, principal, scope, key, authority=authority)
+                model
+                if key == model.key
+                else await resolve_model(
+                    session, principal, scope, key, authority=authority, registry=registry, activation=activation
+                )
             )
 
         readers = await resolve_readers(
