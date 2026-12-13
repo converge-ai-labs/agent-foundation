@@ -147,9 +147,7 @@ class ModelProviderDefinition[C: ProviderConfiguration, K: BaseModel](ProviderDe
             validate_header_names((affinity_header,), reserved=reserved)
             reserved = (*reserved, affinity_header)
         validate_header_names(header_names, reserved=reserved)
-        normalized = parsed.model_dump(mode="json", by_alias=True, exclude_none=False, exclude_defaults=True)
-        if "forward_context_headers" in parsed.model_fields_set:
-            normalized["forward_context_headers"] = parsed.forward_context_headers
+        normalized = parsed.normalized_configuration()
         configured_endpoint = self.endpoint
         endpoint = parsed.base_url or (
             cast(EndpointResolver, configured_endpoint)(normalized)
