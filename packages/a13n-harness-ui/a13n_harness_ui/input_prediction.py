@@ -15,7 +15,6 @@ from a13n_harness.usage import RunUsageLedger
 from pydantic_ai.direct import model_request_stream
 from pydantic_ai.messages import ModelMessage, ModelRequest, NativeToolCallPart, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models import Model, ModelRequestContext, ModelRequestParameters
-from pydantic_ai.models.openai import OpenAIResponsesModelSettings
 
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.chat_titles import TitleMessage, title_message_from_entry
@@ -184,6 +183,8 @@ def prediction_reference(*, conversation: str, thread: str, guidance: str, proje
 async def predict_standalone(
     context: PluginPostRunContext, model: Model, model_id: str, cost: AbstractModelCostCapability, reference: str
 ) -> str | None:
+    from pydantic_ai.models.openai import OpenAIResponsesModelSettings
+
     settings = OpenAIResponsesModelSettings(openai_transport="http", openai_store=False, thinking=False, max_tokens=512)
     parameters = ModelRequestParameters(output_mode="text", allow_text_output=True, allow_image_output=False)
     messages: list[ModelMessage] = [
