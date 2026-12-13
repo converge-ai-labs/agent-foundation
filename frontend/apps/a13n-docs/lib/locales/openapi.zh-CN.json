@@ -478,6 +478,7 @@
   "List Organization Workspaces": "列出组织工作空间",
   "Create Workspace": "创建工作空间",
   "List Provider Types": "列出 provider 类型",
+  "Public identity of a Provider definition, without its schemas or callbacks.": "提供方定义的公开标识。仅包含类别和类型，不包含数据结构定义或回调。",
   "Get Run": "获取运行",
   "Labels only.": "仅标签。",
   "Update Run": "更新运行",
