@@ -730,7 +730,7 @@ class TerminalProjectionService:
             selected = defaults or NewThreadDefaults()
             resolved = (
                 await self._thread_service.resolve_creation(
-                    source, RootThreadDefaults(**selected.model_dump(exclude_unset=True)), coordinator_thread_id
+                    source, RootThreadDefaults.from_surface(selected), coordinator_thread_id
                 )
             ).configuration
             owner = coordinator_thread_id

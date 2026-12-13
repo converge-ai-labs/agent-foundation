@@ -397,6 +397,28 @@ async def test_creation_model_settings_save_applies_to_future_webui_runs_and_sur
         assert "Agent creation models:\n- model-primary" in seen[-1]
 
 
+async def test_http_coordinator_skill_preview_accepts_model_controls(tmp_path: Path) -> None:
+    root = _write_configuration(tmp_path)
+    with (tmp_path / "agents/assistant.yaml").open("a", encoding="utf-8") as file:
+        file.write("capabilities:\n  - capability: skills\n")
+
+    async with asgi_app(tmp_path, configuration_path=root) as (api, _app):
+        response = await api.post(
+            "/api/threads/skills-preview",
+            params={"coordinator": "true"},
+            json={
+                "project_id": "project-main",
+                "default_model_id": "model-primary",
+                "model_controls": {"thinking": "high"},
+                "environment_bindings": [],
+            },
+        )
+        preview = response.raise_for_status().json()
+        assert preview["context_kind"] == "draft"
+        assert "coordinate-pair-design" in {item["name"] for item in preview["items"]}
+        assert (await api.get("/api/threads")).raise_for_status().json()["total"] == 0
+
+
 async def test_http_skill_catalog_validates_submit_and_live_steering(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
