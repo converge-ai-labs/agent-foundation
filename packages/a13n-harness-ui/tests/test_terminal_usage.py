@@ -12,11 +12,13 @@ from unittest.mock import AsyncMock
 import pytest
 from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord
 from a13n_harness_ui.cli import CliRequest
+from a13n_harness_ui.interactive.backend import SessionBackend
 from a13n_harness_ui.interactive.rendering import Status
 from a13n_harness_ui.interactive.shell import CliShell
 from a13n_harness_ui.interactive.transcript import Transcript
 from a13n_harness_ui.interactive.usage import thread_usage_text
 from a13n_harness_ui.storage.usage import ModelUsageGroup, ModelUsageView, ThreadUsageView, UsageTotals
+from a13n_harness_ui.surfaces import AgentSourceView, PeerSessionCost
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
@@ -132,16 +134,20 @@ def _render(transcript: Transcript, width: int) -> str:
     "command,scope,total,cost,excluded",
     [
         ("/usage", "All", "1,550", "$0.3750+", None),
+        ("/usage details", "All", "1,550", "$0.375+", None),
         ("/usage root", "Root", "1,200", "$0.1250+", "provider/worker"),
         ("/usage subagents", "Subagents", "350", "$0.2500", "provider/primary"),
+        ("/usage all", "All", None, None, None),
     ],
 )
 async def test_usage_reads_selected_thread_while_busy_without_subscription_or_model_calls(
     model, command, scope, total, cost, excluded
 ):
     with create_pipe_input(), create_app_session(output=DummyOutput()):
-        shell = CliShell(CliRequest(), status=Status(model=model))
-        app = SimpleNamespace(thread_usage=AsyncMock(return_value=_view()), codex_usage=AsyncMock())
+        status = Status(model=model, peer_cost=PeerSessionCost(amount=0, currency="credits [test]"))
+        shell = CliShell(CliRequest(), status=status)
+        view = _view() if total is not None else replace(_view(), first_observed_at=None)
+        app = SimpleNamespace(thread_usage=AsyncMock(return_value=view), codex_usage=AsyncMock())
         shell.backend = SimpleNamespace(thread_id="thread-selected", app=app)
         shell.job = asyncio.create_task(asyncio.Event().wait())
         shell.composer.text = "keep this draft"
@@ -156,7 +162,16 @@ async def test_usage_reads_selected_thread_while_busy_without_subscription_or_mo
             assert block.kind == "info" and block.markdown
             text = _render(shell.renderer.transcript, 100)
             assert f"Thread usage · {scope}" in text
-            assert f"{total} tokens" in text and cost in text
+            if total is None:
+                assert "No recorded usage yet" in text
+            else:
+                assert f"{total} tokens" in text and cost in text
+            peer = "Peer-reported session cost: 0 credits [test]"
+            if scope == "Subagents":
+                assert peer not in text
+            else:
+                assert peer in next(line for line in text.splitlines()[1:] if line.strip(" │"))
+                assert text.index(peer) < text.index("Recorded so far")
             if excluded:
                 assert excluded not in text
             assert ("Recent Runs" in text) == (command == "/usage details")
@@ -166,6 +181,43 @@ async def test_usage_reads_selected_thread_while_busy_without_subscription_or_mo
             shell.job.cancel()
             await asyncio.gather(shell.job, return_exceptions=True)
             shell.renderer.transcript.close()
+
+
+def test_terminal_status_shows_one_cost_and_restores_host_total_when_peer_cost_clears():
+    status = Status()
+    status.restore_usage(_view().combined)
+    assert "$0.3750+" in "".join(text for _, text in status.fragments())
+    status.peer_cost = PeerSessionCost(amount=0, currency="credits")
+    text = "".join(fragment for _, fragment in status.fragments())
+    assert "Peer cost 0 credits" in text and "$0.3750+" not in text
+    status.peer_cost = None
+    text = "".join(fragment for _, fragment in status.fragments())
+    assert "$0.3750+" in text and "Peer cost" not in text
+
+
+@pytest.mark.anyio
+async def test_switching_terminal_agent_releases_the_previous_peer_cost(tmp_path, monkeypatch):
+    source = AgentSourceView(kind="acp_agent", id="acp-peer")
+    thread = SimpleNamespace(configuration=SimpleNamespace(agent_source=source, version=1))
+    configuration = SimpleNamespace(
+        acp_agents={source.id: SimpleNamespace(id=source.id, name="Peer")},
+        agents={"native": SimpleNamespace(id="native", name="Native", model="model")},
+    )
+    app = SimpleNamespace(
+        current_configuration=AsyncMock(return_value=configuration),
+        get_thread=AsyncMock(return_value=SimpleNamespace(thread=thread)),
+        update_thread_configuration=AsyncMock(),
+    )
+    status = Status(peer_cost=PeerSessionCost(amount=2, currency="credits"))
+    status.restore_usage(_view().combined)
+    backend = SessionBackend(app, CliRequest(thread_id="thread-selected"), tmp_path, status)
+    monkeypatch.setattr(backend, "refresh", AsyncMock())
+
+    await backend.agents(source.id)
+    assert status.peer_cost is not None
+    await backend.agents("native")
+    assert status.peer_cost is None
+    assert "$0.3750+" in "".join(text for _, text in status.fragments())
 
 
 def test_legacy_scope_attribution_is_not_borrowed_from_combined_and_other_models_are_not_doubled():

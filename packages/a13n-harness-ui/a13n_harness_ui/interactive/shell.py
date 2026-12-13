@@ -2780,6 +2780,7 @@ class CliShell:
                         view,
                         scope="root" if argument == "root" else "subagents" if argument == "subagents" else "all",
                         details=argument == "details",
+                        peer_cost_text=self.status.peer_cost_text or None,
                     )
                     + "\n",
                     markdown=True,

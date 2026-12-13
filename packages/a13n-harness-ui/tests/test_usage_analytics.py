@@ -89,6 +89,35 @@ async def test_all_retained_families_and_current_project_scope(tmp_path):
         assert moved.summary.model_requests == 2
 
 
+async def test_acp_estimates_and_legacy_usage_share_totals_without_double_counting(tmp_path):
+    async with open_database(tmp_path / "db.sqlite", StorageSettings(data_root=tmp_path)) as db:
+        async with transaction(db.sessions) as session:
+            session.add(_thread("root"))
+        records = tuple(
+            _model(index, cost=cost).model_copy(
+                update={
+                    "source": "acp",
+                    "model_name": "openai:fixture",
+                    "provider_name": "External fixture",
+                    "cost_source": "catalog" if cost is not None else "unknown",
+                    "pricing_status": "applied" if cost is not None else "not_reached",
+                    "pricing_revision": "catalog-fixture" if cost is not None else None,
+                    "pricing_rule_id": "base" if cost is not None else None,
+                }
+            )
+            for index, cost in enumerate((Decimal("0.125"), None, Decimal(0)))
+        )
+        writer = ThreadUsageRepository(db.sessions)
+        await writer.append(thread_id="root", records=records)
+        await writer.append(thread_id="root", records=records)
+        current = await writer.snapshot(thread_id="root")
+        analytics = await UsageAnalyticsRepository(db.sessions).snapshot(_query(thread_id="root"), project_names={})
+        assert current.combined.model_requests == analytics.summary.model_requests == 3
+        assert current.combined.model_cost_usd == Decimal(analytics.summary.model_cost_usd) == Decimal("0.125")
+        assert current.combined.unknown_model_costs == analytics.summary.unknown_model_costs == 1
+        assert analytics.summary.total_tokens == 360
+
+
 async def test_latest_snapshot_response_date_and_actual_model_filters(tmp_path):
     async with open_database(tmp_path / "db.sqlite", StorageSettings(data_root=tmp_path)) as db:
         async with transaction(db.sessions) as session:

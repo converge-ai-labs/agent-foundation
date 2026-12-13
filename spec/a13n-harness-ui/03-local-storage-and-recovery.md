@@ -238,6 +238,8 @@ For each Thread usage scope, `unknown_cache_reads` and `unknown_cache_writes` in
 
 Harness UI binds catalog prices to the optional provider-qualified `base_model` captured for the Run, using the configured route when omitted. Model transport always uses the configured route. Chat model breakdowns group by resource identity and show the configured display name when available. Each model call uses its own selected recipe ID, including review, media understanding and compaction. Gateway response names remain diagnostic.
 
+Observed ACP prompt usage carries the Host's [base-rate catalog estimate](14-agent-client-protocol.md#outbound-acp-in-local-chats) when available. Reported cache counts are accounted for as non-additive input subsets; the ledger preserves the peer's raw counts and coverage even if the cache counts exceed input. The estimate alone uses clamped subsets, any separate reasoning-output rate, and a single-request approximation for any per-request fee when clamped usage is positive. Existing ACP records keep their original prices or unpriced state.
+
 Coverage starts with the first persisted observation; replacing a scope retains that time and advances its observed-through time. No record means unavailable coverage, not proven zero lifetime usage. Pre-ledger history and usage never observed after a crash are not backfilled from messages. While work is active, totals are recorded-so-far; context occupancy and subscription limits are separate projections.
 
 ### Consumption Analytics

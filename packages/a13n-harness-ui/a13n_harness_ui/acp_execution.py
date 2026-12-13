@@ -39,6 +39,7 @@ from a13n_harness.events import input_events
 from a13n_harness.input import RunInputValue
 from a13n_harness.model_context import ModelContextBlock, ModelContextHistory, ModelContextPlacement
 from a13n_harness.plugins import AbstractHarnessPlugin, PluginRunExchange, PluginRunNext
+from a13n_harness.pricing import PricingCatalog
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.state import HarnessState
 from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
@@ -86,6 +87,7 @@ from a13n_harness_ui.acp_sessions import (
     apply_acp_options,
     require_acp_model,
 )
+from a13n_harness_ui.acp_usage import estimate_acp_usage
 from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE, completion_input_ids
 from a13n_harness_ui.configuration.models import AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.conversation import excerpt_text, input_excerpt
@@ -457,6 +459,7 @@ class AcpTurn(AbstractHarnessPlugin):
     restart: GracefulRestart | None = None
     resume_from_restart: bool = False
     on_ready: Callable[[], Coroutine[Any, Any, None]] | None = None
+    pricing_catalog: PricingCatalog | None = None
     failed_state: HarnessState | None = field(init=False, default=None)
     silent_exit: bool = field(init=False, default=False)
     visible_reply: str = field(init=False, default="")
@@ -809,7 +812,13 @@ class AcpTurn(AbstractHarnessPlugin):
         return response, cancel_intent and restarting and response.stop_reason == "cancelled"
 
     async def _record_usage(
-        self, context: AgentContext, runtime: AcpSessionRuntime, response: schema.PromptResponse
+        self,
+        context: AgentContext,
+        runtime: AcpSessionRuntime,
+        response: schema.PromptResponse,
+        *,
+        request_started_at: datetime,
+        selected_model: str | None,
     ) -> None:
         usage = response.usage
         assert usage is not None
@@ -835,8 +844,9 @@ class AcpTurn(AbstractHarnessPlugin):
             parent_agent_instance_id=ledger.instance.parent_agent_instance_id,
             delegation_id=ledger.instance.delegation_id,
             source="acp",
-            model_name=acp_current_model_id(runtime),
+            model_name=selected_model or acp_current_model_id(runtime),
             provider_name=self.resource.name,
+            request_started_at=request_started_at,
             response_state="incomplete" if response.stop_reason == "cancelled" else "complete",
             outcome="cancelled" if response.stop_reason == "cancelled" else "completed",
             response_timestamp=datetime.now(UTC),
@@ -848,6 +858,7 @@ class AcpTurn(AbstractHarnessPlugin):
                 cache_write_tokens=usage.cached_write_tokens or 0,
             ),
         )
+        record = estimate_acp_usage(record, catalog=self.pricing_catalog, preset=self.resource.preset)
         refusal = ledger.finish(record_id, record)
         await ledger._flush(reason="model_request", trigger_record_id=record_id)
         if refusal is not None:
@@ -1414,6 +1425,8 @@ class AcpTurn(AbstractHarnessPlugin):
                     self.runtime = runtime
                     self._record_steer = record_steer
                     steering_next = dispatched = False
+                    request_started_at: datetime | None = None
+                    selected_model: str | None = None
 
                     async def dispatch(
                         group: TaskGroup,
@@ -1423,7 +1436,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         epilogue: tuple[str, ...],
                         continuing: bool,
                     ) -> schema.PromptResponse:
-                        nonlocal dispatched, input_display, prompt_may_have_run
+                        nonlocal dispatched, input_display, prompt_may_have_run, request_started_at, selected_model
                         steers = self._pending_steers if continuing else []
                         # Undispatched completion offers remain in the durable tool store for recovery.
                         automatic_input = completion_input and not continuing
@@ -1478,6 +1491,8 @@ class AcpTurn(AbstractHarnessPlugin):
                                 if self.on_ready is not None:
                                     group.start_soon(self.on_ready)
                             dispatched = True
+                            request_started_at = datetime.now(UTC)
+                            selected_model = acp_current_model_id(runtime)
                             return await runtime.prompt(blocks, binding=binding, context=hidden, epilogue=epilogue)
                         finally:
                             offered = (
@@ -1595,7 +1610,14 @@ class AcpTurn(AbstractHarnessPlugin):
                                     }
                                 )
                         if response.usage is not None:
-                            await self._record_usage(context, runtime, response)
+                            assert request_started_at is not None
+                            await self._record_usage(
+                                context,
+                                runtime,
+                                response,
+                                request_started_at=request_started_at,
+                                selected_model=selected_model,
+                            )
                         if compacted and self.goal is not None:
                             await self.goal.observe_restore(run_context, "acp_compaction")
                         continuation: list[str] = []

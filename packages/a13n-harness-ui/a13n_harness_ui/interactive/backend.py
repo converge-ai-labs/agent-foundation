@@ -352,16 +352,20 @@ class SessionBackend:
             raise ValueError("This agent has no model. Configure it before switching.")
         if self.thread_id is not None:
             detail = await self.app.get_thread(self.thread_id)
+            current = detail.thread.configuration
+            agent_source = configured_agent_source(agent.id)
             await self.app.update_thread_configuration(
                 thread_id=self.thread_id,
                 mutation=ThreadConfigurationMutation(
-                    expected_version=detail.thread.configuration.version,
+                    expected_version=current.version,
                     patch=ThreadConfigurationPatch(
-                        agent_source=configured_agent_source(agent.id),
+                        agent_source=agent_source,
                         **({"default_model_id": None} if acp_agent is not None else {}),
                     ),
                 ),
             )
+            if (current.agent_source.kind, current.agent_source.id) != (agent_source.kind, agent_source.id):
+                self.status.peer_cost = self.status.peer_tier = None
         self.agent_id = agent.id
         self.overrides = RunModelOverrides(model_id=self.overrides.model_id)
         self.status.context_tokens = None

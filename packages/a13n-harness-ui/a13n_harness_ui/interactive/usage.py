@@ -26,10 +26,15 @@ if TYPE_CHECKING:
 type UsageScope = Literal["all", "root", "subagents"]
 
 
-def thread_usage_text(view: ThreadUsageView, *, scope: UsageScope = "all", details: bool = False) -> str:
+def thread_usage_text(
+    view: ThreadUsageView, *, scope: UsageScope = "all", details: bool = False, peer_cost_text: str | None = None
+) -> str:
     """Markdown panel body; model sections reflow instead of squeezing a wide table."""
     title = {"all": "All", "root": "Root", "subagents": "Subagents"}[scope]
-    lines = [f"Thread usage · {title}", "Recorded so far · auxiliary models included", ""]
+    lines = [f"Thread usage · {title}"]
+    if peer_cost_text and scope != "subagents":
+        lines.extend(["", f"Peer-reported session cost: {_literal(peer_cost_text)}", ""])
+    lines.extend(["Recorded so far · auxiliary models included", ""])
     if view.first_observed_at is None:
         lines.extend(["No recorded usage yet. Historical coverage is unavailable, not proven zero.", ""])
     else:
