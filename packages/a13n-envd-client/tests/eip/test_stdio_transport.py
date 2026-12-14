@@ -5,7 +5,7 @@ from typing import cast
 
 import a13n_envd_client.stdio as stdio_module
 import pytest
-from a13n_envd_client import ControlFrame, EIPProtocolError, StdioTransport
+from a13n_envd_client import ControlFrame, EIPProtocolError, EIPTransportError, StdioTransport
 from a13n_envd_client.eip.v1 import (
     DataFrame,
     DataFrameKind,
@@ -177,7 +177,7 @@ def test_stdio_rejects_excessive_header_count_while_reading() -> None:
     asyncio.run(scenario())
 
 
-def test_stdio_rejects_oversized_declared_body_before_reading_it() -> None:
+def test_stdio_explicit_control_limits_are_not_widened_by_negotiation() -> None:
     async def scenario() -> None:
         reader = asyncio.StreamReader()
         writer = CapturingWriter()
@@ -185,9 +185,19 @@ def test_stdio_rejects_oversized_declared_body_before_reading_it() -> None:
         transport = StdioTransport(
             reader,
             cast(asyncio.StreamWriter, writer),
+            max_request_bytes=16,
             max_response_bytes=16,
         )
+        transport.set_limits(
+            max_request_bytes=16 * 1024 * 1024,
+            max_response_bytes=16 * 1024 * 1024,
+            max_transfer_frame_bytes=4 * 1024 * 1024,
+        )
 
+        with pytest.raises(EIPTransportError, match="frame exceeds"):
+            await transport.send(ControlFrame(b" " * 17))
+        assert not writer.buffer
+        # Reject the oversized response from its declared length before reading the body.
         with pytest.raises(EIPProtocolError, match="body exceeds"):
             await asyncio.wait_for(transport.receive(), timeout=0.1)
         await transport.close()

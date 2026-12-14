@@ -954,8 +954,11 @@ def test_real_document_discovery_order_limits_and_read_failures(tmp_path: Path, 
             (root / ".hidden" / "SKILL.md").write_text("hidden")
             (root / "other-file").write_text("counts toward entry bound")
             session = await device.open_session()
-            assert session.max_response_bytes == 1024 * 1024
-            assert session.descriptor.limits.max_response_bytes > session.max_response_bytes
+            expected_response_limit = (1 if carrier == "websocket" else 16) * 1024 * 1024
+            assert session.max_response_bytes == expected_response_limit
+            assert session.descriptor.limits.max_response_bytes == 16 * 1024 * 1024
+            if carrier != "websocket":
+                assert session.max_request_bytes == 16 * 1024 * 1024
             params = FileDiscoverDocumentsParams(
                 context=EIPCallContext(operation_id="discover-root"),
                 root=EIPPath(path=device_path(root)),
@@ -1017,7 +1020,7 @@ def test_real_document_discovery_fragmented_encoded_budget(tmp_path: Path, carri
             fragments = []
             observed_digest = None
             for index in range(100):
-                budget = session.max_response_bytes - 4096
+                budget = min(session.max_response_bytes, 1024 * 1024) - 4096
                 result = await session.client.file_discover_documents(
                     FileDiscoverDocumentsParams(
                         context=EIPCallContext(operation_id=f"fragment-{index}"),

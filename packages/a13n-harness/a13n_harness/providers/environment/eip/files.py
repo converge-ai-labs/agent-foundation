@@ -43,6 +43,9 @@ from a13n_harness.providers.environment.eip._common import (
 )
 from a13n_harness.providers.environment.eip._discovery import discover_documents
 
+_INLINE_TEXT_LIMIT = 1024 * 1024
+_CONTROL_ENVELOPE_RESERVE = 4096
+
 
 class EIPFileOperator:
     async def batch(self, operations: Sequence[FileOperation]) -> tuple[FileBatchValue, ...]:
@@ -217,16 +220,28 @@ class EIPFileOperator:
         *,
         mode: FileWriteMode,
     ) -> FileWriteResult:
-        result = await invoke(
-            self._client.file_write_text(
-                eip.FileWriteTextParams(
-                    context=new_context(),
-                    path=self.to_eip_path(path),
-                    mode=eip.FileWriteMode(mode),
-                    text=text,
-                )
-            )
+        params = eip.FileWriteTextParams(
+            context=new_context(), path=self.to_eip_path(path), mode=eip.FileWriteMode(mode), text=text
         )
+        if mode in {"create", "replace"} and "file.open_writer" in self._session.descriptor.available_methods:
+            # Keep large edits off the control plane. Measure the serialized params for
+            # small candidates so JSON escaping and UTF-8 both count against the limit.
+            budget = min(_INLINE_TEXT_LIMIT, self._session.max_request_bytes) - _CONTROL_ENVELOPE_RESERVE
+            try:
+                use_stream = len(text) > budget or len(eip.encode_model(params)) > budget
+                payload = text.encode("utf-8") if use_stream else None
+            except UnicodeEncodeError as error:
+                raise EnvironmentError("Text must be valid UTF-8", code="environment_request_invalid") from error
+            if payload is not None:
+                if "\0" in text:
+                    raise EnvironmentError("Text must not contain NUL", code="environment_request_invalid")
+
+                async def chunks() -> AsyncIterator[bytes]:
+                    for start in range(0, len(payload), 65_536):
+                        yield payload[start : start + 65_536]
+
+                return await self.write_bytes_stream(path, chunks(), mode=mode)
+        result = await invoke(self._client.file_write_text(params))
         return FileWriteResult(
             path=self.from_eip_path(result.info.path),
             bytes_written=result.bytes_written,

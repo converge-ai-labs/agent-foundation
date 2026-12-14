@@ -91,7 +91,7 @@ A spool write failure after payload start follows the same safe drain and cleanu
 
 ## Reads
 
-`output.read` returns at most one contiguous response-bounded page beginning exactly at `start_offset`. `next_offset` equals `start_offset + len(data)` in raw bytes. A sequential reader starts at zero and supplies a fresh operation ID for each later page.
+`output.read` returns at most one contiguous response-bounded page beginning exactly at `start_offset`. The encoded preview and response envelope count toward the same response limit as page data. `next_offset` equals `start_offset + len(data)` in raw bytes. A sequential reader starts at zero and supplies a fresh operation ID for each later page.
 
 - If `start_offset < retained_bytes`, the response returns available bytes up to the response ceiling.
 - If `start_offset == retained_bytes`, the response is empty unless bounded `wait_ms` observes more bytes first.

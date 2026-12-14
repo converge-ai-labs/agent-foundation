@@ -106,7 +106,11 @@ impl Device {
     }
 
     async fn receive(&mut self) -> Value {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        self.receive_with_timeout(Duration::from_secs(15)).await
+    }
+
+    async fn receive_with_timeout(&mut self, timeout: Duration) -> Value {
+        tokio::time::timeout(timeout, async {
             let mut length = None;
             loop {
                 let mut line = String::new();
@@ -398,6 +402,120 @@ async fn saturated_session_preserves_sibling_progress_keepalive_and_close() {
         .await;
     device.call(Some(&beta), "session.close", json!({})).await;
     device.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn default_output_budget_supports_sixteen_quiet_commands_in_one_session() {
+    let mut device = Device::start(shell_config(json!({}))).await;
+    let session = device.open("alpha").await;
+    // Keep stdin open so each quiet command is still active at the next admission.
+    for index in 0..16 {
+        let mut params = shell_params(&format!("quiet-{index}"), "read -r line");
+        params["request"]["keep_stdin_open"] = json!(true);
+        let started = device.call(Some(&session), "process.start", params).await;
+        assert!(started["process"]["handle"].is_string());
+        assert_eq!(
+            started["process"]["output"]["stdout"]["producer_complete"],
+            false
+        );
+    }
+    let excess = device
+        .response(
+            Some(&session),
+            "process.start",
+            shell_params("excess", "true"),
+        )
+        .await;
+    assert_eq!(excess["error"]["data"]["error_type"], "busy", "{excess}");
+    device
+        .call(Some(&session), "session.close", json!({}))
+        .await;
+    device.stop().await;
+}
+
+#[cfg(unix)]
+async fn assert_large_output_pagination(script: &str, streams: &[&str]) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+
+    const OUTPUT_BYTES: u64 = 12 * 1024 * 1024;
+    const PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+    const RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+    let mut device = Device::start(shell_config(json!({}))).await;
+    let session = device.open("alpha").await;
+    let mut params = shell_params("large", script);
+    params["context"]["timeout_ms"] = json!(30_000);
+    let id = device.send(Some(&session), "shell.exec", params).await;
+    let response = device.receive_with_timeout(Duration::from_secs(35)).await;
+    assert_eq!(response["id"], id);
+    assert_eq!(response["eip_session"], session);
+    assert!(
+        response.get("error").is_none(),
+        "{}",
+        response["error"]["message"]
+    );
+    let result = &response["result"];
+    assert_eq!(result["status"]["exit_code"], 0);
+
+    for &stream in streams {
+        let info = &result["output"][stream];
+        let reference = &info["reference"];
+        assert_eq!(info["retained_bytes"], OUTPUT_BYTES);
+        let mut offset = 0;
+        let mut pages = 0;
+        while offset < OUTPUT_BYTES {
+            let mut params = context(&format!("{stream}-{offset}"));
+            params["reference"] = reference.clone();
+            params["start_offset"] = json!(offset);
+            let response = device.response(Some(&session), "output.read", params).await;
+            assert!(
+                response.get("error").is_none(),
+                "{}",
+                response["error"]["message"]
+            );
+            assert!(serde_json::to_vec(&response).unwrap().len() <= RESPONSE_BYTES);
+            let page = &response["result"];
+            assert_eq!(page["start_offset"], offset);
+            assert_eq!(page["output"]["preview"], info["preview"]);
+            assert_eq!(page["output"]["producer_complete"], true);
+            assert_eq!(page["output"]["content_complete"], true);
+            assert_eq!(
+                page["output"]["preview"]["data"].as_str().unwrap().len(),
+                (PREVIEW_BYTES * 4).div_ceil(3)
+            );
+            let data = STANDARD_NO_PAD
+                .decode(page["data"]["data"].as_str().unwrap())
+                .unwrap();
+            assert!(!data.is_empty() && data.iter().all(|&byte| byte == 0));
+            let next = page["next_offset"].as_u64().unwrap();
+            assert_eq!(next, offset + data.len() as u64);
+            offset = next;
+            pages += 1;
+        }
+        assert_eq!(pages, 2);
+        assert_eq!(offset, OUTPUT_BYTES);
+    }
+    device
+        .call(Some(&session), "session.close", json!({}))
+        .await;
+    device.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn large_stdout_pages_fit_with_full_preview() {
+    assert_large_output_pagination("head -c 12582912 /dev/zero", &["stdout"]).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn large_stdout_and_stderr_pages_fit_with_full_previews() {
+    assert_large_output_pagination(
+        "head -c 12582912 /dev/zero; head -c 12582912 /dev/zero >&2",
+        &["stdout", "stderr"],
+    )
+    .await;
 }
 
 #[cfg(unix)]

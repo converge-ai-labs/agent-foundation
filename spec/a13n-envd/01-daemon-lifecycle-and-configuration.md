@@ -54,6 +54,8 @@ Configuration precedence is defaults, JSON file, `A13N_ENVD_CONFIG_JSON`, scalar
 
 `DaemonLimits` bounds concurrent Sessions, operations, commands, transfers, output records/bytes and staging bytes. Per-Session limits prevent one owner from accidentally consuming all capacity, while aggregate limits apply across every Session. Protocol messages, queues and individual transfers remain bounded. Capacity is reserved before allocation or native dispatch and released only after actual cleanup. Exhaustion triggers collection of eligible resources before returning `busy` or `quota_exceeded`; it does not terminate healthy sibling work.
 
+The configured response limit reserves space for the envelope, four maximum encoded output previews, and a minimal output page. A command error can report stdout and stderr directly and repeat both previews inside process evidence.
+
 Client-actionable bounds and lifecycle timings appear in the descriptor. Specific default sizes and collection intervals are implementation tuning, not additional wire protocols. [Resource Lifetime](09-resource-lifetime-and-reclamation.md) owns eligibility and cleanup semantics.
 
 ## Execution Identity and Native Sudo

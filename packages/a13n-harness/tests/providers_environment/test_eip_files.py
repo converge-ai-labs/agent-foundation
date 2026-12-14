@@ -6,8 +6,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from a13n_envd_client.eip import v1 as eip
-from a13n_envd_client.errors import EIPSessionStateError
-from a13n_harness.environment.models import EnvironmentError
+from a13n_envd_client.errors import EIPRequestTimeoutError, EIPSessionStateError
+from a13n_harness.environment.files import FileWriteResult
+from a13n_harness.environment.models import EnvironmentError, EnvironmentOperationReceipt
 from a13n_harness.providers.environment.eip.files import EIPFileOperator
 
 pytestmark = pytest.mark.anyio
@@ -19,6 +20,7 @@ def operator(*, methods=(), failure=None):
             working_directory="/",
             available_methods=methods,
         ),
+        max_request_bytes=16 * 1024 * 1024,
         open_reader=Mock(side_effect=failure),
         open_writer=Mock(side_effect=failure),
     )
@@ -102,7 +104,7 @@ async def test_text_read_budget_validation_and_forwarding():
 
 async def test_closed_session_control_setup_is_converted():
     class ClosedSession:
-        descriptor = SimpleNamespace(working_directory="/")
+        descriptor = SimpleNamespace(working_directory="/", available_methods=())
 
         @property
         def client(self):
@@ -117,6 +119,58 @@ async def test_closed_session_control_setup_is_converted():
         with pytest.raises(EnvironmentError) as error:
             await op()
         assert error.value.code == "environment_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("unit", "count", "request_limit", "mode"),
+    [
+        ("x", 2 * 1024 * 1024 + 1, 16 * 1024 * 1024, "replace"),
+        ('"\\\n\x01', 400, 8192, "replace"),
+        ("中", 1400, 8192, "create"),
+        ("x", 16 * 1024 * 1024, 16 * 1024 * 1024, "create"),
+    ],
+)
+async def test_large_text_writes_select_streaming_before_dispatch(monkeypatch, unit, count, request_limit, mode):
+    files, session = operator(methods=("file.write_text", "file.open_writer"))
+    session.max_request_bytes = request_limit
+    session.client = SimpleNamespace(file_write_text=AsyncMock())
+    text = unit * count
+    expected = text.encode()
+
+    async def upload(path, stream, *, mode):
+        chunks = [chunk async for chunk in stream]
+        assert all(len(chunk) <= 65_536 for chunk in chunks)
+        assert b"".join(chunks) == expected
+        return FileWriteResult(
+            path=path,
+            bytes_written=len(expected),
+            receipt=EnvironmentOperationReceipt(
+                execution_id="workspace",
+                observed_generation="1",
+                operation_id="write",
+                stage="completed",
+                outcome="succeeded",
+            ),
+        )
+
+    writer = AsyncMock(side_effect=upload)
+    monkeypatch.setattr(files, "write_bytes_stream", writer)
+    result = await files.write_text("/file", text, mode=mode)
+    assert result.bytes_written == len(expected)
+    writer.assert_awaited_once()
+    assert writer.call_args.kwargs == {"mode": mode}
+    session.client.file_write_text.assert_not_called()
+
+
+async def test_inline_text_timeout_does_not_retry_as_a_stream():
+    files, session = operator(methods=("file.write_text", "file.open_writer"))
+    session.client = SimpleNamespace(
+        file_write_text=AsyncMock(side_effect=EIPRequestTimeoutError("uncertain", dispatched=True)),
+    )
+    with pytest.raises(EnvironmentError):
+        await files.write_text("/file", "small replacement", mode="replace")
+    session.client.file_write_text.assert_awaited_once()
+    session.open_writer.assert_not_called()
 
 
 def discovery_fragment(text="中文\n", *, part=None, offset=0, path="/skills/a/SKILL.md"):

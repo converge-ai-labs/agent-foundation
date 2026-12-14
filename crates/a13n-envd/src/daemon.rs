@@ -4630,6 +4630,64 @@ mod tests {
 
     use super::{Daemon, mutation_receipt};
 
+    #[test]
+    fn command_error_with_four_full_previews_fits_minimum_response_budget() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+
+        use crate::{eip, process::ProcessError, retention::minimum_response_bytes};
+
+        let mut config = Config::for_test("process-error-preview");
+        let preview_bytes = config.limits.max_output_preview_bytes;
+        config.limits.max_response_bytes = minimum_response_bytes(preview_bytes);
+        let daemon = Daemon::with_generation(&config, 1).unwrap();
+        let preview = eip::EncodedBytes {
+            encoding: "base64".to_owned(),
+            data: STANDARD_NO_PAD.encode(vec![0_u8; preview_bytes as usize]),
+        };
+        let output = |reference: &str| eip::OutputInfo {
+            reference: eip::OutputReference(reference.to_owned()),
+            producer_complete: false,
+            content_complete: false,
+            produced_bytes: preview_bytes,
+            retained_bytes: preview_bytes,
+            preview: preview.clone(),
+        };
+        let process = eip::ProcessInfo {
+            handle: eip::ProcessHandle("process-test".to_owned()),
+            device_id: config.device_id.clone(),
+            generation: 1,
+            status: eip::ProcessStatus {
+                phase: eip::ProcessPhase::Running,
+                cleanup: eip::CleanupOutcome::Pending,
+                termination_reason: None,
+                exit_code: None,
+                signal: None,
+                started_at: None,
+                ended_at: None,
+            },
+            stdin_open: false,
+            output: eip::ProcessOutput {
+                stdout: output("output-stdout"),
+                stderr: output("output-stderr"),
+            },
+            session_id: "session-test".to_owned(),
+        };
+        let error = super::map_process_error_with_evidence(ProcessError::UnknownOutcome, &process);
+        let response = daemon.error_response(
+            Some(eip::JsonRpcId::Integer(i64::MAX)),
+            Some(process.session_id.clone()),
+            error,
+        );
+        assert!(response.len() as u64 <= config.limits.max_response_bytes);
+        let reply: eip::JsonRpcErrorResponse =
+            eip::decode(std::str::from_utf8(&response).unwrap()).unwrap();
+        let evidence = reply.error.data;
+        for output in [evidence.output.unwrap(), evidence.process.unwrap().output] {
+            assert_eq!(output.stdout.preview.data, preview.data);
+            assert_eq!(output.stderr.preview.data, preview.data);
+        }
+    }
+
     struct TempTree(PathBuf);
 
     impl TempTree {

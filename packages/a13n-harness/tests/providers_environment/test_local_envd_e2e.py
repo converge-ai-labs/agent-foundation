@@ -151,6 +151,48 @@ async def test_local_shared_device_owns_daemon_not_adapter(binary, tmp_path):
     assert (first_root / "outside-cwd").read_text() == "allowed"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+async def test_large_text_edits_publish_atomically_and_preserve_mode(binary, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    path = workspace / "script"
+    path.write_text("original", encoding="utf-8")
+    path.chmod(0o751)
+    runtime = LocalEnvdProviderRuntime(
+        executable=binary,
+        allocate_private_runtime=TemporaryLocalEnvdRuntimeAllocator(parent=tmp_path),
+        configuration=LocalEnvdLaunchConfiguration(default_working_directory=workspace),
+    )
+    connector = LOCAL_ENVD.execution_connector(
+        LocalEnvdEnvironmentConfiguration(working_directory=device_path(workspace)),
+        runtime=runtime,
+        environment_id="atomic-edit",
+    )
+    async with runtime:
+        execution = await connector.open()
+        try:
+            files = execution.operations.files
+            assert files is not None
+            replacement = "x" * (2 * 1024 * 1024 + 1)
+            result = await files.write_text(device_path(path), replacement, mode="replace")
+            assert result.bytes_written == len(replacement)
+            assert path.read_text(encoding="utf-8") == replacement
+            assert path.stat().st_mode & 0o777 == 0o751
+
+            async def aborted_upload():
+                yield b"uncommitted" * 4096
+                assert path.read_text(encoding="utf-8") == replacement
+                raise EnvironmentError("abort test upload", code="environment_cancelled")
+
+            with pytest.raises(EnvironmentError, match="abort test upload"):
+                await files.write_bytes_stream(device_path(path), aborted_upload(), mode="replace")
+            assert path.read_text(encoding="utf-8") == replacement
+            assert path.stat().st_mode & 0o777 == 0o751
+            assert list(workspace.iterdir()) == [path]
+        finally:
+            await execution.close()
+
+
 async def test_host_shutdown_closes_remaining_adapter_sessions(binary, tmp_path):
     runtime = LocalEnvdProviderRuntime(
         executable=binary,

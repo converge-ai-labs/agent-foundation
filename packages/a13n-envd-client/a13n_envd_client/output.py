@@ -44,6 +44,7 @@ class EIPOutputReader:
         *,
         start_offset: int = 0,
         observed: OutputInfo | None = None,
+        max_wait_ms: int | None = None,
     ) -> None:
         if not isinstance(start_offset, int) or isinstance(start_offset, bool) or start_offset < 0:
             raise ValueError("start_offset must be a non-negative integer")
@@ -55,6 +56,7 @@ class EIPOutputReader:
         self._client = client
         self._reference = reference
         self._offset = start_offset
+        self._max_wait_ms = max_wait_ms
         self._observed = observed
         self._eof = bool(
             observed is not None and observed.producer_complete and start_offset == observed.retained_bytes
@@ -93,9 +95,10 @@ class EIPOutputReader:
                     eof=True,
                 )
             requested_offset = self._offset
+            timeout_ms = wait_ms if self._max_wait_ms is None else min(wait_ms, self._max_wait_ms)
             result = await self._client.output_read(
                 OutputReadParams(
-                    context=EIPCallContext(operation_id=_operation_id()),
+                    context=EIPCallContext(operation_id=_operation_id(), timeout_ms=timeout_ms or None),
                     reference=self._reference,
                     start_offset=requested_offset,
                     wait_ms=wait_ms,

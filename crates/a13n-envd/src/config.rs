@@ -9,13 +9,13 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{eip::EIPLimits, runtime::RuntimeState};
+use crate::{eip::EIPLimits, retention::minimum_response_bytes, runtime::RuntimeState};
 
 const DEFAULT_MAX_REQUEST_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT_OPERATIONS: u64 = 128;
 const DEFAULT_MAX_TRANSFER_FRAME_BYTES: u64 = 4 * 1024 * 1024;
-const DEFAULT_MAX_CONCURRENT_FILE_TRANSFERS: u64 = 64;
+const DEFAULT_MAX_CONCURRENT_FILE_TRANSFERS: u64 = 32;
 const DEFAULT_SESSION_IDLE_TTL_MS: u64 = 60 * 60 * 1000;
 const INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_VM_STARTUP_TIMEOUT_MS: u64 = 120_000;
@@ -774,6 +774,11 @@ fn validate_limits(limits: &DaemonLimits) -> Result<(), ConfigError> {
             "max_output_preview_bytes must not exceed max_output_bytes_per_stream",
         ));
     }
+    if limits.max_response_bytes < minimum_response_bytes(limits.max_output_preview_bytes) {
+        return Err(ConfigError::new(
+            "max_response_bytes must hold the response envelope, four encoded output previews, and a minimal output page",
+        ));
+    }
     let required_spool = limits
         .max_output_bytes_per_stream
         .checked_mul(2)
@@ -1278,11 +1283,11 @@ fn set_config_field(value: &mut serde_json::Value, path: &[&str], field: serde_j
 
 fn default_limits() -> DaemonLimits {
     DaemonLimits {
-        max_device_spool_bytes: 4 * 1024 * 1024 * 1024,
+        max_device_spool_bytes: 16 * 1024 * 1024 * 1024,
         max_device_spool_objects: 65_536,
         max_device_staged_file_bytes: 32 * 1024 * 1024 * 1024,
         max_device_staged_file_objects: 2048,
-        max_device_concurrent_operations: 256,
+        max_device_concurrent_operations: 512,
         max_device_processes: 512,
         max_device_operation_records: 65_536,
         max_device_process_records: 4096,
@@ -1296,8 +1301,8 @@ fn default_limits() -> DaemonLimits {
         max_processes: 128,
         max_operation_duration_ms: 24 * 60 * 60 * 1000,
         max_output_preview_bytes: 2 * 1024 * 1024,
-        max_output_bytes_per_stream: 256 * 1024 * 1024,
-        max_spool_bytes: 1024 * 1024 * 1024,
+        max_output_bytes_per_stream: 128 * 1024 * 1024,
+        max_spool_bytes: 4 * 1024 * 1024 * 1024,
         max_spool_objects: 16_384,
         max_operation_records: 16_384,
         operation_record_ttl_ms: 24 * 60 * 60 * 1000,

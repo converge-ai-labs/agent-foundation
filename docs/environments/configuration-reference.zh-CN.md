@@ -67,11 +67,11 @@ boxd 和 kosa8 的执行与管理使用同一配置模型，没有独立的 Serv
 
 | 字段                               | 必填  | 类型 / 可选值 | 约束与默认值                                                |
 | ---------------------------------- | ----- | ------------- | ----------------------------------------------------------- |
-| `max_device_spool_bytes`           | false | 整数          | minimum=1; maximum=2305843009213693951; default=4294967296  |
+| `max_device_spool_bytes`           | false | 整数          | minimum=1; maximum=2305843009213693951; default=17179869184 |
 | `max_device_spool_objects`         | false | 整数          | minimum=1; maximum=2305843009213693951; default=65536       |
 | `max_device_staged_file_bytes`     | false | 整数          | minimum=1; maximum=2305843009213693951; default=34359738368 |
 | `max_device_staged_file_objects`   | false | 整数          | minimum=1; maximum=2305843009213693951; default=2048        |
-| `max_device_concurrent_operations` | false | 整数          | minimum=1; maximum=2305843009213693951; default=256         |
+| `max_device_concurrent_operations` | false | 整数          | minimum=1; maximum=2305843009213693951; default=512         |
 | `max_device_processes`             | false | 整数          | minimum=1; maximum=2305843009213693951; default=512         |
 | `max_device_operation_records`     | false | 整数          | minimum=1; maximum=2305843009213693951; default=65536       |
 | `max_device_process_records`       | false | 整数          | minimum=1; maximum=2305843009213693951; default=4096        |
@@ -85,14 +85,14 @@ boxd 和 kosa8 的执行与管理使用同一配置模型，没有独立的 Serv
 | `max_processes`                    | false | 整数          | minimum=1; maximum=2305843009213693951; default=128         |
 | `max_operation_duration_ms`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=86400000    |
 | `max_output_preview_bytes`         | false | 整数          | minimum=1; maximum=2305843009213693951; default=2097152     |
-| `max_output_bytes_per_stream`      | false | 整数          | minimum=1; maximum=2305843009213693951; default=268435456   |
-| `max_spool_bytes`                  | false | 整数          | minimum=1; maximum=2305843009213693951; default=1073741824  |
+| `max_output_bytes_per_stream`      | false | 整数          | minimum=1; maximum=2305843009213693951; default=134217728   |
+| `max_spool_bytes`                  | false | 整数          | minimum=1; maximum=2305843009213693951; default=4294967296  |
 | `max_spool_objects`                | false | 整数          | minimum=1; maximum=2305843009213693951; default=16384       |
 | `max_operation_records`            | false | 整数          | minimum=1; maximum=2305843009213693951; default=16384       |
 | `operation_record_ttl_ms`          | false | 整数          | minimum=1; maximum=2305843009213693951; default=86400000    |
 | `max_process_records`              | false | 整数          | minimum=1; maximum=2305843009213693951; default=1024        |
 | `max_transfer_frame_bytes`         | false | 整数          | minimum=26; maximum=2305843009213693951; default=4194304    |
-| `max_concurrent_file_transfers`    | false | 整数          | minimum=1; maximum=2305843009213693951; default=64          |
+| `max_concurrent_file_transfers`    | false | 整数          | minimum=1; maximum=2305843009213693951; default=32          |
 | `max_file_transfer_records`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=512         |
 | `file_transfer_record_ttl_ms`      | false | 整数          | minimum=1; maximum=2305843009213693951; default=86400000    |
 | `max_staged_file_bytes`            | false | 整数          | minimum=1; maximum=2305843009213693951; default=8589934592  |

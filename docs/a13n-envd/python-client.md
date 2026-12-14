@@ -71,16 +71,17 @@ Choose the carrier your Host has prepared:
 | `HttpTransport(endpoint, credential, ...)`    | Daemon base URL and attachment credential                      | Authenticated requests and raw transfer streams; client owns its internal HTTP connection pool |
 | `AcceptedWebSocketTransport(connection, ...)` | Already accepted and authenticated `WebSocketConnection`       | Requires negotiated `eip.v1`; does not listen, dial, or authenticate the upgrade               |
 
-Request, response and transfer-frame limits default to 1 MiB each through `max_request_bytes`, `max_response_bytes` and `max_transfer_frame_bytes`. Set positive values; negotiation can narrow them to the descriptor's limits. Method availability is checked separately.
+HTTP and stdio default to 16 MiB per control request and response (`max_request_bytes` and `max_response_bytes`). `AcceptedWebSocketTransport` defaults to 1 MiB for each. The `max_transfer_frame_bytes` default is 1 MiB on all three carriers. Set positive values; negotiation can narrow them to the descriptor's limits. Method availability is checked separately.
 
 ### HTTP options
 
-| Option                              | Default              | Meaning                                                                                                  |
-| ----------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------- |
-| `verify`                            | `True`               | TLS verification; supports SSL context or CA path; explicit `False` disables certificate/hostname checks |
-| `request_timeout`                   | `30.0` seconds       | Connection/request timeouts; control-read budgets account for operation timeouts                         |
-| `allow_plaintext_private_link`      | `False`              | Opt-in plaintext HTTP for supported provider-private links                                               |
-| Request, response, and frame limits | `1048576` bytes each | Carrier-side bounds                                                                                      |
+| Option                                    | Default               | Meaning                                                                                                  |
+| ----------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------- |
+| `verify`                                  | `True`                | TLS verification; supports SSL context or CA path; explicit `False` disables certificate/hostname checks |
+| `request_timeout`                         | `30.0` seconds        | Connection/request timeouts; control-read budgets account for operation timeouts                         |
+| `allow_plaintext_private_link`            | `False`               | Opt-in plaintext HTTP for supported provider-private links                                               |
+| `max_request_bytes`, `max_response_bytes` | `16777216` bytes each | Control request and response limits                                                                      |
+| `max_transfer_frame_bytes`                | `1048576` bytes       | Transfer frame limit                                                                                     |
 
 HTTPS connections honor `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and lowercase equivalents through `httpx2`. Treat the deployment operator's proxy as trusted routing infrastructure. Plaintext loopback and supported provider-private links connect directly to keep credentials on the intended link. Redirects are disabled.
 

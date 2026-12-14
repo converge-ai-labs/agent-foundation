@@ -71,16 +71,17 @@ if __name__ == "__main__":
 | `HttpTransport(endpoint, credential, ...)`    | 守护进程基础 URL 和附加凭据                         | 经身份验证的请求和原始传输流；客户端管理内部 HTTP 连接池 |
 | `AcceptedWebSocketTransport(connection, ...)` | 已接受并完成身份验证的 `WebSocketConnection`        | 要求已协商 `eip.v1`；不监听、拨号或验证升级              |
 
-请求、响应和传输帧分别通过 `max_request_bytes`、`max_response_bytes` 和 `max_transfer_frame_bytes` 限制，默认各为 1 MiB。设置值必须为正数；协商可以将其收窄到描述符限制。方法可用性另行检查。
+HTTP 和 stdio 的控制请求和响应上限（`max_request_bytes` 和 `max_response_bytes`）默认各为 16 MiB。`AcceptedWebSocketTransport` 的这两项默认各为 1 MiB。三种传输方式的 `max_transfer_frame_bytes` 均默认为 1 MiB。设置值必须为正数；协商可以将其收窄到描述符限制。方法可用性另行检查。
 
 ### HTTP 选项
 
-| 选项                           | 默认值            | 含义                                                                    |
-| ------------------------------ | ----------------- | ----------------------------------------------------------------------- |
-| `verify`                       | `True`            | TLS 验证；支持 SSL context 或 CA 路径；显式 `False` 关闭证书/主机名检查 |
-| `request_timeout`              | `30.0` 秒         | 连接/请求超时；控制读取预算会计入操作超时                               |
-| `allow_plaintext_private_link` | `False`           | 针对受支持的私有链路场景显式开启明文 HTTP                               |
-| 请求、响应和帧限制             | 各 `1048576` 字节 | 传输侧边界                                                              |
+| 选项                                      | 默认值             | 含义                                                                    |
+| ----------------------------------------- | ------------------ | ----------------------------------------------------------------------- |
+| `verify`                                  | `True`             | TLS 验证；支持 SSL context 或 CA 路径；显式 `False` 关闭证书/主机名检查 |
+| `request_timeout`                         | `30.0` 秒          | 连接/请求超时；控制读取预算会计入操作超时                               |
+| `allow_plaintext_private_link`            | `False`            | 针对受支持的私有链路场景显式开启明文 HTTP                               |
+| `max_request_bytes`、`max_response_bytes` | 各 `16777216` 字节 | 控制请求和响应上限                                                      |
+| `max_transfer_frame_bytes`                | `1048576` 字节     | 传输帧上限                                                              |
 
 HTTPS 连接通过 `httpx2` 遵循 `HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及其小写形式。部署运维人员的代理属于可信路由基础设施。明文回环和受支持的 provider 私有链路保持直连，让凭据留在预期链路上。重定向被禁用。
 

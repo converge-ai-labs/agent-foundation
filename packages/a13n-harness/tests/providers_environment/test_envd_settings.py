@@ -111,7 +111,7 @@ async def test_real_daemon_shared_session_capacity_and_release(tmp_path, configu
     runtime.mkdir()
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    settings = EnvdSettings.model_validate({"limits": {"max_concurrent_file_transfers": 32}} if configured else {})
+    settings = EnvdSettings.model_validate({"limits": {"max_device_file_transfers": 64}} if configured else {})
     process = await asyncio.create_subprocess_exec(
         binary,
         env={
@@ -145,7 +145,7 @@ async def test_real_daemon_shared_session_capacity_and_release(tmp_path, configu
         device = await EIPDeviceConnection.initialize(
             StdioTransport.from_process(process), expected_device_id="device-capacity-test"
         )
-        count = 4 if configured else 2
+        count = 2 if configured else 4
         for _ in range(count):
             sessions.append(
                 await device.open_session(configuration=SessionConfiguration(working_directory=str(workspace)))

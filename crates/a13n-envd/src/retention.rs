@@ -22,6 +22,18 @@ use crate::{
 };
 
 const RESPONSE_RESERVE_BYTES: u64 = 4096;
+const PREVIEW_FIELD_BYTES: u64 = br#","preview":{"encoding":"base64","data":""}"#.len() as u64;
+
+pub(crate) fn minimum_response_bytes(max_preview_bytes: u64) -> u64 {
+    // A command error can carry stdout and stderr both directly and inside its
+    // process evidence. Unpadded base64 takes raw + ceil(raw / 3) bytes.
+    let preview_bytes = max_preview_bytes
+        .saturating_add(max_preview_bytes.div_ceil(3))
+        .saturating_add(PREVIEW_FIELD_BYTES);
+    RESPONSE_RESERVE_BYTES
+        .saturating_add(preview_bytes.saturating_mul(4))
+        .saturating_add(4)
+}
 
 #[derive(Clone)]
 pub(crate) struct RetentionQuota {
@@ -390,19 +402,19 @@ impl RetentionStore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .last_access = Instant::now();
-        let initial = object.snapshot()?;
-        if params.start_offset > initial.retained_bytes {
+        let (retained_bytes, producer_complete) = object.read_status()?;
+        if params.start_offset > retained_bytes {
             return Err(RetentionError::InvalidOffset);
         }
-        if params.start_offset == initial.retained_bytes
-            && !initial.producer_complete
-            && params.wait_ms > 0
-        {
-            let wait_until = deadline.min(Instant::now() + Duration::from_millis(params.wait_ms));
+        if params.start_offset == retained_bytes && !producer_complete && params.wait_ms > 0 {
+            let now = Instant::now();
+            let wait_until = now
+                + Duration::from_millis(params.wait_ms)
+                    .min(deadline.saturating_duration_since(now));
             loop {
                 let notified = object.changed.notified();
-                let current = object.snapshot()?;
-                if current.retained_bytes > params.start_offset || current.producer_complete {
+                let (retained_bytes, producer_complete) = object.read_status()?;
+                if retained_bytes > params.start_offset || producer_complete {
                     break;
                 }
                 let remaining = wait_until.saturating_duration_since(Instant::now());
@@ -412,17 +424,15 @@ impl RetentionStore {
             }
         }
         let _io = object.io.lock().await;
-        let before = object.snapshot()?;
-        if params.start_offset > before.retained_bytes {
+        let output = object.snapshot()?;
+        if params.start_offset > output.retained_bytes {
             return Err(RetentionError::InvalidOffset);
         }
-        let maximum = self
-            .inner
-            .max_response_bytes
-            .saturating_sub(RESPONSE_RESERVE_BYTES)
-            / 4
+        let maximum = self.inner.max_response_bytes.saturating_sub(
+            RESPONSE_RESERVE_BYTES + PREVIEW_FIELD_BYTES + output.preview.data.len() as u64,
+        ) / 4
             * 3;
-        let available = before.retained_bytes.saturating_sub(params.start_offset);
+        let available = output.retained_bytes - params.start_offset;
         let length =
             usize::try_from(available.min(maximum)).map_err(|_| RetentionError::Internal)?;
         let mut data = vec![0_u8; length];
@@ -437,7 +447,6 @@ impl RetentionStore {
                 .await
                 .map_err(|_| RetentionError::Internal)?;
         }
-        let output = object.snapshot()?;
         let next_offset = params
             .start_offset
             .checked_add(data.len() as u64)
@@ -719,6 +728,14 @@ impl LiveOutput {
 }
 
 impl OutputObject {
+    fn read_status(&self) -> Result<(u64, bool), RetentionError> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.released {
+            return Err(RetentionError::InvalidSelector);
+        }
+        Ok((state.retained_bytes, state.producer_complete))
+    }
+
     fn snapshot(&self) -> Result<OutputInfo, RetentionError> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.released {

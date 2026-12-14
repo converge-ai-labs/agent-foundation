@@ -362,6 +362,13 @@ class EIPSession:
         return self._descriptor
 
     @property
+    def max_request_bytes(self) -> int:
+        """The encoded control request ceiling, including the local limit when exposed."""
+        limit = self._descriptor.limits.max_request_bytes
+        local = self._device._requester.max_request_bytes
+        return limit if local is None else min(limit, local)
+
+    @property
     def max_response_bytes(self) -> int:
         """Effective encoded-response ceiling, including the local carrier bound."""
         return min(self._descriptor.limits.max_response_bytes, self._device._requester.max_response_bytes)
@@ -561,6 +568,7 @@ class EIPSession:
             reference if isinstance(reference, OutputReference) else OutputReference(reference),
             start_offset=start_offset,
             observed=observed,
+            max_wait_ms=self._descriptor.limits.max_operation_duration_ms,
         )
 
     async def detach(self) -> None:
