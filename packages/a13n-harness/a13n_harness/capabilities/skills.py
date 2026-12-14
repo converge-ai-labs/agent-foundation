@@ -18,7 +18,7 @@ from anyio import CancelScope
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, field_validator, model_validator
 from pydantic_ai import RunContext, ToolApproved, ToolReturn
 from pydantic_ai.capabilities import AbstractCapability, ValidatedToolArgs, WrapToolExecuteHandler
-from pydantic_ai.messages import CapabilityEvent, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import CapabilityEvent, ModelResponse, ToolCallPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
@@ -35,9 +35,9 @@ from a13n_harness.capabilities._mcp_skills import (
     same_frontmatter,
 )
 from a13n_harness.capabilities._skill_checkpoint import (
+    _SkillDecision,
     _SkillReviewCheckpoint,
     _SkillReviewDelivery,
-    _SkillReviewRequired,
     _SkillReviewTarget,
 )
 from a13n_harness.capabilities._skill_matching import _SkillTriggerIndex, file_path_key, file_read_path
@@ -1045,7 +1045,8 @@ class _SkillsRunCapability(SkillsCapability):
         self._tool_requested = asyncio.Event()
         self._remote_skills: dict[str, _MCPSkill] = {}
         self.catalog_measurement: InstructionCatalog | None = None
-        self._decision_reads: dict[str, frozenset[str]] = {}
+        self._decisions: dict[str, _SkillDecision] = {}
+        self._resume_decision: _SkillDecision | None = None
         self._blocks: dict[str, int] = {}
         self._checkpoints: dict[str, _SkillReviewDelivery] = {}
 
@@ -1125,6 +1126,13 @@ class _SkillsRunCapability(SkillsCapability):
         await self._publish_catalog(ctx)
 
     async def wrap_run(self, ctx: RunContext[AgentContext], *, handler: Callable[[], Awaitable[Any]]) -> Any:
+        try:
+            return await self._run_with_catalog(handler, ctx)
+        finally:
+            if ctx.run_id == ctx.deps._model_recovery.attempt_id:
+                self._clear_step()
+
+    async def _run_with_catalog(self, handler: Callable[[], Awaitable[Any]], ctx: RunContext[AgentContext]) -> Any:
         if self._resolved:
             return await handler()
         self._tool_requested.clear()
@@ -1241,8 +1249,19 @@ class _SkillsRunCapability(SkillsCapability):
         ctx: RunContext[AgentContext],
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
+        if ctx.run_id == ctx.deps._model_recovery.attempt_id:
+            self._clear_step()
         self._require_current(ctx)
         return request_context
+
+    def _clear_step(self) -> None:
+        self._checkpoints.clear()
+        self._decisions.clear()
+        self._resume_decision = None
+
+    def _new_decision(self, visible: frozenset[str] = frozenset()) -> _SkillDecision:
+        exhausted = frozenset(name for name, count in self._blocks.items() if count >= self._gate.max_blocks_per_skill)
+        return _SkillDecision(visible, exhausted)
 
     async def after_model_request(
         self, ctx: RunContext[AgentContext], *, request_context: ModelRequestContext, response: ModelResponse
@@ -1254,7 +1273,8 @@ class _SkillsRunCapability(SkillsCapability):
                 await self._ensure_resolved(ctx)
                 if self._trigger_index.names:
                     visible = visible_read_skills(request_context.messages, self._documents)
-                    self._decision_reads.update((call_id, visible) for call_id in calls)
+                    decision = self._new_decision(visible)
+                    self._decisions.update((call_id, decision) for call_id in calls)
         return response
 
     def _local_document(self, item: BoundSkillCatalogItem, revision: str | None) -> tuple[str, str]:
@@ -1296,15 +1316,14 @@ class _SkillsRunCapability(SkillsCapability):
 
     async def _preflight_tool(
         self, ctx: RunContext[AgentContext], tool_def: ToolDefinition, args: dict[str, Any]
-    ) -> None:
+    ) -> _SkillReviewDelivery | None:
         await self._ensure_resolved(ctx)
-        if not self._trigger_index.names:
-            return
-        tool_id = tool_identity(tool_def).tool_id
         call_id = ctx.tool_call_id
-        if call_id is None:
-            return
-        visible = _skill_decision_visibility(ctx)
+        if not self._trigger_index.names or call_id is None:
+            return None
+        tool_id = tool_identity(tool_def).tool_id
+        decision = _skill_decision(ctx) or self._new_decision()
+        visible = decision.visible
         already_checked: frozenset[str] = frozenset()
         pending_metadata = ctx.deps._tool_pending_approvals.setdefault(call_id, {})
         if ctx.tool_call_approved:
@@ -1312,9 +1331,9 @@ class _SkillsRunCapability(SkillsCapability):
             pending = state.pending if state is not None else None
             if pending is not None and pending.recovery:
                 pending = None
-            decision = pending.results.approvals.get(call_id) if pending is not None else None
-            if decision is True or (isinstance(decision, ToolApproved) and decision.override_args is None):
-                return
+            approval = pending.results.approvals.get(call_id) if pending is not None else None
+            if approval is True or (isinstance(approval, ToolApproved) and approval.override_args is None):
+                return None
             saved = pending.requests.metadata.get(call_id, {}) if pending is not None else pending_metadata
             evidence = saved.get(_SKILL_PREFLIGHT_KEY)
             already_checked = _skill_preflight_names(evidence, "checked")
@@ -1328,12 +1347,12 @@ class _SkillsRunCapability(SkillsCapability):
         path = file_read_path(tool_id, args)
         if path is not None and self._accessed_item(path) is not None:
             record(())
-            return
+            return None
         if tool_id == _READ_SKILL_ID and args.get("path", _SKILL_FILE_NAME) == _SKILL_FILE_NAME:
             name = args.get("name")
             if isinstance(name, str) and (name in self._local_skills or name in self._remote_skills):
                 record(())
-                return
+                return None
         membership = proxy_membership(tool_def)
         matched = self._trigger_index.match(
             self._context.environment, tool_id, args, group=membership.group if membership is not None else None
@@ -1341,13 +1360,11 @@ class _SkillsRunCapability(SkillsCapability):
         missing = tuple(
             name
             for name in matched
-            if name not in already_checked
-            and name not in visible
-            and self._blocks.get(name, 0) < self._gate.max_blocks_per_skill
+            if name not in already_checked and name not in visible and name not in decision.exhausted_at_decision
         )
         if not missing:
             record(matched)
-            return
+            return None
         self._require_current(ctx)
         displayed = missing[: self._gate.max_skills_per_checkpoint]
         targets = []
@@ -1374,29 +1391,28 @@ class _SkillsRunCapability(SkillsCapability):
                 if len(inline.model_dump_json(exclude_none=True)) <= FINAL_TOOL_OUTPUT_HARD_CHARS:
                     checkpoint = inline
                     page = self._page(matched[0], text) if receipt_verified else None
-        # Inline I/O can yield to another call in this batch. Reserve the counter
-        # before emitting the observation so parallel calls share the same ceiling.
-        if all(self._blocks.get(name, 0) >= self._gate.max_blocks_per_skill for name in displayed):
-            record(matched)
-            return
-        for name in displayed:
-            self._blocks[name] = min(self._blocks.get(name, 0) + 1, self._gate.max_blocks_per_skill)
-        delivery = _SkillReviewDelivery(checkpoint, page)
-        self._checkpoints[call_id] = delivery
-        await ctx.deps.events.emit(
+        return _SkillReviewDelivery(checkpoint, decision, call_id, page)
+
+    async def _record_checkpoint(self, delivery: _SkillReviewDelivery, *, inline: bool) -> None:
+        checkpoint = delivery.checkpoint
+        displayed = [target.name for target in checkpoint.skills]
+        await self._context.events.emit(
             HarnessExtensionEvent(
                 kind="context",
                 payload={
                     "type": "skill_gate_blocked",
-                    "tool_call_id": call_id,
-                    "tool_id": tool_id,
-                    "skills": list(displayed),
-                    "omitted_skills": len(missing) - len(displayed),
-                    "inlined": checkpoint.content is not None,
+                    "tool_call_id": delivery.call_id,
+                    "tool_id": checkpoint.tool_id,
+                    "skills": displayed,
+                    "omitted_skills": checkpoint.omitted_skills,
+                    "inlined": inline and checkpoint.content is not None,
                 },
             )
         )
-        raise _SkillReviewRequired(delivery)
+        for name in displayed:
+            if name not in delivery.decision.charged:
+                delivery.decision.charged.add(name)
+                self._blocks[name] = min(self._blocks.get(name, 0) + 1, self._gate.max_blocks_per_skill)
 
     async def _inline_text(self, name: str) -> tuple[str, bool] | None:
         limit = min(self._gate.max_inline_bytes, self._max_file_bytes, FINAL_TOOL_OUTPUT_HARD_CHARS)
@@ -1580,7 +1596,7 @@ async def _read_environment_skill_document(
 
 
 _SKILL_PREFLIGHT_KEY = "a13n.skill-preflight"
-_SKILL_DECISION: ContextVar[tuple[AgentContext, frozenset[str]] | None] = ContextVar(
+_SKILL_DECISION: ContextVar[tuple[AgentContext, _SkillDecision | None, bool] | None] = ContextVar(
     "a13n.skill-decision", default=None
 )
 
@@ -1590,43 +1606,74 @@ def _skill_preflight_names(evidence: object, field: str) -> frozenset[str]:
     return frozenset(name for name in values if isinstance(name, str)) if isinstance(values, list) else frozenset()
 
 
-def _skill_decision_visibility(ctx: RunContext[AgentContext]) -> frozenset[str]:
+def _skill_decision(ctx: RunContext[AgentContext]) -> _SkillDecision | None:
     inherited = _SKILL_DECISION.get()
     if inherited is not None and inherited[0] is ctx.deps:
         return inherited[1]
     owner = ctx.deps._run_capability(SKILLS_CAPABILITY_ID)
-    if ctx.tool_call_id is not None and isinstance(owner, _SkillsRunCapability):
-        return owner._decision_reads.get(ctx.tool_call_id, frozenset())
-    return frozenset()
+    if isinstance(owner, _SkillsRunCapability):
+        if ctx.tool_call_id is not None and (decision := owner._decisions.get(ctx.tool_call_id)) is not None:
+            return decision
+        state = ctx.deps._deferred_input
+        if state is not None and state.pending is not None and not state.pending.recovery:
+            if owner._resume_decision is None:
+                owner._resume_decision = owner._new_decision()
+            return owner._resume_decision
+        return owner._new_decision()
+    return None
+
+
+def _is_nested_skill_dispatch(context: AgentContext) -> bool:
+    inherited = _SKILL_DECISION.get()
+    return inherited is not None and inherited[0] is context and inherited[2]
 
 
 @contextmanager
-def _skill_decision_scope(context: AgentContext, visible: frozenset[str]) -> Iterator[None]:
-    token = _SKILL_DECISION.set((context, visible))
+def _skill_decision_scope(
+    context: AgentContext, decision: _SkillDecision | None, *, nested: bool = False
+) -> Iterator[None]:
+    token = _SKILL_DECISION.set((context, decision, nested))
     try:
         yield
     finally:
         _SKILL_DECISION.reset(token)
 
 
-async def _preflight_skill_gate(ctx: RunContext[AgentContext], tool_def: ToolDefinition, args: dict[str, Any]) -> None:
+async def _preflight_skill_gate(
+    ctx: RunContext[AgentContext], tool_def: ToolDefinition, args: dict[str, Any]
+) -> _SkillReviewDelivery | None:
     if ctx.realtime:
-        return
+        return None
     owner = ctx.deps._run_capability(SKILLS_CAPABILITY_ID)
-    if isinstance(owner, _SkillsRunCapability):
-        await owner._preflight_tool(ctx, tool_def, args)
+    return await owner._preflight_tool(ctx, tool_def, args) if isinstance(owner, _SkillsRunCapability) else None
 
 
-def _take_skill_checkpoint(context: AgentContext, call_id: str) -> _SkillReviewDelivery | None:
+def _queue_skill_checkpoint(context: AgentContext, delivery: _SkillReviewDelivery) -> None:
     owner = context._run_capability(SKILLS_CAPABILITY_ID)
-    return owner._checkpoints.pop(call_id, None) if isinstance(owner, _SkillsRunCapability) else None
+    assert isinstance(owner, _SkillsRunCapability)
+    owner._checkpoints[delivery.call_id] = delivery
 
 
-def _settle_skill_checkpoint(context: AgentContext, part: ToolReturnPart) -> None:
-    if part.outcome == "failed" and (delivery := _take_skill_checkpoint(context, part.tool_call_id)) is not None:
-        part.content = delivery.value()
-        if metadata := delivery.metadata():
-            part.metadata = {**(part.metadata or {}), **metadata}
+def _pending_skill_checkpoint(context: AgentContext, call_id: str) -> bool:
+    owner = context._run_capability(SKILLS_CAPABILITY_ID)
+    return isinstance(owner, _SkillsRunCapability) and call_id in owner._checkpoints
+
+
+def _take_skill_checkpoint(context: AgentContext, call_id: str, tool_id: str) -> _SkillReviewDelivery | None:
+    owner = context._run_capability(SKILLS_CAPABILITY_ID)
+    if isinstance(owner, _SkillsRunCapability) and (delivery := owner._checkpoints.get(call_id)) is not None:
+        if delivery.checkpoint.tool_id != tool_id:
+            raise RuntimeError("Skill checkpoint target does not match the native tool call")
+        return owner._checkpoints.pop(call_id)
+    return None
+
+
+async def _record_skill_checkpoint(
+    context: AgentContext, delivery: _SkillReviewDelivery, *, inline: bool = True
+) -> None:
+    owner = context._run_capability(SKILLS_CAPABILITY_ID)
+    assert isinstance(owner, _SkillsRunCapability)
+    await owner._record_checkpoint(delivery, inline=inline)
 
 
 def _resolve_skill_selection(ctx: RunContext[AgentContext]) -> frozenset[str] | None:

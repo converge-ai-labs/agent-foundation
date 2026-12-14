@@ -44,6 +44,10 @@ class OutputCall(Exception):
     arguments: dict[str, Any]
 
 
+class _StopFeed(BaseException):
+    """Abandon the feed at a skill checkpoint without resuming sandbox code."""
+
+
 @dataclass
 class MontyExecutor:
     """Single-use host loop for one Monty feed."""
@@ -57,6 +61,7 @@ class MontyExecutor:
     output_names: dict[str, str] = field(default_factory=dict)
     global_sequential: bool = False
     max_concurrency: int = 1
+    stop: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     _pending: dict[int, PendingCall] = field(default_factory=dict, init=False)
     _active_ordinals: set[int] = field(default_factory=set, init=False)
     _admission: asyncio.Semaphore = field(init=False, repr=False)
@@ -77,15 +82,49 @@ class MontyExecutor:
 
         try:
             while not isinstance(state, MontyComplete):
+                await self._stop_if_requested()
                 if isinstance(state, AsyncNameLookupSnapshot):
                     state = await state.resume()
                 elif isinstance(state, AsyncFunctionSnapshot):
                     state = await self._handle_function(state)
                 else:
                     state = await self._resolve_futures(state)
+            await self._stop_if_requested()
+        except TimeoutError:
+            raise
+        except Exception:
+            # A tool can request a pause while Monty is resuming another snapshot.
+            await self._stop_if_requested()
+            raise
         finally:
             await self._cancel_pending()
+        await self._stop_if_requested()
         return state
+
+    async def _stop_if_requested(self) -> None:
+        if not self.stop.is_set():
+            return
+        host_calls = []
+        for task, admitted in self._pending.values():
+            if admitted is None:
+                task.cancel()
+            else:
+                host_calls.append(task)
+        if host_calls:
+            # Queue waiters retire without dispatching. Leave already dispatched
+            # host calls running until completion or the outer timeout/cancellation.
+            await asyncio.shield(asyncio.gather(*host_calls, return_exceptions=True))
+        raise _StopFeed
+
+    async def _wait_for_progress(self, tasks: set[asyncio.Task[Any]]) -> set[asyncio.Task[Any]]:
+        waiter = asyncio.create_task(self.stop.wait())
+        try:
+            done, _ = await asyncio.wait(tasks | {waiter}, return_when=asyncio.FIRST_COMPLETED)
+            await self._stop_if_requested()
+            return done
+        finally:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
 
     async def _cancel_pending(self) -> None:
         calls = tuple(self._pending.values())
@@ -147,9 +186,10 @@ class MontyExecutor:
             await self._release_once(ordinal)
             # Settle prior host calls (including inline approval) before handing off
             # final output. Sandbox timers need not finish once the feed stops.
-            predecessors = [task for task, admitted in self._pending.values() if admitted is not None]
-            if predecessors:
-                await asyncio.shield(asyncio.gather(*predecessors, return_exceptions=True))
+            predecessors = {task for task, admitted in self._pending.values() if admitted is not None}
+            while predecessors:
+                predecessors.difference_update(await self._wait_for_progress(predecessors))
+            await self._stop_if_requested()
             raise OutputCall(output_name, kwargs)
 
         barrier = name in self.sequential_names
@@ -175,18 +215,21 @@ class MontyExecutor:
             if predecessors:
                 await asyncio.shield(asyncio.gather(*predecessors, return_exceptions=True))
             async with self._admission:
+                if self.stop.is_set():
+                    return None
                 return await self.dispatch(name, kwargs, ordinal, argument_bytes)
         finally:
             await self._release_once(ordinal)
 
     async def _resolve_futures(self, snapshot: AsyncFutureSnapshot) -> AsyncMontyState:
         pending = {call_id: self._pending[call_id] for call_id in snapshot.pending_call_ids}
-        await asyncio.wait([task for task, _ in pending.values()], return_when=asyncio.FIRST_COMPLETED)
+        await self._wait_for_progress({task for task, _ in pending.values()})
         results: dict[int, ExternalSettledResult] = {}
         for call_id, (task, _) in pending.items():
             if task.done():
                 results[call_id] = await _await_external(task)
                 del self._pending[call_id]
+        await self._stop_if_requested()
         return await snapshot.resume(results)
 
 

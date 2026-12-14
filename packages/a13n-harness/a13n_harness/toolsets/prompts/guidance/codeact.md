@@ -27,6 +27,8 @@ Host calls:
 
 - Arguments and results are finite JSON values, not arbitrary Python objects. Inspect and select useful fields rather than printing or returning entire large results.
 
+- `paused_for_skill_review` stops the feed before the listed calls. Read the skill guidance and check `completed_calls` before running only the remaining work; `run_code` resets its inline session, but explicitly stored values persist.
+
 - Tool effects are not transactional or rolled back. After a failure, inspect what completed and recover deliberately; do not blindly replay code that may repeat external effects.
 
 It has no ambient filesystem, network, process, environment, or credential access and cannot install packages. Use listed host tools for those operations. </essential-rules>

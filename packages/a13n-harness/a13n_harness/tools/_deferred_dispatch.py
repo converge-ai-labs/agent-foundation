@@ -9,7 +9,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from pydantic_ai import RunContext, ToolApproved
+from pydantic_ai import RunContext, ToolApproved, ToolReturn
 from pydantic_ai.capabilities import WrapperCapability
 from pydantic_ai.exceptions import ApprovalRequired, CallDeferred
 from pydantic_ai.messages import ToolCallPart
@@ -67,15 +67,37 @@ class _DeferredDispatch(WrapperCapability["AgentContext"]):
         def actual(parts: list[ToolCallPart]) -> list[ToolCallPart]:
             return [call for call in parts if (item := calls.get(call.tool_call_id)) is None or not item.forwarded]
 
+        remaining_calls = actual(requests.calls)
+        skill_results: dict[str, ToolReturn] = {}
+        if ctx.deps._run_capability("a13n.skills") is not None:
+            from a13n_harness.capabilities.skills import _record_skill_checkpoint, _take_skill_checkpoint
+
+            for call in remaining_calls:
+                call_id = call.tool_call_id
+                item = calls.get(call_id)
+                delivery = _take_skill_checkpoint(ctx.deps, call_id, item.target_identity if item is not None else "")
+                if delivery is None:
+                    continue
+                state.metadata.pop(call_id, None)
+                requests.metadata.pop(call_id, None)
+                await _record_skill_checkpoint(ctx.deps, delivery)
+                skill_results[call_id] = delivery.tool_return()
+
         remaining = NativeDeferredToolRequests(
-            calls=actual(requests.calls), approvals=actual(requests.approvals), metadata=requests.metadata
+            calls=[call for call in remaining_calls if call.tool_call_id not in skill_results],
+            approvals=actual(requests.approvals),
+            metadata=requests.metadata,
         )
-        if not remaining.calls and not remaining.approvals:
-            return None
-        result = await self.wrapped.handle_deferred_tool_calls(ctx, requests=remaining)
-        for call in (*remaining.calls, *remaining.approvals):
-            state.record_metadata(call.tool_call_id, remaining.metadata.get(call.tool_call_id, {}))
-        return result
+        result = None
+        if remaining.calls or remaining.approvals:
+            result = await self.wrapped.handle_deferred_tool_calls(ctx, requests=remaining)
+            for call in (*remaining.calls, *remaining.approvals):
+                state.record_metadata(call.tool_call_id, remaining.metadata.get(call.tool_call_id, {}))
+        if not skill_results:
+            return result
+        if result is None:
+            return DeferredToolResults(calls={**skill_results})
+        return replace(result, calls={**result.calls, **skill_results})
 
 
 def validate_forwarded_call(item: DeferredToolCall, tools: Mapping[str, ToolsetTool[AgentContext]]) -> None:
@@ -122,17 +144,22 @@ async def forward_tool_call(ctx: RunContext[AgentContext], name: str, arguments:
     state.calls[model_call.tool_call_id] = DeferredToolCall(
         deepcopy(model_call), deepcopy(target), tool_identity(manager.tools[name].tool_def).tool_id
     )
-    from a13n_harness.capabilities.skills import _skill_decision_scope, _skill_decision_visibility
+    from a13n_harness.capabilities._skill_checkpoint import _SkillReviewRequired
+    from a13n_harness.capabilities.skills import _record_skill_checkpoint, _skill_decision, _skill_decision_scope
 
     try:
         # Overrides affect validation/execution without rewriting the original call.
-        with _skill_decision_scope(ctx.deps, _skill_decision_visibility(ctx)):
+        with _skill_decision_scope(ctx.deps, _skill_decision(ctx), nested=True):
             return await manager.handle_call(
                 replace(target, args=override_args) if override_args is not None else target,
                 approved=approved,
                 metadata=metadata,
                 on_inline_deferred=partial(record_approval_denials, context=ctx.deps),
             )
+    except _SkillReviewRequired as exc:
+        state.metadata.pop(target.tool_call_id, None)
+        await _record_skill_checkpoint(ctx.deps, exc.delivery)
+        return exc.delivery.tool_return()
     except (ApprovalRequired, CallDeferred) as exc:
         # The native graph suspends the original call. The Host-facing batch uses
         # the captured target and the same native approval/external-result category.

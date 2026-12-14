@@ -167,7 +167,9 @@ capability = SkillsCapability(
 - **Delivery modes:** `reject` (default) pauses execution and returns the `SKILL.md` path for `view`/`read_skill`; `reject_and_inline` includes the full `SKILL.md` in the review checkpoint when a single skill matches and fits within `max_inline_bytes` (up to `20,000` bytes); `off` disables trigger pauses.
 - **Override modes:** Each per-skill `trigger_override` chooses `inherit` (default), `none` (clear triggers), `replace`, or `append` (deduplicated, up to 128 triggers per skill). `SkillGatePolicy` controls how many consecutive blocks a skill can cause per run (`max_blocks_per_skill`, default 4) and how many review targets each checkpoint lists (`max_skills_per_checkpoint`, default 8).
 
-The review checkpoint reports `code: "skill_review_required"` and `executed: false`, reminding the model that the pause is for verification and supporting-file checks before deciding whether to reissue or adjust the call. Trigger pauses apply to request/response runs; Live realtime sessions keep the same skill catalog and read tools without trigger pauses. Tool execution permissions stay independent of skill review and run only after skill review succeeds.
+A matching call returns `code: "skill_review_required"` and `executed: false` as a successful guidance checkpoint. The model reads the listed or inlined `SKILL.md`, checks whether it needs supporting files, then reissues or adjusts the call. Tool execution permissions still apply when the call proceeds. Live realtime sessions expose the catalog and read tools without trigger pauses.
+
+In CodeAct, a matching nested call stops the feed with `paused_for_skill_review`. Earlier or parallel calls may already have taken effect. Use `completed_calls` and the skill guidance to decide what remains; `run_code` resets its inline interpreter, while explicitly stored values persist.
 
 ## Scale a catalog
 

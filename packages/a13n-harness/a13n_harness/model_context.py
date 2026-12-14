@@ -165,12 +165,14 @@ class _NoticeBoundary:
 
     @classmethod
     def from_results(cls, parts: Iterable[ToolReturnPart], completion_ids: Iterable[str] = ()) -> _NoticeBoundary:
+        from a13n_harness.capabilities._skill_checkpoint import is_skill_checkpoint_return
+
         # Keep middleware detached from canonical messages. Other tool results can
         # contain large media or arbitrary Python values; only their call IDs matter.
         results = []
         calls = []
         for part in parts:
-            if part.outcome != "success":
+            if part.outcome != "success" or is_skill_checkpoint_return(part):
                 continue
             calls.append(part.tool_call_id)
             value = part.content

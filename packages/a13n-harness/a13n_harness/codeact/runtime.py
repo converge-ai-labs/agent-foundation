@@ -86,6 +86,7 @@ class CodeActRunState:
         release: ReleaseFn,
         valid_names: set[str],
         sequential_names: set[str],
+        stop: asyncio.Event | None = None,
         output_names: dict[str, str] | None = None,
         global_sequential: bool,
         restart: bool,
@@ -108,6 +109,7 @@ class CodeActRunState:
                     valid_names=valid_names,
                     sequential_names=sequential_names,
                     output_names=output_names,
+                    stop=stop,
                     global_sequential=global_sequential,
                 )
                 return await finish(result)
@@ -127,6 +129,7 @@ class CodeActRunState:
         release: ReleaseFn,
         valid_names: set[str],
         sequential_names: set[str],
+        stop: asyncio.Event | None = None,
         output_names: dict[str, str] | None = None,
         global_sequential: bool,
     ) -> CodeActExecution:
@@ -143,6 +146,7 @@ class CodeActRunState:
                 valid_names=valid_names,
                 sequential_names=sequential_names,
                 output_names=output_names,
+                stop=stop,
                 global_sequential=global_sequential,
             )
 
@@ -157,6 +161,7 @@ class CodeActRunState:
         release: ReleaseFn,
         valid_names: set[str],
         sequential_names: set[str],
+        stop: asyncio.Event | None = None,
         output_names: dict[str, str] | None = None,
         global_sequential: bool,
         inputs: dict[str, Any] | None = None,
@@ -173,6 +178,7 @@ class CodeActRunState:
             output_names=output_names or {},
             global_sequential=global_sequential,
             max_concurrency=self.config.max_concurrency,
+            stop=stop if stop is not None else asyncio.Event(),
         ).run(state)
         return CodeActExecution(completed=completed, printed=capture.output)
 
