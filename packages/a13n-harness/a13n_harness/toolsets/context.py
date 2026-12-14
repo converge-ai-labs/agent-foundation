@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from secrets import token_urlsafe
-from typing import Annotated, Any
+from typing import Annotated, Literal, TypedDict
 
 from pydantic import Field
 from pydantic_ai import RunContext, Tool
@@ -37,7 +37,13 @@ from .events import HandoffSummaryEvent
 _HANDOFF_INSTRUCTION = tool_guidance("summarize")
 
 
-def _handoff_busy_result() -> dict[str, Any]:
+class HandoffDeferredResult(TypedDict):
+    status: Literal["busy", "already_prepared"]
+    accepted: Literal[False]
+    message: str
+
+
+def _handoff_busy_result() -> HandoffDeferredResult:
     return {
         "status": "busy",
         "accepted": False,
@@ -100,7 +106,7 @@ class HandoffToolset:
                 description="Logical file paths to remind the resumed agent to inspect; no contents are loaded.",
             ),
         ] = None,
-    ) -> str | dict[str, Any]:
+    ) -> str | HandoffDeferredResult:
         self._require_context(ctx)
         if _NESTED_TOOL_EXECUTION.get():
             raise ToolFailed("Handoff must be called directly, outside CodeAct.")
