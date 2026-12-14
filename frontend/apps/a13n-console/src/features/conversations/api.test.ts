@@ -159,7 +159,6 @@ it("hydrates initial stream snapshots without refetching settled opening reads, 
   const keys = conversationKeys("ws_1");
   const navigation = queries.threadPage(thread.session_id, { limit: 1 });
   cache.setQueryData(keys.session(thread.session_id), fixtureSession());
-  cache.setQueryData(keys.run(run.id), run);
   cache.setQueryData(
     queries.runs(thread.id, { anchor: run.id }).queryKey,
     fixtureRunPage([run]),
@@ -171,6 +170,11 @@ it("hydrates initial stream snapshots without refetching settled opening reads, 
   cache.setQueryData(keys.usage({ run_id: run.id }), { models: [] });
   const observer = new QueryObserver(cache, navigation);
   const unsubscribe = observer.subscribe(() => undefined);
+  const stopUsage = new QueryObserver(
+    cache,
+    queries.usage({ session_id: thread.session_id }),
+  ).subscribe(() => undefined);
+  expect(cache.getQueryData(keys.run(run.id))).toBeUndefined();
   applyThreadState(cache, "ws_1", {
     thread,
     current_run: null,
@@ -183,6 +187,7 @@ it("hydrates initial stream snapshots without refetching settled opening reads, 
     last_run: null,
     entries: [],
   });
+  await new Promise<void>((resolve) => setImmediate(resolve));
   expect(
     cache.getQueryState(keys.session(thread.session_id))?.isInvalidated,
   ).toBe(false);
@@ -194,7 +199,11 @@ it("hydrates initial stream snapshots without refetching settled opening reads, 
     cache.getQueryState(keys.usage({ session_id: thread.session_id }))
       ?.isInvalidated,
   ).toBe(false);
+  expect(
+    cache.getQueryState(keys.usage({ run_id: run.id }))?.isInvalidated,
+  ).toBe(false);
   expect(requested).toEqual([]);
+  stopUsage();
   applyThreadState(cache, "ws_1", {
     thread: { ...thread, version: thread.version + 1 },
     current_run: null,
@@ -345,6 +354,72 @@ it.each([
     });
   },
 );
+
+it("restarts an in-flight Session usage read when the first snapshot already shows the Run sealed", async () => {
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const run = fixtureRun();
+  const thread = fixtureThread({ current_run_id: null, last_run_id: run.id });
+  let releasePreSeal = () => {};
+  const preSeal = new Promise<void>((resolve) => (releasePreSeal = resolve));
+  const requests: AbortSignal[] = [];
+  const sealedUsage = {
+    models: [
+      {
+        model: "model",
+        input_tokens: 50,
+        output_tokens: 25,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        requests: 1,
+        unpriced_requests: 0,
+        cost: "0.01",
+        average_time_to_first_chunk_seconds: null,
+        output_tokens_per_second: null,
+      },
+    ],
+  };
+  const client = createClient({
+    baseUrl: "https://test.invalid",
+    auth: { type: "session" },
+    fetch: async (request) => {
+      requests.push((request as Request).signal);
+      if (requests.length === 1) {
+        await preSeal;
+        return Response.json({ models: [] });
+      }
+      return Response.json(sealedUsage);
+    },
+  });
+  const keys = conversationKeys("ws_1");
+  const query = conversationQueries(client, "ws_1").usage({
+    session_id: run.session_id,
+  });
+  const observer = new QueryObserver(cache, query);
+  const unsubscribe = observer.subscribe(() => {});
+  onTestFinished(() => {
+    unsubscribe();
+    cache.clear();
+    client.close();
+    releasePreSeal();
+  });
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  expect(cache.getQueryData(keys.run(run.id))).toBeUndefined();
+
+  applyThreadState(cache, "ws_1", {
+    thread,
+    current_run: null,
+    last_run: run,
+    entries: [],
+  });
+  expect(requests[0]?.aborted).toBe(true);
+  releasePreSeal();
+  await vi.waitFor(() => {
+    expect(requests).toHaveLength(2);
+    expect(observer.getCurrentResult().data).toEqual(sealedUsage);
+  });
+});
 
 it("keeps a requested usage page when a Run seals and then refreshes both pages", async () => {
   const cache = new QueryClient({
