@@ -1399,6 +1399,8 @@ class RootRunCoordinator:
                 failure = _exception_failure(exc, code="root_operation_failed")
             elif isinstance(exc, AcpError):
                 failure = FailureView(code=exc.code, message=str(exc))
+            elif operation.acp_turn is not None and isinstance(exc, ConnectionError):
+                failure = FailureView(code="acp_session_unavailable", message="The external ACP session disconnected.")
             else:
                 with CancelScope(shield=True):
                     feedback = await to_thread.run_sync(
