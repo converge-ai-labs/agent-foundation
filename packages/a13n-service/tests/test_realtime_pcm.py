@@ -645,12 +645,15 @@ async def test_control_records_handshake_and_connection_lifetime(monkeypatch, tr
             pipe_frames.put_nowait(b"j" + json.dumps({"type": "sealed", "status": status}).encode())
             if scenario != "disconnect_after_seal":
                 pipe_frames.put_nowait(b"finish")
+    loop = asyncio.get_running_loop()
     async with asyncio.timeout(2):
+        started = loop.time()
         await realtime.connect(socket, "workspace")
+        bounded = loop.time() - started
     assert active.add.call_args_list == [call(1, {"transport": transport}), call(-1, {"transport": transport})]
     assert handshakes.record.call_count == 1
     elapsed, labels = handshakes.record.call_args.args
-    assert 0 <= elapsed < 2
+    assert 0 <= elapsed <= bounded
     assert labels == {"transport": transport, "result": result}
     ended.add.assert_called_once_with(1, {"transport": transport, "reason": reason})
     if result == "timeout":

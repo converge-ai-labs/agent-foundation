@@ -129,6 +129,14 @@ a13n-harness-ui run "Reply with one short sentence." --format json
 
 在 `acp` 之前可使用全局参数 `--config`、`--data-root` 和 `--no-update-check`；`--resume`、`--agent`、`--environment-mode` 与 `--environment-profile` 会被拒绝，因为 ACP 通过协议选择 Thread，并直接使用配置中的默认 Agent 与 Environment。
 
+### `storage compact`
+
+回收本地 SQLite 元数据数据库中的闲置空间。运行前，关闭使用所选数据根目录的所有 Harness UI App 和外部 SQLite 客户端，并预留最多相当于数据库大小两倍的可用磁盘空间。
+
+| 选项                     | 默认值 | 用途                                                         |
+| ------------------------ | ------ | ------------------------------------------------------------ |
+| `--busy-timeout SECONDS` | 30 秒  | SQLite 等待锁的最长时间（0–60 秒）。重建耗时不受此选项限制。 |
+
 ### `config path`
 
 打印 `configuration_path` 和 `data_root`。用前者定位根 YAML 及其同级资源目录。支持 `--format text|json`。
@@ -210,6 +218,14 @@ a13n-harness-ui environment check --profile environment-envd
 
 列出已安装的扩展和 OAuth 模型提供方诊断信息。支持 `--format text|json`。
 
+### `app-sdk types`
+
+导出当前安装的 App Plugin 浏览器 SDK v1 的 TypeScript 类型声明：`app-sdk types DESTINATION`。将目标指定为 `-` 可输出到标准输出。
+
+```bash
+a13n-harness-ui app-sdk types app-sdk-v1.d.ts
+```
+
 ### `auth status`
 
 查看 Model 身份验证状态：`auth status [PROVIDER]`。可选 provider 为 `chatgpt`、`codex`、`grok`、`copilot`，也可以是已安装的 OAuth 模型提供方插件的 key。支持 `--format text|json`。
@@ -270,6 +286,7 @@ ChatGPT 的默认流程使用粘贴回调 URL。本地浏览器回调支持 Code
 | 命令                     | 忙碌时可用 | 用途                                       |
 | ------------------------ | ---------- | ------------------------------------------ |
 | `/new`                   | 否         | 新建对话，保留已保存历史。                 |
+| `/btw [question]`        | 是         | 打开临时侧边对话。                         |
 | `/resume [thread-id]`    | 否         | 搜索、预览、命名或重新打开已保存的对话。   |
 | `/history`               | 否         | 浏览保留的消息，也可用 Ctrl+T。            |
 | `/notes`                 | 否         | 在显示预算内读取已保存笔记。               |

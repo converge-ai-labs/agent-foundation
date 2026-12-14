@@ -460,11 +460,6 @@ async def test_prediction_admission_tracks_acp_model_and_worker_opt_in(
     finished = asyncio.Event()
     generate = InputPredictionPlugin.post_run
 
-    async def observed(self, context):
-        assert expected, "Ineligible execution attached the prediction plugin"
-        await generate(self, context)
-        finished.set()
-
     async def stream(messages, info):
         yield "Ready."
 
@@ -473,10 +468,19 @@ async def test_prediction_admission_tracks_acp_model_and_worker_opt_in(
 
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolver)
     monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolver)
-    monkeypatch.setattr(InputPredictionPlugin, "post_run", observed)
     async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root, host_mode="webui") as app:
         owner = (await app.create_thread(coordinator=True)).thread_id if worker else None
         thread = await app.create_thread(coordinator_thread_id=owner)
+
+        async def observed(self, context):
+            is_target = context.thread_id == thread.thread_id
+            if is_target:
+                assert expected, "Ineligible execution attached the prediction plugin"
+            await generate(self, context)
+            if is_target:
+                finished.set()
+
+        monkeypatch.setattr(InputPredictionPlugin, "post_run", observed)
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Hello.")
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         if expected:

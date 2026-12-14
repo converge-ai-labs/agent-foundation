@@ -129,6 +129,14 @@ Serve [Agent Client Protocol v1](agent-client-protocol.md) over `stdin` and `std
 
 Global `--config`, `--data-root`, and `--no-update-check` flags apply before `acp`; `--resume`, `--agent`, `--environment-mode`, and `--environment-profile` are rejected because ACP selects Threads over the protocol and uses configured Agent and Environment defaults.
 
+### `storage compact`
+
+Reclaim unused space in the local SQLite metadata database. Close all Harness UI Apps and external SQLite clients using the selected data root before running the command. Allow free space for up to twice the database size.
+
+| Option                   | Default    | Purpose                                                                                 |
+| ------------------------ | ---------- | --------------------------------------------------------------------------------------- |
+| `--busy-timeout SECONDS` | 30 seconds | Maximum wait for a SQLite lock (0–60 seconds). This setting applies only to lock waits. |
+
 ### `config path`
 
 Print `configuration_path` and `data_root`. Use the first value to locate the root YAML and its sibling resource directories. Accepts `--format text|json`.
@@ -210,6 +218,14 @@ Inspect App and extension diagnostics. Accepts `--format text|json`. Use [troubl
 
 List installed extensions and OAuth Model Provider diagnostics. Accepts `--format text|json`.
 
+### `app-sdk types`
+
+Export the installed App Plugin browser SDK v1 TypeScript declarations: `app-sdk types DESTINATION`. Use `-` as the destination to write to standard output.
+
+```bash
+a13n-harness-ui app-sdk types app-sdk-v1.d.ts
+```
+
 ### `auth status`
 
 Inspect Model authentication: `auth status [PROVIDER]`. The optional provider is `chatgpt`, `codex`, `grok`, `copilot`, or the key of an installed OAuth Model Provider. Accepts `--format text|json`.
@@ -270,6 +286,7 @@ The tables group commands by task. “Busy” means the parser allows the comman
 | Command                  | Busy | Use                                                           |
 | ------------------------ | ---- | ------------------------------------------------------------- |
 | `/new`                   | No   | Start a new conversation; retain saved history.               |
+| `/btw [question]`        | Yes  | Open a temporary side conversation.                           |
 | `/resume [thread-id]`    | No   | Search, preview, name, or reopen a saved conversation.        |
 | `/history`               | No   | Browse retained messages; also available with Ctrl+T.         |
 | `/notes`                 | No   | Read saved notes within display budgets.                      |

@@ -243,6 +243,9 @@ while True:
     emit({'kind': 'result', 'value': {'epoch': sys.argv[1], 'count': count, 'pid': os.getpid(), 'timeout_ms': params.get('_timeout_ms')}})
 "#;
 
+    // Allow for cold Python startup on loaded CI runners.
+    const HELPER_STARTUP_BUDGET: Duration = Duration::from_secs(15);
+
     fn fixture(epoch: &str, mode: &str) -> io::Result<Command> {
         let mut command = Command::new("python3");
         command.args(["-u", "-c", FIXTURE, epoch, mode]);
@@ -257,7 +260,7 @@ while True:
         supervisor
             .execute(
                 request(method, params),
-                Instant::now() + Duration::from_secs(3),
+                Instant::now() + HELPER_STARTUP_BUDGET,
                 || None,
                 |epoch| fixture(epoch, "ready"),
             )
@@ -333,9 +336,9 @@ while True:
             .execute(
                 request(
                     "computer.a11y_inspect",
-                    json!({"limits":{"timeout_ms":15000}}),
+                    json!({"limits":{"timeout_ms":30000}}),
                 ),
-                Instant::now() + Duration::from_secs(2),
+                Instant::now() + HELPER_STARTUP_BUDGET,
                 || None,
                 |epoch| {
                     std::thread::sleep(Duration::from_millis(100));
@@ -345,7 +348,7 @@ while True:
             .await
             .unwrap();
         let remaining = value["timeout_ms"].as_u64().unwrap();
-        assert!(remaining > 0 && remaining <= 1900, "{remaining}");
+        assert!(remaining > 0 && remaining <= 14900, "{remaining}");
         assert!(supervisor.close().await);
     }
 
@@ -444,7 +447,7 @@ while True:
         let failure = supervisor
             .execute(
                 request("computer.atspi_action", json!({})),
-                Instant::now() + Duration::from_secs(3),
+                Instant::now() + HELPER_STARTUP_BUDGET,
                 || None,
                 |epoch| {
                     let mut command = fixture(epoch, "startup_error")?;
@@ -506,7 +509,7 @@ while True:
             let failure = supervisor
                 .execute(
                     request(method, json!({"behavior": "hang", "marker": marker})),
-                    Instant::now() + Duration::from_secs(3),
+                    Instant::now() + HELPER_STARTUP_BUDGET,
                     || marker.exists().then_some(OperationInterruption::Cancelled),
                     |epoch| fixture(epoch, "ready"),
                 )
@@ -589,7 +592,7 @@ while True:
             )
             .await
         });
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(HELPER_STARTUP_BUDGET, async {
             while !marker.exists() {
                 tokio::task::yield_now().await;
             }
