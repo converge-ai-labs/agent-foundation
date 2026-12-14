@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   cleanup,
   render,
@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { createClient, type Client } from "../../service-client";
+import { applyThreadState } from "./api";
 import { SessionUsage } from "./session-usage";
 import { SessionHeader } from "./session-header";
 import { RunCollapseProvider } from "./transcript/debug/collapse";
@@ -105,11 +106,13 @@ const child = fixtureThread({
 
 let currentThreads: ReturnType<typeof fixtureThread>[];
 let usageRequests: URL[];
+let readUsageRuns: (request: Request) => Response | Promise<Response>;
 let contextRequests: URL[];
 
 beforeEach(() => {
   currentThreads = [fixtureThread(), child];
   usageRequests = [];
+  readUsageRuns = () => Response.json({ items: usage.runs, next_cursor: null });
   contextRequests = [];
   labels = { "a13n.console": "debug" };
   canRun = true;
@@ -120,12 +123,13 @@ beforeEach(() => {
     baseUrl: "https://service.example",
     auth: { type: "session" },
     fetch: async (input, init) => {
-      const url = new URL(new Request(input, init).url);
+      const request = new Request(input, init);
+      const url = new URL(request.url);
       if (url.pathname.endsWith("/agent"))
         return Response.json(fixtureRunAgent());
       if (url.pathname.endsWith("/usage/runs")) {
         usageRequests.push(url);
-        return Response.json({ items: usage.runs, next_cursor: null });
+        return readUsageRuns(request);
       }
       if (url.pathname.endsWith("/sessions/ses_1/threads"))
         return Response.json(
@@ -442,6 +446,76 @@ it("loads usage pages only on demand and numbers old rows without fetching Run h
   expect(
     requests.some((url) => /\/threads\/[^/]+\/runs$/.test(url.pathname)),
   ).toBe(false);
+});
+
+it("does not let Load more interrupt the usage refresh after a Run seals", async () => {
+  let releaseRefresh = () => {};
+  const refresh = new Promise<void>((resolve) => (releaseRefresh = resolve));
+  onTestFinished(() => releaseRefresh());
+  const cursors: (string | null)[] = [];
+  let refreshSignal: AbortSignal | undefined;
+  readUsageRuns = async (request) => {
+    const cursor = new URL(request.url).searchParams.get("cursor");
+    cursors.push(cursor);
+    if (cursor)
+      return Response.json({ items: [usage.runs[0]], next_cursor: null });
+    if (cursors.length === 1)
+      return Response.json({ items: [usage.runs[1]], next_cursor: "next" });
+    refreshSignal = request.signal;
+    await refresh;
+    return Response.json({
+      items: [
+        { ...usage.runs[1], models: [model("large", 2, 2000, 600, "0.42")] },
+      ],
+      next_cursor: "next",
+    });
+  };
+  const run = fixtureRun({ status: "running", sealed_at: null });
+  const thread = fixtureThread({ current_run_id: run.id, last_run_id: null });
+  applyThreadState(cache, "workspace", {
+    thread,
+    current_run: run,
+    last_run: null,
+    entries: [],
+  });
+  render(
+    <QueryClientProvider client={cache}>
+      <MemoryRouter>
+        <SessionUsage sessionId="ses_1" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Session usage: $0.30" }),
+  );
+  await screen.findByRole("link", { name: "Run 2" });
+  const loadMore = screen.getByRole("button", { name: "Load more" });
+
+  applyThreadState(cache, "workspace", {
+    thread: {
+      ...thread,
+      current_run_id: null,
+      last_run_id: run.id,
+      version: thread.version + 1,
+    },
+    current_run: null,
+    last_run: fixtureRun({ version: run.version + 1 }),
+    entries: [],
+  });
+  await waitFor(() => expect(refreshSignal).toBeDefined());
+  await user.click(loadMore);
+  expect(refreshSignal?.aborted).toBe(false);
+  expect(loadMore).toHaveProperty("disabled", true);
+  expect(cursors).toEqual([null, null]);
+
+  releaseRefresh();
+  const table = screen.getByRole("table", { name: "Usage by run" });
+  await within(table).findByText("$0.42");
+  expect(loadMore).toHaveProperty("disabled", false);
+  await user.click(loadMore);
+  await within(table).findByRole("link", { name: "Run 1" });
+  expect(cursors).toEqual([null, null, "next"]);
 });
 
 it("keeps loaded thread names and order while the next usage page resolves new names", async () => {

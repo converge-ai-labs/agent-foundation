@@ -710,7 +710,11 @@ function TraceList({
             : undefined
         }
       >
-        <Pagination page={page} next={query.data?.next_cursor} />
+        <Pagination
+          page={page}
+          next={query.data?.next_cursor}
+          pending={query.isPlaceholderData}
+        />
       </CollectionFooter>
     </div>
   );

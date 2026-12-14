@@ -950,6 +950,75 @@ it("immediately hides revoked content without waiting for unrelated cost reads o
   expect(http.GET.mock.calls.filter(([path]) => isSpans(path))).toHaveLength(4);
 });
 
+it("keeps old rows without allowing their cursor during a filter or page change", async () => {
+  const user = typingUser();
+  let releaseFiltered = () => {};
+  let releaseNextPage = () => {};
+  const filtered = new Promise<void>((resolve) => (releaseFiltered = resolve));
+  const nextPage = new Promise<void>((resolve) => (releaseNextPage = resolve));
+  const root = (name: string) => ({
+    ...trace(),
+    id: name,
+    trace_id: name,
+    name,
+  });
+  http.GET.mockImplementation(async (path, options) => {
+    if (isBackend(path)) return response(descriptor);
+    if (isSpans(path)) return response({ items: [], next_cursor: null });
+    const { cursor, run_id } = options.params.query;
+    if (!run_id)
+      return response({ items: [root("unfiltered")], next_cursor: "old" });
+    if (cursor) {
+      await nextPage;
+      return response({ items: [root("filtered-page-2")], next_cursor: null });
+    }
+    await filtered;
+    return response({ items: [root("filtered-page-1")], next_cursor: "new" });
+  });
+  const listCursors = () =>
+    http.GET.mock.calls
+      .filter(([path]) => path === "/api/v1/traces")
+      .map(([, options]) => options.params.query.cursor);
+  mount(<TracesPage />, "/", 15_000);
+  try {
+    await screen.findByRole("link", { name: "unfiltered" });
+    expect(screen.getByRole("button", { name: "Next" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search by ID" }), {
+      target: { value: "run_filtered" },
+    });
+    await pause();
+    await waitFor(() => expect(listCursors()).toEqual([undefined, undefined]));
+    expect(screen.getByRole("link", { name: "unfiltered" })).toBeTruthy();
+    const staleNext = screen.getByRole("button", { name: "Next" });
+    expect(staleNext).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Previous" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await user.click(staleNext);
+    expect(listCursors()).toEqual([undefined, undefined]);
+
+    releaseFiltered();
+    await screen.findByRole("link", { name: "filtered-page-1" });
+    await user.dblClick(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByRole("button", { name: "Next" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(listCursors()).toEqual([undefined, undefined, "new"]);
+    releaseNextPage();
+    await screen.findByRole("link", { name: "filtered-page-2" });
+    await user.click(screen.getByRole("button", { name: "Previous" }));
+    await screen.findByRole("link", { name: "filtered-page-1" });
+  } finally {
+    releaseFiltered();
+    releaseNextPage();
+  }
+});
+
 it("requests whole-range sorting and resets pagination when the sort changes", async () => {
   const user = userEvent.setup();
   const root = (name: string) => ({
