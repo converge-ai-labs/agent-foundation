@@ -35,8 +35,8 @@ class StdioTransport:
         writer: asyncio.StreamWriter,
         *,
         process: asyncio.subprocess.Process | None = None,
-        max_request_bytes: int = 1024 * 1024,
-        max_response_bytes: int = 1024 * 1024,
+        max_request_bytes: int = 16 * 1024 * 1024,
+        max_response_bytes: int = 16 * 1024 * 1024,
         max_transfer_frame_bytes: int = 1024 * 1024,
     ) -> None:
         _validate_limit("max_request_bytes", max_request_bytes)
@@ -58,8 +58,8 @@ class StdioTransport:
         cls,
         process: asyncio.subprocess.Process,
         *,
-        max_request_bytes: int = 1024 * 1024,
-        max_response_bytes: int = 1024 * 1024,
+        max_request_bytes: int = 16 * 1024 * 1024,
+        max_response_bytes: int = 16 * 1024 * 1024,
         max_transfer_frame_bytes: int = 1024 * 1024,
     ) -> StdioTransport:
         if process.stdin is None or process.stdout is None:
@@ -76,6 +76,10 @@ class StdioTransport:
     @property
     def process(self) -> asyncio.subprocess.Process | None:
         return self._process
+
+    @property
+    def max_request_bytes(self) -> int:
+        return self._max_request_bytes
 
     @property
     def max_response_bytes(self) -> int:

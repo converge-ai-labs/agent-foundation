@@ -39,7 +39,13 @@ from a13n_envd_client.errors import (
     EIPTransportClosedError,
     EIPTransportError,
 )
-from a13n_envd_client.transport import ControlFrame, EIPTransport, HttpTransferLifecycle, TransferDirection
+from a13n_envd_client.transport import (
+    ControlFrame,
+    ControlRequestLimit,
+    EIPTransport,
+    HttpTransferLifecycle,
+    TransferDirection,
+)
 
 _MAX_JSONRPC_ID = 2**63 - 1
 _TRANSFER_TEARDOWN_TIMEOUT = 5.0
@@ -208,6 +214,12 @@ class RequestCoordinator(EIPRequester):
                     await self._pending_changed.wait()
         except TimeoutError as error:
             raise EIPRequestTimeoutError("Previous Session replies did not drain", dispatched=False) from error
+
+    @property
+    def max_request_bytes(self) -> int | None:
+        if isinstance(self._transport, ControlRequestLimit):
+            return self._transport.max_request_bytes
+        return None
 
     @property
     def max_response_bytes(self) -> int:

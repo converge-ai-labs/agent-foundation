@@ -22,6 +22,14 @@ class HttpTransferLifecycle(Protocol):
     def unregister_transfer(self, session_id: str, handle: str) -> None: ...
 
 
+@runtime_checkable
+class ControlRequestLimit(Protocol):
+    @property
+    def max_request_bytes(self) -> int:
+        """The current local ceiling for one encoded control request."""
+        ...
+
+
 class EIPTransport(Protocol):
     @property
     def max_response_bytes(self) -> int:

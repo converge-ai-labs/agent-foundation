@@ -388,6 +388,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn defaults_reserve_capacity_for_four_idle_isolated_workers() {
+        let device = Daemon::with_generation(&Config::for_test("worker-capacity"), 1).unwrap();
+        let mut reservations: Vec<_> = (0..4)
+            .map(|_| device.reserve_worker().expect("idle worker reservation"))
+            .collect();
+        assert!(device.reserve_worker().is_none());
+        drop(reservations.pop());
+        assert!(device.reserve_worker().is_some());
+    }
+
+    #[test]
     fn vm_start_errors_preserve_actionable_classification() {
         for (kind, expected) in [
             (std::io::ErrorKind::InvalidInput, ErrorType::InvalidParams),

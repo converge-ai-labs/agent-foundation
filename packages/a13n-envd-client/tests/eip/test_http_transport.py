@@ -9,12 +9,14 @@ from a13n_envd_client import (
     ControlFrame,
     EIPConnectionError,
     EIPMethodError,
+    EIPProtocolError,
     EIPRequestTimeoutError,
     EIPTransportError,
     HttpTransport,
     RequestCoordinator,
 )
-from a13n_envd_client.eip.v1 import EIPCallContext, EIPClient, EIPLimits, ErrorType, ProcessWaitParams
+from a13n_envd_client.eip.v1 import EIPCallContext, EIPClient, EIPLimits, ErrorType, OutputReference, ProcessWaitParams
+from a13n_envd_client.output import EIPOutputReader
 
 
 def session_requester(device):
@@ -121,6 +123,48 @@ def test_http_process_wait_receives_remote_timeout_with_response_allowance(opera
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("wait_ms", "max_wait_ms", "operation_ms", "read_seconds"),
+    [
+        (0, 60_000, None, 30.0),
+        (45_000, 60_000, 45_000, 75.0),
+        (60_000, 60_000, 60_000, 90.0),
+        (60_000, 45_000, 45_000, 75.0),
+    ],
+)
+def test_http_output_long_poll_budgets_only_the_read_timeout(wait_ms, max_wait_ms, operation_ms, read_seconds):
+    async def scenario():
+        async with control_server() as (endpoint, received):
+            transport = HttpTransport(endpoint, "test-token")
+            timeouts = []
+
+            async def record_timeout(request):
+                timeouts.append(request.extensions["timeout"])
+
+            transport._client.event_hooks["request"].append(record_timeout)
+            device = RequestCoordinator(transport)
+            requester = session_requester(device)
+            reader = EIPOutputReader(
+                requester, EIPClient(requester), OutputReference("out-test"), max_wait_ms=max_wait_ms
+            )
+            try:
+                with pytest.raises(EIPMethodError):
+                    await reader.read_page(wait_ms=wait_ms)
+                assert len(received) == 1
+                params = received[0]["params"]
+                assert params.get("wait_ms", 0) == wait_ms
+                assert "operation_id" in params["context"]
+                if operation_ms is None:
+                    assert "timeout_ms" not in params["context"]
+                else:
+                    assert params["context"]["timeout_ms"] == operation_ms
+                assert timeouts == [{"connect": 30.0, "read": read_seconds, "write": 30.0, "pool": 30.0}]
+            finally:
+                await device.close()
+
+    asyncio.run(scenario())
+
+
 def test_http_unresponsive_wait_still_has_a_finite_client_deadline():
     async def scenario():
         async with control_server(delay=0.1) as (endpoint, received):
@@ -141,6 +185,29 @@ def test_http_unresponsive_wait_still_has_a_finite_client_deadline():
                 assert len(received) == 1
             finally:
                 await device.close()
+
+    asyncio.run(scenario())
+
+
+def test_http_explicit_control_limits_are_not_widened_by_negotiation():
+    async def scenario():
+        async with control_server() as (endpoint, received):
+            request = b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+            transport = HttpTransport(endpoint, "test-token", max_request_bytes=len(request), max_response_bytes=32)
+            try:
+                transport.set_limits(
+                    max_request_bytes=16 * 1024 * 1024,
+                    max_response_bytes=16 * 1024 * 1024,
+                    max_transfer_frame_bytes=4 * 1024 * 1024,
+                )
+                with pytest.raises(EIPTransportError, match="request exceeds"):
+                    await transport.send(ControlFrame(request + b" "))
+                assert not received
+                with pytest.raises(EIPProtocolError, match="response exceeds"):
+                    await transport.send(ControlFrame(request))
+                assert received == [json.loads(request)]
+            finally:
+                await transport.close()
 
     asyncio.run(scenario())
 

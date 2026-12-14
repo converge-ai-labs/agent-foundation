@@ -54,8 +54,8 @@ class HttpTransport:
         verify: ssl.SSLContext | str | bool = True,
         request_timeout: float = 30.0,
         allow_plaintext_private_link: bool = False,
-        max_request_bytes: int = 1024 * 1024,
-        max_response_bytes: int = 1024 * 1024,
+        max_request_bytes: int = 16 * 1024 * 1024,
+        max_response_bytes: int = 16 * 1024 * 1024,
         max_transfer_frame_bytes: int = 1024 * 1024,
     ) -> None:
         if not credential or any(character.isspace() or ord(character) < 32 for character in credential):
@@ -95,6 +95,10 @@ class HttpTransport:
         self._transfers: dict[tuple[str, str], _TransferState] = {}
         self._close_task: asyncio.Task[None] | None = None
         self._closed = False
+
+    @property
+    def max_request_bytes(self) -> int:
+        return self._max_request_bytes
 
     @property
     def max_response_bytes(self) -> int:

@@ -153,7 +153,10 @@ pub(crate) async fn serve(
             let key = (frame.session_id.clone(), frame.handle.clone());
             let route = dispatcher_routes.lock().await.get(&key).cloned();
             if let Some(route) = route
-                && route.try_send(frame.clone()).is_err()
+                && let Err(
+                    mpsc::error::TrySendError::Full(frame)
+                    | mpsc::error::TrySendError::Closed(frame),
+                ) = route.try_send(frame)
             {
                 dispatcher_routes.lock().await.remove(&key);
                 reset_http_transfer(
