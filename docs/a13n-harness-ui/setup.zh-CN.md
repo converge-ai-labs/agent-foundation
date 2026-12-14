@@ -27,7 +27,7 @@ a13n-harness-ui
 
 ## 2. 选择模型和设置
 
-选择推荐模型，或输入区分大小写的 API 模型 ID。请从内置推荐目录中选择你的账号有权限调用的模型，并在保存后发送一条测试消息完成验证。复用已有 Model 时，其保存的设置保持不变。
+从内置目录选择推荐模型，或输入区分大小写的 API 模型 ID。保存后发送一条测试消息，确认账号有权调用该模型。新建 OpenAI API Model 时，Responses 和 Chat Completions 均默认选择 GPT-6.2 Sol；OpenAI Responses 和 Codex 也提供 GPT-6.3 Astra 供选用。已有 Model 的设置保持不变。
 
 第一次使用时，没有特定需求就保留向导提供的模型设置。之后可以修改[推理和上下文预算](models-and-authentication.md#context-and-modality-policy)。Codex 连接中的 **Fast** 请求优先服务，可能消耗更多配额，不保证回复更快。
 

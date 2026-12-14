@@ -75,8 +75,8 @@ def has_openai_fixed_efforts(provider: str, model_id: str) -> bool:
 # Starter suggestions, not a live inventory or an account entitlement claim.
 # Model IDs are case-sensitive and custom endpoints can use other identifiers.
 _OPENAI_MODELS = (
-    "gpt-6.1-sol",
     "gpt-6.2-sol",
+    "gpt-6.1-sol",
     "gpt-6.2-astra",
     "gpt-6-astra",
     "gpt-6-luna",

@@ -38,6 +38,20 @@ def test_directory_parses_display_metadata_without_changing_subscription_choices
     assert any(item.connection == "xai" and item.model_id == "new-grok" for item in items)
 
 
+@pytest.mark.parametrize(
+    ("connection", "next_after_sol"),
+    [
+        ("openai-responses", ("gpt-6.3-astra", "gpt-6.2-astra")),
+        ("openai-chat", ("gpt-6.2-astra", "gpt-6-astra")),
+        ("codex", ("gpt-6.3-astra", "gpt-6.2-astra")),
+    ],
+)
+def test_openai_authoring_defaults_to_gpt_62_sol(connection: str, next_after_sol: tuple[str, str]) -> None:
+    provider = model_connection(connection)
+    assert provider.default_model == "gpt-6.2-sol"
+    assert [model.value for model in provider.models[:4]] == ["gpt-6.2-sol", "gpt-6.1-sol", *next_after_sol]
+
+
 def test_astra_authoring_offers_fixed_effort_on_responses_and_codex():
     astra = "gpt-6.3-astra"
     items = parse_directory(
@@ -46,14 +60,6 @@ def test_astra_authoring_offers_fixed_effort_on_responses_and_codex():
     expected_connections = {"openai-responses", "codex"}
     assert {item.connection for item in bundled_models() if item.model_id == astra} == expected_connections
     assert {item.connection for item in items if item.model_id == astra} == expected_connections
-
-    for connection, sol_order in (
-        ("openai-responses", ["gpt-6.1-sol", "gpt-6.2-sol"]),
-        ("codex", ["gpt-6.2-sol", "gpt-6.1-sol"]),
-    ):
-        provider = model_connection(connection)
-        assert provider.default_model == sol_order[0]
-        assert [model.value for model in provider.models[:4]] == [*sol_order, astra, "gpt-6.2-astra"]
 
     for connection in ("openai-responses", "openai-chat", "codex"):
         options = model_options(ModelOptionsRequest(connection=connection, model_id=astra))

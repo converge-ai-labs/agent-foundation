@@ -27,7 +27,7 @@ You can choose to configure a connection now and sign in later with `a13n-harnes
 
 ## 2. Select the model and settings
 
-Choose a suggested model from the built-in catalog or enter its case-sensitive API model ID, then verify account entitlement with a test prompt after saving. When you reuse an existing Model, its saved settings stay unchanged.
+Choose a suggested model from the built-in catalog or enter its case-sensitive API model ID, then verify account entitlement with a test prompt after saving. New OpenAI API Models start with GPT-6.2 Sol on both Responses and Chat Completions. GPT-6.3 Astra is also available as a starter choice on OpenAI Responses and Codex. Saved Models keep their settings.
 
 For a first session, keep the offered model settings unless you have a specific requirement. You can change [reasoning and context budgets](models-and-authentication.md#context-and-modality-policy) later. For a Codex connection, **Fast** requests priority service tier processing, which depends on provider capacity and may consume additional quota.
 
