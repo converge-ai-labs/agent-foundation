@@ -97,6 +97,7 @@ from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.goal import GoalCapability
 from a13n_harness_ui.mcp_runtime.inputs import Inputs
 from a13n_harness_ui.restart import GracefulRestart
+from a13n_harness_ui.schedules.capability import ScheduleCapability
 from a13n_harness_ui.skill_input import format_skill_selection
 
 # This adapter release ships Claude Code 2.1.333 with native project AGENTS.md discovery.
@@ -1027,6 +1028,7 @@ class AcpTurn(AbstractHarnessPlugin):
             discovery=None if self.prewarm else discovery,
             channel=self.channel,
             interactive=self.inputs is not None and not context.unattended,
+            schedule_tools=any(isinstance(capability, ScheduleCapability) for capability in self.capabilities),
         ) as resident:
             runtime, bridge = resident.runtime, resident.host_tools
             if not self.prewarm:

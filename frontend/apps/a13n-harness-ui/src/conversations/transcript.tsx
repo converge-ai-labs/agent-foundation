@@ -40,6 +40,7 @@ import {
 import { useReaderScrollbar } from "./reader-fades";
 import {
   ArrowClockwise,
+  CalendarBlank,
   CaretRight,
   CheckCircle,
   Circle,
@@ -90,6 +91,7 @@ import { InputContent, type InputPart } from "./input-content";
 import { inputSource, type LocalInput } from "./local-input";
 import { DebugData } from "../shell/debug";
 import styles from "./conversation.module.css";
+import scheduleStyles from "../schedules/schedules.module.css";
 
 function systemNotice(metadata?: Record<string, unknown> | null) {
   const source = metadata?.["a13n.steering-source"];
@@ -1789,10 +1791,52 @@ type TurnProps = {
 };
 const Turn = memo(
   function Turn(props: TurnProps) {
-    return props.loadDetails ? (
+    const { t } = useTranslation();
+    const origin = props.turn?.schedule_origin;
+    const content = props.loadDetails ? (
       <TurnHistory {...props} />
     ) : (
       <TurnSegments {...props} />
+    );
+    if (!origin) return content;
+    if (props.turn?.schedule_quiet) {
+      return (
+        <details className={scheduleStyles.scheduleQuiet}>
+          <summary>
+            <CalendarBlank
+              size={12}
+              className={scheduleStyles.provenanceIcon}
+              aria-hidden="true"
+            />
+            <span className={scheduleStyles.provenanceKind}>
+              {t("Scheduled")}
+            </span>
+            <span className={scheduleStyles.provenanceName}>
+              {origin.name_snapshot}
+            </span>
+            <span className={scheduleStyles.quietTag}>{t("Quiet")}</span>
+          </summary>
+          {content}
+        </details>
+      );
+    }
+    return (
+      <>
+        <div className={scheduleStyles.scheduleProvenance}>
+          <CalendarBlank
+            size={12}
+            className={scheduleStyles.provenanceIcon}
+            aria-hidden="true"
+          />
+          <span className={scheduleStyles.provenanceKind}>
+            {t("Scheduled")}
+          </span>
+          <span className={scheduleStyles.provenanceName}>
+            {origin.name_snapshot}
+          </span>
+        </div>
+        {content}
+      </>
     );
   },
   (before, after) =>

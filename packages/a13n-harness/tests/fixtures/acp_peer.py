@@ -543,6 +543,16 @@ for line in sys.stdin.buffer:
             )
             send(id=ident, result={"stopReason": "end_turn"})
             continue
+        if MODE == "ui" and any(block.strip() in {"list-schedules", "probe-schedule-create"} for block in blocks):
+            payload = {"schedules": host_tool("list_schedules", {})}
+            if any(block.strip() == "probe-schedule-create" for block in blocks):
+                payload["create"] = host_tool(
+                    "create_schedule",
+                    {"name": "Extra", "prompt": "Extra", "rule": {"kind": "once", "in_minutes": 15}},
+                )
+            text(json.dumps(payload))
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
         if MODE == "ui" and "quiet-lifecycle" in FLAGS:
             notice = next((block for block in blocks if "Host notification: Thread " in block), "")
             if match := re.search(r"Host notification: Thread (\S+) ended a root operation", notice):

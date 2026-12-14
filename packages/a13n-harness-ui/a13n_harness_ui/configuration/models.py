@@ -431,6 +431,10 @@ class WebUiShortcutsConfiguration(ConfigurationModel):
     open_settings: Literal["off", "mod-comma"] = Field(default="off", exclude_if=lambda value: value == "off")
 
 
+class WebUiSchedulesConfiguration(ConfigurationModel):
+    retention_limit: int = Field(default=20, strict=True, ge=1, le=500)
+
+
 class WebUiConfiguration(ConfigurationModel):
     send_shortcut: ComposerSendShortcut = Field(default="enter", exclude_if=lambda value: value == "enter")
     shortcuts: WebUiShortcutsConfiguration = Field(
@@ -440,6 +444,10 @@ class WebUiConfiguration(ConfigurationModel):
     new_run_summary_reminder: bool = Field(default=False, exclude_if=lambda value: not value)
     allowed_origins: tuple[str, ...] = ()
     bot: BotConfiguration = Field(default_factory=BotConfiguration)
+    schedules: WebUiSchedulesConfiguration = Field(
+        default_factory=WebUiSchedulesConfiguration,
+        exclude_if=lambda value: value == WebUiSchedulesConfiguration(),
+    )
 
     mcp_apps: McpAppsConfiguration = Field(default_factory=McpAppsConfiguration)
 

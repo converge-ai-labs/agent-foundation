@@ -269,6 +269,7 @@ from a13n_harness_ui.model_accounts import (
 )
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyInput, ApiKeyStatus, ApiKeyStore
 from a13n_harness_ui.question_receipts import bound_question_receipts
+from a13n_harness_ui.schedules.controller import ScheduleController
 from a13n_harness_ui.shutdown import Shutdown
 from a13n_harness_ui.web_providers import WebProviderCatalogView, describe_web_providers
 
@@ -732,6 +733,7 @@ class HarnessUiApp:
         self._voice: VoiceController | None = None
         self._bot: BotController | None = None
         self._inbox: InboxController | None = None
+        self._schedules: ScheduleController | None = None
         self._thread_tools: ThreadToolController | None = None
         self._connectors: Connectors | None = None
         self._web_push = web_push
@@ -847,6 +849,12 @@ class HarnessUiApp:
         if self._thread_tools is None:
             raise HarnessUiError("Thread tools are available only in WebUI.", code="thread_tools_unavailable")
         return self._thread_tools
+
+    def schedules(self) -> ScheduleController:
+        self._require_ready()
+        if self._schedules is None:
+            raise AppStateError("Schedules require WebUI mode.", code="schedule_unavailable")
+        return self._schedules
 
     def bot(self) -> BotController:
         if self._bot is None:
@@ -2109,6 +2117,7 @@ class HarnessUiApp:
     ) -> MessageEditReceipt:
         """Stop the selected operation, replace its history suffix, and admit the new input."""
         async with self._operation(), self._root_runs.reserve_message_edit(thread_id) as (active, reservation):
+            await self._require_no_suspended_schedule(thread_id)
             target = await self._threads.message_edit_target(
                 thread_id,
                 turn_key=selection.turn_key,
@@ -2159,6 +2168,8 @@ class HarnessUiApp:
         async with self._operation():
             async with self._root_runs.require_inactive(thread_id):
                 thread = await self._threads.get(thread_id)
+                if thread.schedule_id is not None:
+                    raise ThreadError("Manage generated chats from Schedules.", code="schedule_thread_owned")
                 if thread.read_model is not None and thread.read_model.deferred_requests is not None:
                     raise ThreadError(
                         "Resolve pending decisions before converting this Thread.", code="thread_deferred_pending"
@@ -2867,10 +2878,19 @@ class HarnessUiApp:
             await self._summary_hub.publish(kind="thread", thread_id=thread_id)
             return await self._projections.get_thread(thread_id)
 
+    async def _require_no_suspended_schedule(self, thread_id: str) -> None:
+        thread = await self._threads.get(thread_id)
+        if (
+            thread.continuation is not None
+            and await self._store.schedules.suspended_origin(thread_id, thread.continuation.logical_digest) is not None
+        ):
+            raise ThreadError("Resolve the scheduled decision before changing chat history.", code="schedule_busy")
+
     async def clear_thread_context(self, *, thread_id: str, expected_continuation_id: str) -> ThreadDetail:
         """Clear saved Agent context without running a model or deleting the transcript."""
         async with self._operation():
             async with self._root_runs.require_inactive(thread_id):
+                await self._require_no_suspended_schedule(thread_id)
                 await self._threads.clear_context(
                     thread_id=thread_id, expected_continuation_id=expected_continuation_id
                 )
@@ -2920,12 +2940,13 @@ class HarnessUiApp:
     async def preview_thread_deletion(self, thread_id: str) -> ThreadDeletionPreview:
         async with self._operation():
             active_executions = await self._subagent_operator.active_execution_ids()
-            return await self._threads.preview_deletion(
+            preview = await self._threads.preview_deletion(
                 thread_id,
                 active_root_ids=self._root_runs.busy_thread_ids,
                 active_execution_ids=active_executions,
                 busy_thread_ids=self._tool_executions.busy_thread_ids(),
             )
+            return preview.model_copy(update={"schedule_count": await self._store.schedules.attached_count(thread_id)})
 
     async def _stop_threads_for_deletion(
         self,
@@ -2988,6 +3009,7 @@ class HarnessUiApp:
         delete_workers: bool = False,
         workers_digest: str | None = None,
         stop_active: bool = False,
+        schedule_cleanup: bool = False,
     ) -> tuple[str, ...]:
         """Permanently remove a conversation (and confirmed Coordinator workers) with subagent history."""
         from a13n_harness_ui.object_store import ThreadObjectStore
@@ -3005,7 +3027,7 @@ class HarnessUiApp:
         async with self._operation():
             worker_ids = await self._store.threads.coordinator_worker_ids(thread_id) if delete_workers else ()
             if stop_active:
-                target = await self._threads.require_deletable(thread_id)
+                target = await self._threads.require_deletable(thread_id, schedule_cleanup=schedule_cleanup)
                 if target.metadata_version != expected_version:
                     raise StoreConflictError(
                         "The chat changed. Review it before deleting.", code="thread_metadata_conflict"
@@ -3041,10 +3063,16 @@ class HarnessUiApp:
                             root_id,
                             deletion_reservation=reservation,
                             conflict_message=conflict_message,
+                            clear_interaction=not schedule_cleanup,
                         )
                     )
                 with CancelScope(shield=True):
                     owner = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
+                    attached_schedules = await self._store.schedules.attached_count(thread_id)
+                    if schedule_cleanup and await self._store.schedules.has_pending_question(thread_id):
+                        raise ThreadError(
+                            "This scheduled chat has an unanswered question.", code="schedule_thread_busy"
+                        )
                     async with self._subagent_operator.guard_execution_admission() as active:
                         deleted = await self._threads.delete(
                             thread_id,
@@ -3054,6 +3082,7 @@ class HarnessUiApp:
                             delete_workers=delete_workers,
                             workers_digest=workers_digest,
                             fenced_worker_ids=frozenset(worker_ids),
+                            schedule_cleanup=schedule_cleanup,
                         )
                     for removed in deleted.thread_ids:
                         self._root_runs.discard_waiting_goal(removed)
@@ -3079,6 +3108,8 @@ class HarnessUiApp:
                         await self._summary_hub.publish(kind="thread", thread_id=root_id)
                     if owner is not None:
                         await self._summary_hub.publish(kind="thread", thread_id=owner)
+                    if attached_schedules:
+                        await self._summary_hub.publish(kind="schedule")
                 return deleted.thread_ids
 
     async def update_thread_metadata(
@@ -3108,6 +3139,8 @@ class HarnessUiApp:
                 await self._threads.update_metadata(thread_id=thread_id, mutation=mutation)
             await self._summary_hub.publish(kind="thread", thread_id=thread_id)
             summary = await self._projections.get_thread(thread_id)
+            if mutation.patch.archived and await self._store.schedules.attached_count(thread_id):
+                await self._summary_hub.publish(kind="schedule")
             if mutation.patch.archived is not None and summary.coordinator_thread_id is not None:
                 await self._summary_hub.publish(kind="thread", thread_id=summary.coordinator_thread_id)
             return summary
@@ -4696,9 +4729,9 @@ class HarnessUiApp:
         async with self._operation():
             await self._root_runs.emit_app_card(card)
 
-    async def get_root_operation(self, receipt_id: str) -> RootOperationView:
+    async def get_root_operation(self, receipt_id: str, *, guest: bool = False) -> RootOperationView:
         async with self._operation():
-            return await self._root_runs.get(receipt_id)
+            return await self._root_runs.get(receipt_id, guest=guest)
 
     async def host_activity(self) -> HostActivitySnapshot:
         async with self._operation():
@@ -4727,9 +4760,9 @@ class HarnessUiApp:
         async with self._operation():
             return await self._root_runs.active_thread_ids()
 
-    async def active_root_operation(self, thread_id: str) -> RootOperationView | None:
+    async def active_root_operation(self, thread_id: str, *, guest: bool = False) -> RootOperationView | None:
         async with self._operation():
-            return await self._root_runs.active(thread_id)
+            return await self._root_runs.active(thread_id, guest=guest)
 
     async def wait_root_operation(
         self,
@@ -4750,6 +4783,7 @@ class HarnessUiApp:
         draft: DraftCapture | None = None,
         allow_acp_interrupt: bool = True,
         acknowledge_inbox: bool = False,
+        guest: bool = False,
     ) -> RootControlResult:
         through = datetime.now(UTC) if acknowledge_inbox else None
         async with self._operation():
@@ -4781,6 +4815,7 @@ class HarnessUiApp:
                 message=prepared,
                 immediate=source is None or source.document.input.steering_mode == "immediate",
                 allow_acp_interrupt=allow_acp_interrupt,
+                guest=guest,
                 touch=True,
             )
             if result.accepted:
@@ -6441,6 +6476,7 @@ async def open_harness_ui_app(
                 touch_thread=store.threads.touch,
                 save_execution=store.threads.save_execution,
                 interaction_timeouts=host_mode == "webui",
+                schedules=store.schedules,
             )
             projections = ThreadProjectionService(
                 store=store,
@@ -6570,6 +6606,23 @@ async def open_harness_ui_app(
                     notify=web_push.enqueue if web_push is not None else None,
                 )
                 root_executor.set_bot_display_publisher(app._bot.publish_display)
+
+                async def delete_scheduled_thread(thread_id: str, version: int) -> None:
+                    assert app is not None
+                    await app.delete_thread(thread_id=thread_id, expected_version=version, schedule_cleanup=True)
+
+                app._schedules = ScheduleController(
+                    store=store,
+                    configurations=configurations,
+                    threads=threads,
+                    runs=root_runs,
+                    summaries=summary_hub,
+                    bot=app._bot,
+                    delete_thread=delete_scheduled_thread,
+                    owned=automation_owned,
+                )
+                root_runs.schedule_tools = app._schedules.capabilities
+                root_runs.schedule_cleanup = app._schedules.queue_cleanup
                 from pydantic_ai.capabilities import CombinedCapability
 
                 from a13n_harness_ui.connectors.capability import connector_capability
@@ -6689,6 +6742,8 @@ async def open_harness_ui_app(
                     if host_mode == "webui":
                         background.start_soon(environment_monitoring.run)
                     await recover_restart(restart_coordinator, root_runs, operator)
+                    if app._schedules is not None:
+                        background.start_soon(app._schedules.run)
                     await tool_executions.recover()
                     await tool_executions.restore()
                     background.start_soon(tool_executions.maintain)

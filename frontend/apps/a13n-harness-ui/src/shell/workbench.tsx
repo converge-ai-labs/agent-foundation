@@ -15,6 +15,11 @@ import { BOT_THREAD_ID } from "../bot-identity";
 import { useTranslation } from "../i18n";
 import { UsagePage } from "../usage/page";
 import { InboxPage } from "../inbox";
+import {
+  SchedulePage,
+  ScheduledRunPage,
+  SchedulesPage,
+} from "../schedules/pages";
 import { ModelsPage } from "../configuration/models";
 import { VoicePage, VoiceIndicator } from "../voice";
 import { useEffect, useRef, useState } from "react";
@@ -608,6 +613,20 @@ function WorkbenchContent({
                   />
                   <Route path="/apps/:appId/:pageId/*" element={<AppRoute />} />
                   <Route path="/inbox" element={<InboxPage />} />
+                  <Route path="/schedules" element={<SchedulesPage />} />
+                  <Route
+                    path="/schedules/:scheduleId"
+                    element={<SchedulePage />}
+                  />
+                  <Route
+                    path="/schedules/:scheduleId/runs/:occurrenceId"
+                    element={
+                      <ScheduledRunPage
+                        profile={profile}
+                        unauthorized={unauthorized}
+                      />
+                    }
+                  />
                   <Route path="/usage" element={<UsagePage />} />
                   <Route path="/archived" element={<ArchivedPage />} />
                   <Route element={<SettingsLayout />}>

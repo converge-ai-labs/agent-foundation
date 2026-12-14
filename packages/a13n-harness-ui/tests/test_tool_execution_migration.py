@@ -53,6 +53,8 @@ def test_tool_execution_migration_preserves_threads_and_roundtrips_empty_schema(
                 "app_key": None,
                 "hidden": 0,
                 "git_branch_snapshot": None,
+                "schedule_id": None,
+                "schedule_occurrence_id": None,
             }
     finally:
         engine.dispose()

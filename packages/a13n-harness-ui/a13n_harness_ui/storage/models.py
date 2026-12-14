@@ -185,11 +185,13 @@ class BotInboxRecord(Base):
         CheckConstraint(
             "(source = 'connector' AND connector_id IS NOT NULL AND source_thread_id IS NULL) OR "
             "(source = 'heartbeat' AND connector_id IS NULL AND source_thread_id IS NULL AND event_type = 'heartbeat') OR "
-            "(source = 'thread' AND connector_id IS NULL AND source_thread_id IS NOT NULL)",
+            "(source = 'thread' AND connector_id IS NULL AND source_thread_id IS NOT NULL) OR "
+            "(source = 'schedule' AND connector_id IS NULL AND source_thread_id IS NULL AND event_type = 'schedule')",
             name="source",
         ),
         UniqueConstraint("connector_id", "source_event_id", name="connector_source_event"),
         Index("uq_bot_inbox_heartbeat", "source", unique=True, sqlite_where=text("source = 'heartbeat'")),
+        Index("uq_bot_inbox_schedule_event", "source_event_id", unique=True, sqlite_where=text("source = 'schedule'")),
         Index("ix_bot_inbox_pending", "created_at", "input_id"),
     )
 
@@ -371,6 +373,8 @@ class ThreadRecord(Base):
     memory_scope: Mapped[str | None] = mapped_column(String(256), nullable=True, unique=True)
     app_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     app_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    schedule_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    schedule_occurrence_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
     thread_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     parent_thread_id: Mapped[str | None] = mapped_column(
@@ -408,6 +412,13 @@ class ThreadRecord(Base):
     completion_digest: Mapped[str | None] = mapped_column(String(_DIGEST), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
+
+Index(
+    "uq_thread_schedule_occurrence",
+    ThreadRecord.schedule_occurrence_id,
+    unique=True,
+    sqlite_where=text("schedule_occurrence_id IS NOT NULL"),
+)
 
 Index(
     "uq_thread_app_key",
@@ -458,6 +469,119 @@ class ThreadRunRecord(Base):
     )
     execution_json: Mapped[str] = mapped_column(Text, nullable=False)
     output_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    schedule_origin_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ScheduleRecord(Base):
+    __tablename__ = "schedule"
+    __table_args__ = (
+        CheckConstraint(
+            "(target_mode = 'thread' AND target_thread_id IS NOT NULL AND project_id IS NULL "
+            "AND agent_id IS NULL AND model_id IS NULL) OR "
+            "(target_mode = 'new_thread' AND target_thread_id IS NULL AND agent_id IS NOT NULL)",
+            name="target",
+        ),
+        CheckConstraint(
+            "(rule_kind = 'cron' AND cron_expression IS NOT NULL AND timezone IS NOT NULL "
+            "AND interval_seconds IS NULL AND interval_anchor_at IS NULL AND once_at IS NULL) OR "
+            "(rule_kind = 'interval' AND cron_expression IS NULL AND timezone IS NULL "
+            "AND interval_seconds IS NOT NULL AND interval_anchor_at IS NOT NULL AND once_at IS NULL) OR "
+            "(rule_kind = 'once' AND cron_expression IS NULL AND timezone IS NULL "
+            "AND interval_seconds IS NULL AND interval_anchor_at IS NULL AND once_at IS NOT NULL "
+            "AND max_runs IS NULL AND expires_at IS NULL)",
+            name="rule",
+        ),
+        CheckConstraint("interval_seconds >= 60", name="interval_minimum"),
+        CheckConstraint("max_runs > 0", name="max_runs_positive"),
+        CheckConstraint("run_count >= 0 AND failure_streak >= 0 AND version > 0", name="counts"),
+        CheckConstraint("max_lateness_seconds BETWEEN 60 AND 86400", name="max_lateness"),
+        CheckConstraint("created_via IN ('webui', 'agent')", name="created_via"),
+        CheckConstraint("status IN ('enabled', 'paused', 'completed')", name="status"),
+        Index("ix_schedule_due", "status", "next_at", "schedule_id"),
+        Index("ix_schedule_target_status", "target_thread_id", "status"),
+        Index("ix_schedule_expires_at", "expires_at"),
+    )
+
+    schedule_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    name: Mapped[str] = mapped_column(String(256), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    target_mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    target_thread_id: Mapped[str | None] = mapped_column(
+        String(80), ForeignKey("thread.thread_id", ondelete="CASCADE"), nullable=True
+    )
+    project_id: Mapped[str | None] = mapped_column(String(_ID), nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(String(_ID), nullable=True)
+    model_id: Mapped[str | None] = mapped_column(String(_ID), nullable=True)
+    created_via: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_by_thread_id: Mapped[str | None] = mapped_column(
+        String(80), ForeignKey("thread.thread_id", ondelete="SET NULL"), nullable=True
+    )
+    rule_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    cron_expression: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    timezone: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    interval_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    interval_anchor_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    once_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    next_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    last_processed_fire_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    max_runs: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    run_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failure_streak: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_lateness_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    delete_requested_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+
+
+class ScheduleOccurrenceRecord(Base):
+    __tablename__ = "schedule_occurrence"
+    __table_args__ = (
+        CheckConstraint("trigger IN ('timer', 'manual')", name="trigger"),
+        CheckConstraint(
+            "(status IN ('dispatching', 'running', 'suspended') AND finished_at IS NULL) OR "
+            "(status IN ('succeeded', 'quiet', 'failed', 'cancelled', 'skipped') AND finished_at IS NOT NULL)",
+            name="lifecycle",
+        ),
+        CheckConstraint("revision > 0 AND read_revision BETWEEN 0 AND revision", name="revisions"),
+        Index("uq_schedule_timer_slot", "schedule_id", "due_at", unique=True, sqlite_where=text("trigger = 'timer'")),
+        Index("uq_schedule_unfinished", "schedule_id", unique=True, sqlite_where=text("finished_at IS NULL")),
+        Index("ix_schedule_occurrence_thread", "thread_id", "finished_at"),
+    )
+
+    occurrence_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    schedule_id: Mapped[str] = mapped_column(
+        String(80), ForeignKey("schedule.schedule_id", ondelete="CASCADE"), nullable=False
+    )
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)
+    due_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    covered_from_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    thread_id: Mapped[str | None] = mapped_column(
+        String(80), ForeignKey("thread.thread_id", ondelete="SET NULL"), nullable=True
+    )
+    receipt_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    run_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    continuation_digest: Mapped[str | None] = mapped_column(String(_DIGEST), nullable=True)
+    name_snapshot: Mapped[str] = mapped_column(String(256), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    read_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+Index(
+    "ix_schedule_occurrence_history",
+    ScheduleOccurrenceRecord.schedule_id,
+    ScheduleOccurrenceRecord.due_at.desc(),
+    ScheduleOccurrenceRecord.occurrence_id.desc(),
+)
 
 
 class LiveTranscriptHeadRecord(Base):

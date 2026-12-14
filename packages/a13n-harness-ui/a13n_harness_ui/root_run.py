@@ -54,6 +54,9 @@ from a13n_harness_ui.restart_models import RestartItem
 from a13n_harness_ui.root_execution import RootContinuationSelection, RootRunAdmission, RootRunExecutor, RootRunOutcome
 from a13n_harness_ui.root_input import RootInputFiles, detach_input
 from a13n_harness_ui.root_inputs import InputDelivery, StrictRootInputs
+from a13n_harness_ui.schedules.models import Outcome as ScheduleOutcome
+from a13n_harness_ui.schedules.models import ScheduleOrigin
+from a13n_harness_ui.schedules.repository import ScheduleRepository
 from a13n_harness_ui.shutdown import Shutdown
 from a13n_harness_ui.storage import ObjectRef, Thread, ThreadConfigurationMutation
 from a13n_harness_ui.storage.contracts import ThreadExecution, ThreadRunOutput
@@ -139,6 +142,11 @@ class _RootOperation:
     main_account: MainAccountSelection | None = None
     skill_catalog: BoundSkillCatalog | None = None
     strict_inputs: StrictRootInputs | None = None
+    schedule_origin: ScheduleOrigin | None = None
+    schedule_quiet: bool = False
+    schedule_tools_enabled: bool = False
+    schedule_ownership: AsyncExitStack = field(default_factory=AsyncExitStack)
+    schedule_settlement_view: RootOperationView | None = None
 
 
 @dataclass(slots=True)
@@ -214,11 +222,17 @@ class RootRunCoordinator:
         on_input_admitted: Callable[[str | None], None] | None = None,
         tool_executions: ToolExecutions | None = None,
         browser_handback: BrowserHandback | None = None,
+        schedules: ScheduleRepository | None = None,
     ) -> None:
         if terminal_retention < 1:
             raise ValueError("terminal_retention must be positive")
         self._tool_executions = tool_executions
         self._browser_handback = browser_handback
+        self._schedules = schedules
+        self.schedule_cleanup: Callable[[str], None] | None = None
+        self.schedule_tools: Callable[[RootRunAdmission, bool], tuple[AbstractCapability[AgentContext], ...]] | None = (
+            None
+        )
         self._observation = observation or UiObservation()
         self._restart = restart_coordinator
         self._executor = executor
@@ -513,6 +527,12 @@ class RootRunCoordinator:
             if clear_interaction and (pending := self._interaction_waits.pop(thread_id, None)) is not None:
                 pending.disarm()
 
+    def discard_interaction(self, thread_id: str, digest: str) -> None:
+        pending = self._interaction_waits.get(thread_id)
+        if pending is not None and pending.response.expected_continuation_id == digest:
+            self._interaction_waits.pop(thread_id)
+            pending.disarm()
+
     @asynccontextmanager
     async def configuration_fence(self, thread_id: str) -> AsyncGenerator[None]:
         """Allow an active Run; serialize the head update with admission and deletion."""
@@ -727,6 +747,7 @@ class RootRunCoordinator:
         retain_run: bool = False,
         edit: MessageEditAdmission | None = None,
         ingress: AppIngress | None = None,
+        schedule_origin: ScheduleOrigin | None = None,
     ) -> RootRunReceipt:
         if thread_id == BOT_THREAD_ID and not (human_input or bot_input):
             raise RunCoordinationError("Bot accepts only user, heartbeat or Connector input.", code="bot_wake_rejected")
@@ -753,6 +774,7 @@ class RootRunCoordinator:
             retain_run=retain_run,
             edit=edit,
             ingress=ingress if ingress is not None or human_input else "system",
+            schedule_origin=schedule_origin,
         )
 
     async def submit_organization(self, thread_id: str, organization: MemoryOrganizationRun) -> RootRunReceipt:
@@ -822,6 +844,7 @@ class RootRunCoordinator:
         on_admitted: Callable[[RootRunReceipt], None] | None = None,
         retain_run: bool = False,
         edit: MessageEditAdmission | None = None,
+        schedule_origin: ScheduleOrigin | None = None,
     ) -> RootRunReceipt:
         now = datetime.now(UTC)
         receipt = RootRunReceipt(
@@ -838,7 +861,7 @@ class RootRunCoordinator:
             goal=goal,
             observation_only=organization is not None,
         )
-        async with self._thread_fence(thread_id):
+        async with self._thread_fence(thread_id), AsyncExitStack() as schedule_ownership:
             if self._restart is not None:
                 if restart is None:
                     self._restart.require_input()
@@ -878,6 +901,12 @@ class RootRunCoordinator:
             ):
                 raise RunCoordinationError("The interaction deadline has elapsed.", code="thread_interaction_expired")
             with CancelScope(shield=True):
+                if schedule_origin is not None and (
+                    pending is not None
+                    or (self._has_pending_followups is not None and await self._has_pending_followups(thread_id))
+                    or (self._schedules is not None and await self._schedules.has_pending_question(thread_id))
+                ):
+                    raise RunCoordinationError("Wait for the existing work to settle.", code="schedule_busy")
                 waiting_digest = self._waiting_goals.get(thread_id)
                 if (
                     reject_waiting_goal
@@ -934,6 +963,95 @@ class RootRunCoordinator:
                         self._interaction_waits.pop(thread_id, None)
                         pending.disarm()
                 reference = admission.thread.continuation
+                resume_receipt = None
+                resume_digest = None
+                if (
+                    self._schedules is not None
+                    and schedule_origin is None
+                    and (admission.deferred_resume is not None or restart is not None)
+                ):
+                    saved = admission.thread.last_execution
+                    if reference is not None:
+                        resume_digest = reference.logical_digest
+                        schedule_origin = await self._schedules.suspended_origin(thread_id, resume_digest)
+                        if (
+                            schedule_origin is None
+                            and restart is None
+                            and saved is not None
+                            and saved.schedule_origin is not None
+                            and saved.status in {"suspended", "running"}
+                        ):
+                            raise RunCoordinationError(
+                                "Wait for the scheduled decision to settle.", code="schedule_busy"
+                            )
+                    if restart is not None and schedule_origin is None and saved is not None and saved.schedule_origin:
+                        if restart.run_id != saved.run_id:
+                            raise RunCoordinationError(
+                                "The scheduled restart receipt changed.", code="restart_conflict"
+                            )
+                        schedule_origin = saved.schedule_origin
+                        resume_receipt = saved.execution_id
+                if schedule_origin is not None:
+                    if admission.published.value.app_ingress == "guest_prompt":
+                        raise RunCoordinationError(
+                            "The owner must resolve this scheduled decision.", code="schedule_busy"
+                        )
+                    if self._schedules is None:
+                        raise RunCoordinationError("Schedule execution is unavailable.", code="schedule_unavailable")
+                    if (
+                        admission.published.value.coordinator_thread_id is not None
+                        or admission.published.value.root.source_kind in {"live", "memory", "app"}
+                    ):
+                        raise RunCoordinationError(
+                            "This Thread cannot run a Schedule.", code="schedule_target_ineligible"
+                        )
+                    read_model = admission.thread.read_model
+                    if (
+                        reject_waiting_goal
+                        and read_model is not None
+                        and read_model.goal is not None
+                        and read_model.goal.status == "waiting"
+                    ):
+                        raise RunCoordinationError(
+                            "End the waiting Goal before running this Schedule.", code="goal_mode_conflict"
+                        )
+                    if not await schedule_ownership.enter_async_context(
+                        self._schedules.execution_lock(schedule_origin.schedule_id)
+                    ):
+                        raise RunCoordinationError("This Schedule has an active receipt.", code="schedule_busy")
+                    await self._schedules.admit(
+                        schedule_origin,
+                        thread_id=thread_id,
+                        receipt_id=receipt.receipt_id,
+                        now=now,
+                        digest=resume_digest,
+                        restart_receipt=resume_receipt,
+                    )
+                    operation.schedule_origin = schedule_origin
+                    admission = replace(
+                        admission,
+                        schedule_origin=schedule_origin,
+                        schedule_receipt_id=receipt.receipt_id,
+                        task_input=False,
+                    )
+                    if self._summary_hub is not None:
+                        self._summary_hub.publish_nowait(
+                            kind="schedule",
+                            schedule_id=schedule_origin.schedule_id,
+                            occurrence_id=schedule_origin.occurrence_id,
+                        )
+                if self.schedule_tools is not None:
+                    interactive = (
+                        admission.interactive_schedules
+                        if admission.deferred_resume is not None or restart is not None
+                        else human_input
+                    )
+                    tools = self.schedule_tools(admission, interactive)
+                    # Save only authority granted to this exact admission, not the type of its next input.
+                    admission = replace(admission, interactive_schedules=bool(tools) and interactive)
+                    if tools:
+                        operation.schedule_tools_enabled = True
+                        admission = replace(admission, run_capabilities=(*admission.run_capabilities, *tools))
                 if (
                     prompt is not None
                     and not reject_waiting_goal
@@ -968,6 +1086,7 @@ class RootRunCoordinator:
                 if human_input and self._browser_handback is not None:
                     self._browser_handback.user_input(thread_id)
                 self._task_group.start_soon(self._run_operation, operation, admission)
+                operation.schedule_ownership = schedule_ownership.pop_all()
                 # Hand the receipt to hosts that must stop this exact operation
                 # if the submitting request is cancelled during publication.
                 if on_admitted is not None:
@@ -991,11 +1110,11 @@ class RootRunCoordinator:
             # Admission already succeeded. Notification cannot reject or replay it.
             get_logger(__name__).warning("Could not process human admission notification", exc_info=True)
 
-    async def get(self, receipt_id: str) -> RootOperationView:
+    async def get(self, receipt_id: str, *, guest: bool = False) -> RootOperationView:
         operation = self._operations.get(receipt_id)
         if operation is None:
             raise RunCoordinationError("Root receipt does not exist in this App.", code="root_receipt_missing")
-        return _view(operation)
+        return _view(operation, guest=guest)
 
     async def recorded_run_id(self, receipt_id: str, *, timeout_seconds: float) -> str | None:
         """Wait for the exact receipt to acquire a durable Run identity, not for its result."""
@@ -1011,9 +1130,9 @@ class RootRunCoordinator:
         receipt_id = self._active_by_thread.get(thread_id)
         return None if receipt_id is None else self._operations.get(receipt_id)
 
-    async def active(self, thread_id: str) -> RootOperationView | None:
+    async def active(self, thread_id: str, *, guest: bool = False) -> RootOperationView | None:
         operation = self._active_operation(thread_id)
-        return None if operation is None else _view(operation)
+        return None if operation is None else _view(operation, guest=guest)
 
     def is_acp_operation(self, receipt_id: str) -> bool:
         """Use the admission's captured Agent, including before the ACP turn exists."""
@@ -1144,6 +1263,7 @@ class RootRunCoordinator:
         immediate: bool = False,
         allow_acp_interrupt: bool = True,
         allow_acp_queue: bool = True,
+        guest: bool = False,
         touch: bool = False,
         authorize: Callable[[], Awaitable[None]] | None = None,
         before_accept: Callable[[], None] | None = None,
@@ -1157,7 +1277,7 @@ class RootRunCoordinator:
             raise RunCoordinationError("Root receipt does not exist in this App.", code="root_receipt_missing")
         stream = operation.stream if operation.status is RootOperationStatus.running else None
         input_files = operation.input_files
-        if stream is None or operation.cancel_requested:
+        if stream is None or operation.cancel_requested or (guest and operation.schedule_tools_enabled):
             return RootControlResult(receipt_id=receipt_id, accepted=False)
 
         acp_turn = operation.acp_turn
@@ -1318,27 +1438,47 @@ class RootRunCoordinator:
         operation: _RootOperation,
         admission: RootRunAdmission,
     ) -> None:
-        with (
-            notification_origin(admission.published.value.origin_browser_id),
-            self._observation.operation(
-                "root", thread_id=operation.receipt.thread_id, operation_id=operation.receipt.receipt_id
-            ) as span,
-        ):
-            record_input(
-                admission.prompt if admission.response is None else admission.response,
-                kind="prompt" if admission.response is None else "deferred_response",
-            )
-            await self._execute_operation(operation, admission)
-            record_output(
-                operation.outcome.execution.output if operation.outcome is not None else None,
-                status=operation.status.value,
-            )
-            finish_operation(
-                span,
-                status=operation.status.value,
-                run_id=operation.run_id,
-                error_code=operation.failure.code if operation.failure is not None else None,
-            )
+        async with operation.schedule_ownership:
+            with (
+                notification_origin(admission.published.value.origin_browser_id),
+                self._observation.operation(
+                    "root", thread_id=operation.receipt.thread_id, operation_id=operation.receipt.receipt_id
+                ) as span,
+            ):
+                record_input(
+                    admission.prompt if admission.response is None else admission.response,
+                    kind="prompt" if admission.response is None else "deferred_response",
+                )
+                if operation.schedule_origin is None:
+                    await self._execute_operation(operation, admission)
+                else:
+                    async with create_task_group() as group:
+                        group.start_soon(self._watch_schedule_stop, operation)
+                        await self._execute_operation(operation, admission)
+                        group.cancel_scope.cancel()
+                record_output(
+                    operation.outcome.execution.output if operation.outcome is not None else None,
+                    status=operation.status.value,
+                )
+                finish_operation(
+                    span,
+                    status=operation.status.value,
+                    run_id=operation.run_id,
+                    error_code=operation.failure.code if operation.failure is not None else None,
+                )
+
+    async def _watch_schedule_stop(self, operation: _RootOperation) -> None:
+        origin = operation.schedule_origin
+        assert origin is not None and self._schedules is not None
+        receipt_id = operation.receipt.receipt_id
+        while not operation.settling and not operation.cancel_requested:
+            try:
+                if await self._schedules.stop_requested(origin, receipt_id):
+                    await self.cancel(receipt_id)
+                    return
+            except Exception:
+                get_logger(__name__).exception("Could not check Schedule stop intent: %s", receipt_id)
+            await sleep(1)
 
     async def _execute_operation(
         self,
@@ -1420,10 +1560,15 @@ class RootRunCoordinator:
                         )
                     )
         operation.settling = True
+        if operation.schedule_origin is not None:
+            operation.schedule_settlement_view = _view(operation)
         with CancelScope(shield=True):
             # Completion is navigation-worthy, unlike streamed progress. Persist it
             # before releasing waiters/publishing the terminal view, outside the lock.
-            if self._touch_thread is not None:
+            operation.schedule_quiet = (
+                operation.schedule_origin is not None and outcome is not None and outcome.quiet_completion
+            )
+            if self._touch_thread is not None and not operation.schedule_quiet:
                 try:
                     await self._touch_thread(operation.receipt.thread_id)
                 except Exception:
@@ -1465,10 +1610,18 @@ class RootRunCoordinator:
                     code="execution_status_save_failed",
                     message="Could not save the execution outcome. Inspect the saved conversation before retrying.",
                 )
+            else:
+                try:
+                    await self._settle_schedule(operation)
+                except Exception:
+                    get_logger(__name__).exception(
+                        "Could not settle scheduled occurrence: %s", operation.receipt.receipt_id
+                    )
             operation.scope = None
             operation.stream = None
             operation.acp_turn = None
             thread_id = operation.receipt.thread_id
+            operation.schedule_settlement_view = None
             self._latest_terminal.pop(thread_id, None)
             self._latest_terminal[thread_id] = _view(operation)
             while len(self._latest_terminal) > self._terminal_retention:
@@ -1541,6 +1694,7 @@ class RootRunCoordinator:
             if operation.strict_inputs is not None:
                 operation.strict_inputs.close(uncertain=outcome is None or outcome.continuation.status != "selected")
                 operation.strict_inputs = None
+            await operation.schedule_ownership.aclose()
             operation.done.set()
             if operation.run_recorded is not None:
                 operation.run_recorded.set()
@@ -1732,7 +1886,7 @@ class RootRunCoordinator:
             failure = operation.outcome.execution.failure or operation.outcome.continuation.failure
         if failure is None and operation.status is RootOperationStatus.failed:
             failure = FailureView(code="root_operation_failed", message="The root operation did not complete.")
-        retained = operation.run_recorded is not None
+        retained = operation.run_recorded is not None or operation.schedule_origin is not None
         output = None
         if retained and operation.status is RootOperationStatus.completed and operation.outcome is not None:
             execution = operation.outcome.execution
@@ -1741,6 +1895,8 @@ class RootRunCoordinator:
             operation.receipt.thread_id,
             ThreadExecution(
                 main_account=operation.main_account,
+                schedule_origin=operation.schedule_origin,
+                schedule_quiet=operation.schedule_quiet,
                 execution_id=operation.receipt.receipt_id,
                 status=operation.status.value,
                 submitted_at=operation.receipt.submitted_at,
@@ -1756,6 +1912,45 @@ class RootRunCoordinator:
         if saved and operation.run_id is not None and operation.run_recorded is not None:
             operation.run_recorded.set()
 
+    async def _settle_schedule(self, operation: _RootOperation) -> None:
+        origin = operation.schedule_origin
+        if origin is None or self._schedules is None:
+            return
+        outcome: ScheduleOutcome
+        if operation.status is RootOperationStatus.completed:
+            outcome = "quiet" if operation.schedule_quiet else "succeeded"
+        elif operation.status is RootOperationStatus.suspended:
+            outcome = "suspended"
+        elif operation.status is RootOperationStatus.cancelled:
+            handoff = self._restart.finalized.get(operation.receipt.thread_id) if self._restart is not None else None
+            if handoff is not None and handoff.run_id == operation.run_id:
+                # Startup verifies the selected checkpoint and adopts this exact receipt before ticking.
+                return
+            outcome = "cancelled"
+        else:
+            outcome = "failed"
+        assert operation.completed_at is not None
+        projected = operation.outcome
+        failure = operation.failure or (
+            projected.execution.failure or projected.continuation.failure if projected else None
+        )
+        await self._schedules.settle(
+            origin,
+            receipt_id=operation.receipt.receipt_id,
+            outcome=outcome,
+            now=operation.completed_at,
+            run_id=operation.run_id,
+            digest=projected.continuation.continuation_id if projected else None,
+            error_code=failure.code if failure else None,
+            error_message=failure.message[:4096] if failure else None,
+        )
+        if self.schedule_cleanup is not None and outcome != "suspended":
+            self.schedule_cleanup(origin.schedule_id)
+        if self._summary_hub is not None:
+            self._summary_hub.publish_nowait(
+                kind="schedule", schedule_id=origin.schedule_id, occurrence_id=origin.occurrence_id
+            )
+
     async def _publish_change(
         self,
         operation: _RootOperation,
@@ -1765,7 +1960,18 @@ class RootRunCoordinator:
         coordinator_activity_changed: bool = False,
     ) -> None:
         if notice is not None:
-            notice = notice.model_copy(update={"project_id": operation.project_id})
+            notice = notice.model_copy(
+                update={
+                    "project_id": operation.project_id,
+                    "schedule_origin": (
+                        operation.schedule_origin
+                        if operation.schedule_origin is not None
+                        and operation.branch_source is not None
+                        and operation.branch_source.schedule_id is not None
+                        else None
+                    ),
+                }
+            )
         if notice is not None and self._notify is not None:
             try:
                 self._notify(operation.receipt.thread_id, notice)
@@ -1829,14 +2035,21 @@ def _running_actions(operation: _RootOperation) -> tuple[Literal["wait", "steer"
     return ("wait", "steer", "cancel")
 
 
-def _view(operation: _RootOperation) -> RootOperationView:
+def _view(operation: _RootOperation, *, guest: bool = False) -> RootOperationView:
+    if operation.schedule_settlement_view is not None:
+        return (
+            _guest_operation(operation.schedule_settlement_view, operation)
+            if guest
+            else operation.schedule_settlement_view
+        )
     if operation.status is RootOperationStatus.preparing:
         actions: tuple[Literal["wait", "steer", "cancel"], ...] = ("wait", "cancel")
     elif operation.status is RootOperationStatus.running:
         actions = _running_actions(operation)
     else:
         actions = ()
-    return RootOperationView(
+    view = RootOperationView(
+        schedule_origin=operation.schedule_origin,
         receipt=operation.receipt,
         status=operation.status,
         run_id=operation.run_id,
@@ -1850,6 +2063,20 @@ def _view(operation: _RootOperation) -> RootOperationView:
         if operation.observation_only
         else actions,
     ).model_copy(deep=True)
+    return _guest_operation(view, operation) if guest else view
+
+
+def _guest_operation(view: RootOperationView, operation: _RootOperation) -> RootOperationView:
+    return view.model_copy(
+        update={
+            "schedule_origin": None,
+            "available_actions": tuple(
+                action
+                for action in view.available_actions
+                if action == "wait" or (action == "steer" and not operation.schedule_tools_enabled)
+            ),
+        }
+    )
 
 
 def _terminal_status(outcome: RootRunOutcome, projected: RootRunOutcomeView) -> RootOperationStatus:

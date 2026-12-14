@@ -155,7 +155,9 @@ export function useLiveWorkbench(
           refresh((query) => query.queryKey[0] === "host-activity");
         if (!event || event.kind === "inbox")
           refresh((query) => query.queryKey[0] === "inbox");
-        if (event?.kind === "inbox") return;
+        if (!event || event.kind === "schedule")
+          refresh((query) => query.queryKey[0] === "schedules");
+        if (event?.kind === "inbox" || event?.kind === "schedule") return;
         if (event?.kind === "draft") {
           refresh(
             (query) =>

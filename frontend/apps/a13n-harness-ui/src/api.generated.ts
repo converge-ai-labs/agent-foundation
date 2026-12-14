@@ -3486,6 +3486,145 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Schedules */
+        get: operations["list_schedules_api_schedules_get"];
+        put?: never;
+        /** Create Schedule */
+        post: operations["create_schedule_api_schedules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Schedule Summary */
+        get: operations["schedule_summary_api_schedules_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Schedule */
+        post: operations["preview_schedule_api_schedules_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/mark-read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark Schedule Occurrences Read */
+        post: operations["mark_schedule_occurrences_read_api_schedules_mark_read_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/{schedule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Schedule */
+        get: operations["schedule_api_schedules__schedule_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Schedule */
+        delete: operations["delete_schedule_api_schedules__schedule_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Schedule */
+        patch: operations["update_schedule_api_schedules__schedule_id__patch"];
+        trace?: never;
+    };
+    "/api/schedules/{schedule_id}/run-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Schedule Now */
+        post: operations["run_schedule_now_api_schedules__schedule_id__run_now_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/{schedule_id}/occurrences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Schedule Occurrences */
+        get: operations["schedule_occurrences_api_schedules__schedule_id__occurrences_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/{schedule_id}/occurrences/{occurrence_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Schedule Occurrence */
+        get: operations["schedule_occurrence_api_schedules__schedule_id__occurrences__occurrence_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/transcript": {
         parameters: {
             query?: never;
@@ -4909,6 +5048,15 @@ export interface components {
         AskUserQuestionRequest: {
             /** Questions */
             questions: components["schemas"]["UserQuestion"][];
+        };
+        /** AttachedScheduleSummary */
+        AttachedScheduleSummary: {
+            /** Active Count */
+            active_count: number;
+            /** Total Count */
+            total_count: number;
+            /** Next At */
+            next_at: string | null;
         };
         /** Authentication */
         Authentication: {
@@ -6367,6 +6515,18 @@ export interface components {
         CredentialReferenceSource: {
             credential_ref: components["schemas"]["ResourceId"];
         };
+        /** CronRule */
+        CronRule: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "cron";
+            /** Expression */
+            expression: string;
+            /** Timezone */
+            timezone?: string | null;
+        };
         /** DaemonMetrics */
         DaemonMetrics: {
             /** Sessions */
@@ -6989,6 +7149,16 @@ export interface components {
             uid: number;
             /** Gid */
             gid: number;
+        };
+        /** ExistingThread */
+        ExistingThread: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            mode: "thread";
+            /** Thread Id */
+            thread_id: string;
         };
         /**
          * ExpiryStatus
@@ -7716,6 +7886,16 @@ export interface components {
              */
             configured_secrets?: string[];
             status: components["schemas"]["Status"];
+        };
+        /** IntervalRule */
+        IntervalRule: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "interval";
+            /** Interval Seconds */
+            interval_seconds: number;
         };
         JsonValue: unknown;
         /** LimitedCpuLimit */
@@ -8681,6 +8861,20 @@ export interface components {
              */
             updated_at: string;
         };
+        /** NewThread */
+        NewThread: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            mode: "new_thread";
+            /** Project Id */
+            project_id?: string | null;
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Model Id */
+            model_id?: string | null;
+        };
         /** NewThreadDefaults */
         NewThreadDefaults: {
             /** Project Id */
@@ -8777,6 +8971,74 @@ export interface components {
             object_schema_version: string;
             /** Logical Digest */
             logical_digest: string;
+        };
+        /** OccurrencePage */
+        OccurrencePage: {
+            /** Items */
+            items: components["schemas"]["OccurrenceView"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** OccurrenceView */
+        OccurrenceView: {
+            /** Occurrence Id */
+            occurrence_id: string;
+            /** Schedule Id */
+            schedule_id: string;
+            /**
+             * Trigger
+             * @enum {string}
+             */
+            trigger: "timer" | "manual";
+            /**
+             * Due At
+             * Format: date-time
+             */
+            due_at: string;
+            /**
+             * Covered From At
+             * Format: date-time
+             */
+            covered_from_at: string;
+            /** Status */
+            status: ("dispatching" | "running") | ("suspended" | "succeeded" | "quiet" | "failed" | "cancelled" | "skipped");
+            /** Reason */
+            reason: string | null;
+            /** Thread Id */
+            thread_id: string | null;
+            /** Receipt Id */
+            receipt_id: string | null;
+            /** Run Id */
+            run_id: string | null;
+            /** Continuation Digest */
+            continuation_digest: string | null;
+            /** Name Snapshot */
+            name_snapshot: string;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Revision */
+            revision: number;
+            /** Read Revision */
+            read_revision: number;
+            /** Error Code */
+            error_code: string | null;
+            /** Error Message */
+            error_message: string | null;
+        };
+        /** OnceRule */
+        OnceRule: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "once";
+            /**
+             * Run At
+             * Format: date-time
+             */
+            run_at: string;
         };
         /**
          * OperatingSystem
@@ -9068,6 +9330,20 @@ export interface components {
             cpu?: components["schemas"]["Pressure"] | null;
             memory?: components["schemas"]["Pressure"] | null;
             io?: components["schemas"]["Pressure"] | null;
+        };
+        /** PreviewRequest */
+        PreviewRequest: {
+            /** Rule */
+            rule: components["schemas"]["CronRule"] | components["schemas"]["IntervalRule"] | components["schemas"]["OnceRule"];
+        };
+        /** PreviewView */
+        PreviewView: {
+            /** Rule */
+            rule: components["schemas"]["CronRule"] | components["schemas"]["IntervalRule"] | components["schemas"]["OnceRule"];
+            /** Timezone */
+            timezone: string;
+            /** Fire Times */
+            fire_times: string[];
         };
         /**
          * PriceComponent
@@ -9490,6 +9766,8 @@ export interface components {
         };
         /** RootOperationView */
         RootOperationView: {
+            /** @default null */
+            schedule_origin?: components["schemas"]["ScheduleOrigin"] | null;
             receipt: components["schemas"]["RootRunReceipt"];
             status: components["schemas"]["RootOperationStatus"];
             /**
@@ -9604,6 +9882,153 @@ export interface components {
             /** Next Offset */
             next_offset?: number | null;
             target: components["schemas"]["SavedOutputTarget"];
+        };
+        /** ScheduleCreate */
+        ScheduleCreate: {
+            /** Name */
+            name: string;
+            /** Prompt */
+            prompt: string;
+            /** Target */
+            target: components["schemas"]["ExistingThread"] | components["schemas"]["NewThread"];
+            /** Rule */
+            rule: components["schemas"]["CronRule"] | components["schemas"]["IntervalRule"] | components["schemas"]["OnceRule"];
+            /** Max Runs */
+            max_runs?: number | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /**
+             * Max Lateness Seconds
+             * @default 300
+             */
+            max_lateness_seconds?: number;
+            /**
+             * Status
+             * @default enabled
+             * @enum {string}
+             */
+            status?: "enabled" | "paused";
+        };
+        /** ScheduleOrigin */
+        ScheduleOrigin: {
+            /** Schedule Id */
+            schedule_id: string;
+            /** Occurrence Id */
+            occurrence_id: string;
+            /** Name Snapshot */
+            name_snapshot: string;
+        };
+        /** SchedulePage */
+        SchedulePage: {
+            /** Items */
+            items: components["schemas"]["ScheduleView"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** ScheduleRead */
+        ScheduleRead: {
+            /** Occurrence Id */
+            occurrence_id: string;
+            /** Revision */
+            revision: number;
+        };
+        /** ScheduleReadBatch */
+        ScheduleReadBatch: {
+            /** Occurrences */
+            occurrences: components["schemas"]["ScheduleRead"][];
+        };
+        /** ScheduleSummary */
+        ScheduleSummary: {
+            /** Attention Count */
+            attention_count: number;
+            /** Running Count */
+            running_count: number;
+            /** Unread Count */
+            unread_count: number;
+            /** By Thread Counts */
+            by_thread_counts: {
+                [key: string]: components["schemas"]["AttachedScheduleSummary"];
+            };
+        };
+        /** ScheduleUpdate */
+        ScheduleUpdate: {
+            /** Expected Version */
+            expected_version: number;
+            /** Name */
+            name?: string | null;
+            /** Prompt */
+            prompt?: string | null;
+            /** Target */
+            target?: (components["schemas"]["ExistingThread"] | components["schemas"]["NewThread"]) | null;
+            /** Rule */
+            rule?: (components["schemas"]["CronRule"] | components["schemas"]["IntervalRule"] | components["schemas"]["OnceRule"]) | null;
+            /** Max Runs */
+            max_runs?: number | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Max Lateness Seconds */
+            max_lateness_seconds?: number | null;
+            /** Status */
+            status?: ("enabled" | "paused") | null;
+        };
+        /** ScheduleView */
+        ScheduleView: {
+            /** Schedule Id */
+            schedule_id: string;
+            /** Name */
+            name: string;
+            /** Prompt */
+            prompt: string;
+            /** Target */
+            target: components["schemas"]["ExistingThread"] | components["schemas"]["NewThread"];
+            /** Thread Title */
+            thread_title?: string | null;
+            /** Rule */
+            rule: components["schemas"]["CronRule"] | components["schemas"]["IntervalRule"] | components["schemas"]["OnceRule"];
+            /** Interval Anchor At */
+            interval_anchor_at: string | null;
+            /** Next At */
+            next_at: string | null;
+            /** Last Processed Fire At */
+            last_processed_fire_at: string | null;
+            /** Max Runs */
+            max_runs: number | null;
+            /** Expires At */
+            expires_at: string | null;
+            /** Max Lateness Seconds */
+            max_lateness_seconds: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "enabled" | "paused" | "completed";
+            /** Reason */
+            reason: string | null;
+            /** Run Count */
+            run_count: number;
+            /** Failure Streak */
+            failure_streak: number;
+            /** Version */
+            version: number;
+            /**
+             * Created Via
+             * @enum {string}
+             */
+            created_via: "webui" | "agent";
+            /** Created By Thread Id */
+            created_by_thread_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Delete Requested At */
+            delete_requested_at: string | null;
         };
         /** SecurityAdvisory */
         SecurityAdvisory: {
@@ -10778,6 +11203,11 @@ export interface components {
         };
         /** ThreadDeletionPreview */
         ThreadDeletionPreview: {
+            /**
+             * Schedule Count
+             * @default 0
+             */
+            schedule_count?: number;
             /** Thread Id */
             thread_id: string;
             /** Expected Version */
@@ -10872,6 +11302,13 @@ export interface components {
             error_message?: string | null;
             /** @default null */
             main_account?: components["schemas"]["MainAccountSelection"] | null;
+            /** @default null */
+            schedule_origin?: components["schemas"]["ScheduleOrigin"] | null;
+            /**
+             * Schedule Quiet
+             * @default false
+             */
+            schedule_quiet?: boolean;
         };
         /** ThreadInboxPost */
         ThreadInboxPost: {
@@ -11015,6 +11452,16 @@ export interface components {
              * @default false
              */
             hidden?: boolean;
+            /**
+             * Schedule Id
+             * @default null
+             */
+            schedule_id?: string | null;
+            /**
+             * Schedule Occurrence Id
+             * @default null
+             */
+            schedule_occurrence_id?: string | null;
             /**
              * Role
              * @default ordinary
@@ -11487,6 +11934,12 @@ export interface components {
         TranscriptTurn: {
             /** Turn Id */
             turn_id: string;
+            schedule_origin?: components["schemas"]["ScheduleOrigin"] | null;
+            /**
+             * Schedule Quiet
+             * @default false
+             */
+            schedule_quiet?: boolean;
             /** Content Revision */
             content_revision?: string | null;
             /** Input Position */
@@ -12412,6 +12865,8 @@ export interface components {
         };
         /** RootOperationNotice */
         RootOperationNotice: {
+            /** @default null */
+            schedule_origin?: components["schemas"]["ScheduleOrigin"] | null;
             /**
              * Project Id
              * @default null
@@ -12519,7 +12974,17 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "tool_execution" | "thread_work" | "thread_links" | "acp_commands" | "acp_options" | "connector_offers" | "draft" | "inbox";
+            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "tool_execution" | "thread_work" | "thread_links" | "acp_commands" | "acp_options" | "connector_offers" | "draft" | "inbox" | "schedule";
+            /**
+             * Schedule Id
+             * @default null
+             */
+            schedule_id?: string | null;
+            /**
+             * Occurrence Id
+             * @default null
+             */
+            occurrence_id?: string | null;
             /**
              * Root Thread Id
              * @default null
@@ -21005,6 +21470,352 @@ export interface operations {
                 };
                 content: {
                     "application/json": string[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_schedules_api_schedules_get: {
+        parameters: {
+            query?: {
+                status?: ("enabled" | "paused" | "completed") | null;
+                thread_id?: string | null;
+                project_id?: string | null;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchedulePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_schedule_api_schedules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    schedule_summary_api_schedules_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleSummary"];
+                };
+            };
+        };
+    };
+    preview_schedule_api_schedules_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_schedule_occurrences_read_api_schedules_mark_read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleReadBatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    schedule_api_schedules__schedule_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_schedule_api_schedules__schedule_id__delete: {
+        parameters: {
+            query?: {
+                stop_active?: boolean;
+            };
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_schedule_api_schedules__schedule_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_schedule_now_api_schedules__schedule_id__run_now_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OccurrenceView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    schedule_occurrences_api_schedules__schedule_id__occurrences_get: {
+        parameters: {
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OccurrencePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    schedule_occurrence_api_schedules__schedule_id__occurrences__occurrence_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+                occurrence_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OccurrenceView"];
                 };
             };
             /** @description Validation Error */

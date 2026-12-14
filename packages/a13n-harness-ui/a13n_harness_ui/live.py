@@ -44,6 +44,7 @@ from a13n_harness_ui.guest_tool_privacy import guest_append_patch, guest_changes
 from a13n_harness_ui.mcp_apps.models import AppReference
 from a13n_harness_ui.notification_origin import BrowserId
 from a13n_harness_ui.retained_size import retained_size
+from a13n_harness_ui.schedules.models import ScheduleOrigin
 
 _LIVE_PAYLOAD_ADAPTER = TypeAdapter(dict[str, JsonValue])
 _AGUI_ADAPTER = TypeAdapter(AguiEvent)
@@ -914,6 +915,7 @@ SummaryKind = Literal[
     "connector_offers",
     "draft",
     "inbox",
+    "schedule",
 ]
 
 
@@ -923,6 +925,7 @@ class SummaryCursor(_StreamModel):
 
 
 class RootOperationNotice(_StreamModel):
+    schedule_origin: ScheduleOrigin | None = None
     project_id: str | None = None
     origin_browser_id: BrowserId | None = None
     receipt_id: str = Field(min_length=1, max_length=128)
@@ -944,6 +947,8 @@ class SummaryInvalidation(_StreamModel):
     epoch: str = Field(min_length=1, max_length=80)
     sequence: int = Field(ge=1)
     kind: SummaryKind
+    schedule_id: str | None = None
+    occurrence_id: str | None = None
     root_thread_id: str | None = Field(default=None, min_length=1, max_length=80)
     thread_id: str | None = Field(default=None, min_length=1, max_length=80)
     draft_id: str | None = Field(default=None, min_length=1, max_length=100)
@@ -1028,6 +1033,8 @@ class HarnessUiSummaryHub:
         self,
         *,
         kind: SummaryKind,
+        schedule_id: str | None = None,
+        occurrence_id: str | None = None,
         root_thread_id: str | None = None,
         thread_id: str | None = None,
         draft_id: str | None = None,
@@ -1040,6 +1047,8 @@ class HarnessUiSummaryHub:
     ) -> None:
         self.publish_nowait(
             kind=kind,
+            schedule_id=schedule_id,
+            occurrence_id=occurrence_id,
             root_thread_id=root_thread_id,
             thread_id=thread_id,
             draft_id=draft_id,
@@ -1055,6 +1064,8 @@ class HarnessUiSummaryHub:
         self,
         *,
         kind: SummaryKind,
+        schedule_id: str | None = None,
+        occurrence_id: str | None = None,
         root_thread_id: str | None = None,
         thread_id: str | None = None,
         draft_id: str | None = None,
@@ -1072,6 +1083,8 @@ class HarnessUiSummaryHub:
             epoch=self._epoch,
             sequence=self._sequence,
             kind=kind,
+            schedule_id=schedule_id,
+            occurrence_id=occurrence_id,
             root_thread_id=root_thread_id,
             thread_id=thread_id,
             draft_id=draft_id,

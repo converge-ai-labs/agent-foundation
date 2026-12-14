@@ -16,7 +16,7 @@ import {
 } from "@tanstack/react-query";
 import { Link, NavLink } from "react-router";
 import { Button } from "a13n-ui";
-import { Robot, Pause, Play, Gear } from "@phosphor-icons/react";
+import { Robot, Pause, Play, Gear, CalendarPlus } from "@phosphor-icons/react";
 import { useTranslation } from "./i18n";
 import { ApiError, result, type Schema } from "./transport/client";
 import { useTransport } from "./transport/context";
@@ -369,7 +369,7 @@ export function BotComposerProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function BotActions() {
+export function BotActions({ onAddSchedule }: { onAddSchedule?: () => void }) {
   const { t } = useTranslation();
   const { client } = useTransport();
   const queries = useQueryClient();
@@ -415,6 +415,17 @@ export function BotActions() {
           onClick={() => pause.mutate(!data.state.paused)}
         >
           {data.state.paused ? <Play /> : <Pause />}
+        </Button>
+      )}
+      {onAddSchedule && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          tooltip
+          aria-label={t("Add schedule")}
+          onClick={onAddSchedule}
+        >
+          <CalendarPlus />
         </Button>
       )}
       <ErrorNotice error={pause.error} />

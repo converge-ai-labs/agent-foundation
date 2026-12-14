@@ -22,6 +22,7 @@ async def _target(session: AsyncSession, thread_id: str) -> None:
         thread is None
         or thread.parent_thread_id is not None
         or thread.memory_scope is not None
+        or thread.schedule_id is not None
         or configuration is None
         or configuration.agent_source_kind in {"live", "bot"}
         or thread_id == BOT_THREAD_ID
@@ -98,6 +99,7 @@ class BotNoteRepository:
                     select(BotNoteRecord, ThreadRecord, ThreadConfigurationRecord)
                     .join(ThreadRecord, ThreadRecord.thread_id == BotNoteRecord.thread_id)
                     .join(ThreadConfigurationRecord, ThreadConfigurationRecord.thread_id == BotNoteRecord.thread_id)
+                    .where(ThreadRecord.schedule_id.is_(None))
                     .order_by(BotNoteRecord.updated_at.desc(), BotNoteRecord.thread_id)
                     .offset(offset)
                     .limit(limit + 1)

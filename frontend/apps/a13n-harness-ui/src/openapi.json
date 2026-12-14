@@ -10178,6 +10178,522 @@
         }
       }
     },
+    "/api/schedules": {
+      "get": {
+        "summary": "List Schedules",
+        "operationId": "list_schedules_api_schedules_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "enabled",
+                    "paused",
+                    "completed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "thread_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 180
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulePage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Schedule",
+        "operationId": "create_schedule_api_schedules_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/summary": {
+      "get": {
+        "summary": "Schedule Summary",
+        "operationId": "schedule_summary_api_schedules_summary_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleSummary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/preview": {
+      "post": {
+        "summary": "Preview Schedule",
+        "operationId": "preview_schedule_api_schedules_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/mark-read": {
+      "post": {
+        "summary": "Mark Schedule Occurrences Read",
+        "operationId": "mark_schedule_occurrences_read_api_schedules_mark_read_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleReadBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/{schedule_id}": {
+      "get": {
+        "summary": "Schedule",
+        "operationId": "schedule_api_schedules__schedule_id__get",
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Schedule Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update Schedule",
+        "operationId": "update_schedule_api_schedules__schedule_id__patch",
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Schedule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Schedule",
+        "operationId": "delete_schedule_api_schedules__schedule_id__delete",
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Schedule Id"
+            }
+          },
+          {
+            "name": "stop_active",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Stop Active"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/{schedule_id}/run-now": {
+      "post": {
+        "summary": "Run Schedule Now",
+        "operationId": "run_schedule_now_api_schedules__schedule_id__run_now_post",
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Schedule Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OccurrenceView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/{schedule_id}/occurrences": {
+      "get": {
+        "summary": "Schedule Occurrences",
+        "operationId": "schedule_occurrences_api_schedules__schedule_id__occurrences_get",
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Schedule Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 180
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OccurrencePage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/{schedule_id}/occurrences/{occurrence_id}": {
+      "get": {
+        "summary": "Schedule Occurrence",
+        "operationId": "schedule_occurrence_api_schedules__schedule_id__occurrences__occurrence_id__get",
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Schedule Id"
+            }
+          },
+          {
+            "name": "occurrence_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Occurrence Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OccurrenceView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/transcript": {
       "get": {
         "summary": "Transcript",
@@ -14629,6 +15145,37 @@
         "title": "AskUserQuestionRequest",
         "type": "object"
       },
+      "AttachedScheduleSummary": {
+        "properties": {
+          "active_count": {
+            "type": "integer",
+            "title": "Active Count"
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count"
+          },
+          "next_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active_count",
+          "total_count",
+          "next_at"
+        ],
+        "title": "AttachedScheduleSummary"
+      },
       "Authentication": {
         "properties": {
           "mode": {
@@ -18782,6 +19329,39 @@
         ],
         "title": "CredentialReferenceSource"
       },
+      "CronRule": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "cron",
+            "title": "Kind"
+          },
+          "expression": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Expression"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "expression"
+        ],
+        "title": "CronRule"
+      },
       "DaemonMetrics": {
         "properties": {
           "sessions": {
@@ -20653,6 +21233,28 @@
         ],
         "title": "ExecutionIdentity",
         "type": "object"
+      },
+      "ExistingThread": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "thread",
+            "title": "Mode",
+            "default": "thread"
+          },
+          "thread_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Thread Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "thread_id"
+        ],
+        "title": "ExistingThread"
       },
       "ExpiryStatus": {
         "type": "string",
@@ -22773,6 +23375,28 @@
           "status"
         ],
         "title": "Instance"
+      },
+      "IntervalRule": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "interval",
+            "title": "Kind"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 60.0,
+            "title": "Interval Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "interval_seconds"
+        ],
+        "title": "IntervalRule"
       },
       "JsonValue": {},
       "LimitedCpuLimit": {
@@ -25388,6 +26012,58 @@
         ],
         "title": "NewDraftSummary"
       },
+      "NewThread": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "new_thread",
+            "title": "Mode",
+            "default": "new_thread"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NewThread"
+      },
       "NewThreadDefaults": {
         "additionalProperties": false,
         "properties": {
@@ -25725,6 +26401,242 @@
         ],
         "title": "ObjectRef",
         "type": "object"
+      },
+      "OccurrencePage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OccurrenceView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "OccurrencePage"
+      },
+      "OccurrenceView": {
+        "properties": {
+          "occurrence_id": {
+            "type": "string",
+            "title": "Occurrence Id"
+          },
+          "schedule_id": {
+            "type": "string",
+            "title": "Schedule Id"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "timer",
+              "manual"
+            ],
+            "title": "Trigger"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Due At"
+          },
+          "covered_from_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Covered From At"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "dispatching",
+                  "running"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "suspended",
+                  "succeeded",
+                  "quiet",
+                  "failed",
+                  "cancelled",
+                  "skipped"
+                ]
+              }
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Id"
+          },
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "continuation_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continuation Digest"
+          },
+          "name_snapshot": {
+            "type": "string",
+            "title": "Name Snapshot"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "read_revision": {
+            "type": "integer",
+            "title": "Read Revision"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "occurrence_id",
+          "schedule_id",
+          "trigger",
+          "due_at",
+          "covered_from_at",
+          "status",
+          "reason",
+          "thread_id",
+          "receipt_id",
+          "run_id",
+          "continuation_digest",
+          "name_snapshot",
+          "started_at",
+          "finished_at",
+          "revision",
+          "read_revision",
+          "error_code",
+          "error_message"
+        ],
+        "title": "OccurrenceView"
+      },
+      "OnceRule": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "once",
+            "title": "Kind"
+          },
+          "run_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Run At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "run_at"
+        ],
+        "title": "OnceRule"
       },
       "OperatingSystem": {
         "type": "string",
@@ -26489,6 +27401,83 @@
         "additionalProperties": false,
         "type": "object",
         "title": "Pressures"
+      },
+      "PreviewRequest": {
+        "properties": {
+          "rule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CronRule"
+              },
+              {
+                "$ref": "#/components/schemas/IntervalRule"
+              },
+              {
+                "$ref": "#/components/schemas/OnceRule"
+              }
+            ],
+            "title": "Rule",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "cron": "#/components/schemas/CronRule",
+                "interval": "#/components/schemas/IntervalRule",
+                "once": "#/components/schemas/OnceRule"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "rule"
+        ],
+        "title": "PreviewRequest"
+      },
+      "PreviewView": {
+        "properties": {
+          "rule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CronRule"
+              },
+              {
+                "$ref": "#/components/schemas/IntervalRule"
+              },
+              {
+                "$ref": "#/components/schemas/OnceRule"
+              }
+            ],
+            "title": "Rule",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "cron": "#/components/schemas/CronRule",
+                "interval": "#/components/schemas/IntervalRule",
+                "once": "#/components/schemas/OnceRule"
+              }
+            }
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "fire_times": {
+            "items": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "type": "array",
+            "title": "Fire Times"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "timezone",
+          "fire_times"
+        ],
+        "title": "PreviewView"
       },
       "PriceComponent": {
         "properties": {
@@ -27795,6 +28784,17 @@
       "RootOperationView": {
         "additionalProperties": false,
         "properties": {
+          "schedule_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScheduleOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "receipt": {
             "$ref": "#/components/schemas/RootRunReceipt"
           },
@@ -28179,6 +29179,608 @@
           "target"
         ],
         "title": "SavedOutputView"
+      },
+      "ScheduleCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 65536,
+            "minLength": 1,
+            "title": "Prompt"
+          },
+          "target": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExistingThread"
+              },
+              {
+                "$ref": "#/components/schemas/NewThread"
+              }
+            ],
+            "title": "Target",
+            "discriminator": {
+              "propertyName": "mode",
+              "mapping": {
+                "new_thread": "#/components/schemas/NewThread",
+                "thread": "#/components/schemas/ExistingThread"
+              }
+            }
+          },
+          "rule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CronRule"
+              },
+              {
+                "$ref": "#/components/schemas/IntervalRule"
+              },
+              {
+                "$ref": "#/components/schemas/OnceRule"
+              }
+            ],
+            "title": "Rule",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "cron": "#/components/schemas/CronRule",
+                "interval": "#/components/schemas/IntervalRule",
+                "once": "#/components/schemas/OnceRule"
+              }
+            }
+          },
+          "max_runs": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9.223372036854776e+18,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Runs"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "max_lateness_seconds": {
+            "type": "integer",
+            "maximum": 86400.0,
+            "minimum": 60.0,
+            "title": "Max Lateness Seconds",
+            "default": 300
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "enabled",
+              "paused"
+            ],
+            "title": "Status",
+            "default": "enabled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "prompt",
+          "target",
+          "rule"
+        ],
+        "title": "ScheduleCreate"
+      },
+      "ScheduleOrigin": {
+        "properties": {
+          "schedule_id": {
+            "title": "Schedule Id",
+            "type": "string"
+          },
+          "occurrence_id": {
+            "title": "Occurrence Id",
+            "type": "string"
+          },
+          "name_snapshot": {
+            "title": "Name Snapshot",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schedule_id",
+          "occurrence_id",
+          "name_snapshot"
+        ],
+        "title": "ScheduleOrigin",
+        "type": "object"
+      },
+      "SchedulePage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ScheduleView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "SchedulePage"
+      },
+      "ScheduleRead": {
+        "properties": {
+          "occurrence_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Occurrence Id"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "exclusiveMinimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "occurrence_id",
+          "revision"
+        ],
+        "title": "ScheduleRead"
+      },
+      "ScheduleReadBatch": {
+        "properties": {
+          "occurrences": {
+            "items": {
+              "$ref": "#/components/schemas/ScheduleRead"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Occurrences"
+          }
+        },
+        "type": "object",
+        "required": [
+          "occurrences"
+        ],
+        "title": "ScheduleReadBatch"
+      },
+      "ScheduleSummary": {
+        "properties": {
+          "attention_count": {
+            "type": "integer",
+            "title": "Attention Count"
+          },
+          "running_count": {
+            "type": "integer",
+            "title": "Running Count"
+          },
+          "unread_count": {
+            "type": "integer",
+            "title": "Unread Count"
+          },
+          "by_thread_counts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AttachedScheduleSummary"
+            },
+            "type": "object",
+            "title": "By Thread Counts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "attention_count",
+          "running_count",
+          "unread_count",
+          "by_thread_counts"
+        ],
+        "title": "ScheduleSummary"
+      },
+      "ScheduleUpdate": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Expected Version"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 65536,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExistingThread"
+                  },
+                  {
+                    "$ref": "#/components/schemas/NewThread"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "mode",
+                  "mapping": {
+                    "new_thread": "#/components/schemas/NewThread",
+                    "thread": "#/components/schemas/ExistingThread"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CronRule"
+                  },
+                  {
+                    "$ref": "#/components/schemas/IntervalRule"
+                  },
+                  {
+                    "$ref": "#/components/schemas/OnceRule"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "cron": "#/components/schemas/CronRule",
+                    "interval": "#/components/schemas/IntervalRule",
+                    "once": "#/components/schemas/OnceRule"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule"
+          },
+          "max_runs": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9.223372036854776e+18,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Runs"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "max_lateness_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 86400.0,
+                "minimum": 60.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Lateness Seconds"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "enabled",
+                  "paused"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "title": "ScheduleUpdate"
+      },
+      "ScheduleView": {
+        "properties": {
+          "schedule_id": {
+            "type": "string",
+            "title": "Schedule Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt"
+          },
+          "target": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExistingThread"
+              },
+              {
+                "$ref": "#/components/schemas/NewThread"
+              }
+            ],
+            "title": "Target",
+            "discriminator": {
+              "propertyName": "mode",
+              "mapping": {
+                "new_thread": "#/components/schemas/NewThread",
+                "thread": "#/components/schemas/ExistingThread"
+              }
+            }
+          },
+          "thread_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Title"
+          },
+          "rule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CronRule"
+              },
+              {
+                "$ref": "#/components/schemas/IntervalRule"
+              },
+              {
+                "$ref": "#/components/schemas/OnceRule"
+              }
+            ],
+            "title": "Rule",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "cron": "#/components/schemas/CronRule",
+                "interval": "#/components/schemas/IntervalRule",
+                "once": "#/components/schemas/OnceRule"
+              }
+            }
+          },
+          "interval_anchor_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Anchor At"
+          },
+          "next_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next At"
+          },
+          "last_processed_fire_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Processed Fire At"
+          },
+          "max_runs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Runs"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "max_lateness_seconds": {
+            "type": "integer",
+            "title": "Max Lateness Seconds"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "enabled",
+              "paused",
+              "completed"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "run_count": {
+            "type": "integer",
+            "title": "Run Count"
+          },
+          "failure_streak": {
+            "type": "integer",
+            "title": "Failure Streak"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "created_via": {
+            "type": "string",
+            "enum": [
+              "webui",
+              "agent"
+            ],
+            "title": "Created Via"
+          },
+          "created_by_thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Thread Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "delete_requested_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delete Requested At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schedule_id",
+          "name",
+          "prompt",
+          "target",
+          "rule",
+          "interval_anchor_at",
+          "next_at",
+          "last_processed_fire_at",
+          "max_runs",
+          "expires_at",
+          "max_lateness_seconds",
+          "status",
+          "reason",
+          "run_count",
+          "failure_streak",
+          "version",
+          "created_via",
+          "created_by_thread_id",
+          "created_at",
+          "updated_at",
+          "delete_requested_at"
+        ],
+        "title": "ScheduleView"
       },
       "SecurityAdvisory": {
         "properties": {
@@ -31277,6 +32879,11 @@
       },
       "ThreadDeletionPreview": {
         "properties": {
+          "schedule_count": {
+            "type": "integer",
+            "title": "Schedule Count",
+            "default": 0
+          },
           "thread_id": {
             "type": "string",
             "maxLength": 128,
@@ -31534,6 +33141,22 @@
               }
             ],
             "default": null
+          },
+          "schedule_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScheduleOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "schedule_quiet": {
+            "default": false,
+            "title": "Schedule Quiet",
+            "type": "boolean"
           }
         },
         "required": [
@@ -31924,6 +33547,30 @@
             "default": false,
             "title": "Hidden",
             "type": "boolean"
+          },
+          "schedule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schedule Id"
+          },
+          "schedule_occurrence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schedule Occurrence Id"
           },
           "role": {
             "default": "ordinary",
@@ -33098,6 +34745,21 @@
           "turn_id": {
             "type": "string",
             "title": "Turn Id"
+          },
+          "schedule_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScheduleOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schedule_quiet": {
+            "type": "boolean",
+            "title": "Schedule Quiet",
+            "default": false
           },
           "content_revision": {
             "anyOf": [
@@ -35417,6 +37079,17 @@
       "RootOperationNotice": {
         "additionalProperties": false,
         "properties": {
+          "schedule_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScheduleOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "project_id": {
             "anyOf": [
               {
@@ -35706,10 +37379,35 @@
               "acp_options",
               "connector_offers",
               "draft",
-              "inbox"
+              "inbox",
+              "schedule"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "schedule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schedule Id"
+          },
+          "occurrence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Occurrence Id"
           },
           "root_thread_id": {
             "anyOf": [

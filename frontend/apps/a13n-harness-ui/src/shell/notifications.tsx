@@ -2,6 +2,7 @@ import { ArrowCounterClockwise } from "@phosphor-icons/react";
 import { useAppNotifications } from "../app-plugins/notification-presenter";
 import { canConnect, isStandalone, pageLifecycle } from "../page-lifecycle";
 import { useTranslation } from "../i18n";
+import { scheduleHref } from "../schedules/queries";
 import { appText } from "../app-plugins/contract";
 import { useAppRegistry } from "../app-plugins/registry";
 import { useAppearance } from "../appearance/react";
@@ -463,8 +464,16 @@ function NotificationState({ children }: { children: ReactNode }) {
         threadId,
         "detail",
       ]);
-      const name = detail?.thread.title || detail?.thread.excerpt?.first_input;
-      const path = bot ? "/bot" : `/threads/${encodeURIComponent(threadId)}`;
+      const origin = notice.schedule_origin;
+      const name =
+        origin?.name_snapshot ||
+        detail?.thread.title ||
+        detail?.thread.excerpt?.first_input;
+      const path = origin
+        ? scheduleHref(origin.schedule_id, origin.occurrence_id)
+        : bot
+          ? "/bot"
+          : `/threads/${encodeURIComponent(threadId)}`;
       const open = () => current.current.navigate(path);
       const title = noticeTitle(translate.current, {
         status: notice.status,

@@ -401,13 +401,20 @@ function setup(
                                     },
                                   },
                                 }
-                              : {
-                                  kind: options?.params?.query?.path?.match(
-                                    /\.(?:txt|md)$/,
-                                  )
-                                    ? "file"
-                                    : "directory",
-                                },
+                              : url === "/api/schedules/summary"
+                                ? {
+                                    attention_count: 0,
+                                    running_count: 0,
+                                    unread_count: 0,
+                                    by_thread_counts: {},
+                                  }
+                                : {
+                                    kind: options?.params?.query?.path?.match(
+                                      /\.(?:txt|md)$/,
+                                    )
+                                      ? "file"
+                                      : "directory",
+                                  },
                   },
   );
   const removeLink = vi.fn(async () => {

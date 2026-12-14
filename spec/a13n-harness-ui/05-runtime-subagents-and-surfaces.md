@@ -210,6 +210,8 @@ This summary uses `a13n.ui.configuration` and the root observation's `configurat
 
 ## Root Run Coordination
 
+[Scheduled Runs](16-schedules.md#dispatch-settlement-and-recovery) use root admission without steering, carrying immutable ScheduleOrigin and applying the same settlement boundary before terminal notification.
+
 Trusted Agent reconstruction enables the existing [Harness model-attempt recovery](../a13n-harness/06-execution-context-and-lifecycle.md#model-attempt-recovery) for every root and child definition. The budget is five consecutive failed attempts, including the first, with the default cancellation-aware equal-jitter backoff. An accepted, complete primary model response resets the budget and backoff; partial output and successful auxiliary requests do not. Permanent and unclassified failures do not trigger automatic recovery. A recovery continues from normalized in-memory history inside the same logical Run; it does not resubmit the user operation, restart the Thread, or directly replay tools. Normal cancellation, tool failures, usage limits, deferred boundaries, and other Harness recovery exclusions remain unchanged. Exhaustion ends the operation with `model_recovery_exhausted`; Harness UI does not add another automatic retry loop.
 
 ### Quiet Completion

@@ -700,7 +700,7 @@ class ThreadToolController:
             raise ThreadError("This Thread is not accessible from your conversation.", code="thread_access_denied")
         if source_thread_id == thread_id:
             return
-        if target.app_id is not None:
+        if target.app_id is not None or target.schedule_id is not None:
             raise ThreadError("This Thread is not accessible from your conversation.", code="thread_access_denied")
         owners = await self._threads.worker_owners((source_thread_id, thread_id))
         source_owner, target_owner = owners.get(source_thread_id), owners.get(thread_id)
@@ -723,6 +723,9 @@ class ThreadToolController:
         retain_run: bool = False,
     ) -> dict[str, Any]:
         if source_thread_id is None:
+            target = await self._threads.get(thread_id)
+            if target is not None and target.schedule_id is not None:
+                raise ThreadError("This Thread is not accessible from your conversation.", code="thread_access_denied")
             if thread_id == BOT_THREAD_ID:
                 raise ThreadError("Send Bot messages through Bot chat.", code="bot_chat_required")
             return await self._run_or_steer(
@@ -1084,7 +1087,12 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         self._require_context(ctx)
         assert self.controller.bot is not None
         status = await self.controller.bot.collaboration_status()
-        note = await self.controller.bot.notes.read(caller=self.source_thread_id, thread_id=self.source_thread_id)
+        try:
+            note = await self.controller.bot.notes.read(caller=self.source_thread_id, thread_id=self.source_thread_id)
+        except ThreadError as exc:
+            if exc.code == "bot_note_target_invalid":
+                return ()
+            raise
         enabled = status["enabled"]
         collaboration_source = "a13n-harness-ui.bot-collaboration"
         note_source = "a13n-harness-ui.bot-note"

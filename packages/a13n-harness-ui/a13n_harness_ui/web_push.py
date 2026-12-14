@@ -107,6 +107,14 @@ def notice_payload(
             "path": inbox_path(thread_id, notice.item_id),
         }
     bot = thread_id == BOT_THREAD_ID
+    origin = notice.schedule_origin
+    path = (
+        f"/schedules/{quote(origin.schedule_id, safe='')}/runs/{quote(origin.occurrence_id, safe='')}"
+        if origin is not None
+        else "/bot"
+        if bot and notice.message_id is not None
+        else f"/threads/{quote(thread_id, safe='')}"
+    )
     if bot and notice.message_id is not None:
         title = text["bot_message"]
     elif bot and notice.status == "suspended":
@@ -118,7 +126,7 @@ def notice_payload(
         "title": title,
         "body": notice.brief[:180],
         "tag": f"a13n-harness-ui.{notice.message_id or notice.receipt_id}",
-        "path": "/bot" if bot and notice.message_id is not None else f"/threads/{quote(thread_id, safe='')}",
+        "path": path,
     }
 
 

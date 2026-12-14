@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from a13n_harness_ui import __version__
 from a13n_harness_ui.errors import StoreConflictError
+from a13n_harness_ui.schedules.repository import ScheduleRepository
 
 from .bot import BotRepository
 from .bot_inbox import BotInboxRepository
@@ -83,6 +84,7 @@ class LocalStore:
         self.voice = VoiceTranscriptRepository(database.sessions, objects)
         self.bot = BotRepository(database.sessions)
         self.bot_inbox = BotInboxRepository(database.sessions)
+        self.schedules = ScheduleRepository(database.sessions, layout.root)
         self.bot_notes = BotNoteRepository(database.sessions)
         self.inbox = InboxRepository(database.sessions)
         self.connectors = ConnectorRepository(database.sessions)

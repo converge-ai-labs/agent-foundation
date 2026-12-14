@@ -107,6 +107,26 @@ class BotInboxRepository:
             session.add(BotInboxRecord(**envelope.model_dump()))
         return input_id
 
+    async def retain_schedule(self, occurrence_id: str, text: str) -> None:
+        async with transaction(self._sessions) as session:
+            session.add(
+                BotInboxRecord(
+                    input_id=occurrence_id,
+                    source="schedule",
+                    source_event_id=occurrence_id,
+                    event_type="schedule",
+                    text=text,
+                    created_at=datetime.now(UTC),
+                )
+            )
+
+    async def discard_schedule(self, occurrence_id: str | None = None) -> None:
+        statement = delete(BotInboxRecord).where(BotInboxRecord.source == "schedule")
+        if occurrence_id is not None:
+            statement = statement.where(BotInboxRecord.source_event_id == occurrence_id)
+        async with transaction(self._sessions) as session:
+            await session.execute(statement)
+
     async def pending(self) -> tuple[BotInboxInput, ...]:
         """Fair Heartbeat selection followed by oldest eligible Connector events."""
         async with short_session(self._sessions) as session:
@@ -117,7 +137,8 @@ class BotInboxRepository:
                     .where(
                         BotInboxRecord.source.in_(("heartbeat", "thread"))
                         | (
-                            ConnectorConfigurationRecord.enabled.is_(True)
+                            (BotInboxRecord.source == "connector")
+                            & ConnectorConfigurationRecord.enabled.is_(True)
                             & ConnectorConfigurationRecord.deliver_to_bot.is_(True)
                         )
                     )

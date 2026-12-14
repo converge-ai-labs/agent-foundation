@@ -323,6 +323,8 @@ def test_migration_history_clean_upgrade_and_schema_parity(tmp_path: Path) -> No
             "planned_restart",
             "resource_index",
             "share_grant",
+            "schedule",
+            "schedule_occurrence",
             "thread",
             "thread_configuration",
             "thread_inspection",
@@ -496,7 +498,7 @@ def test_branch_snapshot_migration_preserves_thread_expression_indexes(tmp_path:
         assert {"ix_thread_root_touched", "test_link_label"} <= {row.name for row in before}
 
         snapshot_columns = (("thread", "git_branch_snapshot"), ("thread_link", "status_snapshot_json"))
-        migrator.upgrade()
+        migrator._run(lambda config: command.upgrade(config, "e405208f7111"), write=True)
         with engine.connect() as connection:
             assert connection.execute(indexes).all() == before
             for table, column in snapshot_columns:

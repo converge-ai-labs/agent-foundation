@@ -30,6 +30,7 @@ from a13n_harness_ui.environment_bindings import (
 from a13n_harness_ui.goal import GoalView
 from a13n_harness_ui.model_accounts.models import MainAccountSelection
 from a13n_harness_ui.model_controls import ModelControlSelection
+from a13n_harness_ui.schedules.models import ScheduleOrigin
 
 from .display import DisplayArchive
 from .objects import ObjectKind, ObjectRef
@@ -252,6 +253,8 @@ class ThreadExecution(StoredContract):
     error_code: str | None = Field(default=None, max_length=256)
     error_message: str | None = Field(default=None, max_length=4096)
     main_account: MainAccountSelection | None = None
+    schedule_origin: ScheduleOrigin | None = None
+    schedule_quiet: bool = False
 
 
 class ThreadRunOutput(StoredContract):
@@ -285,6 +288,8 @@ class Thread(StoredContract):
     app_id: str | None = None
     app_key: str | None = None
     hidden: bool = False
+    schedule_id: str | None = None
+    schedule_occurrence_id: str | None = None
     thread_id: str = Field(min_length=1, max_length=80)
     parent_thread_id: str | None = Field(default=None, min_length=1, max_length=80)
     created_at: datetime
@@ -369,6 +374,8 @@ class ContinuationMetadata(StoredContract):
     excerpt: ConversationExcerpt = Field(default_factory=ConversationExcerpt)
     deferred_requests: DeferredToolRequests | None = None
     accepted_input: StoredDeferredInput | None = None
+    interactive_schedules: bool = Field(default=False, exclude_if=lambda value: not value)
+    schedule_receipt_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     memory_cursors: dict[str, str | None] = Field(default_factory=dict, exclude_if=lambda value: not value)
     created_at: datetime
 
