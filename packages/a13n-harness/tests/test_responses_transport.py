@@ -987,3 +987,67 @@ async def test_rewrite_after_append_preserves_instruction_prefix(model_name, pat
         # The server-side chain already contains the leading input and append delta.
         assert rewritten["previous_response_id"] == "resp-2"
         assert rewritten["input"] == [{"role": "user", "content": "turn 3"}]
+
+
+async def test_codex_websocket_omits_auto_service_tier(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    import openai.lib._websocket as sdk
+    from a13n_harness.models.codex import CodexRequestModel
+    from pydantic_ai import RunContext
+    from pydantic_ai.usage import RunUsage
+    from websockets.asyncio.client import connect
+
+    from .test_model_auth import _codex_credentials, _CodexSource
+
+    source = _CodexSource(_codex_credentials(marker="ws-auto", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    handshakes: list[dict[str, str]] = []
+    frames: list[dict[str, object]] = []
+
+    def handshake(socket, request):
+        handshakes.append(dict(request.headers))
+
+    async def respond(socket):
+        async for message in socket:
+            frames.append(json.loads(message))
+            for event in events(f"resp-{len(frames)}"):
+                await socket.send(json.dumps(event))
+
+    async def forbidden_http(request):
+        pytest.fail(f"Unexpected HTTP fallback: {request.url}")
+
+    async with serve(respond, "127.0.0.1", 0, process_request=handshake) as server:
+
+        async def routed(url, **options):
+            assert url == "wss://chatgpt.com/backend-api/codex/responses"
+            options.pop("ssl", None)
+            options["proxy"] = None
+            return await connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/responses", **options)
+
+        monkeypatch.setattr(sdk, "_WebSocketConnect", routed)
+        for run_id, tier_settings in (
+            (
+                "run-auto",
+                {
+                    "openai_transport": "websocket",
+                    "openai_service_tier": "auto",
+                    "service_tier": "priority",
+                },
+            ),
+            ("run-default", {"openai_transport": "websocket", "openai_service_tier": "default"}),
+        ):
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(forbidden_http)) as http:
+                model = CodexRequestModel("gpt-6.3-astra", credential_source=source, http_client=http)
+                async with model:
+                    context = RunContext(deps=None, model=model, usage=RunUsage(), run_id=run_id)
+                    async with model.request_stream([], tier_settings, PARAMETERS, context) as response:
+                        async for _ in response:
+                            pass
+                        assert response.get().provider_details["transport"] == "websocket"
+
+    assert len(handshakes) == 2
+    assert handshakes[0]["x-codex-routing-hint"] == "model=gpt-6.3-astra"
+    assert handshakes[1]["x-codex-routing-hint"] == "model=gpt-6.3-astra;tier=default"
+    assert len(frames) == 2
+    assert "service_tier" not in frames[0]
+    assert frames[1]["service_tier"] == "default"

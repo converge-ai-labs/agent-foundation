@@ -1465,3 +1465,99 @@ async def test_codex_host_review_headers_do_not_change_priority_routing(streamin
     assert len(seen) == 1
     assert settings["openai_service_tier"] == "priority"
     assert settings["extra_body"]["service_tier"] == "priority"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_codex_omits_auto_service_tier_without_mutating_inputs(streaming: bool) -> None:
+    from a13n_harness.models.responses import ResponsesModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    source = _CodexSource(_codex_credentials(marker="auto-tier", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    codex_requests: list[tuple[dict[str, object], str]] = []
+
+    def handle_codex(request: httpx2.Request) -> httpx2.Response:
+        codex_requests.append((json.loads(request.content), request.headers[_CODEX_ROUTING_HINT_HEADER]))
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=_responses_sse())
+
+    cases: list[tuple[dict[str, object], str | None, str]] = [
+        ({"openai_service_tier": "auto"}, None, "model=gpt-6.3-astra"),
+        ({"service_tier": "auto"}, None, "model=gpt-6.3-astra"),
+        # Provider-specific ``auto`` must not fall back to a lower-precedence paid tier.
+        ({"openai_service_tier": "auto", "service_tier": "priority"}, None, "model=gpt-6.3-astra"),
+        ({"openai_service_tier": "default"}, "default", "model=gpt-6.3-astra;tier=default"),
+        ({"service_tier": "default"}, "default", "model=gpt-6.3-astra;tier=default"),
+        ({"openai_service_tier": "default", "service_tier": "auto"}, "default", "model=gpt-6.3-astra;tier=default"),
+        ({"openai_service_tier": "priority"}, "priority", "model=gpt-6.3-astra;tier=priority"),
+        # Raw extra_body.service_tier stays untouched while top-level auto is omitted from routing hint.
+        ({"openai_service_tier": "auto", "extra_body": {"service_tier": "auto"}}, "auto", "model=gpt-6.3-astra"),
+    ]
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_codex)) as client:
+        model = CodexRequestModel("gpt-6.3-astra", credential_source=source, http_client=client)
+        prepared_input: dict[str, object] = {"openai_service_tier": "auto", "service_tier": "priority"}
+        prepared, _ = model.prepare_request(prepared_input, ModelRequestParameters())
+        assert prepared is not None
+        assert "openai_service_tier" not in prepared
+        assert "service_tier" not in prepared
+        assert prepared_input == {"openai_service_tier": "auto", "service_tier": "priority"}
+
+        for raw_settings, expected_tier, expected_hint in cases:
+            before = dict(raw_settings)
+            if streaming:
+                async with model.request_stream([], raw_settings, ModelRequestParameters()) as stream:
+                    async for _ in stream:
+                        pass
+            else:
+                await model.request([], raw_settings, ModelRequestParameters())
+            assert raw_settings == before
+            body, hint = codex_requests[-1]
+            assert hint == expected_hint
+            if expected_tier is None:
+                assert "service_tier" not in body
+            else:
+                assert body["service_tier"] == expected_tier
+
+    # Public OpenAI Responses API retains explicit ``auto`` unchanged.
+    public_bodies: list[dict[str, object]] = []
+
+    def handle_public(request: httpx2.Request) -> httpx2.Response:
+        public_bodies.append(json.loads(request.content))
+        if streaming:
+            return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=_responses_sse())
+        return httpx2.Response(
+            200,
+            json={
+                "id": "resp-public",
+                "object": "response",
+                "created_at": 0,
+                "status": "completed",
+                "model": "gpt-6.3-astra",
+                "output": [
+                    {
+                        "id": "msg-public",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": "ok", "annotations": []}],
+                    }
+                ],
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle_public)) as public_client:
+        public_model = ResponsesModel(
+            "gpt-6.3-astra",
+            provider=OpenAIProvider(api_key="test-key", http_client=public_client),
+        )
+        if streaming:
+            async with public_model.request_stream(
+                [], OpenAIResponsesModelSettings(openai_service_tier="auto"), ModelRequestParameters()
+            ) as stream:
+                async for _ in stream:
+                    pass
+        else:
+            await public_model.request(
+                [], OpenAIResponsesModelSettings(openai_service_tier="auto"), ModelRequestParameters()
+            )
+    assert len(public_bodies) == 1
+    assert public_bodies[0]["service_tier"] == "auto"

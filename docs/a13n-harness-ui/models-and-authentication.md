@@ -108,6 +108,8 @@ Open a model's **Model defaults → Prompt caching** to override the instance po
 
 Use `settings` for provider parameters (`max_tokens`, `temperature`, `thinking`, `openai_reasoning_effort`, `anthropic_thinking`, `google_thinking_config`, `service_tier`, `openai_transport: websocket|http`, `extra_headers`, `extra_body`).
 
+Open a model's **Model defaults → Service speed** on OpenAI or Codex connections to choose **Provider default** (omits `openai_service_tier` and `service_tier`), **Standard** (`openai_service_tier: default`), or **Fast - priority usage** (`openai_service_tier: priority`). Codex subscription requests omit top-level `auto` as the provider default while preserving explicit tiers such as `default` and `priority` as well as raw `extra_body.service_tier` overrides.
+
 Use `model_configuration.base_url` for custom HTTP/API-key endpoints or gateways (for example, `route: google-cloud:<model-id>` with `base_url: https://gateway.example.com`). Subscription routes and native `xai:` gRPC do not accept custom `base_url`.
 
 ## Subscription login and API keys
