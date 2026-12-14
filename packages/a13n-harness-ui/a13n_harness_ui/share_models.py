@@ -42,6 +42,8 @@ class ShareCreated(SurfaceModel):
 
 class ShareAccess(SurfaceModel):
     input_prediction_enabled: bool = False
+    input_prediction_acp_enabled: bool = False
+    input_prediction_include_workers: bool = False
     send_shortcut: ComposerSendShortcut = "enter"
     grant: ShareGrant
     title: str | None

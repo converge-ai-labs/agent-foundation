@@ -664,7 +664,6 @@ async def test_prompt_guest_can_read_and_receive_a_prediction_only_in_the_shared
     from a13n_harness_ui.share_models import ShareCreate
     from a13n_harness_ui.shared_drafts import DraftFrame
     from a13n_harness_ui.surfaces import RootOperationStatus
-    from pydantic_ai.messages import ModelResponse, TextPart
     from pydantic_ai.models.function import FunctionModel
     from websockets.asyncio.client import connect
 
@@ -672,7 +671,9 @@ async def test_prompt_guest_can_read_and_receive_a_prediction_only_in_the_shared
 
     configuration = _write_configuration(tmp_path)
     with configuration.open("a") as config:
-        config.write("auto_chat_title: false\ninput_prediction: {enabled: true}\n")
+        config.write(
+            "auto_chat_title: false\ninput_prediction: {enabled: true, model: model-primary, include_workers: true}\n"
+        )
 
     async def stream(_messages, _info):
         yield "Here is a first draft."
@@ -685,9 +686,9 @@ async def test_prompt_guest_can_read_and_receive_a_prediction_only_in_the_shared
     async def prediction_model(self, model_id, *, thread_id, prediction=False, prediction_account=None):
         async def sample(_messages, _info):
             await release.wait()
-            return ModelResponse(parts=[TextPart("Add an example.")])
+            yield "Add an example."
 
-        return FunctionModel(function=sample)
+        return FunctionModel(stream_function=sample)
 
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", run_model)
     monkeypatch.setattr(HarnessUiModelResolver, "resolve", prediction_model)
@@ -707,6 +708,8 @@ async def test_prompt_guest_can_read_and_receive_a_prediction_only_in_the_shared
             access = await client.get(prefix + "/access")
             assert access.status_code == 200, access.text
             assert access.json()["input_prediction_enabled"] is True
+            assert access.json()["input_prediction_acp_enabled"] is True
+            assert access.json()["input_prediction_include_workers"] is True
             initial = await join_draft(guest, api_key=share.key)
             assert DraftFrame.model_validate(initial).prediction is None
             release.set()

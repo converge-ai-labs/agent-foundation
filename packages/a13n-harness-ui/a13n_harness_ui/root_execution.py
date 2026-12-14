@@ -108,7 +108,7 @@ from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError, ThreadE
 from a13n_harness_ui.extensions.catalog import create_skill_manager
 from a13n_harness_ui.external_context import ExternalContext
 from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal, with_goal
-from a13n_harness_ui.input_prediction import InputPredictionPlugin
+from a13n_harness_ui.input_prediction import InputPredictionPlugin, thread_supports_prediction
 from a13n_harness_ui.live import HarnessUiLiveHub, HarnessUiSummaryHub
 from a13n_harness_ui.mcp_apps.snapshots import AppSnapshots
 from a13n_harness_ui.mcp_runtime.inputs import Inputs
@@ -1170,16 +1170,19 @@ class RootRunExecutor:
                 if isinstance(node, ResolvedAcpNode)
                 else None
             )
-            prediction = (
-                self._input_prediction
-                if published.value.root.source_kind == "agent"
-                and source.document.input_prediction.enabled
-                and thread_id != BOT_THREAD_ID
+            prediction = None
+            if (
+                self._input_prediction is not None
+                and node.source_kind in ("agent", "acp_agent")
                 and admission.organization is None
-                and thread.memory_scope is None
-                and thread.parent_thread_id is None
-                else None
-            )
+                and thread_supports_prediction(
+                    source.document.input_prediction,
+                    thread,
+                    kind=node.source_kind,
+                    worker=published.value.role == "worker" or published.value.coordinator_thread_id is not None,
+                )
+            ):
+                prediction = replace(self._input_prediction, source_kind=node.source_kind)
             environment = None
             if is_bot and admission.organization is None:
                 # Only Bot needs its runtime while constructing lazy target tools.

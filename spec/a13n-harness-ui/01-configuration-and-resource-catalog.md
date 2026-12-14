@@ -307,7 +307,13 @@ Both title paths include at most 4,000 characters of the selected configuration'
 
 ## Input predictions
 
-`input_prediction.enabled` is an opt-in boolean that defaults to `false`. Predictions use the settled chat's Model and provider request prefix; there is no separate Model selection. The [Workbench interaction contract](webui/04-workbench-interaction.md#composer-input-predictions) defines when the extra request is allowed and how its result is retained.
+| Field                              | Default | Purpose                                                                                                       |
+| ---------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
+| `input_prediction.enabled`         | `false` | Enable composer suggestions for eligible WebUI chats. Native chats replay their settled Model request prefix. |
+| `input_prediction.model`           | Unset   | Reference to a configured Model for standalone suggestions in ACP chats. Unset disables ACP suggestions.      |
+| `input_prediction.include_workers` | `false` | Include eligible Coordinator workers when suggestions are enabled.                                            |
+
+The Host owns the prediction prompt. The [Workbench interaction contract](webui/04-workbench-interaction.md#composer-input-predictions) defines request eligibility and result delivery.
 
 ## Inbox
 

@@ -17,6 +17,7 @@ from a13n_harness.identity import AgentInstanceContext
 from a13n_harness.input import SemanticRunInput
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.state import HarnessState
+from a13n_harness.usage import UsageDeltaReporter, UsageReporter
 
 type PluginPosition = Literal["outermost", "innermost"]
 type StateExporter = Callable[[], Awaitable[HarnessState]]
@@ -81,6 +82,7 @@ class PluginPostRunContext:
     result: HarnessRunResult[Any]
     shared: PluginSharedState
     agent: ForkedAgent
+    usage_reporter: UsageReporter | UsageDeltaReporter | None = None
 
 
 class AbstractHarnessPlugin(ABC):

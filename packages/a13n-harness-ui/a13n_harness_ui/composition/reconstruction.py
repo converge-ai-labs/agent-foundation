@@ -402,7 +402,7 @@ class AgentReconstructor:
                 executable=HarnessBuilder(instrumentation=self._instrumentation).build(
                     AgentSpec(),
                     output_type=str | None,
-                    plugins=(acp_turn,),
+                    plugins=(acp_turn, *root_plugins),
                     pricing_catalog=pricing_catalog,
                 ),
                 model_resolver=model_resolver,

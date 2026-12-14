@@ -11,7 +11,7 @@ from uuid import uuid4
 from pydantic import JsonValue
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
-from pydantic_ai.direct import model_request
+from pydantic_ai.direct import model_request_stream
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -27,6 +27,7 @@ from pydantic_ai.settings import ModelSettings, merge_model_settings
 from a13n_harness.errors import PluginError
 from a13n_harness.metering import MeteredModel, ModelUsageBinding
 from a13n_harness.models.self_healing import SelfHealingModel
+from a13n_harness.models.structured_output import StructuredOutputAutoToolChoiceModel
 from a13n_harness.usage import RunUsageLedger, UsageCapability, UsageDeltaReporter, UsageReporter
 
 if TYPE_CHECKING:
@@ -84,7 +85,7 @@ class _PrefixCapture(AbstractCapability["AgentContext"]):
         params = request_context.model_request_parameters
         # Drop Harness wrappers that carry foreground usage or retry state.
         model = request_context.model
-        while isinstance(model, (MeteredModel, SelfHealingModel)):
+        while isinstance(model, (MeteredModel, SelfHealingModel, StructuredOutputAutoToolChoiceModel)):
             model = model.wrapped
         self.prefix = _ReplayPrefix(
             model=model,
@@ -93,11 +94,10 @@ class _PrefixCapture(AbstractCapability["AgentContext"]):
             parameters=replace(
                 params,
                 function_tools=[replace(tool, metadata=None) for tool in params.function_tools],
-                native_tools=[],
-                output_tools=[],
+                output_tools=[replace(tool, metadata=None) for tool in params.output_tools],
                 output_object=None,
                 prompted_output_template=None,
-                output_mode="text",
+                output_mode="tool" if params.output_tools else "text",
                 allow_text_output=True,
                 allow_image_output=False,
             ),
@@ -139,31 +139,49 @@ class ForkedAgent:
         settings = merge_model_settings(model.settings, prefix.settings)
         if not _can_replay_settings(settings):
             return None
-        if "openai_native_tools" in (settings or {}):
-            settings = cast(ModelSettings, {**(settings or {}), "openai_native_tools": ()})
-        messages = model.prepare_messages(
-            [*prefix.messages, ModelRequest(parts=[UserPromptPart(prompt)])], prefix.parameters
-        )
+        parameters = prefix.parameters
+        # Gemini's tool choice only controls function calls, not provider-native tools.
+        if parameters.native_tools and model.canonical_system in {"google", "google-cloud", "google-ai-plan"}:
+            return None
+        if parameters.output_tools:
+            # Keep the schemas in their original wire order. Pydantic AI treats output tools
+            # as always selectable even with tool_choice="none" unless declared as functions.
+            parameters = replace(
+                parameters,
+                function_tools=[*parameters.function_tools, *parameters.output_tools],
+                output_tools=[],
+                output_mode="text",
+            )
+        if parameters.declared_tool_defs or parameters.native_tools or (settings or {}).get("openai_native_tools"):
+            settings = merge_model_settings(settings, ModelSettings(tool_choice="none"))
+        if (settings or {}).get("openai_transport") == "websocket":
+            settings = merge_model_settings(settings, cast(ModelSettings, {"openai_transport": "http"}))
+        messages = model.prepare_messages([*prefix.messages, ModelRequest(parts=[UserPromptPart(prompt)])], parameters)
         request = ModelRequestContext(
             model=model,
             model_id=model_id,
             messages=messages,
             model_settings=settings,
-            model_request_parameters=prefix.parameters,
+            model_request_parameters=parameters,
         )
         deps = self._resolution.deps
         ledger = RunUsageLedger(
             run_id=f"run-{uuid4().hex}", thread_id=deps.thread_id, instance=deps.instance, reporter=self._reporter
         )
         binding = ModelUsageBinding(ledger, self._cost, source=source)
-        async with model:
-            response = await model_request(
+        async with (
+            model,
+            model_request_stream(
                 MeteredModel(request, binding, None),
                 messages,
                 model_settings=settings,
-                model_request_parameters=prefix.parameters,
+                model_request_parameters=parameters,
                 instrument=False,
-            )
+            ) as stream,
+        ):
+            async for _ in stream:
+                pass
+            response = stream.get()
         if any(isinstance(part, (ToolCallPart, NativeToolCallPart)) for part in response.parts):
             return None
         text = "".join(part.content for part in response.parts if isinstance(part, TextPart))
@@ -207,6 +225,7 @@ class PostRunSession:
             result=self._result,
             shared=deps.plugins.shared,
             agent=replace(self._agent, _resolver_override=model_resolver, _reporter=usage_reporter),
+            usage_reporter=usage_reporter,
         )
         errors: list[Exception] = []
         for plugin in reversed(self._plugins):

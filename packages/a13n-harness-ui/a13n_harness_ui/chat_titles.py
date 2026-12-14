@@ -118,7 +118,7 @@ def _title_metadata(metadata: ContentMetadata) -> dict[str, JsonValue] | None:
     return ui
 
 
-def _user_message(parts: Iterable[_TitlePart]) -> TitleMessage:
+def _user_message(parts: Iterable[_TitlePart], *, include_text_attachment_names: bool = False) -> TitleMessage:
     texts: list[str] = []
     skills: dict[str, str] = {}
     attachments: dict[str | int, TitleAttachment] = {}
@@ -135,7 +135,7 @@ def _user_message(parts: Iterable[_TitlePart]) -> TitleMessage:
                         skills[name] = _short(description, 200) if isinstance(description, str) else ""
         attachment = ui.get("attachment")
         if (
-            not ui.get("long_text")
+            (include_text_attachment_names or not ui.get("long_text"))
             and isinstance(attachment, dict)
             and isinstance(attachment_id := attachment.get("attachment_id"), str)
         ):
@@ -166,7 +166,7 @@ def title_message_from_prompt(prompt: RunInputValue) -> TitleMessage:
     return _user_message(parts)
 
 
-async def title_message_from_entry(entry: TranscriptEntry, read_attachment: AttachmentReader) -> TitleMessage:
+async def title_message_from_entry(entry: TranscriptEntry, read_attachment: AttachmentReader | None) -> TitleMessage:
     if entry.message_kind == "response":
         return TitleMessage(
             "assistant",
@@ -185,7 +185,8 @@ async def title_message_from_entry(entry: TranscriptEntry, read_attachment: Atta
             content = None
             attachment = ui.get("attachment")
             if (
-                part.metadata.display
+                read_attachment is not None
+                and part.metadata.display
                 and isinstance(attachment, dict)
                 and isinstance(key := attachment.get("attachment_id"), str)
             ):
@@ -205,7 +206,7 @@ async def title_message_from_entry(entry: TranscriptEntry, read_attachment: Atta
                 except ValueError:
                     pass
         parts.append((content, part.metadata, None))
-    return _user_message(parts)
+    return _user_message(parts, include_text_attachment_names=read_attachment is None)
 
 
 def _sample(text: str, budget: int) -> str:

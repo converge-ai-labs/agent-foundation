@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from types import MappingProxyType, TracebackType
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Literal, Self
 
 from a13n_harness import AgentContext
 from a13n_harness.configuration import RunConfiguration
@@ -215,10 +215,14 @@ class HarnessUiModelResolver:
         *,
         thread_id: str,
         prediction_account: str | None = None,
-        prediction: bool = False,
+        prediction: bool | Literal["standalone"] = False,
         notify_selection: bool = True,
     ) -> Model:
-        """Construct a captured Model for either primary or auxiliary inference."""
+        """Construct a captured Model for primary, prefix replay, or standalone inference.
+
+        Replay stays on the account that owns the prefix. A standalone prediction
+        selects from its configured group without reusing a foreground account.
+        """
         recipe = self._recipes.get(model_id)
         if recipe is None:
             raise ModelResolutionError(
@@ -257,7 +261,7 @@ class HarnessUiModelResolver:
                 recipe,
                 plugin_source.managed,
                 thread_id=thread_id,
-                prediction=prediction,
+                prediction=prediction is True,
                 prediction_account=prediction_account,
                 registration=plugin_source.registration,
                 notify_selection=notify_selection,
@@ -273,7 +277,7 @@ class HarnessUiModelResolver:
                 recipe,
                 managed,
                 thread_id=thread_id,
-                prediction=prediction,
+                prediction=prediction is True,
                 prediction_account=prediction_account,
                 notify_selection=notify_selection,
             )

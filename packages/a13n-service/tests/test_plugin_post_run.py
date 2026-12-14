@@ -130,7 +130,7 @@ async def test_worker_post_run_seals_before_replay_and_publishes_in_app_db(
         await scripted_model.request()
         replay = await scripted_model.request()
         assert replay["messages"][-1]["content"] == "Report: workspace data"
-        assert not replay.get("stream", False)
+        assert replay["stream"] is True
         run = await runs_kit.get_run(service, run_id)
         assert run["status"] == "completed", run
         async with short_session(service.runtime.storage) as session:

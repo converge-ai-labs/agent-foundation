@@ -28,6 +28,7 @@ from anyio import CancelScope, Event, Lock, create_task_group, get_cancelled_exc
 from anyio.abc import TaskGroup
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import TextContent
 
 from a13n_harness_ui.acp_execution import AcpTurn
@@ -93,6 +94,14 @@ _TERMINAL = frozenset(
         RootOperationStatus.cancelled,
     }
 )
+
+
+def _post_run_error_details(exc: BaseException) -> list[dict[str, str]]:
+    if isinstance(exc, BaseExceptionGroup):
+        return [detail for error in exc.exceptions for detail in _post_run_error_details(error)]
+    # Gateways can echo input from the prediction reference in the error body.
+    message = f"Provider HTTP status {exc.status_code}" if isinstance(exc, ModelHTTPError) else str(exc)
+    return [{"error_type": type(exc).__name__, "error_message": " ".join(message.split())[:500]}]
 
 
 @dataclass(slots=True)
@@ -319,7 +328,15 @@ class RootRunCoordinator:
                         metadata={"continuation_id": continuation_id, "execution_id": execution_id},
                     )
         except Exception as exc:
-            get_logger(__name__).info("Root post-run hooks failed", extra={"error_type": type(exc).__name__})
+            details = _post_run_error_details(exc)
+            get_logger(__name__).info(
+                "Root post-run hooks failed",
+                extra={
+                    "thread_id": thread_id,
+                    "execution_id": execution_id,
+                    **({"errors": details} if isinstance(exc, BaseExceptionGroup) else details[0]),
+                },
+            )
         finally:
             if self._predictions.get(thread_id) is scope:
                 del self._predictions[thread_id]
