@@ -1,5 +1,9 @@
-import { expect, it } from "vitest";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { createClient } from "../../service-client";
 import {
   applyThreadState,
@@ -244,6 +248,166 @@ it("compares acceptance timestamps numerically when fractional seconds differ", 
   });
   expect(cache.getQueryState(keys.session("ses_1"))?.isInvalidated).toBe(true);
   cache.clear();
+});
+
+it.each([
+  { cacheState: "cached data", seed: true },
+  { cacheState: "no cached data", seed: false },
+])(
+  "replaces in-flight pre-seal usage reads with $cacheState",
+  async ({ seed }) => {
+    const cache = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const run = fixtureRun({ status: "running", sealed_at: null });
+    const thread = fixtureThread({ current_run_id: run.id, last_run_id: null });
+    let releasePreSeal = () => {};
+    const preSeal = new Promise<void>((resolve) => (releasePreSeal = resolve));
+    const before = { models: [] };
+    const after = {
+      models: [
+        {
+          model: "model",
+          input_tokens: 50,
+          output_tokens: 25,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          requests: 1,
+          unpriced_requests: 0,
+          cost: "0.01",
+          average_time_to_first_chunk_seconds: null,
+          output_tokens_per_second: null,
+        },
+      ],
+    };
+    const requests: AbortSignal[] = [];
+    const client = createClient({
+      baseUrl: "https://test.invalid",
+      auth: { type: "session" },
+      fetch: async (request) => {
+        requests.push((request as Request).signal);
+        if (requests.length > 2) return Response.json(after);
+        await preSeal;
+        return Response.json(before);
+      },
+    });
+    const queries = conversationQueries(client, "ws_1");
+    const snapshot = { thread, current_run: run, last_run: null, entries: [] };
+    applyThreadState(cache, "ws_1", snapshot);
+    const usage = [
+      queries.usage({ run_id: run.id }),
+      queries.usage({ session_id: run.session_id }),
+    ];
+    const observers = usage.map((query) => {
+      if (seed) cache.setQueryData(query.queryKey, before);
+      return new QueryObserver(cache, query);
+    });
+    const unsubscribe = observers.map((observer) =>
+      observer.subscribe(() => {}),
+    );
+    onTestFinished(() => {
+      unsubscribe.forEach((stop) => stop());
+      cache.clear();
+      client.close();
+      releasePreSeal();
+    });
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+
+    applyThreadState(cache, "ws_1", {
+      ...snapshot,
+      current_run: { ...run, version: run.version + 1 },
+    });
+    expect(requests.slice(0, 2).map((signal) => signal.aborted)).toEqual([
+      false,
+      false,
+    ]);
+    applyThreadState(cache, "ws_1", {
+      thread: {
+        ...thread,
+        current_run_id: null,
+        last_run_id: run.id,
+        version: thread.version + 1,
+      },
+      current_run: null,
+      last_run: fixtureRun({ version: run.version + 2 }),
+      entries: [],
+    });
+    expect(requests.slice(0, 2).map((signal) => signal.aborted)).toEqual([
+      true,
+      true,
+    ]);
+    releasePreSeal();
+    await vi.waitFor(() => {
+      expect(requests).toHaveLength(4);
+      expect(
+        observers.map((observer) => observer.getCurrentResult().data),
+      ).toEqual([after, after]);
+    });
+  },
+);
+
+it("keeps a requested usage page when a Run seals and then refreshes both pages", async () => {
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
+  });
+  const run = fixtureRun({ status: "running", sealed_at: null });
+  const thread = fixtureThread({ current_run_id: run.id, last_run_id: null });
+  const snapshot = { thread, current_run: run, last_run: null, entries: [] };
+  applyThreadState(cache, "ws_1", snapshot);
+  let releasePage = () => {};
+  const pendingPage = new Promise<void>((resolve) => (releasePage = resolve));
+  const cursors: (string | null)[] = [];
+  let pagingSignal: AbortSignal | undefined;
+  const client = createClient({
+    baseUrl: "https://test.invalid",
+    auth: { type: "session" },
+    fetch: async (input) => {
+      const request = input as Request;
+      const cursor = new URL(request.url).searchParams.get("cursor");
+      cursors.push(cursor);
+      if (cursors.length === 2) {
+        pagingSignal = request.signal;
+        await pendingPage;
+      }
+      return Response.json({ items: [], next_cursor: cursor ? null : "next" });
+    },
+  });
+  const query = conversationQueries(client, "ws_1").usageRuns(run.session_id);
+  const observer = new InfiniteQueryObserver(cache, query);
+  const unsubscribe = observer.subscribe(() => {});
+  onTestFinished(() => {
+    unsubscribe();
+    cache.clear();
+    client.close();
+    releasePage();
+  });
+  await vi.waitFor(() =>
+    expect(observer.getCurrentResult().hasNextPage).toBe(true),
+  );
+  const nextPage = observer.fetchNextPage();
+  await vi.waitFor(() => expect(cursors).toEqual([null, "next"]));
+
+  applyThreadState(cache, "ws_1", {
+    thread: {
+      ...thread,
+      current_run_id: null,
+      last_run_id: run.id,
+      version: thread.version + 1,
+    },
+    current_run: null,
+    last_run: fixtureRun({ version: run.version + 1 }),
+    entries: [],
+  });
+  expect(pagingSignal?.aborted).toBe(false);
+  expect(observer.getCurrentResult().isFetchingNextPage).toBe(true);
+  releasePage();
+  await nextPage;
+  await vi.waitFor(() => {
+    expect(cursors).toEqual([null, "next", null, "next"]);
+    const { data, isFetching } = observer.getCurrentResult();
+    expect(isFetching).toBe(false);
+    expect(data?.pageParams).toEqual([undefined, "next"]);
+  });
 });
 
 it("refreshes metric rankings and only affected history pages when a streamed Run seals", async () => {

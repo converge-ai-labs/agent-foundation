@@ -160,8 +160,12 @@ export class Transport {
       credentials: auth.type === "session" ? "same-origin" : "omit",
       redirect: "error",
     });
+    // The SSE reconnect loop owns retries so its subscribers see the backoff.
     const retries =
-      request.method === "GET" || request.method === "HEAD" ? this.retries : 0;
+      (request.method === "GET" || request.method === "HEAD") &&
+      request.headers.get("Accept") !== "text/event-stream"
+        ? this.retries
+        : 0;
     for (let attempt = 0; ; attempt++) {
       let response: Response;
       try {

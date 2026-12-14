@@ -26,6 +26,12 @@ export type ThreadNavigationFilter = Omit<
 
 export function conversationKeys(workspaceId: string) {
   const root = ["conversations", workspaceId] as const;
+  const usage = (scope: UsageScope) =>
+    [
+      ...root,
+      "usage",
+      "session_id" in scope ? scope.session_id : scope.run_id,
+    ] as const;
   return {
     root,
     sessions: () => [...root, "sessions"] as const,
@@ -54,12 +60,9 @@ export function conversationKeys(workspaceId: string) {
     requestMetrics: (runId: string, recordId: string) =>
       [...root, "usage", runId, "record", recordId] as const,
     /** Recorded model usage of one Session or one Run. */
-    usage: (scope: UsageScope) =>
-      [
-        ...root,
-        "usage",
-        "session_id" in scope ? scope.session_id : scope.run_id,
-      ] as const,
+    usage,
+    usageRuns: (sessionId: string) =>
+      [...usage({ session_id: sessionId }), "runs"] as const,
   };
 }
 
@@ -324,7 +327,7 @@ export function conversationQueries(client: Client, workspaceId: string) {
       }),
     usageRuns: (session_id: string) =>
       infiniteQueryOptions({
-        queryKey: [...keys.usage({ session_id }), "runs"],
+        queryKey: keys.usageRuns(session_id),
         initialPageParam: undefined as string | undefined,
         queryFn: ({ signal, pageParam }) =>
           client
@@ -500,7 +503,8 @@ export function applyThreadState(
   const keys = conversationKeys(workspaceId);
   for (const run of [current_run, last_run]) {
     if (!run) continue;
-    const held = version(cache.getQueryData(keys.run(run.id)));
+    const previousRun = cache.getQueryData<Schema["RunView"]>(keys.run(run.id));
+    const held = version(previousRun);
     cache.setQueryData<Schema["RunView"]>(keys.run(run.id), (previous) =>
       previous && previous.version > run.version ? previous : run,
     );
@@ -547,14 +551,41 @@ export function applyThreadState(
           { cancelRefetch: false },
         );
       void cache.invalidateQueries({ queryKey: keys.attempts(run.id) });
-      void cache.invalidateQueries(
-        { queryKey: keys.usage({ run_id: run.id }) },
-        { cancelRefetch: false },
-      );
-      void cache.invalidateQueries(
-        { queryKey: keys.usage({ session_id: run.session_id }) },
-        { cancelRefetch: false },
-      );
+      const runUsage = keys.usage({ run_id: run.id });
+      const sessionUsage = keys.usage({ session_id: run.session_id });
+      const refresh = (queryKey: readonly unknown[], exact = false) =>
+        cache.invalidateQueries({ queryKey, exact }, { cancelRefetch: false });
+      if (run.sealed_at && !previousRun?.sealed_at) {
+        // Cancel first reads as well as refetches so they cannot swallow the invalidation.
+        void cache
+          .cancelQueries({ queryKey: runUsage, exact: true })
+          .then(() => refresh(runUsage));
+        void cache
+          .cancelQueries({ queryKey: sessionUsage, exact: true })
+          .then(() => refresh(sessionUsage, true));
+
+        const usageRuns = {
+          queryKey: keys.usageRuns(run.session_id),
+          exact: true,
+        };
+        const pages = cache.getQueryCache().find(usageRuns);
+        // Cancelling Load more would roll back the requested page. Refresh it
+        // with the rest of the loaded pages once the request settles.
+        const paging =
+          pages &&
+          pages.state.fetchStatus !== "idle" &&
+          pages.state.fetchMeta?.fetchMore?.direction === "forward"
+            ? pages.promise
+            : undefined;
+        const refreshPages = () => refresh(usageRuns.queryKey, true);
+        void (paging ?? cache.cancelQueries(usageRuns)).then(
+          refreshPages,
+          refreshPages,
+        );
+      } else {
+        void refresh(runUsage);
+        void refresh(sessionUsage);
+      }
     }
   }
   const previous = cache.getQueryData<Schema["ThreadView"]>(

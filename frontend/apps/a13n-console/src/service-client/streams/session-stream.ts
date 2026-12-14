@@ -261,15 +261,12 @@ export async function* sessionStream(
     : transport.signal;
   const url = `${transport.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/stream`;
   let failures = 0;
-  let error: unknown;
+  signal.throwIfAborted();
+  yield { type: "connection", state: "connecting" };
   for (;;) {
     signal.throwIfAborted();
-    yield {
-      type: "connection",
-      state: failures ? "reconnecting" : "connecting",
-      ...(error === undefined ? {} : { error }),
-    };
     let opened: number | undefined;
+    let error: unknown;
     try {
       const response = await transport.fetch(
         new Request(url, {
@@ -310,6 +307,12 @@ export async function* sessionStream(
     }
     if (opened !== undefined && Date.now() - opened >= MAX_BACKOFF_MS)
       failures = 0;
+    signal.throwIfAborted();
+    yield {
+      type: "connection",
+      state: "reconnecting",
+      ...(error === undefined ? {} : { error }),
+    };
     await delay(backoff(failures, error), signal);
     failures++;
   }

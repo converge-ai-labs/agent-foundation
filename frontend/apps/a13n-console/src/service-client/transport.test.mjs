@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import { ApiError, createClient, ProtocolError } from "./index.js";
 import { decodeSse } from "./streams/sse.js";
 
@@ -298,41 +298,102 @@ test("Session stream reports its connection and frames, ignoring unknown events"
   assert.equal(requests[0].headers.get("Last-Event-ID"), null);
 });
 
-test("Session stream reconnects from a fresh snapshot after an end or a busy Service", async (context) => {
-  context.onTestFinished(() => (Math.random = random));
-  const random = Math.random;
-  Math.random = () => 0;
+test("Session stream reports reconnecting before backing off after EOF or a busy Service", async () => {
+  vi.useFakeTimers();
+  const jitter = vi.spyOn(Math, "random").mockReturnValue(0.5);
+  const requests = [];
   const responses = [
     () => sse(frame("thread")),
-    () => new Response(null, { status: 503, headers: { "Retry-After": "0" } }),
+    () => new Response(null, { status: 503, headers: { "Retry-After": "1" } }),
     () => sse(frame("thread")),
   ];
   const client = createClient({
     baseUrl,
     auth: { type: "session" },
-    maxReadRetries: 0,
-    fetch: async () => responses.shift()(),
+    fetch: async (request) => {
+      requests.push(request);
+      return responses.shift()();
+    },
   });
   const stream = client.streamSession("ws_one", "ses_one");
-  const events = [];
-  while (events.filter((event) => event.type === "thread").length < 2)
-    events.push((await stream.next()).value);
-  await stream.return();
-  assert.deepEqual(
-    events.map((event) =>
-      event.type === "connection" ? event.state : event.type,
-    ),
-    [
-      "connecting",
-      "live",
-      "thread",
-      "reconnecting",
-      "reconnecting",
-      "live",
-      "thread",
-    ],
-  );
-  assert.equal(events[4].error.status, 503);
+  const next = async () => (await stream.next()).value;
+  try {
+    assert.deepEqual(await next(), { type: "connection", state: "connecting" });
+    assert.deepEqual(await next(), { type: "connection", state: "live" });
+    assert.deepEqual(await next(), { type: "thread", data: frames.thread });
+
+    let afterEof;
+    void next().then(
+      (event) => (afterEof = event),
+      () => {},
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(afterEof?.state, "reconnecting");
+    assert.match(afterEof.error.message, /stream ended/);
+
+    const afterBusy = next();
+    await vi.advanceTimersByTimeAsync(249);
+    assert.equal(requests.length, 1);
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(requests.length, 2);
+    let busy;
+    void afterBusy.then(
+      (event) => (busy = event),
+      () => {},
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(busy?.state, "reconnecting");
+    assert.equal(busy.error.status, 503);
+
+    const resumed = next();
+    await vi.advanceTimersByTimeAsync(999);
+    assert.equal(requests.length, 2);
+    await vi.advanceTimersByTimeAsync(1);
+    assert.deepEqual(await resumed, { type: "connection", state: "live" });
+    assert.deepEqual(await next(), { type: "thread", data: frames.thread });
+    assert.equal(requests.length, 3);
+    assert.ok(
+      requests.every((request) => !request.headers.has("Last-Event-ID")),
+    );
+  } finally {
+    client.close();
+    await stream.return();
+    jitter.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+test("Session stream reports an initial 503 before Retry-After with default read retries", async () => {
+  vi.useFakeTimers();
+  const fetch = vi
+    .fn(async () => sse(frame("thread")))
+    .mockResolvedValueOnce(
+      new Response(null, { status: 503, headers: { "Retry-After": "1" } }),
+    );
+  const client = createClient({ baseUrl, auth: { type: "session" }, fetch });
+  const stream = client.streamSession("ws_one", "ses_one");
+  try {
+    assert.equal((await stream.next()).value.state, "connecting");
+    let reconnecting;
+    void stream.next().then(
+      ({ value }) => (reconnecting = value),
+      () => {},
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(reconnecting?.state, "reconnecting");
+    assert.equal(reconnecting.error.status, 503);
+
+    const resumed = stream.next();
+    await vi.advanceTimersByTimeAsync(999);
+    assert.equal(fetch.mock.calls.length, 1);
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal((await resumed).value.state, "live");
+    assert.equal(fetch.mock.calls.length, 2);
+  } finally {
+    client.close();
+    await stream.return();
+    vi.useRealTimers();
+  }
 });
 
 test("Session stream stops at a refusal or an invalid frame", async () => {
