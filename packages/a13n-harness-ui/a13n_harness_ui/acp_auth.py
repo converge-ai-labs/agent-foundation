@@ -24,11 +24,11 @@ from a13n_harness_ui.acp_sessions import (
     ACP_CLOSE_SECONDS,
     ACP_LOCAL_START_SECONDS,
     ACP_RPC_SECONDS,
-    MODEL_OPTION_GRACE_SECONDS,
     acp_session_deadline,
     apply_acp_options,
     open_local_acp,
     resolve_local_transport,
+    wait_for_model_catalog,
 )
 from a13n_harness_ui.configuration.models import AcpAgentCandidate, AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
@@ -245,7 +245,7 @@ async def acp_auth(
                 try:
                     async with acp_session_deadline():
                         await runtime.open_session(AcpSessionSetup(cwd=str(cwd)))
-                        await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
+                        await wait_for_model_catalog(runtime)
                 except AcpError as exc:
                     if exc.code != "acp_auth_required":
                         raise

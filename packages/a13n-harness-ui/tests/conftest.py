@@ -1102,12 +1102,11 @@ def fast_retry_and_observer_timers(request: pytest.FixtureRequest, monkeypatch: 
 @pytest.fixture(autouse=True)
 def fast_acp_model_option_grace(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Avoid 0.5s idle waits for peers that do not send a late model selector on every ACP session open."""
-    from a13n_harness_ui import acp_auth, acp_execution, acp_sessions
+    from a13n_harness_ui import acp_sessions
 
     grace = 0.15 if request.node.originalname == "test_acp_preview_waits_for_delayed_model" else 0.01
     monkeypatch.setattr(acp_sessions, "MODEL_OPTION_GRACE_SECONDS", grace)
-    monkeypatch.setattr(acp_execution, "MODEL_OPTION_GRACE_SECONDS", grace)
-    monkeypatch.setattr(acp_auth, "MODEL_OPTION_GRACE_SECONDS", grace)
+    monkeypatch.setattr(acp_sessions, "PROMPT_MODEL_OPTION_GRACE_SECONDS", 0.25)
 
 
 @pytest.fixture(autouse=True)

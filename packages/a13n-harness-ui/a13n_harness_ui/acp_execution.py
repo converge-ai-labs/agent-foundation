@@ -73,7 +73,7 @@ from pydantic_ai.usage import RunUsage
 from a13n_harness_ui.acp_inputs import AcpInputs
 from a13n_harness_ui.acp_peer_display import PeerToolDisplay, peer_cost, profile_enabled, usage_coverage
 from a13n_harness_ui.acp_sessions import (
-    MODEL_OPTION_GRACE_SECONDS,
+    AcpModelDiscovery,
     AcpSessions,
     AcpSessionState,
     acp_commands,
@@ -1015,12 +1015,15 @@ class AcpTurn(AbstractHarnessPlugin):
             if self.on_skill_catalog is not None:
                 self.on_skill_catalog(skill_catalog or BoundSkillCatalog(items=()))
 
+        discovery = AcpModelDiscovery()
         async with self.sessions.lease(
             thread_id=context.thread_id,
             digest=self.digest,
             resource=self.resource,
             cwd=self.setup.cwd,
             saved_session_id=saved_id,
+            saved_prompted=saved is not None and saved.prompted,
+            discovery=None if self.prewarm else discovery,
             channel=self.channel,
             interactive=self.inputs is not None and not context.unattended,
         ) as resident:
@@ -1166,18 +1169,20 @@ class AcpTurn(AbstractHarnessPlugin):
                             saved_session_id=recovering,
                             discovery=scope,
                         )
-                        # Antigravity can announce its model after opening a session. Other peers
-                        # need not advertise one, so wait for them only when discovering or applying options.
+                        discovery.branch = "new" if opened_fresh_session else "recovery"
+                        discovery.waited = 0.0
                         if (
                             self.prewarm
-                            or self.resource.preset == "antigravity"
+                            or acp_model_needs_discovery(acp_options(runtime), self.resource.preset)
                             or (saved is not None and saved.options)
                             or (opened_fresh_session and self.resource.default_options)
                         ):
-                            await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
+                            await discovery.wait(runtime, self.resource.preset, prompt=not self.prewarm)
+                elif not self.prewarm and acp_model_needs_discovery(acp_options(runtime), self.resource.preset):
+                    await discovery.wait(runtime, self.resource.preset, prompt=True)
                 # Distinguish an incomplete catalog from a rejected explicit choice.
                 if not self.prewarm and acp_model_needs_discovery(acp_options(runtime), self.resource.preset):
-                    require_acp_model(runtime, self.resource.preset)
+                    require_acp_model(runtime, self.resource.preset, discovery, "catalog")
                 if opening_session:
                     strict = saved.explicit_options if saved is not None and not self.prewarm else frozenset()
                     if opened_fresh_session and (saved is None or not saved.prompted):
@@ -1197,6 +1202,8 @@ class AcpTurn(AbstractHarnessPlugin):
                 elif not self.prewarm and saved is not None:
                     # Replay choices that prewarm could not apply, plus explicit first-turn selections.
                     keys = resident.unrestored_options | saved.explicit_options
+                    if saved.unbound_model_key(runtime) is not None:
+                        keys = frozenset(saved.options)
                     if keys:
                         await apply_acp_options(
                             runtime,
@@ -1206,7 +1213,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         )
                     resident.unrestored_options = frozenset()
                 if not self.prewarm:
-                    require_acp_model(runtime, self.resource.preset)
+                    require_acp_model(runtime, self.resource.preset, discovery, "options")
                 session_id = runtime.session_id
                 assert session_id is not None
                 commands = acp_commands(runtime)
@@ -1221,6 +1228,11 @@ class AcpTurn(AbstractHarnessPlugin):
                         for key in saved.explicit_options & saved.options.keys()
                         if options.get(key) != saved.options[key]
                     )
+                    if (
+                        acp_model_needs_discovery(resolved_options, self.resource.preset)
+                        and (model_key := saved.unbound_model_key(runtime)) is not None
+                    ):
+                        resident.unrestored_options |= {model_key}
                     options.update({key: saved.options[key] for key in resident.unrestored_options})
                     for key in resident.unrestored_options:
                         option_labels.pop(key, None)
@@ -1597,7 +1609,7 @@ class AcpTurn(AbstractHarnessPlugin):
                             self._accepting_steer = False
                             return schema.PromptResponse(stop_reason="cancelled")
                         # A catalog update during a turn can also unbind the model.
-                        require_acp_model(runtime, self.resource.preset)
+                        require_acp_model(runtime, self.resource.preset, discovery, "dispatch")
                         first = not turn.session.prompted
                         explicit = turn.session.explicit_options
                         if first or explicit:
