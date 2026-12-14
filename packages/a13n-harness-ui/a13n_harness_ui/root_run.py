@@ -39,7 +39,7 @@ from a13n_harness_ui.browser_handback import BrowserHandback
 from a13n_harness_ui.diagnostics import exception_feedback
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
 from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError
-from a13n_harness_ui.goal import GoalView
+from a13n_harness_ui.goal import GoalView, saved_goal
 from a13n_harness_ui.interaction_deadline import InteractionDeadline
 from a13n_harness_ui.interaction_timeout import timeout_response
 from a13n_harness_ui.live import HarnessUiLiveHub, HarnessUiSummaryHub, RootOperationNotice
@@ -138,6 +138,8 @@ class _InteractionWait:
     expires_at: datetime
     timing: InteractionDeadline
     cancelled: Event
+    coordinator_thread_id: str | None = None
+    armed: bool = True
     changed: Event = field(default_factory=Event)
 
     @property
@@ -149,6 +151,7 @@ class _InteractionWait:
         self.changed = Event()
 
     def disarm(self) -> None:
+        self.armed = False
         self.cancelled.set()
         self.wake()
 
@@ -196,6 +199,7 @@ class RootRunCoordinator:
         interaction_timeouts: bool = False,
         notify: Callable[[str, RootOperationNotice], None] | None = None,
         on_settled: Callable[[str | None, RootOperationView], Awaitable[None]] | None = None,
+        has_pending_followups: Callable[[str], Awaitable[bool]] | None = None,
         on_human_admitted: Callable[[RootRunAdmission, RootOperationView], Awaitable[None]] | None = None,
         restart_coordinator: GracefulRestart | None = None,
         on_input_admitted: Callable[[str | None], None] | None = None,
@@ -217,6 +221,7 @@ class RootRunCoordinator:
         self._live_hub = live_hub
         self._notify = notify
         self._on_settled = on_settled
+        self._has_pending_followups = has_pending_followups
         self._on_human_admitted = on_human_admitted
         self._on_input_admitted = on_input_admitted
         self._lock = Lock()  # Coordinator lifecycle only, never Thread I/O.
@@ -225,6 +230,8 @@ class RootRunCoordinator:
         self._fences_idle.set()
         self._operations: dict[str, _RootOperation] = {}
         self._active_by_thread: dict[str, str] = {}
+        self._pending_worker_settlements: dict[str, str] = {}
+        self._waiting_goals: dict[str, str] = {}
         self._message_edits: dict[str, Event] = {}
         self._deletions: dict[str, Event] = {}
         self._latest_terminal: OrderedDict[str, RootOperationView] = OrderedDict()
@@ -254,8 +261,40 @@ class RootRunCoordinator:
         """Reject new fence users without waiting for caller-owned captures."""
         async with self._lock:
             self._accepting = False
+            self._waiting_goals.clear()
             for thread_id in tuple(self._predictions):
                 self.cancel_prediction(thread_id)
+
+    def is_waiting_goal(self, thread_id: str, continuation_id: str) -> bool:
+        return self._waiting_goals.get(thread_id) == continuation_id
+
+    def discard_waiting_goal(self, thread_id: str) -> None:
+        self._waiting_goals.pop(thread_id, None)
+
+    def worker_settlement_delivered(self, receipt_id: str) -> None:
+        self._pending_worker_settlements.pop(receipt_id, None)
+
+    async def _has_worker_work(self, coordinator_id: str) -> bool:
+        def local_work() -> bool:
+            return (
+                coordinator_id in self._pending_worker_settlements.values()
+                or any(
+                    self._operations[rid].coordinator_thread_id == coordinator_id
+                    for rid in self._active_by_thread.values()
+                )
+                or any(
+                    wait.armed and wait.coordinator_thread_id == coordinator_id
+                    for wait in self._interaction_waits.values()
+                )
+            )
+
+        if local_work():
+            return True
+        if self._has_pending_followups is not None:
+            # Resolving lifecycle eligibility may read settings. Recheck process-local
+            # work in case it changed while that read was in flight.
+            return await self._has_pending_followups(coordinator_id) or local_work()
+        return False
 
     def cancel_prediction(self, thread_id: str) -> None:
         if (scope := self._predictions.pop(thread_id, None)) is not None:
@@ -652,12 +691,14 @@ class RootRunCoordinator:
         self,
         *,
         thread_id: str,
-        prompt: RunInputValue,
+        prompt: RunInputValue | None = None,
         environment: EnvironmentSelectionPatch | None = None,
         mutation: ThreadConfigurationMutation | None = None,
         model_overrides: RunModelOverrides | None = None,
         touch: bool = False,
         goal: GoalView | None = None,
+        reject_waiting_goal: bool = False,
+        prepare_prompt: Callable[[], Awaitable[RunInputValue]] | None = None,
         human_input: bool = False,
         reject_deferred: bool = False,
         authorize: Callable[[], Awaitable[None]] | None = None,
@@ -672,16 +713,19 @@ class RootRunCoordinator:
     ) -> RootRunReceipt:
         if thread_id == BOT_THREAD_ID and not (human_input or bot_input):
             raise RunCoordinationError("Bot accepts only user, heartbeat or Connector input.", code="bot_wake_rejected")
-        prompt = detach_input(prompt)
+        if (prompt is None) == (prepare_prompt is None):
+            raise ValueError("Provide either a prompt or deferred prompt preparation.")
         return await self._submit(
             thread_id=thread_id,
-            prompt=prompt,
+            prompt=detach_input(prompt) if prompt is not None else None,
             response=None,
             environment=environment,
             mutation=mutation,
             model_overrides=model_overrides,
             touch=touch,
             goal=goal,
+            reject_waiting_goal=reject_waiting_goal or goal is not None,
+            prepare_prompt=prepare_prompt,
             human_input=human_input,
             task_input=task_input,
             reject_deferred=reject_deferred,
@@ -748,6 +792,8 @@ class RootRunCoordinator:
         restart: RestartItem | None = None,
         environment: EnvironmentSelectionPatch | None = None,
         goal: GoalView | None = None,
+        reject_waiting_goal: bool = False,
+        prepare_prompt: Callable[[], Awaitable[RunInputValue]] | None = None,
         human_input: bool = False,
         task_input: bool = False,
         organization: MemoryOrganizationRun | None = None,
@@ -800,6 +846,7 @@ class RootRunCoordinator:
                     raise RunCoordinationError("The interaction deadline moved.", code="thread_interaction_extended")
             matching = pending is not None and (
                 prompt is not None
+                or prepare_prompt is not None
                 or (
                     response is not None
                     and pending.response.expected_continuation_id == response.expected_continuation_id
@@ -814,6 +861,17 @@ class RootRunCoordinator:
             ):
                 raise RunCoordinationError("The interaction deadline has elapsed.", code="thread_interaction_expired")
             with CancelScope(shield=True):
+                waiting_digest = self._waiting_goals.get(thread_id)
+                if (
+                    reject_waiting_goal
+                    and waiting_digest is not None
+                    and await self._executor.is_selected_waiting_goal(thread_id, waiting_digest)
+                ):
+                    raise RunCoordinationError(
+                        "End the waiting Goal before starting Goal or Worktree mode.", code="goal_mode_conflict"
+                    )
+                if prepare_prompt is not None:
+                    prompt = detach_input(await prepare_prompt())
                 if touch and self._touch_thread is not None:
                     try:
                         await self._touch_thread(thread_id)
@@ -858,6 +916,17 @@ class RootRunCoordinator:
                     if pending is not None:
                         self._interaction_waits.pop(thread_id, None)
                         pending.disarm()
+                reference = admission.thread.continuation
+                if (
+                    prompt is not None
+                    and not reject_waiting_goal
+                    and admission.published.value.role == "coordinator"
+                    and reference is not None
+                    and self.is_waiting_goal(thread_id, reference.logical_digest)
+                ):
+                    previous_goal = saved_goal(admission.previous_state)
+                    if previous_goal is not None and previous_goal.status == "waiting":
+                        operation.goal = previous_goal.model_copy(update={"status": "working"})
                 operation.branch_source = admission.thread
                 operation.continuing_turn = admission.prompt is None or admission.response is not None
                 if human_input and admission.prompt is not None and not operation.continuing_turn:
@@ -877,6 +946,7 @@ class RootRunCoordinator:
                     self._restart.register(thread_id)
                 self._operations[receipt.receipt_id] = operation
                 self.cancel_prediction(thread_id)
+                self.discard_waiting_goal(thread_id)
                 self._active_by_thread[thread_id] = receipt.receipt_id
                 if human_input and self._browser_handback is not None:
                     self._browser_handback.user_input(thread_id)
@@ -1060,6 +1130,7 @@ class RootRunCoordinator:
         touch: bool = False,
         authorize: Callable[[], Awaitable[None]] | None = None,
         before_accept: Callable[[], None] | None = None,
+        worker_settlement_id: str | None = None,
         before_remote_offer: Callable[[], Awaitable[None]] | None = None,
         restore_unoffered: Callable[[], Awaitable[None]] | None = None,
     ) -> RootControlResult:
@@ -1072,13 +1143,20 @@ class RootRunCoordinator:
         if stream is None or operation.cancel_requested:
             return RootControlResult(receipt_id=receipt_id, accepted=False)
 
+        acp_turn = operation.acp_turn
+        settlement_owner: str | None = None
+
         def check_active() -> None:
+            nonlocal settlement_owner
             if operation.cancel_requested or operation.status is not RootOperationStatus.running:
                 raise RunCoordinationError("The root operation is no longer accepting input.", code="root_not_running")
             if before_accept is not None:
                 before_accept()
+            if acp_turn is None and worker_settlement_id is not None and settlement_owner is None:
+                # The Native queue enqueues without yielding after this hook. Transfer here,
+                # before the receiving model can consume the input during enqueue event delivery.
+                settlement_owner = self._pending_worker_settlements.pop(worker_settlement_id, None)
 
-        acp_turn = operation.acp_turn
         if acp_turn is not None and not allow_acp_queue and not acp_turn.can_steer_native:
             # A follow-up Run prepares its own input; don't retain attachments for an offer we won't make.
             return RootControlResult(receipt_id=receipt_id, accepted=False)
@@ -1103,11 +1181,15 @@ class RootRunCoordinator:
                         receipt_id=receipt_id, accepted=False, delivery="unknown" if delivery == "unknown" else None
                     )
                 enqueue_id = None
+                if worker_settlement_id is not None:
+                    self.worker_settlement_delivered(worker_settlement_id)
             else:
                 enqueue_id = await stream.steer(
                     prepared, immediate=immediate, best_effort=True, before_accept=check_active
                 )
         except Exception:
+            if worker_settlement_id is not None and settlement_owner is not None:
+                self._pending_worker_settlements[worker_settlement_id] = settlement_owner
             return RootControlResult(receipt_id=receipt_id, accepted=False)
         if touch and self._touch_thread is not None:
             # Input is already enqueued: a recency failure must not report rejection
@@ -1283,6 +1365,9 @@ class RootRunCoordinator:
                         admission,
                         goal=operation.goal,
                         on_goal=lambda value: self._goal_changed(operation, value),
+                        should_wait_for_workers=(lambda: self._has_worker_work(operation.receipt.thread_id))
+                        if admission.published.value.role == "coordinator"
+                        else None,
                         on_main_account=lambda value: self._main_account_changed(operation, value),
                         on_skill_catalog=lambda value: self._skill_catalog_resolved(operation, value),
                         on_stream=on_stream,
@@ -1399,6 +1484,22 @@ class RootRunCoordinator:
             if self._active_by_thread.get(thread_id) == operation.receipt.receipt_id:
                 if operation.retire_acp_on_release:
                     await self._retire_acp_configuration(thread_id)
+                if self._accepting and not operation.observation_only:
+                    owner = operation.coordinator_thread_id
+                    if owner is not None and self._on_settled is not None:
+                        self._pending_worker_settlements[receipt_id] = owner
+                    if (
+                        admission.published.value.role == "coordinator"
+                        and operation.status is RootOperationStatus.completed
+                        and not operation.stop_requested
+                        and outcome is not None
+                        and outcome.continuation.status == "selected"
+                        and (reference := outcome.continuation.reference) is not None
+                        and outcome.result.state is not None
+                        and (final_goal := saved_goal(outcome.result.state)) is not None
+                        and final_goal.status == "waiting"
+                    ):
+                        self._waiting_goals[thread_id] = reference.logical_digest
                 self._active_by_thread.pop(thread_id, None)
             if (
                 self._accepting
@@ -1467,6 +1568,7 @@ class RootRunCoordinator:
                             exc_info=True,
                         )
             finally:
+                self.worker_settlement_delivered(receipt_id)
                 # The callback uses the exact terminal receipt to resolve cross-Thread follow-ups.
                 self._terminal_receipts[receipt_id] = None
                 while len(self._terminal_receipts) > self._terminal_retention:
@@ -1499,11 +1601,20 @@ class RootRunCoordinator:
             expires_at=datetime.now(UTC) + timedelta(seconds=seconds),
             timing=InteractionDeadline.start(monotonic(), seconds),
             cancelled=Event(),
+            coordinator_thread_id=operation.coordinator_thread_id,
         )
         self._interaction_waits[thread_id] = pending
         self._task_group.start_soon(self._expire_interaction, thread_id, pending)
 
     async def _expire_interaction(self, thread_id: str, pending: _InteractionWait) -> None:
+        try:
+            await self._wait_for_interaction_deadline(thread_id, pending)
+        finally:
+            # The entry can still identify the saved decisions when timeout admission
+            # fails. Only an armed timer can keep its owner's Goal waiting.
+            pending.armed = False
+
+    async def _wait_for_interaction_deadline(self, thread_id: str, pending: _InteractionWait) -> None:
         while not pending.cancelled.is_set():
             remaining = pending.deadline - monotonic()
             if remaining > 0:

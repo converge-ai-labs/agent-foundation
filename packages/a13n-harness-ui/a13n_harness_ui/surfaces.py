@@ -638,6 +638,10 @@ class ThreadContextClear(SurfaceModel):
     expected_continuation_id: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class ThreadGoalCancel(SurfaceModel):
+    expected_continuation_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ThreadDeferredResponse(SurfaceModel):
     expected_continuation_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     responses: tuple[DeferredResponseItem, ...] = Field(max_length=256)

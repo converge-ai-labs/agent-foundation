@@ -2851,6 +2851,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{thread_id}/cancel-goal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Goal */
+        post: operations["cancel_goal_api_threads__thread_id__cancel_goal_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/context-usage": {
         parameters: {
             query?: never;
@@ -7365,7 +7382,7 @@ export interface components {
              * @default working
              * @enum {string}
              */
-            status?: "working" | "checking" | "auditing" | "suspended" | "verified" | "blocked" | "max_iterations" | "cancelled" | "error" | "unverified_stop";
+            status?: "working" | "checking" | "auditing" | "suspended" | "waiting" | "verified" | "blocked" | "max_iterations" | "cancelled" | "error" | "unverified_stop";
             /**
              * Needs Restore Audit
              * @default false
@@ -13610,6 +13627,11 @@ export interface components {
             /** Expected Continuation Id */
             expected_continuation_id: string;
         };
+        /** ThreadGoalCancel */
+        ThreadGoalCancel: {
+            /** Expected Continuation Id */
+            expected_continuation_id: string;
+        };
         /** ProjectDefaultsApply */
         ProjectDefaultsApply: {
             /** Expected Version */
@@ -19576,6 +19598,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ThreadContextClear"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_goal_api_threads__thread_id__cancel_goal_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThreadGoalCancel"];
             };
         };
         responses: {

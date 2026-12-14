@@ -2665,3 +2665,135 @@ it("intercepts /btw before Steer and keeps the draft if side admission fails", a
   expect(post).not.toHaveBeenCalled();
   expect(draft.localInputs).toEqual([]);
 });
+
+function renderWaitingGoalComposer(mode: "goal" | "worktree") {
+  const draft = new ThreadDraft();
+  vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
+  draft.doc.getText("text").insert(0, "An unsent reply");
+  draft.receive({
+    draft_id: "draft-one",
+    participant_id: "participant-one",
+    participants: {},
+    update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+  });
+  const end = vi.fn();
+  const submit = vi.fn().mockResolvedValue({ data: { receipt_id: "new-run" } });
+  const query = new QueryClient();
+  render(
+    <QueryClientProvider client={query}>
+      <TransportContext
+        value={{ client: { POST: submit } } as unknown as Transport}
+      >
+        <ComposerDrafts value={new Map([["thread-one", draft]])}>
+          <SendShortcutContext value="enter">
+            <Composer
+              threadId="thread-one"
+              activity={{ state: "inactive" }}
+              profile={{ display_name: "Alice", color: "#2563eb" }}
+              unauthorized={vi.fn()}
+              reconcile={vi.fn()}
+              waitingGoal
+              worktreeAvailable
+              onCancelGoal={end}
+            />
+          </SendShortcutContext>
+        </ComposerDrafts>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  act(() => {
+    draft.mode = mode;
+  });
+  return { draft, end, submit, query };
+}
+
+it.each(["goal", "worktree"] as const)(
+  "keeps the waiting Goal and blocks a concurrently staged %s until explicitly cleared",
+  async (mode) => {
+    const { draft, end, submit, query } = renderWaitingGoalComposer(mode);
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    const editor = screen.getByRole("textbox", { name: "Shared prompt" });
+    expect(send.disabled).toBe(true);
+    fireEvent.click(send);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "End Goal" }));
+    expect(end).toHaveBeenCalledOnce();
+    expect(draft.mode).toBe(mode);
+    fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
+    const goalSwitch = screen.getByRole("switch", { name: "Goal" });
+    expect(goalSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(
+      screen
+        .getByRole("switch", { name: "Worktree" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    fireEvent.click(goalSwitch);
+    expect(end).toHaveBeenCalledTimes(2);
+    expect(draft.mode).toBe(mode);
+    fireEvent.click(screen.getByRole("button", { name: "Clear draft mode" }));
+    expect(draft.mode).toBe("normal");
+    expect(send.disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit.mock.calls[0]?.[1].body.mode).toBe("normal");
+    query.clear();
+  },
+);
+
+it.each(["goal", "worktree"] as const)(
+  "can clear rejected %s mode without ending the waiting Goal",
+  async (mode) => {
+    const { draft, end, submit, query } = renderWaitingGoalComposer(mode);
+    const message =
+      "End the waiting Goal before starting Goal or Worktree mode.";
+    act(() => {
+      draft.submission = { kind: "rejected", message, raw: true };
+      draft.notify();
+    });
+    expect(screen.getByText(message)).toBeTruthy();
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    expect(send.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Clear draft mode" }));
+    expect(draft.mode).toBe("normal");
+    expect(end).not.toHaveBeenCalled();
+    expect(send.disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit.mock.calls[0]?.[1].body.mode).toBe("normal");
+    query.clear();
+  },
+);
+
+it.each(["pending", "unknown", "error"] as const)(
+  "does not clear staged mode while the draft is locked by %s",
+  (kind) => {
+    const { draft, end, query } = renderWaitingGoalComposer("worktree");
+    const previouslyAvailable = screen.getByRole("button", {
+      name: "Clear draft mode",
+    });
+    act(() => {
+      if (kind === "error") draft.error = "Draft connection failed";
+      else
+        draft.submission =
+          kind === "pending"
+            ? { kind, action: "send" }
+            : { kind, action: "send", message: "Message delivery is unknown" };
+      // Admission or a draft error can arrive before React removes the previous button.
+      previouslyAvailable.click();
+      draft.notify();
+    });
+    expect(screen.getByText("Worktree staged for next send")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Clear draft mode" }),
+    ).toBeNull();
+    expect(draft.mode).toBe("worktree");
+    expect(end).not.toHaveBeenCalled();
+    query.clear();
+  },
+);

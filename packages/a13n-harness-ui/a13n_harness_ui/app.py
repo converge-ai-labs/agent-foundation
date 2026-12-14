@@ -2799,10 +2799,34 @@ class HarnessUiApp:
                 await self._threads.clear_context(
                     thread_id=thread_id, expected_continuation_id=expected_continuation_id
                 )
+                self._root_runs.discard_waiting_goal(thread_id)
                 await self._acp_sessions.retire(thread_id)
                 await self._reset_context_runtime(thread_id)
             await self._summary_hub.publish(kind="thread", thread_id=thread_id)
             await self._summary_hub.publish(kind="thread_work", thread_id=thread_id, work_sections=("tasks", "notes"))
+            return await self._projections.detail(thread_id)
+
+    async def cancel_thread_goal(self, *, thread_id: str, expected_continuation_id: str) -> ThreadDetail:
+        """End an inactive Coordinator Goal without changing the conversation or workers."""
+        async with self._operation():
+            async with self._root_runs.require_inactive(thread_id, clear_interaction=False):
+                if not self._root_runs.is_waiting_goal(thread_id, expected_continuation_id):
+                    raise StoreConflictError("The selected Goal is no longer waiting.", code="goal_cancel_conflict")
+
+                def selected() -> None:
+                    self._root_runs.discard_waiting_goal(thread_id)
+                    self._summary_hub.publish_nowait(kind="thread", thread_id=thread_id)
+
+                reference, state = await self._threads.cancel_goal(
+                    thread_id=thread_id, expected_continuation_id=expected_continuation_id, selected=selected
+                )
+                try:
+                    if await self._store.publish_work(thread_id, reference, state):
+                        await self._summary_hub.publish(
+                            kind="thread_work", thread_id=thread_id, work_sections=("tasks", "notes")
+                        )
+                except Exception:
+                    get_logger(__name__).warning("Could not refresh saved work after ending Goal", exc_info=True)
             return await self._projections.detail(thread_id)
 
     async def _reset_context_runtime(self, thread_id: str) -> None:
@@ -2956,6 +2980,8 @@ class HarnessUiApp:
                             workers_digest=workers_digest,
                             fenced_worker_ids=frozenset(worker_ids),
                         )
+                    for removed in deleted.thread_ids:
+                        self._root_runs.discard_waiting_goal(removed)
                     for updated_draft_id in deleted.detached_draft_ids:
                         await self._summary_hub.publish(kind="draft", draft_id=updated_draft_id)
                     for removed in deleted.thread_ids:
@@ -2998,6 +3024,7 @@ class HarnessUiApp:
                                 code="thread_run_active",
                             )
                     await self._threads.update_metadata(thread_id=thread_id, mutation=mutation)
+                    self._root_runs.discard_waiting_goal(thread_id)
                     self._root_runs.cancel_prediction(thread_id)
                     if self._browsers is not None:
                         self._browsers.handback.suppress(thread_id)
@@ -4126,10 +4153,12 @@ class HarnessUiApp:
         if thread_id == BOT_THREAD_ID:
             raise ThreadError("Send Bot messages through Bot chat.", code="bot_chat_required")
         async with self._operation():
-            thread = await self._threads.require_interactive(thread_id)
-            if mode == "worktree":
+            await self._threads.require_interactive(thread_id)
+
+            async def require_worktree_mode() -> None:
                 if input_surface != "webui":
                     raise ValueError("Worktree mode is a WebUI submission mode.")
+                thread = await self._threads.require_interactive(thread_id)
                 configuration = await self._threads.effective_configuration(thread)
                 selection = environment or EnvironmentSelectionPatch()
                 default_environment = (
@@ -4146,8 +4175,8 @@ class HarnessUiApp:
                     if selection.environment_bindings is not None
                     else configuration.environment_bindings,
                 )
-            draft_clear = await self._prepare_draft_clear(thread_id, draft, reset_mode=True)
-            selected_context = await self._apps().capture_context(thread_id, app_context) if app_context else ()
+
+            draft_clear = None
             goal = None
             if mode == "goal":
                 objective = (
@@ -4170,32 +4199,39 @@ class HarnessUiApp:
                 if configuration is None:
                     raise AppStateError("No accepted configuration is selected.", code="configuration_not_accepted")
                 goal = GoalView(objective=objective, max_iterations=configuration.document.max_goal_iterations)
-            prompt = await self._prepare_user_input(
-                thread_id,
-                prompt,
-                attachment_ids=attachment_ids,
-                skill_references=skill_references,
-                environment=environment,
-                mutation=mutation,
-            )
-            if mode == "worktree":
-                preset = TextContent(
-                    WORKTREE_PRESET,
-                    metadata={"display": False, "source_id": "a13n-harness-ui.worktree-mode"},
+
+            async def prepare_prompt() -> RunInputValue:
+                nonlocal draft_clear
+                if mode == "worktree":
+                    await require_worktree_mode()
+                draft_clear = await self._prepare_draft_clear(thread_id, draft, reset_mode=True)
+                selected_context = await self._apps().capture_context(thread_id, app_context) if app_context else ()
+                prepared = await self._prepare_user_input(
+                    thread_id,
+                    prompt,
+                    attachment_ids=attachment_ids,
+                    skill_references=skill_references,
+                    environment=environment,
+                    mutation=mutation,
                 )
-                prompt = (preset, *((prompt,) if isinstance(prompt, str) else prompt))
-            if selected_context:
-                prompt = tuple([prompt] if isinstance(prompt, str) else prompt) + tuple(
-                    TextContent(
-                        text,
-                        metadata={
-                            "source_id": "a13n-harness-ui.mcp-app-context",
-                            "harness_ui": {"mcp_app_context": True},
-                        },
+                if mode == "worktree":
+                    preset = TextContent(
+                        WORKTREE_PRESET,
+                        metadata={"display": False, "source_id": "a13n-harness-ui.worktree-mode"},
                     )
-                    for text in selected_context
-                )
-            prompt = append_surface_provenance(prompt, input_surface)
+                    prepared = (preset, *((prepared,) if isinstance(prepared, str) else prepared))
+                if selected_context:
+                    prepared = tuple([prepared] if isinstance(prepared, str) else prepared) + tuple(
+                        TextContent(
+                            text,
+                            metadata={
+                                "source_id": "a13n-harness-ui.mcp-app-context",
+                                "harness_ui": {"mcp_app_context": True},
+                            },
+                        )
+                        for text in selected_context
+                    )
+                return append_surface_provenance(prepared, input_surface)
 
             async def authorize_app_message() -> None:
                 if mcp_app_view is not None:
@@ -4209,11 +4245,13 @@ class HarnessUiApp:
 
             receipt = await self._root_runs.submit_prompt(
                 thread_id=thread_id,
-                prompt=prompt,
+                prompt=await prepare_prompt() if mode == "normal" else None,
                 mutation=mutation,
                 model_overrides=model_overrides,
                 environment=environment,
                 goal=goal,
+                reject_waiting_goal=mode in {"goal", "worktree"},
+                prepare_prompt=prepare_prompt if mode != "normal" else None,
                 touch=True,
                 human_input=True,
                 ingress=ingress,
@@ -6283,6 +6321,9 @@ async def open_harness_ui_app(
                     except Exception:
                         log_callback_failure(operation, "voice_settled")
 
+            async def has_pending_followups(thread_id: str) -> bool:
+                return await thread_tools.has_pending_followups(thread_id)
+
             async def human_admitted(admission: RootRunAdmission, operation: RootOperationView) -> None:
                 try:
                     await thread_tools.notify_worker_admitted(admission, operation)
@@ -6310,6 +6351,7 @@ async def open_harness_ui_app(
                 on_input_admitted=memory_organizer.offer if host_mode == "webui" else None,
                 on_human_admitted=human_admitted if host_mode == "webui" else None,
                 on_settled=notify_settled if host_mode == "webui" else None,
+                has_pending_followups=has_pending_followups if host_mode == "webui" else None,
                 summary_hub=summary_hub,
                 live_hub=live_hub,
                 observation=observation,
@@ -6325,6 +6367,7 @@ async def open_harness_ui_app(
                 root_activity=root_runs.activity,
                 root_activities=root_runs.activities,
                 active_thread_ids=root_runs.active_thread_ids,
+                is_waiting_goal=root_runs.is_waiting_goal,
             )
             host_git = HostGit(enabled=share_computer)
             thread_links = ThreadLinks(

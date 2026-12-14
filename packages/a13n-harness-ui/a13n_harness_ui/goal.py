@@ -38,6 +38,7 @@ GoalStatus = Literal[
     "checking",
     "auditing",
     "suspended",
+    "waiting",
     "verified",
     "blocked",
     "max_iterations",
@@ -66,7 +67,7 @@ class GoalView(BaseModel):
 
     @property
     def active(self) -> bool:
-        return self.status in {"working", "checking", "auditing", "suspended"}
+        return self.status in {"working", "checking", "auditing", "suspended", "waiting"}
 
 
 def saved_goal(state: HarnessState) -> GoalView | None:
@@ -98,9 +99,11 @@ class GoalCapability(AbstractCapability[AgentContext]):
         goal: GoalView | None,
         *,
         changed: Callable[[GoalView], Awaitable[None]] | None = None,
+        should_wait_for_workers: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         self.goal = goal
         self._changed = changed
+        self._should_wait_for_workers = should_wait_for_workers
         self._active_run_id: str | None = None
         self._completion_candidate = False
         self._input_base = goal.input_tokens if goal is not None else 0
@@ -109,12 +112,18 @@ class GoalCapability(AbstractCapability[AgentContext]):
     def get_instructions(self) -> str | None:
         if self.goal is None or not self.goal.active:
             return None
+        worker_guidance = (
+            " When only managed worker work remains, reply briefly with the status and end the turn normally. "
+            "Goal stays active while waiting for workers; do not use [GOAL_BLOCKED] to wait for them."
+            if self._should_wait_for_workers is not None
+            else ""
+        )
         return (
             "Goal mode is active. Complete independent work before stopping for an external blocker. "
             "If remaining progress requires unavailable access, an external event, or a user decision, "
             "briefly explain the blocker and end with [GOAL_BLOCKED] on its own line. "
             "This ends Goal mode without claiming success. When a tool registers a callback, "
-            "end the turn instead of polling or retrying while waiting."
+            "end the turn instead of polling or retrying while waiting." + worker_guidance
         )
 
     async def wrap_run(self, ctx: RunContext[AgentContext], *, handler: Callable[[], Awaitable[Any]]) -> Any:
@@ -164,7 +173,7 @@ class GoalCapability(AbstractCapability[AgentContext]):
     async def before_reply(self, ctx: RunContext[AgentContext]) -> None:
         if ctx.run_id == self._active_run_id and self.goal is not None:
             # A later request invalidates a final text candidate without consuming Goal budget.
-            if self._completion_candidate:
+            if self._completion_candidate or self.goal.status == "waiting":
                 self._completion_candidate = False
                 self.goal = self.goal.model_copy(update={"status": "working"})
                 await self._publish(ctx)
@@ -217,6 +226,9 @@ class GoalCapability(AbstractCapability[AgentContext]):
         elif marker and not goal.needs_restore_audit:
             self._completion_candidate = True
             self.goal = goal.model_copy(update={"status": "checking"})
+        elif not marker and self._should_wait_for_workers is not None and await self._should_wait_for_workers():
+            self._completion_candidate = False
+            self.goal = goal.model_copy(update={"status": "waiting"})
         else:
             audit = marker and goal.needs_restore_audit
             prompt = (
@@ -256,7 +268,7 @@ class GoalCapability(AbstractCapability[AgentContext]):
             self._usage(usage)
         if self.goal.active or (self.goal.status == "verified" and status in {"failed", "cancelled"}):
             terminal: dict[str, GoalStatus] = {
-                "completed": "unverified_stop",
+                "completed": "waiting" if self.goal.status == "waiting" else "unverified_stop",
                 "suspended": "suspended",
                 "cancelled": "cancelled",
                 "failed": "error",

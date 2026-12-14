@@ -85,6 +85,8 @@ Keep the editor above a single action row: attachment, Chat options, active draf
 
 Active draft modes appear as **Coordinator**, **Goal**, and **Worktree** buttons with regular-weight labels and a quiet, neutral selected tint. Select a button to turn off its mode. Narrow composers show icons with accessible names and help, leaving room for the Model, microphone and Send. Touch retains 44px targets without enlarging the visible buttons. Dictation temporarily replaces the action controls without changing the selected modes.
 
+A waiting Goal uses the same selected pill as a draft mode and the static **Waiting for workers** phase in the inspection row. Its popover keeps **End Goal** in the footer, separate from the header's close icon. A staged-mode conflict uses the composer's inline recovery notice and keeps **Clear draft mode** visible.
+
 While Send waits on a readiness check, its disabled control explains why and loading indicators stay inline. For ACP option loading, refresh and updates, the spinner belongs in Agent & Model. Errors and action-required notices appear above the editor with their recovery actions.
 
 Fast uses a lightning icon and Ultrafast uses a rocket icon. The collapsed Agent & Model button places it after the Thinking label and identifies the speed in its accessible description. The expanded panel's Speed row places the same icon after the speed value. Standard speed has no icon.

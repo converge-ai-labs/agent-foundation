@@ -8,7 +8,7 @@ import pytest
 from a13n_harness import DeferredToolCall, DeferredToolRequests, HarnessRunResult, HarnessState
 from a13n_harness.usage import RunUsageSummary
 from a13n_harness_ui.environment_runtime import EnvironmentFinalization
-from a13n_harness_ui.goal import GoalView
+from a13n_harness_ui.goal import GoalStatus, GoalView
 from a13n_harness_ui.live import HarnessUiSummaryHub, RootOperationNotice, SummaryCursor
 from a13n_harness_ui.notifications import reply_brief
 from a13n_harness_ui.root_execution import RootContinuationSelection, RootRunOutcome
@@ -36,6 +36,7 @@ def test_reply_brief_is_actual_prose_not_heading_code_or_markdown() -> None:
     [
         pytest.param("completed", "thread-coordinator", False, id="completed-worker"),
         pytest.param("goal_verified", None, False, id="goal-verified"),
+        pytest.param("goal_waiting", None, False, id="goal-waiting-with-refresh"),
         pytest.param("goal_incomplete", "thread-coordinator", False, id="goal-incomplete"),
         pytest.param("save_failed", None, True, id="save-failed-callback"),
         pytest.param("question", None, False, id="question-independent"),
@@ -89,13 +90,14 @@ async def test_root_notices_follow_host_settlement_and_replay_without_new_histor
 
             raise RunCoordinationError("Choose a model first.", code="model_missing")
         await kwargs["on_stream"](SimpleNamespace(run_id="run-notice"))
-        if scenario in {"goal_verified", "goal_incomplete"}:
-            await kwargs["on_goal"](
-                GoalView(
-                    objective="Verify the full objective",
-                    status="verified" if scenario == "goal_verified" else "max_iterations",
-                )
-            )
+        statuses: dict[str, GoalStatus] = {
+            "goal_verified": "verified",
+            "goal_incomplete": "max_iterations",
+            "goal_waiting": "waiting",
+        }
+        goal_status = statuses.get(scenario)
+        if goal_status is not None:
+            await kwargs["on_goal"](GoalView(objective="Verify the full objective", status=goal_status))
         status = "suspended" if deferred else "cancelled" if scenario == "cancelled" else "completed"
         return RootRunOutcome(
             result=HarnessRunResult(
@@ -165,6 +167,7 @@ async def test_root_notices_follow_host_settlement_and_replay_without_new_histor
             expected_status, expected_notice = {
                 "completed": ("completed", "completed"),
                 "goal_verified": ("completed", "goal_verified"),
+                "goal_waiting": ("completed", None),
                 "goal_incomplete": ("completed", "goal_incomplete"),
                 "save_failed": ("failed", "failed"),
                 "question": ("suspended", "suspended"),
@@ -227,6 +230,7 @@ async def test_root_notices_follow_host_settlement_and_replay_without_new_histor
     ("goal_status", "operation_status", "expected"),
     [
         ("verified", "completed", "goal_verified"),
+        ("waiting", "completed", None),
         ("max_iterations", "completed", "goal_incomplete"),
         ("verified", "failed", "failed"),
         ("suspended", "suspended", "suspended"),

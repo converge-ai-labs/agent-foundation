@@ -525,8 +525,9 @@ async def test_cross_thread_steering_retries_once_when_target_completed_during_o
             first = await app.submit_thread(thread_id=thread.thread_id, prompt="First turn")
             await gated.wait()
 
-            async def late_rejection(*, receipt_id, message, allow_acp_queue):
+            async def late_rejection(*, receipt_id, message, allow_acp_queue, worker_settlement_id):
                 assert receipt_id == first.receipt_id and allow_acp_queue is False
+                assert message == "Retry on the boundary" and worker_settlement_id is None
                 release.set()
                 assert (await app.wait_root_operation(receipt_id)).status is RootOperationStatus.completed
                 return RootControlResult(receipt_id=receipt_id, accepted=False)

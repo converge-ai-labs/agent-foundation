@@ -181,6 +181,7 @@ class ThreadProjectionService:
         root_activity: RootActivityLookup | None = None,
         root_activities: RootActivityBatchLookup | None = None,
         active_thread_ids: ActiveThreadIdsLookup | None = None,
+        is_waiting_goal: Callable[[str, str], bool] | None = None,
     ) -> None:
         self._store = store
         self._configurations = configurations
@@ -189,6 +190,7 @@ class ThreadProjectionService:
         self._root_activity = root_activity
         self._root_activities = root_activities
         self._active_thread_ids = active_thread_ids
+        self._is_waiting_goal = is_waiting_goal
         self._inspection_loads: WeakValueDictionary[str, Lock] = WeakValueDictionary()
 
     async def get_thread(self, thread_id: str) -> ThreadSummary:
@@ -783,8 +785,17 @@ class ThreadProjectionService:
         goal = None if thread.read_model is None else thread.read_model.goal
         if goal is not None and goal.active and activity.state is RootActivityState.inactive:
             # An active checkpoint left by an interrupted process is not liveness.
-            pending = thread.read_model is not None and thread.read_model.deferred_requests is not None
-            goal = goal.model_copy(update={"status": "suspended" if pending else "unverified_stop"})
+            if goal.status == "waiting":
+                if (
+                    thread.archived
+                    or thread.continuation is None
+                    or self._is_waiting_goal is None
+                    or not self._is_waiting_goal(thread.thread_id, thread.continuation.logical_digest)
+                ):
+                    goal = goal.model_copy(update={"status": "unverified_stop"})
+            else:
+                pending = thread.read_model is not None and thread.read_model.deferred_requests is not None
+                goal = goal.model_copy(update={"status": "suspended" if pending else "unverified_stop"})
         execution = thread.last_execution
         if (
             execution is not None

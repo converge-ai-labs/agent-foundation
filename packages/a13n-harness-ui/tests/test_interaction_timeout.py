@@ -480,3 +480,80 @@ async def test_extension_checks_the_latest_deadline_before_admitting_a_queued_ti
         assert responses == [answer()]
     finally:
         await coordinator.close(timeout_seconds=1)
+
+
+@pytest.mark.parametrize("resolution", ["approve", "timeout-failure", "stale-suspension"])
+async def test_only_armed_worker_interactions_keep_the_coordinator_waiting(monkeypatch, resolution):
+    from a13n_harness_ui.surfaces import ApprovalDecision
+
+    lead_id = "thread_coordinator"
+    now = 1000.0
+    monkeypatch.setattr("a13n_harness_ui.root_run.monotonic", lambda: now)
+    timer_started, expire, timer_finished = Event(), Event(), Event()
+    responses = []
+
+    async def capture_owned(**kwargs):
+        if kwargs["response"] is not None and resolution == "timeout-failure":
+            raise RunCoordinationError("Cannot restore the worker's tools", code="configuration_unavailable")
+        admission = await capture(**kwargs)
+        admission.published.value.coordinator_thread_id = lead_id
+        admission.published.value.role = "worker"
+        return admission
+
+    async def execute(admission, **kwargs):
+        if admission.response is None:
+            return suspended_outcome(seconds=120)
+        responses.append(admission.response)
+        return completed_outcome()
+
+    coordinator = RootRunCoordinator(
+        cast(Any, SimpleNamespace(capture=capture_owned, execute=execute)),
+        interaction_timeouts=resolution != "stale-suspension",
+    )
+    real_expire = coordinator._expire_interaction
+
+    async def controlled_expiry(thread_id, pending):
+        timer_started.set()
+        await expire.wait()
+        with monkeypatch.context() as clock:
+            clock.setattr("a13n_harness_ui.root_run.monotonic", lambda: pending.deadline + 1)
+            await real_expire(thread_id, pending)
+        timer_finished.set()
+
+    monkeypatch.setattr(coordinator, "_expire_interaction", controlled_expiry)
+    await coordinator.start()
+    try:
+        with fail_after(5):
+            run = await coordinator.submit_prompt(thread_id=THREAD, prompt="Review this change")
+            assert (await coordinator.wait(run.receipt_id)).status is RootOperationStatus.suspended
+            assert await coordinator.active(THREAD) is None
+            if resolution == "stale-suspension":
+                assert not await coordinator._has_worker_work(lead_id)
+                assert not coordinator._interaction_waits
+                return
+            await timer_started.wait()
+            assert await coordinator._has_worker_work(lead_id)
+            pending = coordinator._interaction_waits[THREAD]
+            old_deadline = pending.deadline
+            now += 30
+            await coordinator.extend_decisions(THREAD, CONTINUATION)
+            assert pending.deadline > old_deadline
+            assert await coordinator._has_worker_work(lead_id)
+            if resolution == "approve":
+                response = ThreadDeferredResponse(
+                    expected_continuation_id=CONTINUATION,
+                    responses=(*answer().responses, ApprovalDecision(request_id="approval", approved=True)),
+                )
+                run = await coordinator.submit_response(thread_id=THREAD, response=response)
+                assert (await coordinator.wait(run.receipt_id)).status is RootOperationStatus.completed
+                assert responses == [response]
+            expire.set()
+            await timer_finished.wait()
+            assert not await coordinator._has_worker_work(lead_id)
+            if resolution == "timeout-failure":
+                assert coordinator._interaction_waits[THREAD] is pending
+                assert not pending.armed
+                assert responses == []
+    finally:
+        expire.set()
+        await coordinator.close(timeout_seconds=1)

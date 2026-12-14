@@ -507,3 +507,50 @@ it("places Goal status after composer identity on the same row and keeps single-
   );
   expect(screen.getByText("Coordinator").parentElement).toBe(row);
 });
+
+it.each([false, true])(
+  "shows paused follow-up without exposing End Goal to guests (%s)",
+  async (guest) => {
+    const end = vi.fn();
+    const goal: Schema<"GoalView"> = {
+      objective: "Review the smoke test",
+      status: "waiting",
+      iteration: 0,
+      max_iterations: 5,
+    };
+    render(
+      <GuestAccessContext
+        value={
+          guest
+            ? ({ grant: {} } as NonNullable<
+                React.ComponentProps<typeof GuestAccessContext>["value"]
+              >)
+            : null
+        }
+      >
+        <WorkInspector
+          threadId="root"
+          goal={goal}
+          autoFollowup={false}
+          onCancelGoal={end}
+        />
+      </GuestAccessContext>,
+      harness(vi.fn().mockResolvedValue({ data: undefined })),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Inspect Goal: Waiting for workers" }),
+    );
+    expect(
+      await screen.findByText(
+        "Automatic follow-up is paused. Send a message to continue, or wait for a worker report.",
+      ),
+    ).toBeTruthy();
+    const button = screen.queryByRole("button", { name: "End Goal" });
+    if (guest) {
+      expect(button).toBeNull();
+    } else {
+      fireEvent.click(button!);
+      expect(end).toHaveBeenCalledOnce();
+    }
+  },
+);

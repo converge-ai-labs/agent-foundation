@@ -719,3 +719,137 @@ it("never blocks a prompt-permitted guest on an ACP thread", async () => {
     draft.doc.destroy();
   }
 });
+
+it.each(["conflict", "unknown", "shared"] as const)(
+  "reconciles End Goal without retry or draft writes (%s)",
+  async (outcome) => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    const threadId = "coordinator";
+    const detail = {
+      continuation_id: "waiting-head",
+      available_actions: ["run"],
+      thread: {
+        thread_id: threadId,
+        title: "Release review",
+        role: "coordinator",
+        root_activity: { state: "inactive" },
+        configuration: {
+          version: 1,
+          agent_source: { kind: "live" },
+          local_roots: [],
+        },
+        goal: {
+          status: "waiting",
+          objective: "Check the release",
+          iteration: 0,
+          max_iterations: 5,
+        },
+      },
+    };
+    let current = detail;
+    const GET = vi.fn(async (path: string) => {
+      if (path === "/api/threads/{thread_id}") return { data: current };
+      if (path === "/api/threads/{thread_id}/transcript")
+        return { data: { entries: [], turns: [], next_cursor: null } };
+      throw new ApiError("Not part of this fixture", 404);
+    });
+    let reject!: (error: Error) => void;
+    const POST = vi.fn(
+      () =>
+        new Promise((_resolve, fail) => {
+          reject = fail;
+        }),
+    );
+    const query = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: 2 } },
+    });
+    const draft = new ThreadDraft();
+    draft.doc.getText("text").insert(0, "Keep my draft");
+    vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
+    const { unmount } = render(
+      <QueryClientProvider client={query}>
+        <TransportContext
+          value={
+            {
+              client: { GET, POST },
+              shareId: outcome === "shared" ? "share" : undefined,
+            } as unknown as Transport
+          }
+        >
+          <ComposerDrafts value={new Map([[threadId, draft]])}>
+            <MemoryRouter>
+              <Conversation
+                threadId={threadId}
+                profile={{ display_name: "Tester", color: "#666666" }}
+                unauthorized={() => {}}
+              />
+            </MemoryRouter>
+          </ComposerDrafts>
+        </TransportContext>
+      </QueryClientProvider>,
+    );
+    try {
+      if (outcome === "shared") {
+        await waitFor(() =>
+          expect(query.getQueryData(["thread", threadId, "detail"])).toEqual(
+            detail,
+          ),
+        );
+        expect(screen.queryByRole("button", { name: "End Goal" })).toBeNull();
+        expect(POST).not.toHaveBeenCalled();
+        return;
+      }
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "Inspect Goal: Waiting for workers",
+        }),
+      );
+      fireEvent.click(
+        within(screen.getByRole("dialog", { name: "Goal" })).getByRole(
+          "button",
+          { name: "End Goal" },
+        ),
+      );
+      await waitFor(() =>
+        expect(POST).toHaveBeenCalledWith(
+          "/api/threads/{thread_id}/cancel-goal",
+          {
+            params: { path: { thread_id: threadId } },
+            body: { expected_continuation_id: "waiting-head" },
+          },
+        ),
+      );
+      act(() => {
+        draft.mode = "worktree";
+      });
+      current = {
+        ...detail,
+        continuation_id: "new-head",
+        thread: {
+          ...detail.thread,
+          goal: { ...detail.thread.goal, status: "cancelled" },
+        },
+      };
+      reject(
+        outcome === "conflict"
+          ? new ApiError("The selected Goal is no longer waiting", 409)
+          : new NetworkError(null),
+      );
+      await screen.findByRole("button", { name: "Inspect Goal: Cancelled" });
+      expect(
+        GET.mock.calls.filter(([path]) => path === "/api/threads/{thread_id}"),
+      ).toHaveLength(2);
+      expect(POST).toHaveBeenCalledOnce();
+      expect(draft.mode).toBe("worktree");
+      expect(draft.doc.getText("text").toString()).toBe("Keep my draft");
+    } finally {
+      unmount();
+      query.clear();
+      draft.doc.destroy();
+    }
+  },
+);

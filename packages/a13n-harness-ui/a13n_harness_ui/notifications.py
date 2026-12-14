@@ -40,6 +40,8 @@ def root_operation_notice(
     if status is RootOperationStatus.completed:
         goal = operation.goal
         if goal is not None:
+            if goal.status == "waiting":
+                return None
             verified = goal.status == "verified"
             if verified:
                 brief = (

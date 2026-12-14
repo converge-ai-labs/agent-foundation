@@ -247,3 +247,33 @@ it("shows the objective expand toggle only when the clamped text overflows", () 
     }
   }
 });
+
+it("keeps a waiting Goal active and distinguishes closing the popover from ending the Goal", async () => {
+  const goal: Schema<"GoalView"> = {
+    objective: "Review the worker's findings",
+    iteration: 0,
+    max_iterations: 5,
+    status: "waiting",
+  };
+  const end = vi.fn();
+  const view = render(<GoalStatus goal={goal} onCancelGoal={end} />);
+  const open = () =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "Inspect Goal: Waiting for workers" }),
+    );
+  open();
+  expect(await screen.findByText("Goal stays active")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Use objective in composer" }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Close Goal" }));
+  expect(end).not.toHaveBeenCalled();
+  open();
+  fireEvent.click(screen.getByRole("button", { name: "End Goal" }));
+  expect(end).toHaveBeenCalledOnce();
+  view.rerender(<GoalStatus goal={goal} onCancelGoal={end} cancellingGoal />);
+  expect(
+    (screen.getByRole("button", { name: "End Goal" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+});
