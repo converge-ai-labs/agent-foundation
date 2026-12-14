@@ -43,8 +43,13 @@ def test_model_controls_forward_upgrade_preserves_saved_configuration_and_captur
             assert connection.execute(text("SELECT * FROM thread")).mappings().one() == {
                 **before_thread,
                 "git_branch_snapshot": None,
+                "schedule_id": None,
+                "schedule_occurrence_id": None,
             }
-            assert connection.execute(text("SELECT * FROM thread_run")).mappings().one() == before_run
+            assert connection.execute(text("SELECT * FROM thread_run")).mappings().one() == {
+                **before_run,
+                "schedule_origin_json": None,
+            }
             assert connection.execute(text("SELECT * FROM thread_configuration")).mappings().one() == {
                 **before_config,
                 "model_controls_json": "{}",

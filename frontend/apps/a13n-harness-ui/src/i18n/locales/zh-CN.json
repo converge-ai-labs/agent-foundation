@@ -1,5 +1,4 @@
 {
-  "New thread · {{project}}": "新对话 · {{project}}",
   "Projectless": "无项目",
   "Delivered to the active Bot run": "已发送至正在运行的 Bot",
   "{{completed, number}} / {{max, number}}": "{{completed, number}} / {{max, number}}",
@@ -4599,7 +4598,7 @@
   "Save changes": "保存更改",
   "Schedule": "计划",
   "Schedule filter": "筛选计划",
-  "Scheduled · {{name}}": "计划运行 · {{name}}",
+  "Scheduled": "计划运行",
   "Schedules": "计划",
   "Schedules: {{count, number}} need attention": "计划：{{count, number}} 个需要处理",
   "Schedules: {{count, number}} running": "计划：{{count, number}} 个正在运行",
@@ -4614,5 +4613,14 @@
   "This stops future runs and removes the run history. The attached chat stays.": "这会停止未来运行并删除运行记录，但会保留关联聊天。",
   "Timer": "定时",
   "Timezone": "时区",
-  "Attached schedules to delete: {{total, number}}": "将删除 {{total, number}} 个关联计划"
+  "Attached schedules to delete: {{total, number}}": "将删除 {{total, number}} 个关联计划",
+  "Every hour": "每小时",
+  "Hourly at :{{minute}}": "每小时第 {{minute}} 分钟",
+  "Daily at {{time}}": "每天 {{time}}",
+  "Weekdays at {{time}}": "工作日 {{time}}",
+  "Weekends at {{time}}": "周末 {{time}}",
+  "{{day}}s at {{time}}": "每逢{{day}} {{time}}",
+  "{{days}} at {{time}}": "{{days}} {{time}}",
+  "Monthly on day {{day, number}} at {{time}}": "每月 {{day, number}} 日 {{time}}",
+  "Next {{time}}": "下次 {{time}}"
 }

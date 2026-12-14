@@ -963,11 +963,15 @@ class RootRunCoordinator:
                         self._interaction_waits.pop(thread_id, None)
                         pending.disarm()
                 reference = admission.thread.continuation
-                saved = admission.thread.last_execution
                 resume_receipt = None
                 resume_digest = None
-                if self._schedules is not None and schedule_origin is None:
-                    if reference is not None and (admission.deferred_resume is not None or restart is not None):
+                if (
+                    self._schedules is not None
+                    and schedule_origin is None
+                    and (admission.deferred_resume is not None or restart is not None)
+                ):
+                    saved = admission.thread.last_execution
+                    if reference is not None:
                         resume_digest = reference.logical_digest
                         schedule_origin = await self._schedules.suspended_origin(thread_id, resume_digest)
                         if (
@@ -1961,7 +1965,9 @@ class RootRunCoordinator:
                     "project_id": operation.project_id,
                     "schedule_origin": (
                         operation.schedule_origin
-                        if operation.branch_source is not None and operation.branch_source.schedule_id is not None
+                        if operation.schedule_origin is not None
+                        and operation.branch_source is not None
+                        and operation.branch_source.schedule_id is not None
                         else None
                     ),
                 }

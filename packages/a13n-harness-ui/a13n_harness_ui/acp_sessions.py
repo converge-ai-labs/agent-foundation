@@ -801,7 +801,6 @@ class AcpSessions:
         channel: AcpChannel | None = None,
         interactive: bool = False,
         schedule_tools: bool = False,
-        prompted: bool = True,
     ) -> AsyncIterator[_Resident]:
         if self._closed:
             raise AcpError("acp_sessions_closed", "The ACP session owner is closed.")
@@ -814,9 +813,9 @@ class AcpSessions:
                 resident.digest != digest
                 or resident.runtime.session_id != saved_session_id
                 or not resident.runtime.connected
-                # A peer may retain its tools/list response for the session.
-                # Reopen where ACP can restore the prompted session exactly.
-                or (resident.schedule_tools != schedule_tools and (not prompted or resident.recoverable))
+                # A peer may cache the setup catalogue. Reopen to announce added
+                # tools where possible; the bound Run scope handles removals.
+                or (schedule_tools and not resident.schedule_tools and (not saved_prompted or resident.recoverable))
             ):
                 await entry.retire()
                 resident = None

@@ -1029,7 +1029,6 @@ class AcpTurn(AbstractHarnessPlugin):
             channel=self.channel,
             interactive=self.inputs is not None and not context.unattended,
             schedule_tools=any(isinstance(capability, ScheduleCapability) for capability in self.capabilities),
-            prompted=saved.prompted if saved is not None else False,
         ) as resident:
             runtime, bridge = resident.runtime, resident.host_tools
             if not self.prewarm:

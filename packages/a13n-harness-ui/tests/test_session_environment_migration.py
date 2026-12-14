@@ -62,6 +62,8 @@ def test_session_cutover_preserves_thread_and_converts_saved_policies(tmp_path):
                 "app_key": None,
                 "hidden": 0,
                 "git_branch_snapshot": None,
+                "schedule_id": None,
+                "schedule_occurrence_id": None,
             }
             after = dict(connection.execute(text("SELECT * FROM thread_configuration")).mappings().one())
             converted = json.loads(after.pop("environment_bindings_json"))

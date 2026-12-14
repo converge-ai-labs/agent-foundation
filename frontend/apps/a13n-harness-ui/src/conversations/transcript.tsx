@@ -1799,13 +1799,22 @@ const Turn = memo(
       <TurnSegments {...props} />
     );
     if (!origin) return content;
-    const label = t("Scheduled · {{name}}", { name: origin.name_snapshot });
     if (props.turn?.schedule_quiet) {
       return (
         <details className={scheduleStyles.scheduleQuiet}>
           <summary>
-            {label}
-            <span>{t("Quiet")}</span>
+            <CalendarBlank
+              size={12}
+              className={scheduleStyles.provenanceIcon}
+              aria-hidden="true"
+            />
+            <span className={scheduleStyles.provenanceKind}>
+              {t("Scheduled")}
+            </span>
+            <span className={scheduleStyles.provenanceName}>
+              {origin.name_snapshot}
+            </span>
+            <span className={scheduleStyles.quietTag}>{t("Quiet")}</span>
           </summary>
           {content}
         </details>
@@ -1814,8 +1823,17 @@ const Turn = memo(
     return (
       <>
         <div className={scheduleStyles.scheduleProvenance}>
-          <CalendarBlank size={12} aria-hidden="true" />
-          {label}
+          <CalendarBlank
+            size={12}
+            className={scheduleStyles.provenanceIcon}
+            aria-hidden="true"
+          />
+          <span className={scheduleStyles.provenanceKind}>
+            {t("Scheduled")}
+          </span>
+          <span className={scheduleStyles.provenanceName}>
+            {origin.name_snapshot}
+          </span>
         </div>
         {content}
       </>

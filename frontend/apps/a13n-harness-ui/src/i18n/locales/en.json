@@ -1,5 +1,4 @@
 {
-  "New thread · {{project}}": "New thread · {{project}}",
   "Projectless": "Projectless",
   "Delivered to the active Bot run": "Delivered to the active Bot run",
   "{{completed, number}} / {{max, number}}": "{{completed, number}} / {{max, number}}",
@@ -4651,7 +4650,7 @@
   "Save changes": "Save changes",
   "Schedule": "Schedule",
   "Schedule filter": "Schedule filter",
-  "Scheduled · {{name}}": "Scheduled · {{name}}",
+  "Scheduled": "Scheduled",
   "Schedules": "Schedules",
   "Schedules: {{count, number}} need attention": "Schedules: {{count, number}} need attention",
   "Schedules: {{count, number}} running": "Schedules: {{count, number}} running",
@@ -4666,5 +4665,14 @@
   "This stops future runs and removes the run history. The attached chat stays.": "This stops future runs and removes the run history. The attached chat stays.",
   "Timer": "Timer",
   "Timezone": "Timezone",
-  "Attached schedules to delete: {{total, number}}": "Attached schedules to delete: {{total, number}}"
+  "Attached schedules to delete: {{total, number}}": "Attached schedules to delete: {{total, number}}",
+  "Every hour": "Every hour",
+  "Hourly at :{{minute}}": "Hourly at :{{minute}}",
+  "Daily at {{time}}": "Daily at {{time}}",
+  "Weekdays at {{time}}": "Weekdays at {{time}}",
+  "Weekends at {{time}}": "Weekends at {{time}}",
+  "{{day}}s at {{time}}": "{{day}}s at {{time}}",
+  "{{days}} at {{time}}": "{{days}} at {{time}}",
+  "Monthly on day {{day, number}} at {{time}}": "Monthly on day {{day, number}} at {{time}}",
+  "Next {{time}}": "Next {{time}}"
 }

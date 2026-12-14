@@ -18,6 +18,7 @@ import {
 } from "a13n-ui";
 import {
   CalendarBlank,
+  Clock,
   DotsThree,
   Pause,
   PencilSimple,
@@ -30,7 +31,7 @@ import { ErrorNotice } from "../shell/ui";
 import { result } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { ScheduleEditor } from "./editor";
-import { Cadence, fireTime } from "./format";
+import { Cadence, fireTime, relativeFireTime } from "./format";
 import {
   scheduleHref,
   useRefreshSchedules,
@@ -295,16 +296,30 @@ export function AttachedSchedules({ threadId }: { threadId: string }) {
                     <ScheduleStatusLabel status={schedule.status} />
                   </div>
                   <div className={styles.attachedCadence}>
-                    <Cadence rule={schedule.rule} />
-                    {schedule.status === "enabled" && schedule.next_at && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <time dateTime={schedule.next_at}>
-                          {fireTime(schedule.next_at, i18n.language)}
-                        </time>
-                      </>
-                    )}
+                    <Cadence rule={schedule.rule} compact />
                   </div>
+                  {schedule.status === "enabled" && schedule.next_at && (
+                    <div className={styles.attachedNext}>
+                      <Clock size={12} aria-hidden="true" />
+                      <time dateTime={schedule.next_at}>
+                        {t("Next {{time}}", {
+                          time: fireTime(
+                            schedule.next_at,
+                            i18n.resolvedLanguage ?? i18n.language,
+                          ),
+                        })}
+                      </time>
+                      {(() => {
+                        const rel = relativeFireTime(
+                          schedule.next_at,
+                          i18n.resolvedLanguage ?? i18n.language,
+                        );
+                        return rel ? (
+                          <span className={styles.countdown}>{rel}</span>
+                        ) : null;
+                      })()}
+                    </div>
+                  )}
                 </div>
                 <ScheduleActions schedule={schedule} />
               </div>

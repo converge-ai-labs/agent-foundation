@@ -6,7 +6,10 @@ import {
   ArrowLeft,
   ArrowRight,
   CalendarBlank,
+  ChatCircle,
+  Folder,
   Plus,
+  Robot,
 } from "@phosphor-icons/react";
 import { BOT_THREAD_ID } from "../bot-identity";
 import { Conversation } from "../conversations/conversation";
@@ -19,7 +22,7 @@ import { result } from "../transport/client";
 import { useProjects, useTransport } from "../transport/context";
 import { ScheduleActions, ScheduleStatusLabel } from "./actions";
 import { ScheduleEditor } from "./editor";
-import { Cadence, fireTime } from "./format";
+import { Cadence, fireTime, relativeFireTime } from "./format";
 import {
   scheduleHref,
   useOccurrence,
@@ -49,25 +52,21 @@ export function ScheduleNavigation() {
           ? t("Schedules: {{count, number}} need attention", {
               count: attention,
             })
-          : unread
-            ? t("Schedules: {{count, number}} unread", { count: unread })
-            : running
-              ? t("Schedules: {{count, number}} running", { count: running })
+          : running
+            ? t("Schedules: {{count, number}} running", { count: running })
+            : unread
+              ? t("Schedules: {{count, number}} unread", { count: unread })
               : undefined
       }
     >
       <CalendarBlank aria-hidden="true" />
       <span>{t("Schedules")}</span>
-      {attention || unread ? (
+      {attention > 0 || running > 0 ? (
         <span
-          className={styles.navBadge}
-          data-attention={!!attention}
+          className={styles.navDot}
+          data-attention={attention > 0}
           aria-hidden="true"
-        >
-          {t("{{count, number}}", { count: attention || unread })}
-        </span>
-      ) : running ? (
-        <span className={styles.runningDot} aria-hidden="true" />
+        />
       ) : null}
     </NavLink>
   );
@@ -76,17 +75,34 @@ export function ScheduleNavigation() {
 function When({
   instant,
   timezone,
+  countdown = false,
 }: {
   instant?: string | null;
   timezone?: string;
+  countdown?: boolean;
 }) {
   const { i18n, t } = useTranslation();
-  return instant ? (
-    <time className={styles.time} dateTime={instant}>
-      {fireTime(instant, i18n.language, timezone)}
-    </time>
-  ) : (
-    <span className={styles.secondary}>{t("None")}</span>
+  if (!instant) return <span className={styles.secondary}>{t("None")}</span>;
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const formatted = fireTime(instant, locale, timezone);
+  const relative = countdown ? relativeFireTime(instant, locale) : null;
+  if (!relative) {
+    return (
+      <time className={styles.time} dateTime={instant}>
+        {formatted}
+      </time>
+    );
+  }
+  return (
+    <span
+      className={styles.nextStack}
+      title={fireTime(instant, locale, timezone, true)}
+    >
+      <time className={styles.time} dateTime={instant}>
+        {formatted}
+      </time>
+      <span className={styles.countdown}>{relative}</span>
+    </span>
   );
 }
 
@@ -120,28 +136,54 @@ function Target({
     const text = bot
       ? t("Bot")
       : thread.data?.thread.title || title || t("Existing chat");
-    return detail ? (
-      <Link to={chatHref(target.thread_id)}>{text}</Link>
+    const icon = bot ? (
+      <Robot size={13} className={styles.targetIcon} aria-hidden="true" />
     ) : (
-      <span className={styles.target}>{text}</span>
+      <ChatCircle size={13} className={styles.targetIcon} aria-hidden="true" />
+    );
+    return detail ? (
+      <Link
+        className={styles.target}
+        data-mode="thread"
+        to={chatHref(target.thread_id)}
+      >
+        {icon}
+        <span>{text}</span>
+      </Link>
+    ) : (
+      <span className={styles.target} data-mode="thread">
+        {icon}
+        <span>{text}</span>
+      </span>
     );
   }
   const project = projects.data?.find(
     ({ project_id }) => project_id === target.project_id,
   );
+  const projectName =
+    project?.name ?? (target.project_id ? target.project_id : t("Projectless"));
+  if (detail) {
+    return (
+      <span className={styles.target} data-mode="new_thread">
+        <Folder size={13} className={styles.targetIcon} aria-hidden="true" />
+        {project ? (
+          <Link to={`/projects/${encodeURIComponent(project.project_id)}`}>
+            {project.name}
+          </Link>
+        ) : (
+          <span>{projectName}</span>
+        )}
+        <span className={styles.targetKind}>{t("New thread")}</span>
+      </span>
+    );
+  }
   return (
-    <span className={styles.target}>
-      {detail && project ? (
-        <Link to={`/projects/${encodeURIComponent(project.project_id)}`}>
-          {project.name}
-        </Link>
-      ) : (
-        t("New thread · {{project}}", {
-          project:
-            project?.name ??
-            (target.project_id ? target.project_id : t("Projectless")),
-        })
-      )}
+    <span className={styles.targetStack}>
+      <span className={styles.target} data-mode="new_thread">
+        <Folder size={13} className={styles.targetIcon} aria-hidden="true" />
+        <span>{projectName}</span>
+      </span>
+      <span className={styles.targetSublabel}>{t("New thread")}</span>
     </span>
   );
 }
@@ -218,7 +260,7 @@ export function SchedulesPage() {
                 <Cadence rule={schedule.rule} />
               </div>
               <div className={styles.next}>
-                <When instant={nextFire(schedule)} />
+                <When instant={nextFire(schedule)} countdown />
               </div>
               <div className={styles.targetCell}>
                 <Target schedule={schedule} />
@@ -370,7 +412,7 @@ export function SchedulePage() {
             <div>
               <dt>{t("Cadence")}</dt>
               <dd>
-                <Cadence rule={schedule.rule} />
+                <Cadence rule={schedule.rule} detail />
                 {schedule.rule.kind === "once" && (
                   <When instant={schedule.rule.run_at} />
                 )}
@@ -379,7 +421,7 @@ export function SchedulePage() {
             <div>
               <dt>{t("Next fire")}</dt>
               <dd>
-                <When instant={nextFire(schedule)} />
+                <When instant={nextFire(schedule)} countdown />
               </dd>
             </div>
             <div>

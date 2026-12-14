@@ -9,13 +9,14 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING
 
+from a13n_logging import get_logger
+from anyio import CancelScope, Lock, sleep, to_thread
+from pydantic import ValidationError
+
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.storage.contracts import AcpAgentSource, ResolvedThreadConfiguration
 from a13n_harness_ui.thread_service import RootThreadDefaults, resolve_thread_configuration
-from a13n_logging import get_logger
-from anyio import CancelScope, Lock, sleep, to_thread
-from pydantic import ValidationError
 
 from .calendar import CalendarError
 from .models import (
@@ -34,6 +35,8 @@ from .rules import CronRule, IntervalRule, OnceRule, Rule, normalize_rule, previ
 
 if TYPE_CHECKING:
     from a13n_harness.context import AgentContext
+    from pydantic_ai.capabilities import AbstractCapability
+
     from a13n_harness_ui.bot import BotController
     from a13n_harness_ui.composition import CompositionAcceptanceService
     from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
@@ -42,7 +45,6 @@ if TYPE_CHECKING:
     from a13n_harness_ui.root_run import RootRunCoordinator
     from a13n_harness_ui.storage.runtime import LocalStore
     from a13n_harness_ui.thread_service import ThreadService
-    from pydantic_ai.capabilities import AbstractCapability
 
 _OVERLAP = {
     "schedule_busy",

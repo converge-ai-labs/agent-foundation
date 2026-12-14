@@ -3,20 +3,7 @@
   color: var(--a13n-text);
   font-weight: 500;
 }
-.navBadge,
-.runningDot {
-  margin-inline-start: auto;
-}
-.navBadge {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--a13n-text-supporting);
-}
-.navBadge[data-attention="true"] {
-  color: var(--a13n-signal);
-  font-weight: 600;
-}
-.runningDot,
+.navDot,
 .unreadDot {
   width: 6px;
   height: 6px;
@@ -24,9 +11,15 @@
   background: var(--a13n-signal);
   display: inline-block;
 }
-.runningDot {
-  opacity: 0.55;
+.navDot {
+  margin-inline-start: auto;
   margin-inline-end: 3px;
+  background: var(--a13n-text-supporting);
+  opacity: 0.55;
+}
+.navDot[data-attention="true"] {
+  background: var(--a13n-signal);
+  opacity: 1;
 }
 .page {
   display: grid;
@@ -48,11 +41,11 @@
 .listRow {
   display: grid;
   grid-template-columns:
-    minmax(130px, 1.4fr) minmax(115px, 0.92fr) minmax(110px, 0.86fr)
-    minmax(135px, 1.04fr) minmax(76px, 0.55fr) 32px;
+    minmax(140px, 1.35fr) minmax(145px, 1.1fr) minmax(120px, 0.9fr)
+    minmax(135px, 1fr) minmax(76px, 0.55fr) 32px;
   gap: 12px;
   align-items: center;
-  padding: 8px 10px;
+  padding: 10px 10px;
 }
 .listHeading {
   color: var(--a13n-text-supporting);
@@ -84,11 +77,54 @@ a.runRow:hover {
 }
 .cadence {
   display: grid;
-  gap: 1px;
+  gap: 2px;
   overflow-wrap: anywhere;
 }
-.cadence code {
+.cadenceItem {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+.cadenceIcon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--a13n-text-supporting);
+}
+.cadenceIcon[data-kind="cron"] {
+  color: var(--harness-context-accent);
+}
+.cadenceIcon[data-kind="interval"] {
+  color: var(--harness-compaction-accent);
+}
+.cadenceIcon[data-kind="once"] {
+  color: var(--harness-coordinator-accent);
+}
+.cadenceText {
+  color: var(--a13n-text);
+  line-height: 1.35;
+}
+.cronCadence {
+  display: inline-grid;
+  gap: 2px;
+  min-width: 0;
+}
+.cadenceMeta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cadenceMeta code,
+.cronCadence code,
+.cronCadence .secondary {
   font-size: var(--a13n-text-xs);
+}
+.cadenceMeta code {
+  color: var(--a13n-text-supporting);
+  background: var(--a13n-hover);
+  border-radius: 4px;
+  padding: 0 5px;
 }
 .secondary,
 .trigger {
@@ -98,15 +134,62 @@ a.runRow:hover {
 .pill {
   font-variant-numeric: tabular-nums;
 }
+.nextStack {
+  display: inline-grid;
+  gap: 1px;
+}
+.countdown {
+  font-size: var(--a13n-text-xs);
+  color: color-mix(
+    in srgb,
+    var(--a13n-signal) 72%,
+    var(--a13n-text-supporting)
+  );
+  font-variant-numeric: tabular-nums;
+}
+.targetStack {
+  display: inline-grid;
+  justify-items: start;
+  gap: 2px;
+  max-width: 100%;
+}
 .target {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   max-width: 100%;
   overflow-wrap: anywhere;
   border-radius: 6px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   background: var(--a13n-hover);
-  color: var(--a13n-text-supporting);
+  color: var(--a13n-text);
   font-size: var(--a13n-text-xs);
+  line-height: 1.4;
+}
+.target[data-mode="new_thread"] {
+  background: color-mix(
+    in srgb,
+    var(--harness-context-accent) 10%,
+    transparent
+  );
+}
+.targetIcon {
+  flex: none;
+  color: var(--a13n-text-supporting);
+}
+.target[data-mode="new_thread"] .targetIcon {
+  color: var(--harness-context-accent);
+}
+.targetKind {
+  color: var(--a13n-text-supporting);
+  font-size: var(--a13n-text-2xs);
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid var(--a13n-border);
+}
+.targetSublabel {
+  color: var(--a13n-text-supporting);
+  font-size: var(--a13n-text-2xs);
+  padding-inline-start: 2px;
 }
 .status {
   width: fit-content;
@@ -118,20 +201,25 @@ a.runRow:hover {
 }
 .status::before {
   content: "";
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: currentColor;
-  opacity: 0.72;
+  opacity: 0.78;
   flex: none;
 }
 .status:is(
   [data-status="enabled"],
   [data-status="running"],
-  [data-status="dispatching"],
-  [data-status="suspended"]
+  [data-status="dispatching"]
 ) {
   color: var(--a13n-signal);
+}
+.status[data-status="suspended"] {
+  color: light-dark(#b45309, #f59e0b);
+}
+.status[data-status="succeeded"] {
+  color: var(--harness-diff-add-fg);
 }
 .status[data-status="failed"] {
   color: var(--destructive);
@@ -304,6 +392,18 @@ a.runRow:hover {
 .preview p {
   color: var(--a13n-text-supporting);
 }
+.previewCadence {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--a13n-text);
+  font-size: var(--a13n-text-sm);
+  font-weight: 500;
+}
+.previewCadence .cadenceIcon {
+  margin-top: 0;
+}
 .intervalFields {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
@@ -401,15 +501,30 @@ a.runRow:hover {
   min-width: 0;
 }
 .attachedName,
-.attachedCadence {
+.attachedCadence,
+.attachedNext {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 3px 6px;
 }
-.attachedCadence {
+.attachedCadence,
+.attachedNext {
   color: var(--a13n-text-supporting);
   font-size: var(--a13n-text-xs);
+}
+.attachedCadence .cadenceText {
+  color: var(--a13n-text-supporting);
+}
+.attachedCadence .cadenceIcon {
+  margin-top: 1px;
+}
+.attachedNext {
+  font-variant-numeric: tabular-nums;
+}
+.attachedNext svg {
+  flex: none;
+  color: var(--a13n-text-supporting);
 }
 .attachedRow a {
   overflow-wrap: anywhere;
@@ -482,22 +597,38 @@ a.runRow:hover {
 .scheduleQuiet > summary {
   color: var(--a13n-text-supporting);
   font-size: var(--a13n-text-xs);
-  margin-block: 5px 3px;
+  margin-block: 6px 4px;
 }
 .scheduleProvenance {
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 .scheduleQuiet > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
   min-height: 28px;
-  align-content: center;
 }
-.scheduleQuiet > summary > span {
+.provenanceIcon {
+  flex: none;
+  color: var(--harness-context-accent);
+}
+.provenanceKind {
   color: var(--a13n-text-supporting);
-  margin-inline-start: 10px;
+}
+.provenanceName {
+  color: var(--a13n-text);
+  font-weight: 500;
+}
+.quietTag {
+  border-radius: 5px;
+  padding: 1px 6px;
+  background: var(--a13n-hover);
+  color: var(--a13n-text-supporting);
+  font-size: var(--a13n-text-2xs);
 }
 @media (pointer: coarse) {
   .scheduleQuiet > summary {

@@ -1,5 +1,4 @@
 {
-  "New thread · {{project}}": "नई चैट · {{project}}",
   "Projectless": "बिना प्रोजेक्ट",
   "Delivered to the active Bot run": "सक्रिय बॉट रन को भेजा गया",
   "{{completed, number}} / {{max, number}}": "{{completed, number}} / {{max, number}}",
@@ -4651,7 +4650,7 @@
   "Save changes": "बदलाव सहेजें",
   "Schedule": "शेड्यूल",
   "Schedule filter": "शेड्यूल फ़िल्टर",
-  "Scheduled · {{name}}": "शेड्यूल से · {{name}}",
+  "Scheduled": "शेड्यूल",
   "Schedules": "शेड्यूल",
   "Schedules: {{count, number}} need attention": "शेड्यूल: {{count, number}} पर ध्यान दें",
   "Schedules: {{count, number}} running": "शेड्यूल: {{count, number}} चल रहे हैं",
@@ -4666,5 +4665,14 @@
   "This stops future runs and removes the run history. The attached chat stays.": "इससे आगे के रन रुकेंगे और रन इतिहास हटेगा। जुड़ी हुई चैट बनी रहेगी।",
   "Timer": "टाइमर",
   "Timezone": "समय क्षेत्र",
-  "Attached schedules to delete: {{total, number}}": "हटाए जाने वाले जुड़े शेड्यूल: {{total, number}}"
+  "Attached schedules to delete: {{total, number}}": "हटाए जाने वाले जुड़े शेड्यूल: {{total, number}}",
+  "Every hour": "हर घंटे",
+  "Hourly at :{{minute}}": "हर घंटे :{{minute}} पर",
+  "Daily at {{time}}": "हर दिन {{time}} पर",
+  "Weekdays at {{time}}": "कार्यदिवसों में {{time}} पर",
+  "Weekends at {{time}}": "सप्ताहांत में {{time}} पर",
+  "{{day}}s at {{time}}": "हर {{day}} {{time}} पर",
+  "{{days}} at {{time}}": "{{days}} को {{time}} पर",
+  "Monthly on day {{day, number}} at {{time}}": "हर महीने की {{day, number}} तारीख को {{time}} पर",
+  "Next {{time}}": "अगला {{time}}"
 }

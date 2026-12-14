@@ -8,12 +8,13 @@ import {
   Input,
   SegmentedControl,
 } from "a13n-ui";
+import { Repeat } from "@phosphor-icons/react";
 import { BOT_THREAD_ID } from "../bot-identity";
 import { useTranslation } from "../i18n";
 import { ErrorNotice } from "../shell/ui";
 import { result, type Schema } from "../transport/client";
 import { useProjects, useSelectors, useTransport } from "../transport/context";
-import { fireTime } from "./format";
+import { describeCron, fireTime } from "./format";
 import { useRefreshSchedules, type Rule, type Schedule } from "./queries";
 import styles from "./schedules.module.css";
 
@@ -456,6 +457,28 @@ export function ScheduleEditor({
                 <strong>{t("Next fire times")}</strong>
                 <span>{preview.data?.timezone}</span>
               </div>
+              {preview.data?.rule.kind === "cron" &&
+                (() => {
+                  const summary = describeCron(
+                    preview.data.rule.expression,
+                    i18n.resolvedLanguage ?? "en",
+                    t,
+                  );
+                  return summary ? (
+                    <div
+                      className={styles.previewCadence}
+                      title={preview.data.rule.expression}
+                    >
+                      <Repeat
+                        size={13}
+                        className={styles.cadenceIcon}
+                        data-kind="cron"
+                        aria-hidden="true"
+                      />
+                      <span>{summary}</span>
+                    </div>
+                  ) : null;
+                })()}
               {preview.error && <ErrorNotice error={preview.error} inline />}
               {preview.data?.fire_times.length ? (
                 <ul>

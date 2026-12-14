@@ -72,7 +72,7 @@ it("prioritizes attention, filters the list, and submits current cadence values 
   expect(
     (await screen.findByRole("link", { name: "Schedules: 2 need attention" }))
       .textContent,
-  ).toContain("2");
+  ).toBe("Schedules");
   expect(screen.queryByRole("link", { name: /9 unread/ })).toBeNull();
   fireEvent.click(screen.getByText("Paused", { exact: true }));
   await waitFor(() =>
