@@ -9,7 +9,7 @@ from secrets import token_urlsafe
 from typing import Any
 
 from pydantic import BaseModel, Field
-from pydantic_ai import RunContext
+from pydantic_ai import RunContext, ToolReturn
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ValidatedToolArgs
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
@@ -108,17 +108,22 @@ class ToolDiscoveryCapability(AbstractCapability[AgentContext]):
         args: ValidatedToolArgs,
         result: Any,
     ) -> Any:
-        del call, args
-        await self._record_call(ctx, tool_def)
+        from a13n_harness.capabilities._skill_checkpoint import is_skill_checkpoint_return
+
+        if not isinstance(result, ToolReturn) or not is_skill_checkpoint_return(result):
+            await self._record_call(ctx, tool_def)
         return result
 
     async def on_event(self, ctx: RunContext[AgentContext], *, event: Any) -> None:
+        from a13n_harness.capabilities._skill_checkpoint import is_skill_checkpoint_return
+
         # Successful deferred results bypass the target's execution-completed hook.
         # Resolve their actual target before the boundary retires call associations.
         if (
             isinstance(event, FunctionToolResultEvent)
             and isinstance(event.part, ToolReturnPart)
             and event.part.outcome == "success"
+            and not is_skill_checkpoint_return(event.part)
         ):
             completed = _completed_deferred_tool(ctx, event.part)
             if completed is None:

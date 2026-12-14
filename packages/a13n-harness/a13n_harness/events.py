@@ -366,7 +366,7 @@ class CodeActToolCallCompletedPayload(_FirstPartyPayload):
     type: Literal["codeact_tool_call_completed"] = "codeact_tool_call_completed"
     execution_id: str = Field(pattern=r"^codeact-[a-f0-9]{32}$", max_length=64)
     nested_tool_call_id: str = Field(min_length=1, max_length=128)
-    outcome: Literal["completed", "failed", "cancelled", "deferred"]
+    outcome: Literal["completed", "failed", "cancelled", "deferred", "paused"]
     duration_ms: int = Field(ge=0)
     value_bytes: int | None = Field(default=None, ge=0)
     error_type: str | None = Field(default=None, min_length=1, max_length=128)

@@ -87,7 +87,9 @@ def _control_runner_timeout(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Non
         deadline.reschedule(asyncio.get_running_loop().time())
 
     monkeypatch.setattr(
-        runner_module, "asyncio", SimpleNamespace(timeout=timeout, CancelledError=asyncio.CancelledError)
+        runner_module,
+        "asyncio",
+        SimpleNamespace(timeout=timeout, CancelledError=asyncio.CancelledError, Event=asyncio.Event),
     )
     return expire
 

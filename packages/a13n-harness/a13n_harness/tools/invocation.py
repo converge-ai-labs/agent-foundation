@@ -270,6 +270,15 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
         args: ValidatedToolArgs,
         handler: WrapToolExecuteHandler,
     ) -> Any:
+        if ctx.deps._run_capability("a13n.skills") is not None:
+            from a13n_harness.capabilities.skills import _record_skill_checkpoint, _take_skill_checkpoint
+
+            delivery = _take_skill_checkpoint(ctx.deps, call.tool_call_id, tool_identity(tool_def).tool_id)
+            if delivery is not None:
+                if (state := ctx.deps._deferred_input) is not None:
+                    state.metadata.get(call.tool_call_id, {}).pop("a13n.harness.deferred-function-id", None)
+                await _record_skill_checkpoint(ctx.deps, delivery)
+                return _render_tool_return(delivery.tool_return())
         try:
             result = await handler(args)
         except ToolRetryError as error:
@@ -513,6 +522,11 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
     async def _authorize_and_call(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[AgentContext], tool: ToolsetTool[AgentContext]
     ) -> Any:
+        if ctx.tool_call_id is not None and ctx.deps._run_capability("a13n.skills") is not None:
+            from a13n_harness.capabilities.skills import _pending_skill_checkpoint
+
+            if _pending_skill_checkpoint(ctx.deps, ctx.tool_call_id):
+                raise RuntimeError("A skill-paused tool call cannot execute")
         tool = identify_tool(tool)
         check = await check_permission(ctx, tool.tool_def, tool_args)
         ctx = replace(ctx, tool_call_approved=check.approval.approved)
@@ -651,6 +665,18 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
         if (tool.tool_def.metadata or {}).get("a13n.codeact.runner") is True:
             state.history_calls.add(ctx.tool_call_id)
             resources.callback(state.history_calls.discard, ctx.tool_call_id)
+            if ctx.deps._run_capability("a13n.skills") is not None:
+                from a13n_harness.capabilities.skills import _skill_decision, _skill_decision_scope
+
+                # The retained task may start after its model step has retired.
+                decision = _skill_decision(ctx)
+                run_codeact = operation
+
+                async def with_decision() -> Any:
+                    with _skill_decision_scope(ctx.deps, decision):
+                        return await run_codeact()
+
+                operation = with_decision
         release = resources.aclose
 
         try:

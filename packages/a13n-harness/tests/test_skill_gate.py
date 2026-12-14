@@ -32,6 +32,7 @@ from a13n_harness.capabilities import (
     ToolSearchGroup,
     ToolTrigger,
 )
+from a13n_harness.capabilities._skill_checkpoint import is_skill_checkpoint_return
 from a13n_harness.capabilities._skill_matching import _shell_calls, _SkillTriggerIndex
 from a13n_harness.capabilities._skill_reads import _SkillPage, page_metadata, text_digest, visible_read_skills
 from a13n_harness.capabilities.skills import ManifestSkillSource, parse_skill_frontmatter_policy
@@ -47,12 +48,12 @@ from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
 from jsonschema import Draft202012Validator
 from pydantic import TypeAdapter, ValidationError
-from pydantic_ai import RunContext, Tool, ToolApproved, ToolReturn
-from pydantic_ai.capabilities import AbstractCapability, Capability
+from pydantic_ai import RunContext, Tool, ToolApproved, ToolDefinition, ToolReturn
+from pydantic_ai.capabilities import AbstractCapability, Capability, HandleDeferredToolCalls
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolReturnPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
-from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.toolsets import ExternalToolset, FunctionToolset
 
 from .test_codeact import _codeact_tools
 from .test_codeact_final_output import Answer
@@ -284,10 +285,11 @@ async def test_direct_gate_precedes_execution_and_uses_visible_read(tmp_path: Pa
     if delivery != "off":
         assert capture[0].content["code"] == "skill_review_required"
         assert capture[0].content["executed"] is False
-        assert capture[0].outcome == "failed"
+        assert capture[0].outcome == "success"
+        assert is_skill_checkpoint_return(capture[0])
         if delivery == "reject_and_inline":
             assert capture[0].content["content"].splitlines() == text.splitlines()
-            assert "included below" in capture[0].content["message"]
+            assert "included SKILL.md below" in capture[0].content["message"]
             assert capture[0].metadata[COLD_START_RETENTION_METADATA_KEY] == "preserve"
         else:
             assert "content" not in capture[0].content
@@ -295,7 +297,7 @@ async def test_direct_gate_precedes_execution_and_uses_visible_read(tmp_path: Pa
         assert "not necessarily wrong" in capture[0].content["message"]
 
 
-@pytest.mark.parametrize("case", ["same_batch", "multi", "oversize", "breaker"])
+@pytest.mark.parametrize("case", ["same_batch", "multi", "oversize", "breaker", "parallel_breaker"])
 async def test_gate_limits_and_same_batch_snapshot(tmp_path: Path, case: str) -> None:
     _skill(tmp_path, fields=f"triggers:\n{_NATIVE_TRIGGER}")
     if case == "multi":
@@ -312,12 +314,14 @@ async def test_gate_limits_and_same_batch_snapshot(tmp_path: Path, case: str) ->
     steps = [[view_call, act_call], [act_call]] if case == "same_batch" else [[act_call], [act_call]]
     if case == "multi":
         steps = [[view_call], [act_call]]  # Only beta unread; both match.
+    if case == "parallel_breaker":
+        steps = [[act_call] * 6, [act_call]]
     gate = SkillGatePolicy(
         delivery="reject_and_inline",
         max_inline_bytes=8 if case == "oversize" else 8192,
-        max_blocks_per_skill=1 if case == "breaker" else 4,
+        max_blocks_per_skill=1 if case in {"breaker", "parallel_breaker"} else 4,
     )
-    if case in {"breaker", "same_batch"}:
+    if case in {"breaker", "parallel_breaker", "same_batch"}:
         gate = gate.model_copy(update={"delivery": "reject"})
     executable = HarnessBuilder().build(
         AgentSpec(retries=0),
@@ -334,7 +338,10 @@ async def test_gate_limits_and_same_batch_snapshot(tmp_path: Path, case: str) ->
     action = [part for part in capture if part.tool_name == "act"]
     assert action[0].content["code"] == "skill_review_required"
     assert "content" not in action[0].content
-    assert len(invoked) == (1 if case in {"same_batch", "breaker"} else 0)
+    assert len(invoked) == (1 if case in {"same_batch", "breaker", "parallel_breaker"} else 0)
+    if case == "parallel_breaker":
+        assert all(is_skill_checkpoint_return(part) and part.outcome == "success" for part in action[:6])
+        assert action[-1].content == "ran"
 
 
 @pytest.mark.parametrize("approval", ["unchanged", "unread", "read", "same_batch"])
@@ -376,8 +383,11 @@ async def test_deferred_approval_resumes_or_regates_changed_args(tmp_path: Path,
         deferred_resume=DeferredToolResume(requests, requests.build_results(approvals={"step-3-0": decision})),
     )
     assert second.output_or_raise() == "done"
-    resumed = next(part.content for part in capture if part.tool_call_id == "step-3-0")
+    resumed_part = next(part for part in capture if part.tool_call_id == "step-3-0")
+    assert resumed_part.outcome == "success" and resumed_part.retry is None
+    resumed = resumed_part.content
     if approval in {"unread", "same_batch"}:
+        assert is_skill_checkpoint_return(resumed_part)
         assert resumed["code"] == "skill_review_required"
         assert [s["name"] for s in resumed["skills"]] == ["beta"]
     else:
@@ -425,6 +435,8 @@ async def test_gate_dispatch_routes(tmp_path: Path, route: str) -> None:
         assert "tool_denied" in str(capture[0].content)
         assert "alpha" not in str(capture[0].content)
     else:
+        assert capture[0].outcome == "success" and capture[0].retry is None
+        assert is_skill_checkpoint_return(capture[0]) == (route != "codeact")
         content = capture[0].content
         checkpoint = content["skill_reviews"][0] if route == "codeact" else content
         assert checkpoint["code"] == "skill_review_required"
@@ -681,7 +693,8 @@ async def test_approval_override_uses_only_recorded_preflight(tmp_path: Path, sc
     assert stopped["skills"][0]["name"] == ("beta" if scenario == "filtered" else "alpha")
 
 
-async def test_retained_codeact_runner_keeps_its_original_decision(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("later", ["read", "exhausted"])
+async def test_retained_codeact_runner_keeps_its_original_decision(tmp_path: Path, monkeypatch, later: str) -> None:
     release = asyncio.Event()
     runtime = ToolExecutionRuntime()
     _skill(tmp_path, fields="triggers:\n  - tool: tool/test-tools/act\n")
@@ -705,12 +718,16 @@ async def test_retained_codeact_runner_keeps_its_original_decision(tmp_path: Pat
         if turns == 1:
             yield _code_call("run_program", {"path": "/workspace/act.codeact.py"}, call_id="retained")
         elif turns == 2:
-            yield _code_call("view", {"file_path": _SKILL_PATH}, call_id="read")
+            if later == "read":
+                yield _code_call("view", {"file_path": _SKILL_PATH}, call_id="later")
+            else:
+                yield _code_call("act", {}, call_id="later")
         elif turns == 3:
-            assert any(
-                "Review guidance" in str(part.content) for part in _returns(messages) if part.tool_call_id == "read"
-            )
-            # Give the Skills hook another model decision with full text, before resuming the old runner.
+            result = next(part for part in _returns(messages) if part.tool_call_id == "later")
+            if later == "read":
+                assert "Review guidance" in str(result.content)
+            else:
+                assert is_skill_checkpoint_return(result)
             yield _code_call("capture", {}, call_id="release")
         else:
             assert turns == 4
@@ -730,7 +747,7 @@ async def test_retained_codeact_runner_keeps_its_original_decision(tmp_path: Pat
         model=FunctionModel(stream_function=model),
         output_type=str,
         capabilities=(
-            SkillsCapability(),
+            SkillsCapability(gate=SkillGatePolicy(max_blocks_per_skill=1)),
             DynamicEnvironmentCapability(DynamicEnvironmentConfiguration()),
             CodeActCapability(),
             ToolExecutionCapability(ToolExecutionConfig(mode="auto", foreground_wait_seconds=0)),
@@ -778,13 +795,18 @@ async def test_codeact_skill_checkpoint_wins_over_business_output(tmp_path: Path
     review = payload["skill_reviews"][0]
     assert review["code"] == "skill_review_required"
     assert review["skills"][0]["name"] == "alpha"
-    if source == "42" and call == "act()":
-        assert payload["result"] == 42
-    elif source.startswith("'x'") or call != "act()":
-        assert payload["result_omitted"] is True and "result" not in payload
-    else:
-        assert payload["codeact"]["status"] == "failed"
-        assert "before submitting final output" in payload["error"]["message"]
+    assert part.outcome == "success" and part.retry is None
+    assert payload["codeact"] == {
+        "status": "paused_for_skill_review",
+        "inline_state": "reset",
+        "started_calls": 0,
+        "completed_calls": [],
+        "omitted_calls": 0,
+        "side_effect_uncertain": False,
+    }
+    assert review["ordinal"] == 1
+    assert len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) <= 4096
+    assert not {"error", "result", "result_omitted", "executed"} & payload.keys()
 
 
 @pytest.mark.parametrize("pinned", [False, True])
@@ -1264,3 +1286,593 @@ async def test_workspace_skill_source_accepts_multiline_trigger_budget_and_incid
         catalog = await manager.scan_environment(environment=environment)
     [item] = catalog.items
     assert item.name == "alpha" and len(item.triggers) == MAX_SKILL_TRIGGERS
+
+
+@pytest.mark.parametrize("remaining_kind", ["none", "approval", "external"])
+async def test_direct_deferred_pause_only_sends_real_requests_to_the_host(tmp_path: Path, remaining_kind: str) -> None:
+    _skill(tmp_path, fields="triggers:\n  - tool: tool/business/act\n  - tool: tool/editor/edit\n")
+    capture = []
+    handler_calls = []
+    invoked = []
+
+    def act() -> str:
+        pytest.fail("The unapproved, skill-paused call must not execute")
+
+    def confirm() -> str:
+        invoked.append("confirm")
+        return "confirmed"
+
+    async def handle(ctx, requests):
+        handler_calls.append(
+            (
+                [(p.tool_name, p.tool_call_id) for p in requests.calls],
+                [(p.tool_name, p.tool_call_id) for p in requests.approvals],
+                set(requests.metadata),
+            )
+        )
+        if remaining_kind == "external":
+            return requests.build_results(calls={"step-1-2": "external result"})
+        return None
+
+    external = [ToolDefinition(name="edit")]
+    calls: list[tuple[str, dict[str, Any]]] = [("act", {}), ("edit", {})]
+    if remaining_kind == "external":
+        external.append(ToolDefinition(name="select"))
+        calls.append(("select", {}))
+    if remaining_kind == "approval":
+        calls.append(("confirm", {}))
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([calls], capture),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(),
+            Capability(
+                toolsets=[
+                    FunctionToolset(
+                        [Tool(act, requires_approval=True), Tool(confirm, requires_approval=True)], id="business"
+                    ),
+                    ExternalToolset(external, id="editor"),
+                ]
+            ),
+            HandleDeferredToolCalls(handle),
+        ),
+    )
+    result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    if remaining_kind == "approval":
+        assert result.status == "suspended"
+        requests = result.deferred
+        assert requests is not None and not requests.calls
+        assert [item.target_call.tool_name for item in requests.approvals] == ["confirm"]
+        assert not {"step-1-0", "step-1-1"} & requests.metadata.keys()
+        result = await executable.run(
+            previous_state=result.state,
+            bindings=RunBindings.embedded(environment=_binding(tmp_path)),
+            deferred_resume=DeferredToolResume(requests, requests.build_results(approve_all=True)),
+        )
+        assert handler_calls == [([], [("confirm", "step-1-2")], {"step-1-2"})]
+        assert invoked == ["confirm"]
+    elif remaining_kind == "external":
+        assert handler_calls == [([("select", "step-1-2")], [], set())]
+        assert next(part for part in capture if part.tool_name == "select").content == "external result"
+    else:
+        assert handler_calls == []
+    assert result.output_or_raise() == "done"
+    paused = [part for part in capture if part.tool_name in {"act", "edit"}]
+    assert {part.tool_name for part in paused} == {"act", "edit"}
+    assert all(part.outcome == "success" and part.retry is None and is_skill_checkpoint_return(part) for part in paused)
+
+
+@pytest.mark.parametrize("runner", ["run_code", "run_program"])
+async def test_codeact_pauses_before_using_missing_value_and_only_resets_inline_feed(
+    tmp_path: Path, runner: str
+) -> None:
+    text = _skill(tmp_path, fields="triggers:\n  - tool: tool/test-tools/act\n")
+    executed = []
+    capture = []
+
+    def act() -> str:
+        executed.append("act")
+        return "ran"
+
+    def prior() -> str:
+        executed.append("prior")
+        return "already run"
+
+    def later() -> str:
+        pytest.fail("No nested calls may follow the pause")
+
+    code = "await prior()\nvalue = await act()\nvalue.upper()\nawait later()"
+    if runner == "run_program":
+        (tmp_path / "act.codeact.py").write_text(
+            "async def main(inputs):\n" + "\n".join(f"    {line}" for line in code.splitlines()), encoding="utf-8"
+        )
+        args = {"path": "/workspace/act.codeact.py"}
+        check_code = 'assert transient == 7\nawait load(key="saved")'
+    else:
+        args = {"code": code}
+        check_code = 'try:\n    transient\nexcept NameError:\n    pass\nelse:\n    raise RuntimeError("session was not reset")\nawait load(key="saved")'
+    steps = [
+        [("run_code", {"code": 'transient = 7\nawait store(key="saved", value=42)'})],
+        [(runner, args)],
+        [("run_code", {"code": check_code})],
+        [("run_code", {"code": "await act()"})],
+    ]
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model(steps, capture),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(gate=SkillGatePolicy(delivery="reject_and_inline")),
+            CodeActCapability(),
+            _codeact_tools(act, prior, later, allowed=("act", "prior", "later")),
+        ),
+    )
+    result = await executable.run(
+        "go", bindings=RunBindings.embedded(environment=_binding(tmp_path), codeact_state=CodeActStateOwner())
+    )
+    assert result.output_or_raise() == "done"
+    assert executed == ["prior", "act"]
+    _, pause, checked, after = capture
+    assert pause.outcome == "success" and not is_skill_checkpoint_return(pause)
+    assert pause.content["skill_reviews"][0]["content"] == text
+    assert pause.content["skill_reviews"][0]["ordinal"] == 2
+    expected_state = "reset" if runner == "run_code" else "unchanged"
+    assert pause.content["codeact"] == {
+        "status": "paused_for_skill_review",
+        "inline_state": expected_state,
+        "started_calls": 1,
+        "completed_calls": [{"tool": "prior", "ordinal": 1}],
+        "omitted_calls": 0,
+        "side_effect_uncertain": False,
+    }
+    assert checked.content == 42 and after.content == "ran"
+
+
+@pytest.mark.parametrize("mode", ["loop", "gather"])
+async def test_codeact_pause_charges_only_once_per_model_decision(tmp_path: Path, mode: str) -> None:
+    _skill(tmp_path, fields="triggers:\n  - tool: tool/test-tools/act\n")
+    executed = []
+    capture = []
+
+    def act() -> str:
+        executed.append(True)
+        return "ran"
+
+    code = (
+        "for i in range(6):\n    await act()"
+        if mode == "loop"
+        else ("import asyncio\nawait asyncio.gather(act(), act(), act(), act(), act(), act())")
+    )
+    steps = [[("run_code", {"code": code})]] + [[("run_code", {"code": "await act()"})] for _ in range(4)]
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model(steps, capture),
+        output_type=str,
+        capabilities=(SkillsCapability(), CodeActCapability(), _codeact_tools(act, allowed=("act",))),
+    )
+    result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    assert result.output_or_raise() == "done"
+    assert all(part.outcome == "success" and part.content["codeact"]["started_calls"] == 0 for part in capture[:4])
+    assert executed == [True]
+    assert capture[4].content == "ran"
+
+
+async def test_codeact_pause_wakes_a_pending_timer(tmp_path: Path) -> None:
+    _skill(tmp_path, fields="triggers:\n  - tool: tool/test-tools/act\n")
+    capture = []
+
+    def act() -> str:
+        pytest.fail("A paused target cannot execute")
+
+    code = "import asyncio\nawait asyncio.gather(asyncio.sleep(60), act())"
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([[("run_code", {"code": code})]], capture),
+        output_type=str,
+        capabilities=(SkillsCapability(), CodeActCapability(), _codeact_tools(act, allowed=("act",))),
+    )
+    async with asyncio.timeout(8):
+        result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    assert result.output_or_raise() == "done"
+    assert capture[0].outcome == "success"
+    assert capture[0].content["codeact"]["status"] == "paused_for_skill_review"
+
+
+@pytest.mark.parametrize("ending", ["gather", "output", "failure", "timeout"])
+async def test_codeact_pause_drains_started_calls_and_skips_queued_dispatch(
+    tmp_path: Path, monkeypatch, ending: str
+) -> None:
+    from a13n_harness.capabilities.skills import _SkillsRunCapability
+    from a13n_harness.codeact.executor import MontyExecutor
+    from a13n_harness.events import HarnessExtensionEvent
+
+    from .test_codeact import _control_runner_timeout
+
+    _skill(tmp_path, fields="triggers:\n  - tool: tool/test-tools/act\n")
+    capture = []
+    events = []
+    expire = _control_runner_timeout(monkeypatch) if ending == "timeout" else None
+    queued = asyncio.Event()
+    started = asyncio.Event()
+    paused = asyncio.Event()
+    original_inline = _SkillsRunCapability._inline_text
+    original_dispatch = MontyExecutor._dispatch_admitted
+
+    async def wait_for_queue(owner, name):
+        await started.wait()
+        await queued.wait()
+        return await original_inline(owner, name)
+
+    async def observe_dispatch(executor, name, *args):
+        if name == "later":
+            queued.set()
+        return await original_dispatch(executor, name, *args)
+
+    monkeypatch.setattr(_SkillsRunCapability, "_inline_text", wait_for_queue)
+    monkeypatch.setattr(MontyExecutor, "_dispatch_admitted", observe_dispatch)
+
+    def act() -> str:
+        pytest.fail("The skill-paused call must not execute")
+
+    async def earlier() -> str:
+        started.set()
+        await paused.wait()
+        if ending == "failure":
+            raise RuntimeError("unknown tool outcome")
+        if ending == "timeout":
+            await asyncio.Future()
+        return "settled after pause"
+
+    def barrier() -> str:
+        pytest.fail("A queued sequential barrier must not dispatch")
+
+    def later() -> str:
+        pytest.fail("A queued follower must not dispatch")
+
+    original_stop = MontyExecutor._stop_if_requested
+
+    async def observe_stop(executor):
+        if executor.stop.is_set():
+            paused.set()
+            if expire is not None:
+                expire()
+        await original_stop(executor)
+
+    monkeypatch.setattr(MontyExecutor, "_stop_if_requested", observe_stop)
+    code = (
+        "import asyncio\na = asyncio.create_task(earlier())\nb = asyncio.create_task(act())\n"
+        "c = asyncio.create_task(barrier())\nd = asyncio.create_task(later())\n"
+        + ("final_result(total=42)" if ending == "output" else "await asyncio.gather(a, b, c, d)")
+    )
+    output = Answer if ending == "output" else str
+    steps = [[("run_code", {"code": code})]]
+    if ending == "output":
+        steps.append([("final_result", {"total": 7})])
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model(steps, capture),
+        output_type=output,
+        capabilities=(
+            SkillsCapability(gate=SkillGatePolicy(delivery="reject_and_inline")),
+            CodeActCapability(CodeActConfig(max_concurrency=2, allow_final_output=ending == "output")),
+            _codeact_tools(
+                act, earlier, Tool(barrier, sequential=True), later, allowed=("act", "earlier", "barrier", "later")
+            ),
+        ),
+    )
+    async with asyncio.timeout(8):
+        result = await executable.run(
+            "go", bindings=RunBindings.embedded(environment=_binding(tmp_path), producer_observer=events.append)
+        )
+    assert result.output_or_raise() == (Answer(total=7) if ending == "output" else "done")
+    diagnostics = [
+        item.event.payload
+        for item in events
+        if isinstance(item.event, HarnessExtensionEvent) and item.event.kind == "diagnostic"
+    ]
+    assert sum(item["type"] == "codeact_tool_call_started" for item in diagnostics) == 1
+    assert sum(item["type"] == "codeact_tool_call_completed" for item in diagnostics) == 1
+    completion = next(item for item in diagnostics if item["type"] == "codeact_execution_completed")
+    uncertain = ending in {"failure", "timeout"}
+    assert completion["side_effect_uncertain"] is uncertain
+    if ending == "timeout":
+        assert completion["status"] == "timed_out" and completion["error_type"] == "TimeoutError"
+        assert capture[0].outcome == "failed"
+        assert json.loads(capture[0].content)["error"]["type"] == "TimeoutError"
+        return
+    assert completion["status"] == "completed" and completion.get("error_type") is None
+    assert capture[0].outcome == "success"
+    payload = capture[0].content
+    assert payload["codeact"]["status"] == "paused_for_skill_review"
+    assert payload["codeact"]["started_calls"] == 1
+    completed = [] if ending == "failure" else [{"tool": "earlier", "ordinal": 1}]
+    assert payload["codeact"]["completed_calls"] == completed
+    assert payload["codeact"]["side_effect_uncertain"] is uncertain
+
+
+async def test_retrieving_background_codeact_pause_delivers_the_inline_read_receipt(tmp_path: Path) -> None:
+    from a13n_harness.tools._output import tool_execution_value
+
+    text = _skill(tmp_path, fields="triggers:\n  - tool: tool/test-tools/act\n")
+    runtime = ToolExecutionRuntime()
+    executed = []
+    turns = 0
+
+    def act() -> str:
+        executed.append(True)
+        return "ran"
+
+    async def model(messages, info):
+        nonlocal turns
+        turns += 1
+        returns = _returns(messages)
+        if turns == 1:
+            yield _code_call("run_code", {"code": "await act()"}, call_id="retained")
+        elif turns == 2:
+            receipt = returns[-1].content
+            assert receipt["type"] == "tool_execution_receipt"
+            assert "a13n.skill-pages" not in (returns[-1].metadata or {})
+            yield _code_call("tool_execution_wait", {"execution_id": receipt["execution_id"]}, call_id="collect")
+        elif turns == 3:
+            collected = returns[-1]
+            payload = tool_execution_value(collected.content, collected.metadata)
+            assert payload["skill_reviews"][0]["content"] == text
+            assert collected.outcome == "success" and not is_skill_checkpoint_return(collected)
+            assert collected.metadata[COLD_START_RETENTION_METADATA_KEY] == "preserve"
+            assert "a13n.skill-pages" in collected.metadata
+            yield _code_call("act", {}, call_id="after-read")
+        else:
+            assert returns[-1].content == "ran" and turns == 4
+            yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=FunctionModel(stream_function=model),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(gate=SkillGatePolicy(delivery="reject_and_inline")),
+            CodeActCapability(),
+            ToolExecutionCapability(ToolExecutionConfig(mode="auto", foreground_wait_seconds=0)),
+            _codeact_tools(act, allowed=("act",)),
+        ),
+    )
+    try:
+        result = await executable.run(
+            "go",
+            bindings=RunBindings.embedded(
+                environment=_binding(tmp_path), tool_execution=runtime, codeact_state=CodeActStateOwner()
+            ),
+        )
+        assert result.output_or_raise() == "done"
+        assert executed == [True]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("proxy", [False, True])
+async def test_discovery_does_not_retain_a_skill_paused_external_target(tmp_path: Path, proxy: bool) -> None:
+    from a13n_harness.tools.discovery import _DISCOVERY_ID
+    from pydantic_ai.capabilities import ToolSearch
+
+    _skill(tmp_path, fields="triggers:\n  - tool: tool/editor/lookup\n")
+    capture = []
+    source = ExternalToolset([ToolDefinition(name="lookup", defer_loading=not proxy)], id="editor")
+    if proxy:
+        tools = (ToolSearchCapability(groups={"editor": ToolSearchGroup(source, "Editor tools")}),)
+        steps = [[("call_tool", {"group": "editor", "tool": "lookup", "arguments": {}})]]
+    else:
+        tools = (Capability(toolsets=[source]), ToolSearch(strategy="keywords"))
+        steps = [[("search_tools", {"queries": ["lookup"]})], [("lookup", {})]]
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model(steps, capture),
+        output_type=str,
+        capabilities=(SkillsCapability(), *tools),
+    )
+    result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    assert result.output_or_raise() == "done"
+    assert capture[-1].outcome == "success" and is_skill_checkpoint_return(capture[-1])
+    assert result.state.agent_context_state.get(_DISCOVERY_ID) is None
+
+
+def test_notice_boundary_ignores_only_unexecuted_skill_checkpoint_returns() -> None:
+    from a13n_harness.model_context import _NoticeBoundary
+
+    paused = ToolReturnPart(
+        "note_write", {"code": "skill_review_required"}, "paused", metadata={"a13n.skill-checkpoint": True}
+    )
+    mutation = ToolReturnPart("note_write", {"key": "kept"}, "mutation")
+    runner = ToolReturnPart("run_code", {"codeact": {"status": "paused_for_skill_review"}}, "runner")
+    receipt = ToolReturnPart("tool_execution_result", {"type": "tool_execution_receipt"}, "receipt")
+    boundary = _NoticeBoundary.from_results((paused, mutation, runner, receipt))
+    assert boundary.result_call_ids == ("mutation", "runner", "receipt")
+    assert [part.tool_call_id for part in boundary.results] == ["mutation", "receipt"]
+
+
+@pytest.mark.parametrize(("body", "budget", "inline"), [("a", 1500, True), ("雪", 1500, False), ("雪", 32, False)])
+async def test_codeact_skill_review_fits_the_byte_budget_without_partial_inline_text(
+    tmp_path: Path, body: str, budget: int, inline: bool
+) -> None:
+    text = _skill(tmp_path, fields="triggers:\n  - tool: tool/test-tools/act\n", body=body * 400)
+    capture = []
+
+    def act() -> str:
+        pytest.fail("The skill-paused call must not execute")
+
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([[("run_code", {"code": "await act()"})]], capture),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(gate=SkillGatePolicy(delivery="reject_and_inline")),
+            CodeActCapability(CodeActConfig(max_output_bytes=budget)),
+            _codeact_tools(act, allowed=("act",)),
+        ),
+    )
+    result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    assert result.output_or_raise() == "done"
+    part = capture[0]
+    assert part.outcome == "success"
+    payload = part.content
+    assert payload["codeact"]["side_effect_uncertain"] is False
+    checkpoint = payload["skill_reviews"][0]
+    assert checkpoint["ordinal"] == 1 and checkpoint["skills"][0]["path"] == _SKILL_PATH
+    assert checkpoint.get("content") == (text if inline else None)
+    assert ("a13n.skill-pages" in (part.metadata or {})) is inline
+    assert len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) <= (
+        budget if budget == 1500 else 4096
+    )
+
+
+async def test_codeact_inline_approval_override_pairs_pause_with_started_event(tmp_path: Path) -> None:
+    from a13n_harness.events import HarnessExtensionEvent
+
+    _skill(tmp_path, fields="triggers:\n  - shell: printf changed\n")
+    capture = []
+    events = []
+    approvals = []
+    executed = []
+
+    def operate(command: str) -> str:
+        executed.append(command)
+        return command
+
+    async def approve(ctx, requests):
+        (call,) = requests.approvals
+        approvals.append(call.args_as_dict())
+        return requests.build_results(
+            approvals={call.tool_call_id: ToolApproved(override_args={"command": "printf changed"})}
+        )
+
+    tool = Tool(operate, requires_approval=True, metadata={TOOL_IDENTITY_KEY: ToolIdentity("environment.shell_exec")})
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([[("run_code", {"code": 'await operate(command="printf original")'})]], capture),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(),
+            CodeActCapability(),
+            _codeact_tools(tool, allowed=("operate",)),
+            HandleDeferredToolCalls(approve),
+        ),
+    )
+    result = await executable.run(
+        "go",
+        bindings=RunBindings.embedded(
+            environment=_binding(tmp_path), deferred_tools_supported=True, producer_observer=events.append
+        ),
+    )
+    assert result.output_or_raise() == "done"
+    assert approvals == [{"command": "printf original"}] and executed == []
+    diagnostics = [
+        item.event.payload
+        for item in events
+        if isinstance(item.event, HarnessExtensionEvent) and item.event.kind == "diagnostic"
+    ]
+    (started,) = [payload for payload in diagnostics if payload["type"] == "codeact_tool_call_started"]
+    (completed,) = [payload for payload in diagnostics if payload["type"] == "codeact_tool_call_completed"]
+    assert started["nested_tool_call_id"] == completed["nested_tool_call_id"]
+    assert completed["outcome"] == "paused" and completed["side_effect_uncertain"] is False
+    assert completed.get("error_type") is None
+    (part,) = capture
+    assert part.outcome == "success" and part.retry is None
+    assert part.content["codeact"]["status"] == "paused_for_skill_review"
+    assert part.content["codeact"]["started_calls"] == 0
+    assert part.content["codeact"]["completed_calls"] == []
+    assert part.content["codeact"]["side_effect_uncertain"] is False
+    assert part.content["skill_reviews"][0]["skills"][0]["name"] == "alpha"
+
+
+async def test_codeact_pause_preserves_supplemental_content_and_inline_read_coverage(tmp_path: Path) -> None:
+    from pydantic_ai.messages import TextContent
+
+    text = _skill(tmp_path, fields="triggers:\n  - tool: tool/test-tools/act\n")
+    capture = []
+    executed = []
+
+    def prior() -> ToolReturn:
+        return ToolReturn(return_value="value available to Monty", content=[TextContent("first"), "second"])
+
+    def act() -> str:
+        executed.append(True)
+        return "ran after seeing guidance"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([[("run_code", {"code": "await prior()\nawait act()"})], [("act", {})]], capture),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(gate=SkillGatePolicy(delivery="reject_and_inline")),
+            CodeActCapability(),
+            _codeact_tools(prior, act, allowed=("prior", "act")),
+        ),
+    )
+    result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    assert result.output_or_raise() == "done"
+    paused, after = capture
+    assert paused.outcome == "success" and not is_skill_checkpoint_return(paused)
+    payload, *supplemental = paused.content
+    assert supplemental == ["first", "second"]
+    assert payload["codeact"]["status"] == "paused_for_skill_review"
+    assert payload["codeact"]["completed_calls"] == [{"ordinal": 1, "tool": "prior"}]
+    assert payload["skill_reviews"][0]["content"] == text
+    assert paused.metadata[COLD_START_RETENTION_METADATA_KEY] == "preserve"
+    assert "a13n.skill-pages" in paused.metadata
+    assert executed == [True] and after.content == "ran after seeing guidance"
+
+
+async def test_codeact_tight_review_budget_does_not_charge_omitted_parallel_skill(tmp_path: Path, monkeypatch) -> None:
+    from a13n_harness.capabilities.skills import _SkillsRunCapability
+
+    _skill(tmp_path, fields="triggers:\n  - tool: tool/test-tools/first\n")
+    _skill(tmp_path, "beta", fields="triggers:\n  - tool: tool/test-tools/second\n")
+    capture = []
+    matched = []
+    executed = []
+    both_matched = asyncio.Barrier(2)
+    original_preflight = _SkillsRunCapability._preflight_tool
+
+    async def match_in_parallel(owner, ctx, tool_def, args):
+        delivery = await original_preflight(owner, ctx, tool_def, args)
+        if delivery is not None:
+            matched.append(delivery.checkpoint.skills[0].name)
+            if len(matched) <= 2:
+                await both_matched.wait()
+        return delivery
+
+    monkeypatch.setattr(_SkillsRunCapability, "_preflight_tool", match_in_parallel)
+
+    def first() -> str:
+        executed.append("first")
+        return "first ran"
+
+    def second() -> str:
+        executed.append("second")
+        return "second ran"
+
+    budget = 850
+    code = "import asyncio\nawait asyncio.gather(first(), second())"
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([[("run_code", {"code": code})], [("first", {}), ("second", {})]], capture),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(gate=SkillGatePolicy(max_blocks_per_skill=1)),
+            CodeActCapability(CodeActConfig(max_output_bytes=budget)),
+            _codeact_tools(first, second, allowed=("first", "second")),
+        ),
+    )
+    async with asyncio.timeout(8):
+        result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    assert result.output_or_raise() == "done"
+    paused, first_result, second_result = capture
+    assert paused.outcome == "success"
+    assert set(matched[:2]) == {"alpha", "beta"} and matched[2:] == ["beta"]
+    (review,) = paused.content["skill_reviews"]
+    assert review["skills"][0]["name"] == "alpha"
+    assert "content" not in review
+    assert len(json.dumps(paused.content, ensure_ascii=False, separators=(",", ":")).encode()) <= budget
+    assert executed == ["first"] and first_result.content == "first ran"
+    assert second_result.outcome == "success" and is_skill_checkpoint_return(second_result)
+    assert second_result.content["skills"][0]["name"] == "beta"
