@@ -98,7 +98,7 @@ security:
 
 打开**设置 → 聊天 → 上下文与后续建议**，开启**建议后续消息**。助手回复后，空白输入框里可能出现建议。按 Tab 填入，按 Esc 关闭；是否发送由你决定。
 
-原生聊天使用上一次回复的模型和上下文。ACP 聊天需要选择 **ACP 后续消息模型**；Harness UI 会向该模型发送一小段聊天内容，以及可用的指导和记忆摘要。如需在协调器 Worker 的聊天中也显示建议，请开启**为协调器 Worker 建议后续消息**。这三项分别对应 `a13n-harness-ui.yaml` 的 `input_prediction.enabled`、`input_prediction.model` 和 `input_prediction.include_workers`。
+原生聊天使用上一次回复的模型和上下文。ACP 聊天需要选择 **ACP 后续消息模型**；Harness UI 会向所选模型发送一小段聊天内容、可用的指导、记忆文件的截断原文和文件名。如需在协调器 Worker 的聊天中也显示建议，请开启**为协调器 Worker 建议后续消息**。这三项分别对应 `a13n-harness-ui.yaml` 的 `input_prediction.enabled`、`input_prediction.model` 和 `input_prediction.include_workers`。
 
 ## 聊天标题
 

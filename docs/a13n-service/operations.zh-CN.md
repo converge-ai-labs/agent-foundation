@@ -1,6 +1,6 @@
 ---
 title: 运维 Service
-description: 规模化运行 control 与 worker 角色，检查就绪探针，执行数据库迁移，备份核心状态并调优发件箱（Outbox）投递。
+description: 扩容 control 和 worker 角色，检查就绪状态，按各版本说明升级，备份核心状态并调优发件箱（Outbox）投递。
 ---
 
 执行所有 `a13n-service` 运维命令时，均须在子命令**之前**传入 `--config service.toml`，并保持与线上进程一致的存储及加密密钥配置。

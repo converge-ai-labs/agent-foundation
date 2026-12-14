@@ -151,7 +151,7 @@ fi
 ### 协调器、MCP 与宿主机工具
 
 - **MCP 与连接器：** 通过 `/api/mcp/*` 与 `/api/connectors/*` 管理驻留 MCP 客户端、响应 [MCP 人工输入](mcp.md#human-input-from-mcp-servers) 与 OAuth 连接器。
-- **宿主机文件、Git 与终端：** 开启计算机共享时，可通过 `/api/files/*`、`/api/git/*`、`/api/terminals/*` 操作本地资源。
+- **宿主机文件、Git 与终端：** 开启计算机共享时，可浏览文件（`GET /api/host/files`）、查看 Git 差异（`GET /api/host/git/diff`）和打开终端（`POST /api/host/terminals`）。
 
 ## 记忆观测
 

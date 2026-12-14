@@ -151,7 +151,7 @@ Read and resolve agent-posted items via `/api/inbox/*` (see [Read your Inbox](we
 ### Coordinators, MCP, and Host tools
 
 - **MCP & Connectors:** Inspect/close retained MCP clients, answer [MCP human input](mcp.md#human-input-from-mcp-servers), and manage OAuth Connectors via `/api/mcp/*` and `/api/connectors/*`.
-- **Host Files, Git, & Terminal:** When computer sharing is enabled, browse files (`/api/files/*`), inspect Git diffs (`/api/git/*`), and open terminals (`/api/terminals/*`).
+- **Host Files, Git, & Terminal:** When computer sharing is enabled, browse files (`GET /api/host/files`), inspect Git diffs (`GET /api/host/git/diff`), and open terminals (`POST /api/host/terminals`).
 
 ## Memory observation
 

@@ -1,6 +1,6 @@
 ---
 title: Operate the Service
-description: Run control and worker roles at scale, verify readiness probes, execute zero-downtime database migrations, back up state, and tune outbox delivery.
+description: Scale control and worker roles, verify readiness, follow release-specific upgrade notes, back up state, and tune outbox delivery.
 ---
 
 Pass `--config service.toml` **before** every `a13n-service` subcommand using the deployment's shared stores and encryption keys.

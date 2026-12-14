@@ -196,6 +196,10 @@
       "type": "string",
       "pattern": "^https?://"
     },
+    "controlUrl": {
+      "type": "string",
+      "pattern": "^$|^https?://"
+    },
     "trustedProxies": {
       "type": "array",
       "items": {

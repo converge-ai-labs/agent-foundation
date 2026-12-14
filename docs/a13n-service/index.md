@@ -72,7 +72,7 @@ Service is built for production enterprise operations:
 
 - **Identity & RBAC:** Control access using fine-grained [Organization and Workspace roles](identity.md).
 - **Configuration:** Connect external PostgreSQL clusters, Redis caches, S3-compatible object storage, and egress proxies via [Configuration](configuration.md).
-- **High availability & operations:** Scale stateless control nodes and worker pools independently, perform zero-downtime upgrades, and configure automated backups via [Operations](operations.md).
+- **High availability & operations:** Scale stateless control nodes and worker pools independently and configure automated backups. For supported upgrade paths, follow the release-specific guidance linked from [Operations](operations.md).
 - **Monitoring & telemetry:** Audit token consumption, request latency, and distributed traces using OpenTelemetry collectors via [Monitoring](monitoring.md).
 - **API reference:** Review endpoints, schemas, and error codes in the [API reference](api-reference/index.md).
 

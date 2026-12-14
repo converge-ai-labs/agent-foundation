@@ -9,6 +9,7 @@ data:
     host = "0.0.0.0"
     port = 8000
     public_url = {{ .Values.publicUrl | toJson }}
+    control_url = {{ default (printf "http://%s-control:8000" (include "a13n.name" .)) .Values.controlUrl | toJson }}
     {{- with .Values.trustedProxies }}
     trusted_proxies = {{ toJson . }}
     {{- end }}

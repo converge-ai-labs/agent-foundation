@@ -275,7 +275,17 @@ def test_rendered_configuration_and_generated_secret_are_valid_settings(
     assert settings.database.auto_migrate is False
     assert settings.objects.backend == backend
     assert settings.server.public_url == public_url
+    assert settings.server.control_url == "http://a13n-a13n-control:8000"
     assert settings.objects.addressing_style is None
+
+
+@helm
+def test_control_url_override_preserves_public_url():
+    documents = render(*LOCAL, "--set-string", "controlUrl=https://control.example.com")
+    config = next(d for d in documents if d["kind"] == "ConfigMap")["data"]["service.toml"]
+    server = tomllib.loads(config)["server"]
+    assert server["control_url"] == "https://control.example.com"
+    assert server["public_url"] == "http://127.0.0.1:8080"
 
 
 @helm
@@ -318,10 +328,15 @@ def test_roles_share_one_image_and_start_after_the_migration_job():
         "a13n-service:local"
     }
     assert all(pod["enableServiceLinks"] is False for pod in pods)
-    assert job["spec"]["template"]["spec"]["containers"][0]["args"][-1] == "migrate"
+    migration = job["spec"]["template"]["spec"]["containers"][0]
+    assert migration["args"][-1] == "migrate"
+    assert all(entry["name"] != "A13N_DATABASE__AUTO_MIGRATE" for entry in migration.get("env", []))
     for role in ("control", "worker"):
         pod = deployments[f"a13n-a13n-{role}"]["spec"]["template"]["spec"]
-        assert pod["containers"][0]["args"][-2:] == ["--role", role]
+        container = pod["containers"][0]
+        assert container["args"][-2:] == ["--role", role]
+        env = {entry["name"]: entry.get("value") for entry in container.get("env", [])}
+        assert env.get("A13N_DATABASE__AUTO_MIGRATE") == ("false" if role == "control" else None)
         assert "migrate --check" in pod["initContainers"][0]["args"][0]
     assert set(deployments) == {"a13n-a13n-control", "a13n-a13n-worker"}
     control = next(d for d in documents if d["kind"] == "Service" and d["metadata"]["name"] == "a13n-a13n-control")
@@ -431,7 +446,7 @@ def test_shutdown_grace_applies_to_both_roles(seconds):
     deployments = [d for d in render(*arguments) if d["kind"] == "Deployment"]
     assert len(deployments) == 2
     for deployment in deployments:
-        assert deployment["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] == (seconds or 60)
+        assert deployment["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] == (seconds or 420)
 
 
 @helm
@@ -523,6 +538,7 @@ def test_extra_service_labels_do_not_change_workloads_or_selectors():
 @pytest.mark.parametrize(
     "values,field",
     [
+        ({"controlUrl": "redis://control.example.com"}, "controlUrl"),
         ({"terminationGracePeriodSeconds": 0}, "terminationGracePeriodSeconds"),
         ({"terminationGracePeriodSeconds": 1.5}, "terminationGracePeriodSeconds"),
         ({"serviceAccount": {"create": False}}, "name"),
@@ -925,6 +941,7 @@ def test_managed_collector_is_singleton_private_and_uses_protected_persistent_st
     env = {entry["name"]: entry.get("value") for entry in writer["env"]}
     assert json.loads(env["A13N_MONITORING__COLLECTORS"])["vmagent"]["writer"] is True
     assert env["A13N_SERVER__HOST"] == "127.0.0.1"
+    assert env["A13N_DATABASE__AUTO_MIGRATE"] == "false"
     assert "-httpListenAddr=127.0.0.1:8429" in vmagent["args"]
     assert "-remoteWrite.url=http://prometheus:9090/api/v1/write" in vmagent["args"]
     assert "-remoteWrite.bearerTokenFile=/etc/vmagent/token/token" in vmagent["args"]

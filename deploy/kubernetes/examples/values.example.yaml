@@ -69,8 +69,8 @@ resources:
   limits:
     cpu: "2"
     memory: 2Gi
-# Increase with Service shutdown_timeout or worker drain_seconds settings.
-terminationGracePeriodSeconds: 60
+# Adjust when increasing HTTP, worker, or retained-tool shutdown timeouts.
+terminationGracePeriodSeconds: 420
 
 # Optional Chromium and VNC workloads. If enabled, first create this namespace
 # and select a suitable StorageClass. Kubernetes 1.32+ and NetworkPolicy enforcement are required.
