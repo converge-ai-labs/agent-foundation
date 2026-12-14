@@ -104,7 +104,7 @@ def test_pydantic_ai_dependencies_pin_the_reviewed_minor_line(manifest: str) -> 
         if re.match(r"pydantic-ai(?:-slim)?(?:\[|[<>=!~;\s]|$)", requirement)
     ]
     assert len(requirements) == 1
-    assert re.fullmatch(r"pydantic-ai(?:-slim)?(?:\[[^\]]+\])?==2\.79\.\*", requirements[0])
+    assert re.fullmatch(r"pydantic-ai(?:-slim)?(?:\[[^\]]+\])?==2\.81\.\*", requirements[0])
 
 
 def copy_release_files(destination: Path, *, full_locks: bool = False) -> None:
@@ -858,6 +858,49 @@ def test_changed_harness_pin_consumers_supports_patch_minor_major_and_rc(
     assert push_res == expected
     assert dispatch_res == ()
     assert pr_res == expected
+
+
+@pytest.mark.parametrize("pin_on_base", [True, False], ids=["base-only-pin", "earlier-pr-pin"])
+def test_changed_harness_pin_consumers_on_pull_request_synchronize(tmp_path: Path, pin_on_base: bool) -> None:
+    from scripts.release_version import changed_harness_pin_consumers
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", *args],
+            cwd=tmp_path,
+            text=True,
+        ).strip()
+
+    git("init", "--quiet", "--initial-branch=main")
+    release_pins = tmp_path / "release-dependencies.toml"
+    initial = (REPOSITORY_ROOT / release_pins.name).read_text(encoding="utf-8")
+    release_pins.write_text(initial, encoding="utf-8")
+    git("add", release_pins.name)
+    git("commit", "--quiet", "-m", "Initial release pins")
+    git("branch", "pull-head")
+
+    if not pin_on_base:
+        git("switch", "--quiet", "pull-head")
+    updated = initial
+    for dep in ("a13n-harness", "a13n-stream-protocol"):
+        updated = _replace_dep_text(updated, "a13n-harness-ui", dep, "==4.5.6")
+    release_pins.write_text(updated, encoding="utf-8")
+    git("commit", "--quiet", "-am", "Update Harness UI pins")
+
+    if pin_on_base:
+        git("switch", "--quiet", "pull-head")
+    readme = tmp_path / "README.md"
+    readme.write_text("Initial pull request documentation.\n", encoding="utf-8")
+    git("add", readme.name)
+    git("commit", "--quiet", "-m", "Add documentation")
+    before = git("rev-parse", "HEAD")
+    readme.write_text("Updated pull request documentation.\n", encoding="utf-8")
+    git("commit", "--quiet", "-am", "Update documentation")
+    git("switch", "--quiet", "main")
+    git("merge", "--quiet", "--no-ff", "--no-edit", "pull-head")
+
+    expected = () if pin_on_base else ("a13n-harness-ui",)
+    assert changed_harness_pin_consumers(tmp_path, event_name="pull_request", before_push=before) == expected
 
 
 def test_changed_harness_pin_consumers_handles_initial_file_and_invalid_pins(

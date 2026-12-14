@@ -18,9 +18,11 @@ from typing import Literal, Protocol, cast
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 from pydantic_ai import ModelSettings
 from pydantic_ai.messages import (
+    CompactionPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    NativeToolCallPart,
     SystemPromptPart,
     TextPart,
     ToolCallPart,
@@ -82,6 +84,20 @@ class _CompactionState(BaseModel):
     disposition: Literal["applied", "skipped"]
     restoration_pending: bool = False
     completion_emitted: bool = False
+    remote_history_detached: bool = False
+
+    @classmethod
+    def for_result(
+        cls, basis: CompactionBasis, disposition: Literal["applied", "skipped"], previous: _CompactionState | None
+    ) -> _CompactionState:
+        return cls(
+            operation_id=basis.operation_id,
+            basis_digest=basis.digest,
+            disposition=disposition,
+            restoration_pending=disposition == "applied",
+            remote_history_detached=disposition == "applied"
+            or (previous is not None and previous.remote_history_detached),
+        )
 
 
 class CompactionBasis(BaseModel):
@@ -282,6 +298,17 @@ class CompactionModelRequest(Protocol):
         ...
 
 
+def _validated_compaction_summary(response: ModelResponse) -> str:
+    if response.state != "complete" or response.finish_reason not in (None, "stop"):
+        raise DefinitionError("Compaction returned an unfinished response.", code="compaction_summary_invalid")
+    if any(isinstance(part, (ToolCallPart, NativeToolCallPart)) for part in response.parts):
+        raise DefinitionError("Compaction returned tool calls.", code="compaction_summary_invalid")
+    summary = "\n\n".join(part.content for part in response.parts if isinstance(part, TextPart)).strip()
+    if not summary:
+        raise DefinitionError("Compaction returned an empty summary.", code="compaction_summary_invalid")
+    return summary
+
+
 async def generate_compaction(
     input: CompactionInput,
     request: CompactionModelRequest,
@@ -306,12 +333,7 @@ async def generate_compaction(
                 raise
             await sleep(_compaction_retry_delay(attempt))
             continue
-        if any(isinstance(part, ToolCallPart) for part in response.parts):
-            raise DefinitionError("Compaction returned a function-tool call.", code="compaction_summary_invalid")
-        summary = "\n\n".join(part.content for part in response.parts if isinstance(part, TextPart)).strip()
-        if not summary:
-            raise DefinitionError("Compaction returned an empty summary.", code="compaction_summary_invalid")
-        return CompactionResult.from_summary(input.basis, summary)
+        return CompactionResult.from_summary(input.basis, _validated_compaction_summary(response))
     raise AssertionError("unreachable")
 
 
@@ -404,12 +426,7 @@ def _prepare_compaction(
             tail=_detached_compaction_tail(basis, messages),
             next_request=next_request,
         )
-    return replacement, _CompactionState(
-        operation_id=basis.operation_id,
-        basis_digest=basis.digest,
-        disposition=disposition,
-        restoration_pending=disposition == "applied",
-    )
+    return replacement, _CompactionState.for_result(basis, disposition, previous)
 
 
 def compaction_tail(basis: CompactionBasis, messages: Sequence[ModelMessage]) -> list[ModelMessage]:
@@ -420,7 +437,24 @@ def compaction_tail(basis: CompactionBasis, messages: Sequence[ModelMessage]) ->
 
 
 def _detached_compaction_tail(basis: CompactionBasis, messages: Sequence[ModelMessage]) -> list[ModelMessage]:
-    return list(decode_messages(encode_messages(messages[basis.prefix_length :])))
+    tail = list(decode_messages(encode_messages(messages[basis.prefix_length :])))
+    # An old remote response includes the replaced prefix, even if its local reply survives.
+    for message in tail:
+        if isinstance(message, ModelResponse):
+            message.provider_response_id = None
+            if message.provider_details:
+                message.provider_details.pop("conversation_id", None)
+                message.provider_details.pop("compaction", None)
+            # A retained provider compaction item independently replaces all history before it.
+            # Keep readable text, without its provider boundary or opaque copy of the old prefix.
+            parts = []
+            for part in message.parts:
+                if not isinstance(part, CompactionPart):
+                    parts.append(part)
+                elif part.content:
+                    parts.append(TextPart(part.content))
+            message.parts = parts
+    return tail
 
 
 def apply_compaction(

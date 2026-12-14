@@ -658,6 +658,7 @@ function ToolOperation({ tool }: { tool: ToolView }) {
 function toolState(phase: string) {
   if (phase === "Failed") return "failed";
   if (phase === "Result received") return "done";
+  if (phase === "Skipped") return "skipped";
   return "running";
 }
 

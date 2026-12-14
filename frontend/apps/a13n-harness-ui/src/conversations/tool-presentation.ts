@@ -225,21 +225,23 @@ export function describeTool(tool: ToolView) {
     tool.resultParts !== undefined ||
     tool.resultOmitted;
   let phase =
-    tool.retry || tool.outcome === "retried"
-      ? "Retry requested"
-      : tool.outcome === "interrupted"
-        ? "Interrupted"
-        : failed
-          ? tool.outcome === "denied"
-            ? "Denied"
-            : "Failed"
-          : hasResult
-            ? "Result received"
-            : tool.stopped
-              ? "No result recorded"
-              : tool.inputComplete
-                ? "Awaiting result"
-                : "Receiving input";
+    tool.outcome === "skipped"
+      ? "Skipped"
+      : tool.retry || tool.outcome === "retried"
+        ? "Retry requested"
+        : tool.outcome === "interrupted"
+          ? "Interrupted"
+          : failed
+            ? tool.outcome === "denied"
+              ? "Denied"
+              : "Failed"
+            : hasResult
+              ? "Result received"
+              : tool.stopped
+                ? "No result recorded"
+                : tool.inputComplete
+                  ? "Awaiting result"
+                  : "Receiving input";
   const pending = phase === "Receiving input" || phase === "Awaiting result";
   let label = tool.name || "Tool";
   let generatedLabel = true;
@@ -642,7 +644,9 @@ export function describeTool(tool: ToolView) {
     hasResult &&
     !tool.retry &&
     !tool.failure &&
-    !["failed", "denied", "interrupted", "retried"].includes(tool.outcome ?? "")
+    !["failed", "denied", "interrupted", "retried", "skipped"].includes(
+      tool.outcome ?? "",
+    )
   ) {
     if (executionReceipt) phase = "Moved to background";
     else if (result.accepted === false) phase = "Not accepted";
@@ -903,6 +907,7 @@ export const MAX_ACTIVITY_TOOLS = 16;
 export type ActivityKind =
   "explore" | "shell" | "web" | "edit" | "work" | "subagents" | "executions";
 export function activityKind(tool: ToolView): ActivityKind | undefined {
+  if (tool.outcome === "skipped") return undefined;
   if (executionTools.has(tool.name)) return "executions";
   if (
     [

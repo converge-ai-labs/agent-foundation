@@ -7,7 +7,7 @@ from copy import copy, deepcopy
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from hashlib import sha256
-from typing import Protocol
+from typing import Protocol, cast
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
@@ -26,6 +26,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.settings import ModelSettings, merge_model_settings
 
 from a13n_harness.content import (
     ContentItem,
@@ -305,6 +306,13 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(position="innermost")
 
+    async def prepare_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        # Foreground or background replacement may have committed since the before hook;
+        # resolve defaults against the actual attempt model, including on fallback.
+        return await _detach_compacted_remote_history(ctx, request_context)
+
     async def before_model_request(
         self,
         ctx: RunContext[AgentContext],
@@ -387,6 +395,26 @@ async def _project_model_context(
     projection = await projection_handler(request)
     _validate_projection(projection, request)
     return replace(projection, _confirmations=tuple(request._notices.confirmations))
+
+
+async def _detach_compacted_remote_history(
+    ctx: RunContext[AgentContext], request: ModelRequestContext
+) -> ModelRequestContext:
+    from a13n_harness.compaction import COMPACTION_CAPABILITY_ID, _CompactionState
+
+    effective = merge_model_settings(request.model.settings, request.model_settings) or {}
+    previous_id = effective.get("openai_previous_response_id")
+    overrides = {
+        key: None for key in ("openai_conversation_id", "xai_previous_response_id") if effective.get(key) is not None
+    }
+    if previous_id is not None and previous_id != "auto":
+        overrides["openai_previous_response_id"] = None
+    if not overrides:
+        return request
+    state = await ctx.deps.state.read(COMPACTION_CAPABILITY_ID, _CompactionState, version="1")
+    if state is None or not state.remote_history_detached:
+        return request
+    return replace(request, model_settings=merge_model_settings(request.model_settings, cast(ModelSettings, overrides)))
 
 
 def _projection_boundary(active: list[ModelMessage], outgoing: list[ModelMessage]) -> ModelRequest | None:

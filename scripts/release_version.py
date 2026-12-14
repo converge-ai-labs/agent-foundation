@@ -276,7 +276,8 @@ def _git_file_exists(root: Path, revision: str, path: Path) -> bool:
 
 
 def _resolve_diff_revisions(root: Path, *, event_name: str, before_push: str) -> tuple[str, str] | None:
-    if event_name == "push" or (event_name in {"", "pull_request"} and before_push):
+    # A synchronized PR's `before` is the old PR head, not its base.
+    if event_name == "push" or (event_name == "" and before_push):
         if not re.fullmatch(r"[0-9a-f]{40}", before_push) or before_push == "0" * 40:
             return None
         is_ancestor = subprocess.run(

@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,7 +19,9 @@ from a13n_service.resources.models.routes import router as models_router
 from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.runs import checkpoints
 from a13n_service.runs.admission import CallContext
-from a13n_service.runs.execute import _Attempt
+from a13n_service.runs.attempts import AttemptControl, renew
+from a13n_service.runs.claim import claim
+from a13n_service.runs.execute import _Attempt, execute
 from a13n_service.runs.routes import router as runs_router
 from a13n_service.runs.seal import LeaseExpirer
 from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow, UsageRecordRow
@@ -24,7 +29,7 @@ from a13n_service.tenancy.organization_routes import router as organizations_rou
 from a13n_service.tenancy.tables import GrantRow
 from sqlalchemy import delete, select, update
 
-from .conftest import domain_http
+from .conftest import ScriptedModel, domain_http
 
 pytestmark = pytest.mark.anyio
 
@@ -422,23 +427,49 @@ async def test_the_session_stream_carries_live_output(executing, scripted_model,
         assert runs_kit.texts(after[-1][2]) == [("user", "stream this"), ("assistant", "Streaming reply")]
 
 
-async def test_a_run_stops_when_its_principal_loses_authority(executing, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
-    agent = await runs_kit.create_agent(executing, scripted_model)
-    scripted_model.say("never sent", gate=asyncio.Event())
-    run_id = (await runs_kit.start_thread(executing, agent, "revoke me"))["run"]["id"]
-    await scripted_model.request()
-    async with transaction(executing.runtime.storage) as session:
-        await session.execute(delete(GrantRow).where(GrantRow.principal_id == executing.tenant.principal_id))
+@asynccontextmanager
+async def _run_until_authority_poll(
+    service: SimpleNamespace, scripted_model: ScriptedModel, runs_kit: SimpleNamespace, prompt: str
+) -> AsyncIterator[str]:
+    """Let the test revoke authority during a model call, then drive one real supervisor poll."""
+    runtime = service.runtime
+    agent = await runs_kit.create_agent(service, scripted_model)
+    gate = asyncio.Event()
+    scripted_model.say("never sent", gate=gate)
+    run_id = (await runs_kit.start_thread(service, agent, prompt))["run"]["id"]
+    seconds = runtime.settings.worker.lease_seconds
+    deadline = asyncio.get_running_loop().time() + seconds
+    (lease,) = await claim(runtime, worker_id="worker-test", worker_build="test", limit=1)
+    assert lease.run_id == run_id
+    control = AttemptControl(deadline=deadline)
+    attempt = asyncio.create_task(execute(runtime, lease, control))
+    try:
+        await scripted_model.request()
+        yield run_id
+        async with asyncio.timeout(20):
+            stops, _ = await renew(
+                runtime.supervisor_storage or runtime.storage, runtime.access, [lease], extend=(), seconds=seconds
+            )
+            assert lease.attempt_id in stops, stops
+            control.stop(stops[lease.attempt_id])
+            await attempt
+    finally:
+        if not attempt.done() and not attempt.cancelling():
+            attempt.cancel()
+        gate.set()
+        await asyncio.gather(attempt, return_exceptions=True)
+
+
+async def test_a_run_stops_when_its_principal_loses_authority(runs_http, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+    service = runs_http
+    async with _run_until_authority_poll(service, scripted_model, runs_kit, "revoke me") as run_id:
+        async with transaction(service.runtime.storage) as session:
+            await session.execute(delete(GrantRow).where(GrantRow.principal_id == service.tenant.principal_id))
     # The API no longer admits this principal either, so the run is read from the database.
-    async with asyncio.timeout(20):
-        while True:
-            async with transaction(executing.runtime.storage) as session:
-                run = await session.get(RunRow, run_id)
-                assert run is not None
-                if run.status in runs_kit.SEALED:
-                    break
-            await asyncio.sleep(0.005)
-    assert run.status == "failed" and run.failure == {
+    async with transaction(service.runtime.storage) as session:
+        run = await session.get(RunRow, run_id)
+    assert run is not None and run.status == "failed"
+    assert run.failure == {
         "code": "authority_revoked",
         "message": "The run's principal can no longer run it",
     }
@@ -471,13 +502,11 @@ async def _archive(service) -> None:  # type: ignore[no-untyped-def]
     assert archived.status_code == 200, archived.text
 
 
-async def test_archiving_the_workspace_stops_its_running_runs(executing, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
-    agent = await runs_kit.create_agent(executing, scripted_model)
-    scripted_model.say("never sent", gate=asyncio.Event())
-    run_id = (await runs_kit.start_thread(executing, agent, "archive me"))["run"]["id"]
-    await scripted_model.request()
-    await _archive(executing)
-    run = await runs_kit.sealed(executing, run_id)
+async def test_archiving_the_workspace_stops_its_running_runs(runs_http, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+    service = runs_http
+    async with _run_until_authority_poll(service, scripted_model, runs_kit, "archive me") as run_id:
+        await _archive(service)
+    run = await runs_kit.get_run(service, run_id)
     assert (run["status"], run["failure"]["code"]) == ("failed", "authority_revoked"), run
 
 
