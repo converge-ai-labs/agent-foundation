@@ -33,6 +33,7 @@ from a13n_harness_ui.live import HarnessUiSummaryHub, RootOperationNotice
 from a13n_harness_ui.notification_origin import origin_browser
 from a13n_harness_ui.notifications import reply_brief
 from a13n_harness_ui.root_run import RootRunCoordinator
+from a13n_harness_ui.schedules.models import ScheduleError, ScheduleOrigin
 from a13n_harness_ui.storage import LocalStore, ThreadConfigurationMutation
 from a13n_harness_ui.storage.bot_inbox import serialize_batch
 from a13n_harness_ui.surfaces import (
@@ -610,7 +611,67 @@ class BotController:
         """Produce Heartbeats independently of direct human input and Run settlement."""
         await self.reconcile_policy(now=now)
 
-    async def _admit(self, item: BotInput, prompt: RunInputValue) -> bool:
+    async def deliver_schedule(self, origin: ScheduleOrigin, text: str) -> None:
+        """Deliver to Bot, settling immediately when steering into another native Run."""
+        await self.introduce_workspace()
+        async with self._lock:
+            source = await self._configurations.current()
+            if source is None or not source.document.webui.bot.enabled:
+                raise ScheduleError("Enable Bot before running this Schedule.", code="bot_disabled")
+            if source.bot_model_id is None:
+                raise ScheduleError("Configure a Bot Model before running this Schedule.", code="bot_model_missing")
+            if not self._owned:
+                raise ScheduleError("Bot automation is not available yet.", code="bot_unavailable")
+            if (await self._store.bot.state()).paused:
+                raise ScheduleError("Resume Bot before running this Schedule.", code="bot_paused")
+            await self._threads.bot_thread()
+            if (
+                await self._projections.detail(BOT_THREAD_ID)
+            ).deferred_requests or await self._store.schedules.has_pending_question(BOT_THREAD_ID):
+                raise ScheduleError("Bot has a decision waiting.", code="schedule_busy")
+            active = await self._runs.active(BOT_THREAD_ID)
+            if active is not None:
+                async with self._store.schedules.bot_steering(origin):
+                    try:
+                        result = await self._runs.steer(receipt_id=active.receipt.receipt_id, message=text)
+                    except HarnessUiError as exc:
+                        if exc.code not in {"root_receipt_missing", "root_not_running"}:
+                            raise
+                        raise ScheduleError("Bot cannot accept the scheduled input.", code="schedule_busy") from exc
+                    if not result.accepted:
+                        raise ScheduleError("Bot cannot accept the scheduled input.", code="schedule_busy")
+                    await self._store.schedules.settle(
+                        origin,
+                        receipt_id=None,
+                        outcome="succeeded",
+                        now=datetime.now(UTC),
+                        reason="steered",
+                        steered_thread_id=BOT_THREAD_ID,
+                    )
+                return
+            if any(
+                item.state in {"dispatching", "admitted"} or (item.source == "user" and item.state == "queued")
+                for item in await self._store.bot.inputs(pending_only=True)
+            ):
+                raise ScheduleError("Bot already has work waiting.", code="schedule_busy")
+            item = BotInput(
+                input_id=origin.occurrence_id,
+                source="automatic",
+                text=text,
+                created_at=datetime.now(UTC),
+                state="dispatching",
+            )
+            await self._store.bot_inbox.retain_schedule(origin.occurrence_id, text)
+            try:
+                await self._store.bot.retain(item)
+                await self._admit(item, text, schedule_origin=origin)
+            finally:
+                with CancelScope(shield=True):
+                    await self._store.bot_inbox.discard_schedule(origin.occurrence_id)
+
+    async def _admit(
+        self, item: BotInput, prompt: RunInputValue, *, schedule_origin: ScheduleOrigin | None = None
+    ) -> bool:
         try:
             receipt = await self._runs.submit_prompt(
                 thread_id=BOT_THREAD_ID,
@@ -619,13 +680,15 @@ class BotController:
                 ingress="connector" if item.source == "connector" else "system" if item.source != "user" else None,
                 reject_deferred=True,
                 bot_input=True,
+                reject_waiting_goal=schedule_origin is not None,
+                schedule_origin=schedule_origin,
             )
         except HarnessUiError as exc:
             if exc.code in {"thread_run_active", "thread_deferred_pending"}:
                 await self._store.bot.save_input(item.model_copy(update={"state": "discarded", "error": str(exc)}))
             else:
                 await self._save_interrupted(item, str(exc))
-            if item.source == "user":
+            if item.source == "user" or schedule_origin is not None:
                 raise
             return False
         except BaseException:

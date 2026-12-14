@@ -31,6 +31,7 @@ from a13n_harness_ui.model_controls import ModelControlSelection
 from a13n_harness_ui.model_fast import FastControl, FastState
 from a13n_harness_ui.model_reasoning_mode import ReasoningModeControl
 from a13n_harness_ui.model_thinking import ThinkingControl
+from a13n_harness_ui.schedules.models import ScheduleOrigin
 from a13n_harness_ui.storage import ThreadConfigurationPatch as StoredThreadConfigurationPatch
 from a13n_harness_ui.storage.contracts import (
     DIRECTORY_FIELDS,
@@ -197,6 +198,8 @@ class ThreadSummary(SurfaceModel):
     app_id: str | None = None
     app_key: str | None = None
     hidden: bool = False
+    schedule_id: str | None = None
+    schedule_occurrence_id: str | None = None
     role: ThreadRole = "ordinary"
     auto_followup: bool | None = None
     unarchived_worker_count: int | None = Field(default=None, ge=0)
@@ -429,6 +432,8 @@ class TranscriptTurn(SurfaceModel):
     """One ordinary input and its execution, including steering and resumes."""
 
     turn_id: str
+    schedule_origin: ScheduleOrigin | None = None
+    schedule_quiet: bool = False
     content_revision: str | None = None
     input_position: int = Field(ge=0)
     end_position: int = Field(ge=0)
@@ -569,6 +574,7 @@ class RootOperationSummary(SurfaceModel):
 
 
 class RootOperationView(SurfaceModel):
+    schedule_origin: ScheduleOrigin | None = None
     receipt: RootRunReceipt
     status: RootOperationStatus
     run_id: str | None = Field(default=None, min_length=1, max_length=80)
@@ -1078,6 +1084,7 @@ class ThreadDeletionActiveItem(SurfaceModel):
 
 
 class ThreadDeletionPreview(SurfaceModel):
+    schedule_count: int = 0
     thread_id: str = Field(min_length=1, max_length=128)
     expected_version: int = Field(ge=1)
     role: ThreadRole

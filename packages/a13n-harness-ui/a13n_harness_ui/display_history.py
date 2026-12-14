@@ -16,6 +16,8 @@ from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 
+from a13n_harness_ui.schedules.models import ScheduleOrigin
+
 _STATE_KEY = "a13n.harness-ui.display-history"
 _COMPLETED_KEY = "a13n.harness-ui.completed"
 _OBSERVATION_JSON = TypeAdapter(dict[str, Any])
@@ -172,7 +174,14 @@ class DisplayPublication:
 class DisplayHistoryCollector:
     """Fold producer observations synchronously; publication never owns capture."""
 
-    def __init__(self, model_history: Sequence[ModelMessage], saved: DisplayHistory | None = None) -> None:
+    def __init__(
+        self,
+        model_history: Sequence[ModelMessage],
+        saved: DisplayHistory | None = None,
+        *,
+        schedule_origin: ScheduleOrigin | None = None,
+    ) -> None:
+        self._schedule_origin = schedule_origin
         self.saved = saved if saved is not None else import_display_history(model_history)
         self._pending_response = self.saved.pending_response
         self._resume_group_assigned = False
@@ -284,11 +293,33 @@ class DisplayHistoryCollector:
         self._observation_bytes = 0
         self._reset = True
 
-    def capture(self, history: Sequence[ModelMessage] = (), *, completed: bool = False) -> DisplayHistory:
+    def capture(
+        self,
+        history: Sequence[ModelMessage] = (),
+        *,
+        completed: bool = False,
+        schedule_quiet: bool = False,
+    ) -> DisplayHistory:
         if self.fold is None:
             return self.saved.model_copy(deep=True)
         frozen = self.fold.capture_delta()
         self._captured.update((item.id, item) for item in frozen.items)
+        if self._schedule_origin is not None:
+            origin = self._schedule_origin.model_dump(mode="json")
+            input_item = next(
+                (item for item in self._captured.values() if item.content.get("schedule_origin") == origin),
+                None,
+            )
+            if input_item is None:
+                base = self.saved.items[-1].ordinal if self.saved.items else 0
+                input_item = next(
+                    (item for item in self._captured.values() if item.ordinal > base and ordinary_input(item)), None
+                )
+            if input_item is not None:
+                content = {**input_item.content, "schedule_origin": origin}
+                if schedule_quiet:
+                    content["schedule_quiet"] = True
+                self._captured[input_item.id] = input_item.model_copy(update={"content": content})
         items = tuple(self._captured.values())
         marks = set(self.saved.completed)
         last_input = next((item.ordinal for item in reversed(items) if ordinary_input(item)), 0)

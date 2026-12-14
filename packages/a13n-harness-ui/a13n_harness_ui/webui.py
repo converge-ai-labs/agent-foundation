@@ -208,6 +208,7 @@ from a13n_harness_ui.page_presence import (
 )
 from a13n_harness_ui.push_models import PushConfiguration, PushSubscriptionInput, PushSubscriptionView, PushTestResult
 from a13n_harness_ui.saved_output_models import SavedChildOutputPage, SavedOutputTarget, SavedOutputView
+from a13n_harness_ui.schedules.webui_routes import register_schedule_routes
 from a13n_harness_ui.setup import EnvironmentReadiness, SetupStatus
 from a13n_harness_ui.share_models import (
     ShareAccess,
@@ -866,6 +867,8 @@ def create_webui(
         elif code in {
             "host_files_partial_failure",
             "thread_run_active",
+            "schedule_busy",
+            "schedule_active",
             "thread_archived",
             "thread_exists",
             "thread_interaction_expired",
@@ -904,6 +907,7 @@ def create_webui(
             status = 429
         elif code in {
             "app_not_ready",
+            "schedule_unavailable",
             "app_stopping",
             "host_git_unavailable",
             "host_terminal_unavailable",
@@ -2865,6 +2869,8 @@ def create_webui(
             stop_active=stop_active,
         )
 
+    register_schedule_routes(server, lambda: app().schedules())
+
     @server.get("/api/threads/{thread_id}", response_model=ThreadDetail)
     async def thread(thread_id: str) -> ThreadDetail:
         return await app().get_thread(thread_id)
@@ -3381,7 +3387,7 @@ def create_webui(
     @guest.get("/operations/{receipt_id}", response_model=RootOperationView)
     async def shared_operation(share_id: str, receipt_id: str) -> RootOperationView:
         grant = await app().sharing.active(share_id)
-        operation = await app().get_root_operation(receipt_id)
+        operation = await app().get_root_operation(receipt_id, guest=True)
         actions = tuple(
             action
             for action in operation.available_actions
@@ -3404,7 +3410,7 @@ def create_webui(
         operation = await app().get_root_operation(receipt_id)
         await app().sharing.thread(share_id, operation.receipt.thread_id, prompt=True)
         return await app().steer_root_operation(
-            receipt_id=receipt_id, message=document.input(), draft=document.draft, allow_acp_interrupt=False
+            receipt_id=receipt_id, message=document.input(), draft=document.draft, allow_acp_interrupt=False, guest=True
         )
 
     # Explicit read admission reuses the existing serializers and App operations.
@@ -3513,9 +3519,19 @@ def create_webui(
             "inbox",
             "memory",
             "usage",
-        } or (len(segments) == 2 and segments[0] in {"threads", "projects", "drafts"} and bool(segments[1]))
+            "schedules",
+        } or (
+            len(segments) == 2 and segments[0] in {"threads", "projects", "drafts", "schedules"} and bool(segments[1])
+        )
         recognized = recognized or (
             len(segments) >= 3 and all(segments[:3]) and (segments[0] == "apps" or segments[:2] == ["settings", "apps"])
+        )
+        recognized = recognized or (
+            len(segments) == 4
+            and segments[0] == "schedules"
+            and segments[2] == "runs"
+            and bool(segments[1])
+            and bool(segments[3])
         )
         recognized = recognized or (
             segments[0] == "share"

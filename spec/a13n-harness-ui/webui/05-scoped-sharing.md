@@ -4,7 +4,7 @@
 
 A sharing link grants temporary browser access to a Project or a root Thread scope. Guests participate in the same Thread and execution as the instance owner. The App owns grants, scope checks and existing execution; the browser presents a focused guest experience. Instance API keys retain administrative authority.
 
-Prompt guests are trusted collaborators. Their input uses the Thread's existing Agent, tools, Environment and approvals. A sharing scope limits browser navigation and API access; it does not sandbox Agent execution or constrain cross-Thread tools. The share panel explains this authority before creating a prompt link. [Projects and Environments](../04-projects-threads-and-environments.md) retains execution ownership.
+Prompt guests are trusted collaborators. Their input uses the Thread's existing Agent, Environment and approvals. Prompt guests can steer Runs that do not carry [owner Schedule tools](../16-schedules.md#tool-authority). A sharing scope limits browser navigation and API access; it does not sandbox Agent execution or constrain cross-Thread tools. The share panel explains this authority before creating a prompt link. [Projects and Environments](../04-projects-threads-and-environments.md) retains execution ownership.
 
 ## Grant and Lifecycle
 
@@ -15,6 +15,8 @@ The owner can inspect active grants, change permission without changing the link
 Links use a fragment credential, removed before mounting network consumers. Guest credentials are retained separately from the instance key and never replace it. Ordinary request URLs, page metadata and logs contain no key. Host/Origin admission remains governed by [listener access](../05-runtime-subagents-and-surfaces.md#http-startup-and-access).
 
 ## Scope and Permission
+
+Generated [Schedule roots and their children](../16-schedules.md#targets) are excluded from scoped Project and direct Thread sharing.
 
 Thread access includes the selected root and its child execution lineage. A Coordinator target also includes its directly owned workers and their child execution lineages. The grant follows the current role and ownership, including workers created later and workers of a target promoted after creation. Directly sharing a worker exposes that worker and its lineage only; its `coordinator_thread_id` is null in guest views, and the Coordinator and sibling workers are out of scope.
 

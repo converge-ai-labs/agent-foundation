@@ -231,3 +231,45 @@ it("manual retry replaces a hung connecting socket and resumed delivery wakes ve
   stop();
   transport.close();
 });
+
+it("delivers schedule invalidation and retained Run origin on the existing summary stream", () => {
+  const socket = mockWebSocket();
+  const transport = createTransport("test-key", vi.fn());
+  const receive = vi.fn();
+  transport.realtime.subscribe({
+    stream: "summary",
+    cursor: () => undefined,
+    state: vi.fn(),
+    receive,
+  });
+  socket().open();
+  const channel = socket().sent[1].channel;
+  const origin = {
+    schedule_id: "sch_review",
+    occurrence_id: "occ_review",
+    name_snapshot: "Review",
+  };
+  const schedule = {
+    kind: "schedule",
+    epoch: "epoch",
+    sequence: 4,
+    schedule_id: origin.schedule_id,
+    occurrence_id: origin.occurrence_id,
+  };
+  const notice = {
+    kind: "root_operation",
+    epoch: "epoch",
+    sequence: 5,
+    notice: {
+      receipt_id: "root_1",
+      status: "completed",
+      brief: "Reviewed",
+      schedule_origin: origin,
+    },
+  };
+  socket().frame(schedule, channel);
+  socket().frame(notice, channel);
+  expect(receive).toHaveBeenNthCalledWith(1, schedule);
+  expect(receive).toHaveBeenNthCalledWith(2, notice);
+  transport.close();
+});

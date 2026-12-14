@@ -13,6 +13,7 @@ import { newConversationPath } from "./new-conversation";
 import { conversationTitle } from "./local-input";
 import { refreshThreadLists } from "./queries";
 import { useResultTracker } from "./results";
+import { useScheduleSummary } from "../schedules/queries";
 import { useUnsentStore } from "./unsent";
 import styles from "./conversation.module.css";
 
@@ -20,6 +21,7 @@ export function canDeleteThread(thread: Schema<"ThreadSummary">) {
   return (
     thread.thread_id !== "thread_bot" &&
     !thread.parent_thread_id &&
+    !thread.schedule_id &&
     !thread.memory_scope &&
     thread.configuration.agent_source.kind !== "live"
   );
@@ -52,6 +54,8 @@ export function DeleteThread({
   const composers = useContext(ComposerDrafts);
   const results = useResultTracker();
   const unsent = useUnsentStore();
+  const attached =
+    useScheduleSummary(false).data?.by_thread_counts[thread.thread_id];
   const [previewRequested, setPreviewRequested] = useState(
     () =>
       thread.role === "coordinator" ||
@@ -237,6 +241,13 @@ export function DeleteThread({
       }
     >
       <ErrorNotice error={preview.error} retry={refreshPreview} />
+      {!!(preview.data?.schedule_count ?? attached?.total_count) && (
+        <p>
+          {t("Attached schedules to delete: {{total, number}}", {
+            total: preview.data?.schedule_count ?? attached?.total_count,
+          })}
+        </p>
+      )}
       {hasActive && (
         <div className={styles.deleteActiveSection}>
           <div className={styles.deleteActiveHeader}>

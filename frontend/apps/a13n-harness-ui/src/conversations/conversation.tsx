@@ -2,6 +2,7 @@ import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import { useThreadLinks } from "../native/thread-links";
 
 import { useConnectorOffers } from "../connectors/offers";
+import { scheduleHref } from "../schedules/queries";
 import { MessageBranchProvider } from "./message-branch";
 import { useReaderScrollbar } from "./reader-fades";
 import { configurationErrorKind } from "./configuration-conflict";
@@ -140,6 +141,22 @@ export function ConversationPage(props: {
 }) {
   const { threadId = "" } = useParams();
   const location = useLocation();
+  const thread = useThread(threadId === BOT_THREAD_ID ? "" : threadId).data
+    ?.thread;
+  if (thread?.schedule_id && thread.schedule_occurrence_id)
+    return (
+      <Navigate
+        to={{
+          pathname: scheduleHref(
+            thread.schedule_id,
+            thread.schedule_occurrence_id,
+          ),
+          search: location.search,
+          hash: location.hash,
+        }}
+        replace
+      />
+    );
   if (threadId === BOT_THREAD_ID)
     return (
       <Navigate
@@ -1753,6 +1770,7 @@ function ConversationContent({
                       !readOnly &&
                       thread.role === "ordinary" &&
                       !thread.parent_thread_id &&
+                      !thread.schedule_id &&
                       !thread.memory_scope &&
                       (thread.configuration.agent_source.kind === "agent" ||
                         thread.configuration.agent_source.kind === "app" ||

@@ -45,7 +45,7 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { matchPath, useLocation, useNavigate } from "react-router";
+import { Link, matchPath, useLocation, useNavigate } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -126,6 +126,11 @@ import { newConversationPath } from "../conversations/new-conversation";
 import { useNewDraftDetail } from "../conversations/new-draft-session";
 import { ComposerDrafts } from "../conversations/composer";
 import { conversationTitle } from "../conversations/local-input";
+import { AttachedSchedules } from "../schedules/actions";
+import { ScheduleEditor } from "../schedules/editor";
+import { fireTime } from "../schedules/format";
+import { scheduleHref, useOccurrence } from "../schedules/queries";
+import scheduleStyles from "../schedules/schedules.module.css";
 import { nativeLink, pageLink } from "../shell/page-links";
 import { OpenHostFile } from "../conversations/tool-call";
 import { useDebug } from "../shell/debug";
@@ -145,6 +150,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/new": "New chat",
   "/memory": "Memory",
   "/inbox": "Inbox",
+  "/schedules": "Schedules",
   "/drafts": "Drafts",
   "/usage": "Usage",
   "/archived": "Archived chats",
@@ -189,10 +195,33 @@ export function NativeWorkspace({
   const bot = useBot(botMode);
   const conversationId = matchPath("/threads/:threadId", location.pathname)
     ?.params.threadId;
-  const threadId = botMode ? BOT_THREAD_ID : conversationId;
+  const scheduled = matchPath(
+    "/schedules/:scheduleId/runs/:occurrenceId",
+    location.pathname,
+  )?.params;
+  const scheduledRun = useOccurrence(
+    scheduled?.scheduleId ?? "",
+    scheduled?.occurrenceId ?? "",
+  ).data;
+  const threadId = botMode
+    ? BOT_THREAD_ID
+    : (conversationId ?? scheduledRun?.thread_id ?? undefined);
+  const [attachTo, setAttachTo] = useState<string>();
   const thread = useThread(
     botMode && !bot.data?.thread ? "" : (threadId ?? ""),
   );
+  const scheduleTarget =
+    !!thread.data?.thread &&
+    !scheduled &&
+    !thread.data.thread.archived &&
+    !thread.data.thread.schedule_id &&
+    !thread.data.thread.memory_scope &&
+    !thread.data.thread.app_id &&
+    !thread.data.thread.parent_thread_id &&
+    thread.data.thread.role !== "worker" &&
+    !["live", "memory", "app"].includes(
+      thread.data.thread.configuration.agent_source.kind,
+    );
   const sideChat = useSideWorkspace(conversationId);
   const sideParent = thread.data?.thread;
   const sideAllowed =
@@ -1124,9 +1153,11 @@ export function NativeWorkspace({
           ? t("Draft")
           : PAGE_TITLES[location.pathname]
             ? t(PAGE_TITLES[location.pathname])
-            : matchPath("/projects/:projectId", location.pathname)
-              ? t("Project settings")
-              : t("Page not found"));
+            : location.pathname.startsWith("/schedules/")
+              ? t("Schedules")
+              : matchPath("/projects/:projectId", location.pathname)
+                ? t("Project settings")
+                : t("Page not found"));
   const ToolbarTitle = isWorkspace || threadId ? "h1" : "span";
   const { activeSkin } = useAppSkin();
   useEffect(() => {
@@ -1710,17 +1741,34 @@ export function NativeWorkspace({
                 <CoordinatorMark />
               )}
               <div className={styles.workspaceHeading}>
-                {resolvedProject && (
-                  <span
-                    className={styles.projectBreadcrumb}
-                    title={resolvedProject.name}
+                {scheduled && scheduledRun ? (
+                  <nav
+                    className={scheduleStyles.breadcrumb}
+                    aria-label={t("Run breadcrumbs")}
                   >
-                    <span>{resolvedProject.name}</span>
-                  </span>
+                    <Link to="/schedules">{t("Schedules")}</Link>
+                    <span aria-hidden="true">/</span>
+                    <Link to={scheduleHref(scheduledRun.schedule_id)}>
+                      {scheduledRun.name_snapshot}
+                    </Link>
+                    <span aria-hidden="true">/</span>
+                    <span>{fireTime(scheduledRun.due_at, i18n.language)}</span>
+                  </nav>
+                ) : (
+                  resolvedProject && (
+                    <span
+                      className={styles.projectBreadcrumb}
+                      title={resolvedProject.name}
+                    >
+                      <span>{resolvedProject.name}</span>
+                    </span>
+                  )
                 )}
-                <ToolbarTitle className={styles.workspaceTitle} title={title}>
-                  {title}
-                </ToolbarTitle>
+                {!(scheduled && scheduledRun) && (
+                  <ToolbarTitle className={styles.workspaceTitle} title={title}>
+                    {title}
+                  </ToolbarTitle>
+                )}
               </div>
               {isWorkspace &&
                 threadId &&
@@ -1744,7 +1792,7 @@ export function NativeWorkspace({
                 )}
               {isWorkspace && threadId && (
                 <>
-                  <ShareButton />
+                  {!scheduled && <ShareButton />}
                   <BackgroundToggle />
                   {monitorTargetId && (
                     <EnvironmentMonitor
@@ -1754,6 +1802,12 @@ export function NativeWorkspace({
                     />
                   )}
                 </>
+              )}
+              {scheduleTarget && threadId && (
+                <AttachedSchedules
+                  key={`schedules:${threadId}`}
+                  threadId={threadId}
+                />
               )}
               {profile}
               {botMode && (
@@ -1767,7 +1821,13 @@ export function NativeWorkspace({
                   >
                     <Notebook />
                   </Button>
-                  <BotActions />
+                  <BotActions
+                    onAddSchedule={
+                      scheduleTarget
+                        ? () => setAttachTo(BOT_THREAD_ID)
+                        : undefined
+                    }
+                  />
                 </>
               )}
               {sideAllowed && conversationId && (
@@ -1790,7 +1850,7 @@ export function NativeWorkspace({
                   <ChatCircleDots />
                 </Button>
               )}
-              {threadId && !botMode && !unavailableThread && (
+              {threadId && !botMode && !scheduled && !unavailableThread && (
                 <Menu>
                   <MenuTrigger
                     render={<Button variant="ghost" size="icon-sm" tooltip />}
@@ -1829,10 +1889,22 @@ export function NativeWorkspace({
                           {t(label)}
                         </MenuItem>
                       ))}
+                    {scheduleTarget && (
+                      <MenuItem onClick={() => setAttachTo(threadId)}>
+                        <Plus />
+                        {t("Add schedule")}
+                      </MenuItem>
+                    )}
                   </MenuPopup>
                 </Menu>
               )}
               {!splitLayout && panelToggle}
+              {attachTo && (
+                <ScheduleEditor
+                  threadId={attachTo}
+                  onClose={() => setAttachTo(undefined)}
+                />
+              )}
             </header>
             {isWorkspace && threadId && (
               <div

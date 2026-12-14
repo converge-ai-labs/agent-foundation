@@ -77,6 +77,7 @@ from .models import (
     PlannedRestartRecord,
     ProjectModelPreferenceRecord,
     ResourceIndexRecord,
+    ScheduleRecord,
     ShareGrantRecord,
     ThreadConfigurationRecord,
     ThreadLinkRecord,
@@ -478,6 +479,8 @@ class ThreadRepository:
         app_id: str | None = None,
         app_key: str | None = None,
         hidden: bool = False,
+        schedule_id: str | None = None,
+        schedule_occurrence_id: str | None = None,
         promoted_draft: PromotedDraftHandoff | None = None,
     ) -> Thread:
         if coordinator and (
@@ -544,6 +547,8 @@ class ThreadRepository:
                 app_id=app_id,
                 app_key=app_key,
                 hidden=hidden,
+                schedule_id=schedule_id,
+                schedule_occurrence_id=schedule_occurrence_id,
                 thread_id=thread_id,
                 parent_thread_id=parent_thread_id,
                 metadata_version=1,
@@ -1256,8 +1261,20 @@ class ThreadRepository:
             # Another App may have advanced the Thread's head. Its admission cannot
             # erase the outcome of a Run whose task identity was already published.
             row.execution_json = snapshot
+            row.schedule_origin_json = value.schedule_origin.model_dump_json() if value.schedule_origin else None
             row.output_json = output.model_dump_json() if output is not None else None
             return True
+
+    async def retained_schedule_execution(self, thread_id: str, receipt_id: str) -> ThreadExecution | None:
+        async with short_session(self._sessions) as session:
+            value = await session.scalar(
+                select(ThreadRunRecord.execution_json).where(
+                    ThreadRunRecord.thread_id == thread_id,
+                    ThreadRunRecord.schedule_origin_json.is_not(None),
+                    func.json_extract(ThreadRunRecord.execution_json, "$.execution_id") == receipt_id,
+                )
+            )
+            return ThreadExecution.model_validate_json(value) if value is not None else None
 
     async def retained_run(self, run_id: str) -> RetainedThreadRun | None:
         async with short_session(self._sessions) as session:
@@ -1744,6 +1761,14 @@ class ThreadRepository:
             record.title = title
             record.search_text = _search_text(record)
             record.archived = archived
+            if archived:
+                await session.execute(
+                    update(ScheduleRecord)
+                    .where(ScheduleRecord.target_thread_id == thread_id, ScheduleRecord.status == "enabled")
+                    .values(
+                        status="paused", reason="target_archived", updated_at=now, version=ScheduleRecord.version + 1
+                    )
+                )
             record.starred = selected_starred
             record.hidden = selected_hidden
             if pinned is True and record.pinned_at is None:
@@ -1956,6 +1981,7 @@ class ThreadRepository:
                     if (
                         record.memory_scope is None
                         and record.thread_id != BOT_THREAD_ID
+                        and record.schedule_id is None
                         and await session.get(CoordinatorWorkerRecord, thread_id) is None
                     ):
                         record.unread = True
@@ -2613,6 +2639,8 @@ def _thread_value(record: ThreadRecord, configuration: ThreadConfiguration) -> T
         memory_scope=record.memory_scope,
         app_id=record.app_id,
         app_key=record.app_key,
+        schedule_id=record.schedule_id,
+        schedule_occurrence_id=record.schedule_occurrence_id,
         hidden=record.hidden,
         read_model=_read_model(record),
         git_branch_snapshot=(

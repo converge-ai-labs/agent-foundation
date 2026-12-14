@@ -130,6 +130,13 @@ function fixture(request: Request): Response | Promise<Response> {
       shared_with_cli: false,
     });
   if (path === "/api/status") return json(status);
+  if (path === "/api/schedules/summary")
+    return json({
+      attention_count: 0,
+      running_count: 0,
+      unread_count: 0,
+      by_thread_counts: {},
+    });
   if (path === "/api/app-plugins/")
     return json({
       apps: [],

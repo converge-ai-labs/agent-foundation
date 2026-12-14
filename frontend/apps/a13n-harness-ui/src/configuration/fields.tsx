@@ -35,7 +35,7 @@ import {
   acpAvailabilityLabel,
   useAcpPresets,
 } from "./acp-presets";
-import { Button, FormField, Switch, Textarea } from "a13n-ui";
+import { Button, FormField, Input, Switch, Textarea } from "a13n-ui";
 import { ResourceChoice } from "./resource-choice";
 import { useQuery } from "@tanstack/react-query";
 import { useSelectors, useSources, useTransport } from "../transport/context";
@@ -920,6 +920,32 @@ export function ResourceFields({
                     checked={get(["inbox", "auto_mark_read"]) !== false}
                     onCheckedChange={(enabled) =>
                       set(["inbox", "auto_mark_read"], enabled)
+                    }
+                  />
+                </SettingsRow>
+              </SettingsSection>
+              <SettingsSection variant="grouped" title={t("Schedules")}>
+                <SettingsRow
+                  label={t("Keep generated chats")}
+                  controlId="schedule-retention"
+                  description={t(
+                    "Per schedule. Older completed chats and their files are permanently removed; active or waiting chats are kept.",
+                  )}
+                >
+                  <Input
+                    id="schedule-retention"
+                    type="number"
+                    min={1}
+                    max={500}
+                    step={1}
+                    value={String(
+                      get(["webui", "schedules", "retention_limit"]) ?? 20,
+                    )}
+                    onChange={(event) =>
+                      set(
+                        ["webui", "schedules", "retention_limit"],
+                        event.target.valueAsNumber || undefined,
+                      )
                     }
                   />
                 </SettingsRow>

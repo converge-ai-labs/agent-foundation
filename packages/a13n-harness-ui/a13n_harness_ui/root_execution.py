@@ -129,6 +129,7 @@ from a13n_harness_ui.restart_models import RestartItem
 from a13n_harness_ui.root_checkpoint import RootCheckpointCapability
 from a13n_harness_ui.root_input import RootInputFiles, detach_input
 from a13n_harness_ui.root_inputs import StrictRootInputs
+from a13n_harness_ui.schedules.models import ScheduleOrigin
 from a13n_harness_ui.side import SideRunner, SideSession, acp_side_runner, native_runner
 from a13n_harness_ui.storage import (
     Continuation,
@@ -216,6 +217,9 @@ class RootRunAdmission:
     acp_state: AcpSessionState | None = field(default=None, repr=False)
     strict_inputs: StrictRootInputs | None = field(default=None, repr=False)
     run_capabilities: tuple[AbstractCapability[AgentContext], ...] = field(default=(), repr=False)
+    schedule_origin: ScheduleOrigin | None = None
+    schedule_receipt_id: str | None = None
+    interactive_schedules: bool = False
 
     @property
     def restart_eligible(self) -> bool:
@@ -530,7 +534,7 @@ class RootRunExecutor:
         )
 
     async def _prepare_cold_side(self, thread: Thread) -> PrefixSnapshot:
-        state, deferred, reference, _, positions, _ = await self._load_run_state(thread)
+        state, deferred, reference, _, positions, _, _ = await self._load_run_state(thread)
         if deferred is not None:
             raise ThreadError(
                 "The saved request needs a tool result before it can be replayed.", code="side_prefix_pending"
@@ -606,7 +610,7 @@ class RootRunExecutor:
         self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[None]]
     ) -> SideRunner:
         source = await self._required_configuration()
-        _, _, ref, _, _, _ = await self._load_run_state(thread)
+        _, _, ref, _, _, _, _ = await self._load_run_state(thread)
         composition = (
             await self._compositions.resolve(source, await self._selection(thread, source))
             if ref is None
@@ -713,7 +717,7 @@ class RootRunExecutor:
                         include_coordinator_skills=composition.role == "coordinator",
                     )
                     turn.initial_skill_catalog = await manager.scan_environment(environment=bound)
-            state, _, _, _, positions, _ = await self._load_run_state(thread)
+            state, _, _, _, positions, _, _ = await self._load_run_state(thread)
             browser_binding, browser_unavailable = await self._capture_browser(composition)
             reconstructed = self._agents.reconstruct(
                 composition,
@@ -811,7 +815,7 @@ class RootRunExecutor:
                 raise ThreadError("Memory Threads are observation-only.", code="memory_thread_read_only")
             source = organization.source
             published = await self._compositions.publish_memory(source, thread)
-            memory_state, _, _, _, _, archive = await self._load_run_state(thread)
+            memory_state, _, _, _, _, archive, _ = await self._load_run_state(thread)
 
             def prepare_memory_history() -> HarnessState:
                 saved = archive.tail if archive is not None else saved_display_history(memory_state)
@@ -833,12 +837,18 @@ class RootRunExecutor:
             if execution is None or execution.status != "running" or execution.run_id != restart.run_id:
                 raise RunCoordinationError("The interrupted execution is no longer selected.", code="restart_conflict")
         if rewind is None:
-            previous_state, deferred, previous_composition, accepted, positions, archive = await self._load_run_state(
-                thread
-            )
+            (
+                previous_state,
+                deferred,
+                previous_composition,
+                accepted,
+                positions,
+                archive,
+                interactive_schedules,
+            ) = await self._load_run_state(thread)
         else:
             previous_state, previous_composition = rewind.state, rewind.prior_composition
-            deferred, accepted, positions, archive = None, None, {}, rewind.display
+            deferred, accepted, positions, archive, interactive_schedules = None, None, {}, rewind.display, False
         if restart is not None and previous_composition != restart.composition:
             raise RunCoordinationError("The saved restart composition changed.", code="restart_conflict")
         if self._unattended and (deferred is not None or accepted is not None):
@@ -953,6 +963,7 @@ class RootRunExecutor:
             positions,
             resume_usage=restart is not None and UsageSnapshot.from_state(previous_state) is not None,
             resume_from_restart=restart is not None,
+            interactive_schedules=interactive_schedules,
             display=archive,
             browser_binding=browser_binding,
             browser_unavailable=browser_unavailable,
@@ -1041,7 +1052,9 @@ class RootRunExecutor:
                     if saved_tail is None or saved_tail.pending_response is not None
                     else ()
                 )
-                display = DisplayHistoryCollector(history_for_display, saved_tail)
+                display = DisplayHistoryCollector(
+                    history_for_display, saved_tail, schedule_origin=admission.schedule_origin
+                )
                 # The collector owns inspection history during execution. Native
                 # snapshots need not repeatedly decode and serialize that history;
                 # _select_state reattaches it at every durable root boundary.
@@ -1097,6 +1110,7 @@ class RootRunExecutor:
                     superseded=run_checkpoint,
                     composition=published.reference,
                     memory_positions=reconstructed.memory_cursors.snapshot(),
+                    interactive_schedules=admission.interactive_schedules,
                     accepted=stream.pending_deferred_input,
                     state=state,
                     display=frozen,
@@ -1154,11 +1168,15 @@ class RootRunExecutor:
                 )
                 display.supplement((*image_events, *app_events))
 
-            node = published.value.root
+            run_composition = published.value
+            if admission.schedule_origin is not None and run_composition.ask_user_question_mode == "async":
+                # A detached answer would launch a separate turn with no claim to this Occurrence.
+                run_composition = run_composition.model_copy(update={"ask_user_question_mode": "sync"})
+            node = run_composition.root
             is_bot = thread_id == BOT_THREAD_ID
             acp_turn = (
                 self._acp_turn(
-                    published.value,
+                    run_composition,
                     source,
                     admission.acp_state,
                     goal=goal_capability,
@@ -1215,7 +1233,7 @@ class RootRunExecutor:
                     await on_main_account(account)
 
             reconstructed = reconstruct(
-                published.value,
+                run_composition,
                 background_compaction=self._compaction,
                 pricing_catalog=pricing_catalog,
                 memory_positions=admission.memory_positions,
@@ -1391,7 +1409,11 @@ class RootRunExecutor:
                 configuration=reconstructed.run_configuration,
                 environment=None if environment is None else environment.runtime,
                 instruction_reference_root=None if environment is None else environment.instruction_reference_root,
-                task_summary_reminder=reconstructed.task_summary_reminder(initial_input=admission.task_input),
+                task_summary_reminder=(
+                    reconstructed.task_summary_reminder(initial_input=admission.task_input)
+                    if admission.schedule_origin is None
+                    else None
+                ),
                 tool_result_directory=None if environment is None else environment.tool_result_directory,
                 retained_history_directory=None if environment is None else environment.retained_history_directory,
                 model_resolver=reconstructed.model_resolver,
@@ -1581,6 +1603,7 @@ class RootRunExecutor:
                         superseded=run_checkpoint,
                         composition=published.reference,
                         memory_positions=reconstructed.memory_cursors.snapshot(),
+                        interactive_schedules=admission.interactive_schedules,
                         accepted=deferred_resume if stream is None else stream.pending_deferred_input,
                         state=paused_state,
                         display=paused_display,
@@ -1642,6 +1665,7 @@ class RootRunExecutor:
                             direct_reply=isinstance(result.output, str) and bool(result.output.strip())
                         ):
                             completed_run_id = None
+                            quiet_completion = True
                     elif (
                         run_completed
                         and (acp_turn is None or acp_turn.silent_exit)
@@ -1674,18 +1698,24 @@ class RootRunExecutor:
                         else:
                             result_history, result_completions = (), ()
                         if display is not None:
-                            result_display = display.capture(result_history, completed=run_completed)
+                            result_display = display.capture(
+                                result_history,
+                                completed=run_completed,
+                                schedule_quiet=admission.schedule_origin is not None and quiet_completion,
+                            )
                         del result_history
                     continuation = await self._select_state(
                         thread=thread,
                         superseded=run_checkpoint,
                         composition=published.reference,
                         memory_positions=reconstructed.memory_cursors.snapshot(),
+                        interactive_schedules=admission.interactive_schedules,
                         accepted=deferred_resume if stream is None else stream.pending_deferred_input,
                         state=result.state,
                         display_base=archive,
                         display=result_display,
                         deferred=result.deferred,
+                        schedule_receipt_id=admission.schedule_receipt_id if result.deferred is not None else None,
                         completed_run_id=completed_run_id,
                         excerpt=thread.excerpt if excerpts is None else excerpts.finish(result),
                         activity_changed=excerpts is not None and excerpts.changed,
@@ -1730,6 +1760,7 @@ class RootRunExecutor:
                             superseded=run_checkpoint,
                             composition=published.reference,
                             memory_positions=reconstructed.memory_cursors.snapshot(),
+                            interactive_schedules=admission.interactive_schedules,
                             accepted=deferred_resume if stream is None else stream.pending_deferred_input,
                             state=state,
                             display=exported_display,
@@ -1897,7 +1928,9 @@ class RootRunExecutor:
         StoredDeferredInput | None,
         dict[str, str | None],
         DisplayArchive | None,
+        bool,
     ]:
+        interactive_schedules = False
         accepted = None
         archive = None
         positions: dict[str, str | None] = {}
@@ -1916,12 +1949,13 @@ class RootRunExecutor:
             composition = stored_continuation.run_composition
             accepted = stored_continuation.accepted_input
             positions = stored_continuation.memory_cursors
+            interactive_schedules = stored_continuation.interactive_schedules
         if state.thread_id != thread.thread_id:
             raise ThreadError(
                 "The selected Thread state belongs to another Thread.",
                 code="thread_continuation_incompatible",
             )
-        return state, deferred, composition, accepted, positions, archive
+        return state, deferred, composition, accepted, positions, archive, interactive_schedules
 
     async def _select_state(
         self,
@@ -1941,6 +1975,8 @@ class RootRunExecutor:
         tool_completions: tuple[str, ...] | None = None,
         messages: Sequence[ModelMessage] | None = None,
         terminal: bool = True,
+        interactive_schedules: bool = False,
+        schedule_receipt_id: str | None = None,
     ) -> RootContinuationSelection:
         """Select native state with a display already frozen on the producer's event loop."""
         if state is None:
@@ -1963,6 +1999,8 @@ class RootRunExecutor:
                 excerpt=excerpt,
                 deferred_requests=deferred,
                 accepted_input=StoredDeferredInput.capture(accepted, state),
+                interactive_schedules=interactive_schedules,
+                schedule_receipt_id=schedule_receipt_id,
                 created_at=datetime.now(UTC),
             )
             completions = tool_completions if tool_completions is not None else state_completion_ids(state)

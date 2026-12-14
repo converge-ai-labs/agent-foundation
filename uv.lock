@@ -186,6 +186,7 @@ dependencies = [
     { name = "alembic" },
     { name = "anyio" },
     { name = "click" },
+    { name = "croniter" },
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "fastmcp-slim", extra = ["client", "server"] },
@@ -223,6 +224,8 @@ dependencies = [
     { name = "ruamel-yaml" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "starlette" },
+    { name = "tzdata" },
+    { name = "tzlocal" },
     { name = "uvicorn" },
     { name = "websockets" },
     { name = "zstandard" },
@@ -249,6 +252,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.17.1,<2" },
     { name = "anyio", specifier = ">=4,<5" },
     { name = "click", specifier = ">=8.2,<9" },
+    { name = "croniter", specifier = ">=6,<7" },
     { name = "cryptography", specifier = ">=45" },
     { name = "fastapi", specifier = ">=0.135,<1" },
     { name = "fastmcp-slim", extras = ["client", "server"], specifier = ">=4.0,<5" },
@@ -285,6 +289,8 @@ requires-dist = [
     { name = "ruamel-yaml", specifier = ">=0.19,<0.20" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.41,<3" },
     { name = "starlette", specifier = ">=0.52,<2" },
+    { name = "tzdata", specifier = ">=2026.3" },
+    { name = "tzlocal", specifier = ">=5,<6" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
     { name = "websockets", specifier = ">=15,<16" },
     { name = "zstandard", specifier = ">=0.25,<0.26" },
@@ -5303,6 +5309,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/92/ff/5a28bdfd8c3ebec42564ac7d0e54ca3db65044a9314a97f9564fa7a1e926/tzdata-2026.3.tar.gz", hash = "sha256:4a1518b8993086a7982523e071643f3c0e5f213e75b21318e78bcabfff9d1415", size = 198674, upload-time = "2026-07-10T08:50:37.887Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e5/6d/b53b99a9f2766d095985947a5782f1702cabb129a34f7a802d7197af832f/tzdata-2026.3-py2.py3-none-any.whl", hash = "sha256:dc096730c87af6cab1b171c9d532be840741ff5d459015e7f6947bd7d7e54931", size = 348168, upload-time = "2026-07-10T08:50:36.46Z" },
+]
+
+[[package]]
+name = "tzlocal"
+version = "5.4.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d8/89/2bd035df331499589fc92e59375c17c6cea6a500453b2c5f6a6ec9572825/tzlocal-5.4.5.tar.gz", hash = "sha256:ba976898bad27945178c9ca25c222c19e322b30c10342b9f40b46714f70d2d5f", size = 31483, upload-time = "2026-10-22T09:09:26.38Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7b/c1/9be4e1a8a30db8729a86628073910e56f85aaf8a659e053f376a2e6ea5a8/tzlocal-5.4.5-py3-none-any.whl", hash = "sha256:ecab534f6d65d9deb4c4ea52c121ab6dd5958e9b878e71dcb102578269752454", size = 18215, upload-time = "2026-10-22T09:09:24.447Z" },
 ]
 
 [[package]]

@@ -91,6 +91,8 @@ Unattended operations do not suspend for a human. The effective Tool Surface hid
 
 ## Outbound ACP in local chats
 
+Outbound ACP exposes the same [Schedule tool authority](16-schedules.md#tool-authority) as native roots, resolved for the admitted turn and its exact continuation.
+
 WebUI runs configured external ACP executables on the local Full Control Host without Device bindings. The child inherits the Host environment except the two private MCP bridge variables; on POSIX, an existing `~/.local/bin` is appended when absent. The first local root is `cwd`; supported `additionalDirectories` contains only other project roots. System guidance uses standard `systemPrompt` append when advertised, or Antigravity's `_meta.antigravity.systemPrompt.append` when negotiated.
 
 Session instructions open with a Host framing block. It identifies a13n Harness UI as the owner of the WebUI/TUI surface, Thread and Project collaboration (including Coordinators), the `harness-host` MCP tools, and Harness UI Skills. The peer follows Host runtime context and response-surface guidance when they conflict with standalone CLI conventions. The framing maps Host tool references to their exact declared MCP catalog names and points to structured questions, Inbox alerts, and quiet completion when their respective tools are available.

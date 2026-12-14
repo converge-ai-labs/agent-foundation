@@ -94,6 +94,7 @@ import {
   type NavigationRow,
 } from "./navigation-observations";
 import { InboxNavigation } from "../inbox";
+import { ScheduleNavigation } from "../schedules/pages";
 import { DraftsNavigation } from "./drafts-page";
 import { BotNavigation } from "../bot";
 import { ChatSearch } from "./chat-search";
@@ -499,6 +500,7 @@ export function ConversationNavigation({
               }}
             />
             <InboxNavigation />
+            <ScheduleNavigation />
             <DraftsNavigation />
             <BotNavigation />
             <AppSidebarItems />

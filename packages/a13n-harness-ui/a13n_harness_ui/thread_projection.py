@@ -828,6 +828,8 @@ class ThreadProjectionService:
             app_id=thread.app_id,
             app_key=thread.app_key,
             hidden=thread.hidden,
+            schedule_id=thread.schedule_id,
+            schedule_occurrence_id=thread.schedule_occurrence_id,
             role="coordinator" if coordinator else "worker" if owner is not None else "ordinary",
             auto_followup=coordinator.auto_followup if coordinator else None,
             unarchived_worker_count=worker_count,

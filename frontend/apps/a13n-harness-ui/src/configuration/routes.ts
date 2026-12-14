@@ -175,7 +175,11 @@ function attributeRootPath(path: string[]): RootKeyAttribution {
     if (second === "shortcuts")
       return { section: "Workbench shortcuts", navPath: "/settings/chats" };
     if (second === "bot") return { section: "Bot", navPath: "/settings/bot" };
-    if (second === "send_shortcut" || second === "new_run_summary_reminder")
+    if (
+      second === "send_shortcut" ||
+      second === "new_run_summary_reminder" ||
+      second === "schedules"
+    )
       return { section: "Chats", navPath: "/settings/chats" };
     if (second === "allowed_origins")
       return {

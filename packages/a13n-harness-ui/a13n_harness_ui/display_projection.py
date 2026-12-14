@@ -21,6 +21,7 @@ from a13n_harness_ui.conversation import (
 )
 from a13n_harness_ui.display_history import DisplayHistory, ordinary_input
 from a13n_harness_ui.question_receipts import question_receipts_from_metadata
+from a13n_harness_ui.schedules.models import ScheduleOrigin
 from a13n_harness_ui.storage import Thread
 from a13n_harness_ui.surfaces import TranscriptEntry, TranscriptFailure, TranscriptPart, TranscriptTurn
 
@@ -359,6 +360,10 @@ def display_turns(display: DisplayHistory) -> tuple[TranscriptTurn, ...]:
                     if isinstance(imported, dict)
                     else source.get("input_group") or first.items[0].id
                 ),
+                schedule_origin=ScheduleOrigin.model_validate(origin)
+                if isinstance(origin := source.get("schedule_origin"), dict)
+                else None,
+                schedule_quiet=source.get("schedule_quiet") is True,
                 input_position=start,
                 end_position=end,
                 final_position=final,

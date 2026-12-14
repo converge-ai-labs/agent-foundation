@@ -581,8 +581,8 @@ async def test_bot_cannot_be_shared_and_existing_bot_grants_cannot_read_history(
         assert error.value.code == "share_unavailable"
 
 
-@pytest.mark.parametrize("guest", [True, False])
-async def test_acp_fallback_cancels_pending_permission_only_for_owner(tmp_path, guest):
+@pytest.mark.parametrize("steering", ["owner", "guest_on_guest_run", "guest_on_owner_run"])
+async def test_acp_fallback_cancels_pending_permission_only_for_owner(tmp_path, steering):
     import json
 
     from a13n_harness_ui.errors import HarnessUiError
@@ -598,35 +598,47 @@ async def test_acp_fallback_cancels_pending_permission_only_for_owner(tmp_path, 
     async with shared_server(tmp_path, configuration=configuration) as (_, app, client):
         thread_id = (await app.create_thread()).thread_id
         share = await app.sharing.create(ShareCreate(scope="thread", target_id=thread_id, permission="prompt"))
-        receipt = await app.submit_thread(thread_id=thread_id, prompt="wait")
+        prefix = f"/api/shared/{share.grant.share_id}"
+        headers = {"Authorization": f"Bearer {share.key}"}
+        guest_owned = steering == "guest_on_guest_run"
+        if guest_owned:
+            submitted = await client.post(
+                f"{prefix}/threads/{thread_id}/submit", json={"parts": ["wait"]}, headers=headers
+            )
+            assert submitted.status_code == 200, submitted.text
+            receipt_id = submitted.json()["receipt_id"]
+        else:
+            receipt_id = (await app.submit_thread(thread_id=thread_id, prompt="wait")).receipt_id
         with fail_after(15):
             while not (requests := await app.mcp_input_requests(thread_id)):
                 await sleep(0.01)
             (request,) = requests
             answer = McpInputResponse(action="accept", content={"option": "allow"})
-            if guest:
-                prefix = f"/api/shared/{share.grant.share_id}"
-                response = await client.post(
-                    f"{prefix}/operations/{receipt.receipt_id}/steer",
-                    json={"parts": ["Steering follow-up"]},
-                    headers={"Authorization": f"Bearer {share.key}"},
-                )
-                assert response.status_code == 200 and response.json()["accepted"], response.text
+            if steering != "owner":
+                path = f"{prefix}/operations/{receipt_id}"
+                observed = await client.get(path, headers=headers)
+                assert observed.status_code == 200
+                assert ("steer" in observed.json()["available_actions"]) is guest_owned
+                response = await client.post(f"{path}/steer", json={"parts": ["Steering follow-up"]}, headers=headers)
+                assert response.status_code == 200 and response.json()["accepted"] is guest_owned, response.text
                 (still_pending,) = await app.mcp_input_requests(thread_id)
                 assert still_pending.model_dump(exclude={"server_time"}) == request.model_dump(exclude={"server_time"})
                 await app.respond_mcp_input(thread_id, request.request_id, answer)
             else:
-                offer = await app.steer_root_operation(receipt_id=receipt.receipt_id, message="Steering follow-up")
+                offer = await app.steer_root_operation(receipt_id=receipt_id, message="Steering follow-up")
                 assert offer.accepted
-            outcome = await app.wait_root_operation(receipt.receipt_id)
+            outcome = await app.wait_root_operation(receipt_id)
         assert outcome.status is RootOperationStatus.completed, outcome.failure
-        if not guest:
+        if steering == "owner":
             with pytest.raises(HarnessUiError):
                 await app.respond_mcp_input(thread_id, request.request_id, answer)
         frames = [json.loads(line) for line in journal.read_text().splitlines()]
         prompts = [frame for frame in frames if frame["kind"] == "session/prompt"]
-        assert len(prompts) == 2 and "Steering follow-up" in str(prompts[-1])
-        assert sum(frame["kind"] == "session/cancel" for frame in frames) == (0 if guest else 1)
+        if steering == "guest_on_owner_run":
+            assert len(prompts) == 1 and "Steering follow-up" not in str(prompts[0])
+        else:
+            assert len(prompts) == 2 and "Steering follow-up" in str(prompts[-1])
+        assert sum(frame["kind"] == "session/cancel" for frame in frames) == int(steering == "owner")
 
 
 @pytest.mark.parametrize(

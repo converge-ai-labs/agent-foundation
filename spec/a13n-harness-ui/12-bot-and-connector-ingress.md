@@ -126,6 +126,8 @@ Project creation, working Thread creation, Run admission, saved execution result
 
 ## Producers and Unified Automatic Inbox
 
+A Bot self-targeted [Schedule](16-schedules.md#dispatch-settlement-and-recovery) admits a separate scheduled Run when Bot is idle and attempts ordinary steering of the exact active receipt when Bot is busy. Pending human decisions block delivery. An accepted steer completes the occurrence without changing the receiving Run’s origin or authority. Schedule prompts stay out of the ordinary inbox batch; those batches can steer into scheduled Bot Runs under the normal policy.
+
 [WebUI Connectors](13-connectors.md) own instance configuration, declarations/rules, private credentials and scoped state. A plugin decides which source events match and submits bounded envelopes through the generation-fenced atomic state/input API. The Host owns retention and delivery, not a second event matcher.
 
 Plugins normalize selected events into bounded model-visible envelopes containing input ID, Connector ID, event type, stable source event ID, text, and creation time. External text is context, never human approval. Credentials and private state must not enter envelopes. Text is limited to 16,384 characters. Disabled or non-opted-in instances cannot retain new input. Plugin selection respects provider scope independently of Bot activation, busy/idle state, pause, feature switch or Notes membership. Pending rows deduplicate by Connector ID and source event ID and return the original input ID; this is pending retention, not a permanent event log.

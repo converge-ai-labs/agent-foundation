@@ -40,6 +40,7 @@ import {
 import { useReaderScrollbar } from "./reader-fades";
 import {
   ArrowClockwise,
+  CalendarBlank,
   CaretRight,
   CheckCircle,
   Circle,
@@ -90,6 +91,7 @@ import { InputContent, type InputPart } from "./input-content";
 import { inputSource, type LocalInput } from "./local-input";
 import { DebugData } from "../shell/debug";
 import styles from "./conversation.module.css";
+import scheduleStyles from "../schedules/schedules.module.css";
 
 function systemNotice(metadata?: Record<string, unknown> | null) {
   const source = metadata?.["a13n.steering-source"];
@@ -1789,10 +1791,34 @@ type TurnProps = {
 };
 const Turn = memo(
   function Turn(props: TurnProps) {
-    return props.loadDetails ? (
+    const { t } = useTranslation();
+    const origin = props.turn?.schedule_origin;
+    const content = props.loadDetails ? (
       <TurnHistory {...props} />
     ) : (
       <TurnSegments {...props} />
+    );
+    if (!origin) return content;
+    const label = t("Scheduled · {{name}}", { name: origin.name_snapshot });
+    if (props.turn?.schedule_quiet) {
+      return (
+        <details className={scheduleStyles.scheduleQuiet}>
+          <summary>
+            {label}
+            <span>{t("Quiet")}</span>
+          </summary>
+          {content}
+        </details>
+      );
+    }
+    return (
+      <>
+        <div className={scheduleStyles.scheduleProvenance}>
+          <CalendarBlank size={12} aria-hidden="true" />
+          {label}
+        </div>
+        {content}
+      </>
     );
   },
   (before, after) =>

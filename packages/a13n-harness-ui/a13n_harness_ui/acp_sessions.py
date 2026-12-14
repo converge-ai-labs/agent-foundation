@@ -535,6 +535,7 @@ class _Resident:
     runtime: AcpSessionRuntime
     host_tools: AcpHostToolBridge
     resources: AsyncExitStack
+    schedule_tools: bool = False
     unrestored_options: frozenset[str] = frozenset()
     settled: bool = False
     observe_extension: PeerExtensionObserver | None = None
@@ -799,6 +800,8 @@ class AcpSessions:
         discovery: AcpModelDiscovery | None,
         channel: AcpChannel | None = None,
         interactive: bool = False,
+        schedule_tools: bool = False,
+        prompted: bool = True,
     ) -> AsyncIterator[_Resident]:
         if self._closed:
             raise AcpError("acp_sessions_closed", "The ACP session owner is closed.")
@@ -811,6 +814,9 @@ class AcpSessions:
                 resident.digest != digest
                 or resident.runtime.session_id != saved_session_id
                 or not resident.runtime.connected
+                # A peer may retain its tools/list response for the session.
+                # Reopen where ACP can restore the prompted session exactly.
+                or (resident.schedule_tools != schedule_tools and (not prompted or resident.recoverable))
             ):
                 await entry.retire()
                 resident = None
@@ -902,7 +908,12 @@ class AcpSessions:
                             )
                         )
                     resident = entry.resident = _Resident(
-                        digest, acp_options_scope(resource, cwd), runtime, bridge, resources.pop_all()
+                        digest,
+                        acp_options_scope(resource, cwd),
+                        runtime,
+                        bridge,
+                        resources.pop_all(),
+                        schedule_tools=schedule_tools,
                     )
             try:
                 yield resident

@@ -357,7 +357,10 @@ class AcpHostToolBridge:
         if method in {"ping", "notifications/initialized"}:
             return {}
         if method == "tools/list":
-            return {"tools": self._tool_catalog}
+            # Session initialization and active prompt discovery share the
+            # same endpoint; a live Run's scope owns its current catalogue.
+            scope = self._scope
+            return {"tools": await scope._describe_tools() if scope is not None else self._tool_catalog}
         if method != "tools/call":
             raise RequestError.method_not_found(method)
         scope = self._scope

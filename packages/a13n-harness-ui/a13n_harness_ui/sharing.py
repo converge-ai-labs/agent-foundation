@@ -183,6 +183,7 @@ class Sharing:
             if (
                 thread.parent_thread_id is None
                 and thread.app_id is None
+                and thread.schedule_id is None
                 and thread.memory_scope is None
                 and thread.configuration.agent_source.kind not in {"live", "bot"}
             ):
@@ -228,6 +229,7 @@ class Sharing:
             raise unavailable() from None
         if (
             root.app_id is not None
+            or root.schedule_id is not None
             or root.memory_scope is not None
             or root.configuration.agent_source.kind in {"live", "bot"}
         ):
@@ -239,10 +241,22 @@ class Sharing:
         )
         if not allowed:
             raise unavailable()
+        active = (
+            await self._app.active_root_operation(thread_id, guest=True)
+            if grant.permission == "prompt" and "steer" in detail.available_actions
+            else None
+        )
         actions = tuple(
             action
             for action in detail.available_actions
-            if action == "wait" or (grant.permission == "prompt" and action in {"run", "steer"})
+            if action == "wait"
+            or (
+                grant.permission == "prompt"
+                and (
+                    action == "run"
+                    or (action == "steer" and active is not None and "steer" in active.available_actions)
+                )
+            )
         )
         thread = detail.thread
         if grant.scope == "thread" and thread.thread_id == grant.target_id and thread.coordinator_thread_id is not None:

@@ -13,10 +13,10 @@ from typing import Self
 from a13n_harness import HarnessState
 from a13n_harness import __version__ as harness_version
 from a13n_harness.content import request_input_content
-from a13n_harness.state import AgentContextStateSnapshot
+from a13n_harness.state import AgentContextStateSnapshot, encode_messages
 from anyio import CancelScope, to_thread
 from filelock import AsyncFileLock
-from pydantic_ai.messages import ModelMessage, ModelRequest
+from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 
 from a13n_harness_ui.acp_sessions import AcpOptionSelection, AcpSessionState, acp_options_scope
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
@@ -34,6 +34,7 @@ from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID, built_
 from a13n_harness_ui.errors import CompositionError, StoreConflictError, ThreadError
 from a13n_harness_ui.goal import saved_goal, with_goal
 from a13n_harness_ui.model_controls import ModelControlSelection, validate_model_controls
+from a13n_harness_ui.schedules.models import OccurrenceView
 from a13n_harness_ui.storage import (
     AgentResourceSource,
     Continuation,
@@ -55,6 +56,7 @@ from a13n_harness_ui.storage.contracts import (
     LiveAgentSource,
     MemoryAgentSource,
     ResolvedThreadConfiguration,
+    ThreadReadModel,
     WorkingDirectories,
     WorkingDirectoryMode,
 )
@@ -256,6 +258,17 @@ class ThreadService:
             stage_before_commit=stage_before_commit,
         )
 
+    async def create_scheduled(
+        self, *, configuration: ResolvedThreadConfiguration, title: str, schedule_id: str, occurrence_id: str
+    ) -> Thread:
+        return await self._create(
+            configuration=persisted_configuration(configuration),
+            title=title,
+            hidden=True,
+            schedule_id=schedule_id,
+            schedule_occurrence_id=occurrence_id,
+        )
+
     async def bot_thread(self) -> Thread:
         """One instance-global root with built-in policy and its own Host workspace."""
         if self._configuration_root is None:
@@ -341,6 +354,7 @@ class ThreadService:
         if (
             thread_id == BOT_THREAD_ID
             or source.parent_thread_id is not None
+            or source.schedule_id is not None
             or source.memory_scope is not None
             or source.configuration.agent_source.kind not in {"agent", "acp_agent", "app"}
             or await self._store.threads.is_coordinator(thread_id)
@@ -805,6 +819,8 @@ class ThreadService:
         app_key: str | None = None,
         hidden: bool = False,
         acp_state: AcpSessionState | None = None,
+        schedule_id: str | None = None,
+        schedule_occurrence_id: str | None = None,
         promoted_draft: PromotedDraftHandoff | None = None,
         stage_before_commit: Callable[[str], AbstractAsyncContextManager[None]] | None = None,
     ) -> Thread:
@@ -820,6 +836,8 @@ class ThreadService:
                 app_id=app_id,
                 app_key=app_key,
                 hidden=hidden,
+                schedule_id=schedule_id,
+                schedule_occurrence_id=schedule_occurrence_id,
                 configuration=configuration,
                 initial_state=initial.ref,
                 acp_state_json=acp_state.model_dump_json() if acp_state is not None else None,
@@ -1039,8 +1057,73 @@ class ThreadService:
             selected()
         return published, state
 
-    async def require_deletable(self, thread_id: str) -> Thread:
+    async def cancel_schedule_decision(self, occurrence: OccurrenceView) -> None:
+        """Close the exact suspended checkpoint without executing a tool or the model. Caller fences admission."""
+        assert occurrence.thread_id is not None
+        thread = await self._store.threads.get(occurrence.thread_id)
+        if thread is None or (execution := thread.last_execution) is None:
+            return
+        reference = thread.continuation
+        if (
+            execution.execution_id != occurrence.receipt_id
+            or execution.schedule_origin != occurrence.origin
+            or reference is None
+            or reference.logical_digest != occurrence.continuation_digest
+        ):
+            return
+        stored = await self._store.read_continuation(thread.thread_id, reference, include_display=True)
+        requests = stored.deferred_requests
+        if requests is None and stored.accepted_input is not None:
+            requests = stored.accepted_input.requests
+        if requests is None:
+            return
+
+        def close() -> tuple[Continuation, ThreadReadModel]:
+            assert requests is not None
+            parts = [
+                ToolReturnPart(
+                    call.model_call.tool_name,
+                    "The owner cancelled the Schedule.",
+                    call.model_call.tool_call_id,
+                    outcome="denied",
+                )
+                for call in (*requests.approvals, *requests.calls)
+            ]
+            history = stored.harness_state.message_history
+            # Keep the transcript and close unanswered tool calls for the next ordinary prompt.
+            replied = {part.tool_call_id for msg in history for part in msg.parts if isinstance(part, ToolReturnPart)}
+            remaining = [part for part in parts if part.tool_call_id not in replied]
+            state = stored.harness_state.model_copy(
+                update={
+                    "message_history_json": encode_messages((*history, ModelRequest(parts=remaining)))
+                    if remaining
+                    else encode_messages(history)
+                }
+            )
+            replacement = stored.model_copy(
+                update={"harness_state": state, "deferred_requests": None, "accepted_input": None}
+            )
+            return replacement, project_continuation(replacement)
+
+        replacement, read_model = await to_thread.run_sync(close)
+        published = await publish_continuation(self._store.objects, replacement)
+        await self._store.threads.select_continuation(
+            thread_id=thread.thread_id,
+            expected=reference,
+            replacement=published,
+            read_model=read_model,
+            activity_changed=False,
+        )
+
+    async def require_deletable(self, thread_id: str, *, schedule_cleanup: bool = False) -> Thread:
         thread = await self.require_interactive(thread_id)
+        if thread.schedule_id is not None and not schedule_cleanup:
+            raise ThreadError("Manage generated chats from Schedules.", code="schedule_thread_owned")
+        if schedule_cleanup and (
+            thread.schedule_id is None
+            or (thread.read_model is not None and thread.read_model.deferred_requests is not None)
+        ):
+            raise ThreadError("This chat is not eligible for schedule cleanup.", code="schedule_thread_busy")
         if thread_id == BOT_THREAD_ID:
             raise ThreadError("Bot is retained for the instance.", code="bot_thread_reserved")
         if thread.parent_thread_id is not None:
@@ -1097,11 +1180,12 @@ class ThreadService:
         delete_workers: bool = False,
         workers_digest: str | None = None,
         fenced_worker_ids: frozenset[str] = frozenset(),
+        schedule_cleanup: bool = False,
     ) -> DeletedThreadFamily:
         async with AsyncExitStack() as locks:
             for root_id in sorted({thread_id, *fenced_worker_ids}):
                 await locks.enter_async_context(checkpoint_lock(self._store.layout.root, root_id))
-            await self.require_deletable(thread_id)
+            await self.require_deletable(thread_id, schedule_cleanup=schedule_cleanup)
             return await self._store.threads.delete(
                 thread_id,
                 expected_version=expected_version,
@@ -1130,6 +1214,8 @@ class ThreadService:
         if thread.parent_thread_id is not None:
             raise ThreadError("Child Threads are managed through their parent execution.", code="child_thread_scoped")
         patch = mutation.patch
+        if thread.schedule_id is not None and patch.model_fields_set & {"archived", "pinned"}:
+            raise ThreadError("Manage generated chats from Schedules.", code="schedule_thread_owned")
         if thread_id == BOT_THREAD_ID and (
             patch.archived or "title" in patch.model_fields_set or "pinned" in patch.model_fields_set
         ):

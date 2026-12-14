@@ -53,6 +53,8 @@ The runtime binds a detached snapshot to each new root or child Run as described
 
 ## Latest Root Execution
 
+[Schedules](16-schedules.md) persist versioned definitions, Occurrences, and immutable Run origins. Occurrence settlement uses its current receipt, and the automation owner reconciles interrupted dispatch during recovery.
+
 Each root Thread retains one compact `last_execution` summary in SQLite, independently of its selected continuation and latest successful `completion`. It records the admitted execution identity, status, submission/start/end times, optional Harness Run ID, and a bounded safe error code/message. Preparation can fail before a Run or checkpoint exists. Failures and cancellations never replace the latest successful completion marker.
 
 The root coordinator records admission before starting execution effects, records the Run when available, and saves the terminal outcome before releasing waiters or publishing terminal status. A newly admitted attempt replaces the summary. Later transitions compare the execution identity, so an older attempt cannot overwrite a newer admission from another App. Rejected input, query failures, tool-local errors, and observation disconnects do not replace this root result. Error text uses the same safe failure projection as the live operation, bounded to 4096 characters; raw tracebacks remain diagnostic output.

@@ -73,6 +73,8 @@ Without an explicitly selected Environment default, the default working mount is
 
 ## Thread Identity
 
+Generated [Schedule Threads](16-schedules.md#targets) are independent hidden roots. Their owning Schedule controls retention and deletion.
+
 [App-owned Threads](15-app-plugins.md#app-owned-threads) are owner-only independent roots with an intrinsic App source and optional navigation hiding.
 
 ```python
