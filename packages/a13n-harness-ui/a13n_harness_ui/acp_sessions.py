@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 
 # A short grace period for peers that publish their model selector after session setup.
 MODEL_OPTION_GRACE_SECONDS = 0.5
+# A real prompt can wait longer for a required catalog before rejecting the Run.
 PROMPT_MODEL_OPTION_GRACE_SECONDS = 5.0
 ACP_LOCAL_START_SECONDS = 30
 ACP_NPX_START_SECONDS = 180
@@ -91,13 +92,6 @@ class AcpSessionState(BaseModel):
     synced_messages: int = 0
     synced_message_key: str | None = None
     delivered_context: tuple[tuple[str, str | None, str], ...] = ()
-
-    def unbound_model_key(self, runtime: AcpSessionRuntime) -> str | None:
-        model = _model_config_option(runtime)
-        key = self.display_option_ids.get("model", model.id if model is not None else "model")
-        if _model_id(self.options.get(key, "")) and acp_current_model_id(runtime) is None:
-            return key
-        return None
 
 
 class AcpOptionValue(SurfaceModel):
@@ -348,6 +342,14 @@ def acp_current_model_id(runtime: AcpSessionRuntime) -> str | None:
     return _model_id(option.current_value) if option is not None else None
 
 
+def unbound_model_key(saved: AcpSessionState, runtime: AcpSessionRuntime) -> str | None:
+    model = _model_config_option(runtime)
+    key = saved.display_option_ids.get("model", model.id if model is not None else "model")
+    if _model_id(saved.options.get(key, "")) and acp_current_model_id(runtime) is None:
+        return key
+    return None
+
+
 def require_acp_model(
     runtime: AcpSessionRuntime, preset: AcpAgentPreset, discovery: AcpModelDiscovery, site: str
 ) -> None:
@@ -409,6 +411,7 @@ class AcpModelDiscovery:
 
     async def wait(self, runtime: AcpSessionRuntime, preset: AcpAgentPreset, *, prompt: bool) -> None:
         start = monotonic()
+        # Probe optional selectors briefly; only required, incomplete catalogs use the remaining prompt budget.
         if not prompt or (preset != "antigravity" and _model_config_option(runtime) is None):
             await wait_for_model_catalog(runtime)
         if prompt and acp_model_needs_discovery(acp_options(runtime), preset):

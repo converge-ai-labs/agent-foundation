@@ -840,6 +840,84 @@ async def test_antigravity_missing_model_blocks_prompt_and_recovers(tmp_path, mo
         assert calls.count("session/prompt") == 2
 
 
+async def test_disconnect_during_model_discovery_reports_session_unavailable(tmp_path, monkeypatch):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    config = _ui_peer_config(tmp_path)
+    handler, _ = model_peer("empty-model")
+    calls = []
+
+    def record(frame):
+        calls.append(frame["method"])
+        return handler(frame)
+
+    peer = FramePeer(record)
+    script_local_peer(monkeypatch, (str(_PEER), "ui", "use-http"), lambda: peer)
+    wait = AcpSessionRuntime.wait_for_config_options
+
+    async def disconnect(runtime, predicate, timeout):
+        asyncio.get_running_loop().call_soon(peer.incoming.put_nowait, None)
+        await wait(runtime, predicate, timeout)
+
+    monkeypatch.setattr(AcpSessionRuntime, "wait_for_config_options", disconnect)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Begin")
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.status == "failed" and result.failure is not None
+        assert result.failure.code == "acp_session_unavailable"
+        assert result.failure.message == "The external ACP session disconnected."
+        assert "session/prompt" not in calls
+
+
+@pytest.mark.parametrize("can_resume", [False, True])
+async def test_incomplete_prompted_resident_limits_replacement(tmp_path, monkeypatch, can_resume):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    config = _ui_peer_config(tmp_path)
+    peers = []
+    calls = []
+
+    def open_peer():
+        handler, _ = model_peer("empty-model" if peers else "standard")
+
+        def record(frame):
+            calls.append(frame["method"])
+            replies = handler(frame)
+            if frame["method"] == "initialize" and not can_resume:
+                replies[0]["result"]["agentCapabilities"] = {}
+            return replies
+
+        peer = FramePeer(record)
+        peers.append(peer)
+        return peer
+
+    script_local_peer(monkeypatch, (str(_PEER), "ui", "use-http"), open_peer)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        thread_id = (await app.create_thread()).thread_id
+        first = await app.submit_thread(thread_id=thread_id, prompt="Begin")
+        assert (await app.wait_root_operation(first.receipt_id)).status == "completed"
+        saved = await app._store.threads.acp_state(thread_id)
+        assert saved and AcpSessionState.model_validate_json(saved).prompted
+        _, placeholder = model_peer("empty-model")
+        peers[0].incoming.put_nowait(placeholder)
+        async with asyncio.timeout(2):
+            while app._acp_sessions.options(thread_id)[0].value:
+                await asyncio.sleep(0)
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.status == "failed" and result.failure is not None
+        assert result.failure.code == "acp_model_unavailable"
+        assert len(peers) == 1 + int(can_resume)
+        assert calls.count("session/resume") == int(can_resume)
+        assert calls.count("session/new") == calls.count("session/prompt") == 1
+        assert await app._store.threads.acp_state(thread_id) == saved
+
+
 @pytest.mark.parametrize("case", ["reopen", "late", "pinned", "restore", "healthy", "retired"])
 async def test_resident_model_readiness(tmp_path, monkeypatch, case):
     from a13n_harness_ui import acp_sessions

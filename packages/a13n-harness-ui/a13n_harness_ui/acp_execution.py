@@ -86,6 +86,7 @@ from a13n_harness_ui.acp_sessions import (
     acp_session_deadline,
     apply_acp_options,
     require_acp_model,
+    unbound_model_key,
 )
 from a13n_harness_ui.acp_usage import estimate_acp_usage
 from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE, completion_input_ids
@@ -1202,7 +1203,7 @@ class AcpTurn(AbstractHarnessPlugin):
                 elif not self.prewarm and saved is not None:
                     # Replay choices that prewarm could not apply, plus explicit first-turn selections.
                     keys = resident.unrestored_options | saved.explicit_options
-                    if saved.unbound_model_key(runtime) is not None:
+                    if unbound_model_key(saved, runtime) is not None:
                         keys = frozenset(saved.options)
                     if keys:
                         await apply_acp_options(
@@ -1230,7 +1231,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     )
                     if (
                         acp_model_needs_discovery(resolved_options, self.resource.preset)
-                        and (model_key := saved.unbound_model_key(runtime)) is not None
+                        and (model_key := unbound_model_key(saved, runtime)) is not None
                     ):
                         resident.unrestored_options |= {model_key}
                     options.update({key: saved.options[key] for key in resident.unrestored_options})
