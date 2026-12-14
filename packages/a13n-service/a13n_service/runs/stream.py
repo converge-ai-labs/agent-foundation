@@ -555,7 +555,11 @@ class SessionHub:
     async def _refresh_once(self) -> None:
         """Snapshot Session state and recheck each credential before delivery."""
         sessions = dict(self.sessions)
-        readers = [reader for watched in sessions.values() for reader in watched.readers if not reader.revoked]
+        credentials: dict[tuple[str, str], Authenticated] = {}
+        for watched in sessions.values():
+            for reader in watched.readers:
+                if not reader.revoked:
+                    credentials.setdefault((reader.credential.credential_id, reader.workspace_id), reader.credential)
         async with short_session(self.runtime.storage) as session:
             await repeatable(session)
             snapshots = await observation.snapshots(
@@ -576,15 +580,14 @@ class SessionHub:
             states = await thread_states(session, changed) if changed else {}
             inputs = _interactions(await mcp_inputs.pending(session, thread_ids=[v.thread_id for v in versions]))
             readable: dict[tuple[str, str], bool] = {}
-            for reader in readers:
-                key = (reader.credential.credential_id, reader.workspace_id)
-                if key not in readable:
-                    readable[key] = await may_read(session, self.runtime.access, reader.credential, reader.workspace_id)
-        # Authority loss must not wait for Redis, even when a Thread was added in the same refresh.
-        for watched in sessions.values():
-            for reader in watched.readers:
-                if readable.get((reader.credential.credential_id, reader.workspace_id)) is False:
-                    reader.revoke()
+            for key, credential in credentials.items():
+                readable[key] = await may_read(session, self.runtime.access, credential, key[1])
+                if not readable[key]:
+                    # Include readers that joined while the check awaited, even on a new watch.
+                    for watched in self.sessions.values():
+                        for reader in watched.readers:
+                            if (reader.credential.credential_id, reader.workspace_id) == key:
+                                reader.revoke()
         new = await self._cursors(new_ids)
         async with self.lock:
             for scope, watched in sessions.items():
@@ -618,8 +621,10 @@ class SessionHub:
                     if allowed is False:
                         reader.revoke()
                         continue
-                    if allowed is None and not reader.revoked:
-                        # This reader was authorized during HTTP admission after we took the refresh snapshot.
+                    if reader.revoked:
+                        continue
+                    if allowed is None:
+                        # HTTP admission already authorized this reader; include it in the next refresh.
                         self.nudge()
                     for update in updates:
                         reader.send(update)

@@ -57,7 +57,7 @@ python -m zipfile -c release-notes.zip SKILL.md
 | `SKILL.md` | 256 KiB   |
 | 相对路径   | 1024 字节 |
 
-归档文件必须使用相对路径，采用存储或 deflate 压缩。链接和加密条目会被拒绝。上传接口还有单独的大小限制：`objects.upload_bytes`，默认 1 MiB。
+归档文件必须使用相对路径，采用存储或 deflate 压缩。链接和加密条目会被拒绝。上传接口还有单独的大小限制：`objects.upload_bytes`，默认 8 MiB。
 
 ## 添加 skill
 

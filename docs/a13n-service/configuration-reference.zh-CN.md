@@ -61,7 +61,7 @@ description: Service 设置的每个字段，及其环境变量、类型、范�
 | `objects.max_pool_connections`         | `A13N_OBJECTS__MAX_POOL_CONNECTIONS`         | 整数                              | minimum=1; maximum=1024; default=32               |
 | `objects.cleanup_max_pool_connections` | `A13N_OBJECTS__CLEANUP_MAX_POOL_CONNECTIONS` | 整数                              | minimum=1; maximum=1024; default=4                |
 | `objects.timeout`                      | `A13N_OBJECTS__TIMEOUT`                      | 数值                              | maximum=60; exclusiveMinimum=0; default=5         |
-| `objects.upload_bytes`                 | `A13N_OBJECTS__UPLOAD_BYTES`                 | 整数                              | minimum=1; maximum=33554432; default=1048576      |
+| `objects.upload_bytes`                 | `A13N_OBJECTS__UPLOAD_BYTES`                 | 整数                              | minimum=1; maximum=33554432; default=8388608      |
 | `objects.upload_limit`                 | `A13N_OBJECTS__UPLOAD_LIMIT`                 | 整数                              | minimum=1; maximum=1000; default=60               |
 | `objects.upload_window_seconds`        | `A13N_OBJECTS__UPLOAD_WINDOW_SECONDS`        | 整数                              | minimum=1; maximum=3600; default=60               |
 

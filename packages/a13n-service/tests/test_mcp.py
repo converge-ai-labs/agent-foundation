@@ -117,6 +117,28 @@ async def test_management_fidelity_and_audit(service: SimpleNamespace) -> None:
     assert all(event.actor_id == service.tenant.principal_id for event in events)
 
 
+async def test_list_memory_mounts_mcp_preserves_workspace_authorization(service, scripted_model, runs_kit):
+    agent = await runs_kit.create_agent(service, scripted_model)
+    thread = (await runs_kit.start_thread(service, agent, "hi"))["thread"]["id"]
+    path = "/threads/{thread_id}/memories"
+    operation = service.app.openapi()["paths"]["/api/v1" + path]["get"]
+    assert operation[MCP_EFFECT] == "read"
+    own = await key(service)
+    workspace = await service.client.post(f"{service.organization}/workspaces", json={"name": "Other"})
+    assert workspace.status_code == 201, workspace.text
+    foreign = await key(service, workspace.json()["id"])
+    async with client(service, own) as allowed, client(service, foreign) as denied:
+        tools = await rpc(allowed, "tools/list")
+        assert tools.status_code == 200
+        assert tool_name(operation["operationId"]) in {item["name"] for item in tools.json()["result"]["tools"]}
+        response = await service.client.get(f"{service.api}/threads/{thread}/memories")
+        assert response.status_code == 200
+        result = await call(allowed, service, "GET", path, thread_id=thread)
+        assert result["status"] == 200 and result["body"] == response.json()
+        refused = await call(denied, service, "GET", path, thread_id=thread)
+        assert refused["status"] == 404 and refused["body"]["error"]["code"] == "not_found"
+
+
 async def test_credentials_discovery_confinement_and_concurrency(service: SimpleNamespace) -> None:
     # A valid browser session is not an MCP credential.
     cookie_only = await service.client.post(

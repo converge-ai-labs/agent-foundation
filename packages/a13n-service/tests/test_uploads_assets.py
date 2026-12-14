@@ -2,6 +2,7 @@
 
 import asyncio
 
+import httpx2
 import pytest
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session, transaction
@@ -35,14 +36,16 @@ async def upload(service, content: bytes, key: str, filename: str = "notes.txt",
 async def test_asset_lifecycle_from_upload_to_retirement(service) -> None:  # type: ignore[no-untyped-def]
     staged = await upload(service, b"hello", "upload-1")
     assert staged["size"] == 5 and staged["content_type"] == "text/plain"
-    # The same request key and bytes name the same upload; different bytes under that key are refused.
     assert (await upload(service, b"hello", "upload-1", status=200))["upload_id"] == staged["upload_id"]
-    reused = await service.client.post(
-        f"{service.api}/uploads",
-        files={"file": ("notes.txt", b"other", "text/plain")},
-        headers={"idempotency-key": "upload-1"},
-    )
-    assert reused.status_code == 409 and reused.json()["error"]["details"]["reason"] == "idempotency_key_reused"
+    for file in (
+        ("notes.txt", b"other", "text/plain"),
+        ("renamed.txt", b"hello", "text/plain"),
+        ("notes.txt", b"hello", "application/octet-stream"),
+    ):
+        reused = await service.client.post(
+            f"{service.api}/uploads", files={"file": file}, headers={"idempotency-key": "upload-1"}
+        )
+        assert reused.status_code == 409 and reused.json()["error"]["details"]["reason"] == "idempotency_key_reused"
 
     assets = f"{service.api}/assets"
     created = await service.client.post(assets, json={"upload_id": staged["upload_id"], "name": "notes.txt"})
@@ -83,6 +86,78 @@ async def test_asset_lifecycle_from_upload_to_retirement(service) -> None:  # ty
         "id": asset["id"],
     }
     assert {"asset.create", "asset.retire"} <= actions
+
+
+async def test_only_post_uploads_receive_the_larger_multipart_budget(service):
+    mib = 1024 * 1024
+    png = b"\x89PNG\r\n\x1a\n" + bytes(4 * mib - 8)
+    response = await service.client.post(
+        f"{service.api}/uploads",
+        files={"file": ("image.png", png, "image/png")},
+        headers={"idempotency-key": "image"},
+    )
+    assert response.status_code == 201 and response.json()["size"] == 4 * mib
+    assert (await upload(service, b"x" * (8 * mib), "at-limit"))["size"] == 8 * mib
+    for length, limit in ((8 * mib + 1, 8 * mib), (10 * mib, 10 * mib)):
+        refused = await upload(service, b"x" * length, f"over-{length}", status=413)
+        assert refused["error"]["code"] == "payload_too_large" and refused["error"]["details"]["limit"] == limit
+
+    response = await service.client.post(f"{service.api}/assets", json={"name": "x" * (2 * mib)})
+    assert response.status_code == 413 and response.json()["error"]["details"]["limit"] == 2 * mib
+    response = await service.client.request("GET", f"{service.api}/uploads", content=b"x" * (2 * mib + 1))
+    assert response.status_code == 413 and response.json()["error"]["details"]["limit"] == 2 * mib
+    profile = await service.client.get("/api/v1/users/me")
+    response = await service.client.put(
+        "/api/v1/users/me/avatar",
+        content=png[: mib + 1],
+        headers={"Content-Type": "image/png", "If-Match": profile.headers["ETag"]},
+    )
+    assert response.status_code == 413 and response.json()["error"]["details"]["limit"] == mib
+
+
+async def test_mounted_upload_and_connector_keep_their_route_limits(service):
+    mount = "/service"
+    settings = service.runtime.settings
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=service.app, root_path=mount),
+        base_url=service.client.base_url,
+        cookies=service.client.cookies,
+        headers=service.client.headers,
+    ) as client:
+        path = mount + service.api
+        length = settings.server.request_bytes + 1
+        uploaded = await client.post(
+            f"{path}/uploads",
+            files={"file": ("report.txt", b"x" * length, "text/plain")},
+            headers={"idempotency-key": "mounted-upload"},
+        )
+        assert uploaded.status_code == 201 and uploaded.json()["size"] == length, uploaded.text
+        bound = settings.connector_events.body_bytes
+        refused = await client.post(f"{path}/connector-webhooks/provider", content=b"x" * (bound + 1))
+        assert refused.status_code == 413 and refused.json()["error"]["details"]["limit"] == bound
+
+
+async def test_custom_ingress_and_upload_limits_remain_independent(settings, serve):
+    config = settings.model_copy(
+        update={
+            "server": settings.server.model_copy(update={"request_bytes": 16384}),
+            "objects": settings.objects.model_copy(update={"upload_bytes": 8192}),
+            "connector_events": settings.connector_events.model_copy(update={"body_bytes": 65536}),
+        }
+    )
+    async with serve(settings=config) as service:
+        assert (await upload(service, b"x" * 8192, "custom-at-limit"))["size"] == 8192
+        refused = await upload(service, b"x" * 8193, "custom-over-limit", status=413)
+        assert refused["error"]["details"]["limit"] == 8192
+        for path in ("/assets", "/connector-webhooks/provider"):
+            response = await service.client.post(f"{service.api}{path}", content=b"x" * 16385)
+            assert response.status_code == 413 and response.json()["error"]["details"]["limit"] == 16384
+        # Raw avatars still respect a configured cap below 1 MiB.
+        profile = await service.client.get("/api/v1/users/me")
+        response = await service.client.put(
+            "/api/v1/users/me/avatar", content=b"x" * 8193, headers={"If-Match": profile.headers["ETag"]}
+        )
+        assert response.status_code == 413 and response.json()["error"]["details"]["limit"] == 8192
 
 
 async def test_upload_bounds_and_workspace_binding(service) -> None:  # type: ignore[no-untyped-def]

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 from a13n_logging import log_context
 from starlette.requests import Request
+from starlette.routing import get_route_path
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from a13n_service.infra.audit import operation_origin
@@ -31,7 +32,8 @@ def credential_context(credential: Authenticated, scope: Scope) -> Iterator[None
 
 def connector_callback(scope: Scope) -> bool:
     return (
-        scope.get("method") == "POST" and re.fullmatch(r"/api/v1/connector-webhooks/[^/]+", scope["path"]) is not None
+        scope.get("method") == "POST"
+        and re.fullmatch(r"/api/v1/connector-webhooks/[^/]+", get_route_path(scope)) is not None
     )
 
 

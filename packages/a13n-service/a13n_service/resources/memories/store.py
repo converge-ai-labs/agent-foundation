@@ -22,7 +22,7 @@ from a13n_harness.providers.memory import (
     validate_directory,
     validate_path,
 )
-from sqlalchemy import ColumnElement, delete, false, func, or_, select, true
+from sqlalchemy import ColumnElement, delete, exists, false, func, or_, select, true
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -155,7 +155,7 @@ class _Change:
         row.updated_by_run_id = self.origin.run_id
         row.updated_by_principal_id = self.origin.principal_id
 
-    async def settle(self, settings: MemorySettings, *, count_change: bool) -> None:
+    async def settle(self, settings: MemorySettings, *, count_change: bool, prune_paths: bool = True) -> None:
         """Prune each changed path to its revision count, then the oldest history until the memory fits its
         byte total; only current content over the total refuses the change."""
         store = self.store
@@ -167,7 +167,7 @@ class _Change:
             store.change_count += 1
         await self.session.flush()
         revisions = MemoryFileRevisionRow
-        for path in dict.fromkeys(self.paths):
+        for path in dict.fromkeys(self.paths) if prune_paths else ():
             kept = (
                 select(revisions.seq)
                 .where(revisions.memory_id == store.memory_id, revisions.path == path)
@@ -331,6 +331,13 @@ async def replace_files(
         row.path: row
         for row in await session.scalars(select(MemoryFileRow).where(MemoryFileRow.memory_id == memory_id))
     }
+    # A fresh tree creates at most one revision per path, which fits even the minimum retention of one.
+    fresh = (
+        bool(files)
+        and change.store.seq == 0
+        and not rows
+        and not await session.scalar(select(exists().where(MemoryFileRevisionRow.memory_id == memory_id)))
+    )
     for path in sorted(rows.keys() - files.keys()):
         row = rows[path]
         change.revise(path, "delete", row.content)
@@ -346,7 +353,7 @@ async def replace_files(
         row.content, row.size, row.description = content, _size(content), descriptions[path]
         change.stamp(row, version)
     change.store.content_bytes, change.store.file_count = total, len(files)
-    await change.settle(settings, count_change=count_change and bool(change.paths))
+    await change.settle(settings, count_change=count_change and bool(change.paths), prune_paths=not fresh)
     return change.store.seq
 
 

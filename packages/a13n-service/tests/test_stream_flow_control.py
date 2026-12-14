@@ -1,11 +1,13 @@
 """Session stream isolation, backpressure, and bounded per-reader delivery history."""
 
 import asyncio
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, suppress
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.redis import StreamEntry
 from a13n_service.runs import routes, stream, thread_stream
 from a13n_service.runs.display import StreamPosition
@@ -26,6 +28,99 @@ def delta(run, sequence, attempt=1):
         f"1-{sequence}",
         {"run_id": run, "attempt": str(attempt), "sequence": str(sequence), "event": "{}"},
     )
+
+
+@pytest.mark.parametrize("kind", ["session", "thread"])
+async def test_refresh_revokes_all_readers_for_a_denied_key_before_checking_the_next(kind, monkeypatch):
+    runtime = SimpleNamespace(storage=object(), redis=object(), access=object())
+    initial = [replace(reader(name), session_id=f"subject-{i}") for i, name in enumerate(("A", "B", "A"))]
+    late = replace(reader("A"), session_id="joined-during-authority-check")
+    entries = [replace(delta("run", 1), key=stream.stream_key(item.session_id)) for item in [*initial, late]]
+    if kind == "session":
+        hub = stream.SessionHub(runtime)
+        for item in initial:
+            hub.sessions[item.scope] = stream.Watched(readers={item})
+            hub._add(item.session_id, item.scope, "0-0")
+        readers = initial
+        late_reader = late
+        monkeypatch.setattr(
+            hub,
+            "_prepare_watch",
+            AsyncMock(
+                return_value=(
+                    stream.Watched(),
+                    [(late.session_id, Watch((1, None, None), None, "thread"), "0-0")],
+                )
+            ),
+        )
+        monkeypatch.setattr(stream, "repeatable", AsyncMock())
+        monkeypatch.setattr(stream.observation, "snapshots", AsyncMock(return_value={}))
+        monkeypatch.setattr(stream, "thread_versions", AsyncMock(return_value=[]))
+        monkeypatch.setattr(stream.mcp_inputs, "pending", AsyncMock(return_value=[]))
+        module, check = stream, "may_read"
+    else:
+        hub = thread_stream.ThreadHub(runtime)
+        readers = [thread_stream.Reader(item.credential, item.workspace_id, item.session_id) for item in initial]
+        late_reader = thread_stream.Reader(late.credential, late.workspace_id, late.session_id)
+        monkeypatch.setattr(thread_stream, "last_id", AsyncMock(return_value="0-0"))
+        for item, entry in zip(readers, entries[: len(readers)], strict=True):
+            hub.readers[item.thread_id] = {item}
+            hub.cursors[entry.key] = "0-0"
+        monkeypatch.setattr(thread_stream, "_snapshots", AsyncMock(return_value={}))
+        module, check = thread_stream, "_may_read"
+
+    first, healthy, second = readers
+    denied = (first, second, late_reader)
+    calls = []
+    checking, release_check = asyncio.Event(), asyncio.Event()
+
+    @asynccontextmanager
+    async def session(_):
+        yield None
+
+    async def may_read(_, access, credential, workspace):
+        calls.append(credential.credential_id)
+        if credential.credential_id == "A":
+            checking.set()
+            await release_check.wait()
+            return False
+        assert all(item.revoked for item in denied)
+        raise ServiceError("unavailable", "Authority check temporarily unavailable")
+
+    async def read_live(*args, **kwargs):
+        if next_read.is_set():
+            await asyncio.Event().wait()
+        next_read.set()
+        return entries
+
+    next_read = asyncio.Event()
+    monkeypatch.setattr(module, "short_session", session)
+    monkeypatch.setattr(module, check, may_read)
+    monkeypatch.setattr(module, "read", read_live)
+
+    async def refresh():
+        with pytest.raises(ServiceError, match="temporarily unavailable"):
+            await hub._refresh_once()
+
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        tasks.create_task(refresh())
+        await checking.wait()
+        await hub.join(late_reader)
+        assert not late_reader.revoked
+        release_check.set()
+    assert calls == ["A", "B"]
+    assert not healthy.revoked
+    for revoked in denied:
+        assert isinstance(revoked.signals.get_nowait(), (stream.Close, thread_stream.Revoked))
+
+    reader_task = asyncio.create_task(hub._read())
+    try:
+        assert await asyncio.wait_for(healthy.signals.get(), 1) == entries[1]
+        assert all(item.signals.empty() for item in denied)
+    finally:
+        reader_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await reader_task
 
 
 async def test_refresh_does_not_hold_lock_or_delay_revocation_on_a_cursor_read(monkeypatch):
@@ -81,6 +176,56 @@ async def test_refresh_does_not_hold_lock_or_delay_revocation_on_a_cursor_read(m
             release_redis.set()
     assert cursors == [[stream.stream_key("thread")]]
     assert not hub.sessions[replacement.scope].threads and not hub.owners
+
+
+@pytest.mark.parametrize("rounds", [1, 2])
+async def test_session_refresh_publishes_changes_with_late_readers(rounds, monkeypatch):
+    hub = stream.SessionHub(SimpleNamespace(storage=object(), redis=object(), access=object()))
+    original = reader("original")
+    watched = stream.Watched(readers={original})
+    hub.sessions[original.scope] = watched
+    revoked = replace(reader("revoked"), revoked=True)
+    if rounds == 2:
+        watched.readers.add(revoked)
+
+    @asynccontextmanager
+    async def session(_):
+        yield None
+
+    async def may_read(*args):
+        if late not in watched.readers:
+            await hub.join(late)
+        return True
+
+    versions = AsyncMock()
+    monkeypatch.setattr(stream, "short_session", session)
+    monkeypatch.setattr(stream, "repeatable", AsyncMock())
+    monkeypatch.setattr(stream.observation, "snapshots", AsyncMock(return_value={}))
+    monkeypatch.setattr(stream, "thread_versions", versions)
+    monkeypatch.setattr(
+        stream, "thread_states", AsyncMock(return_value={"thread": stream.Gap(thread_id="thread", run_id="run")})
+    )
+    monkeypatch.setattr(stream.mcp_inputs, "pending", AsyncMock(return_value=[]))
+    monkeypatch.setattr(stream, "may_read", may_read)
+    monkeypatch.setattr(hub, "_cursors", AsyncMock(side_effect=lambda ids: dict.fromkeys(ids, "0-0")))
+
+    receivers = [original]
+    for index in range(rounds):
+        # The first newcomer uses a credential the refresh has not checked; the next shares the original's.
+        late = reader("late" if index == 0 else "original")
+        version = Version("thread", original.scope, (index + 1, None, None), None)
+        versions.return_value = [version]
+        hub.nudged.clear()
+        await hub._refresh_once()
+        assert watched.threads["thread"].key == version.key
+        assert hub.cursors[stream.stream_key("thread")] == "0-0"
+        assert hub.nudged.is_set() == (index == 0)
+        receivers.append(late)
+        for subscriber in receivers:
+            update = subscriber.signals.get_nowait()
+            assert isinstance(update, stream.Update) and update.frame == watched.threads["thread"].frame
+            assert subscriber.signals.empty()
+        assert revoked.signals.empty()
 
 
 async def test_replay_yields_before_fetching_another_page_or_the_next_thread(monkeypatch):

@@ -9,7 +9,7 @@ description: 向 Service 对话线程上传文件附件，下载 Agent 发布的
 
 附加本地文件需要两步：先上传字节，再用返回的上传 ID 创建资产。准备一个具有工作空间 `write` 权限的 API key，将 `A13N_SERVICE_URL` 设为 Service 地址，`A13N_API_KEY` 设为该 key。
 
-1. 选择本地文件，例如 `report.pdf`。默认上传上限为 1 MiB（`objects.upload_bytes`）。
+1. 选择本地文件，例如 `report.pdf`。单个文件的默认上传上限为 8 MiB（`objects.upload_bytes`）。
 2. 为这次上传选择幂等键。重试同一请求时保留该键。
 3. 发送 multipart form data，part 名为 `file`：
 

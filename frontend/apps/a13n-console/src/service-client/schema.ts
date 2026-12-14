@@ -5628,7 +5628,9 @@ export interface paths {
     put?: never;
     /**
      * Create Upload
-     * @description Repeating a request with the same `Idempotency-Key` and bytes returns the same upload.
+     * @description Replaying the same `Idempotency-Key`, bytes, `filename`, and `content_type` returns the same upload.
+     *
+     *     Reusing the key with different bytes, filename, or content type returns a conflict.
      */
     post: operations["create_upload"];
     delete?: never;

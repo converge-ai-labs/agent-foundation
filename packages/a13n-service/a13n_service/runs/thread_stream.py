@@ -17,7 +17,7 @@ session that repairs lost output on its own.
 
 import asyncio
 import json
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -151,6 +151,8 @@ class Reader:
 
     def send(self, signal: Signal) -> None:
         # Revocation is sticky, including when the bounded delivery queue is full.
+        if self.revoked:
+            return
         if isinstance(signal, Revoked):
             self.revoked = True
         try:
@@ -291,18 +293,24 @@ class ThreadHub:
 
     async def _refresh_once(self) -> None:
         """One snapshot query for every watched thread, and one authority check per credential and workspace."""
-        readers = [reader for group in self.readers.values() for reader in group]
+        groups: dict[tuple[str, str], list[Reader]] = defaultdict(list)
+        for readers in self.readers.values():
+            for reader in readers:
+                if not reader.revoked:
+                    groups[reader.credential.credential_id, reader.workspace_id].append(reader)
         async with short_session(self.runtime.storage) as session:
             snapshots = await _snapshots(session, list(self.readers))
-            readable: dict[tuple[str, str], bool] = {}
-            for reader in readers:
-                key = (reader.credential.credential_id, reader.workspace_id)
-                if key not in readable:
-                    readable[key] = await _may_read(
-                        session, self.runtime.access, reader.credential, reader.workspace_id
-                    )
-                snapshot = snapshots.get(reader.thread_id)
-                reader.send(snapshot if readable[key] and snapshot is not None else Revoked())
+            for key, readers in groups.items():
+                if not await _may_read(session, self.runtime.access, readers[0].credential, key[1]):
+                    # A reader registered during the check is subject to the same refusal.
+                    for active in self.readers.values():
+                        for reader in active:
+                            if (reader.credential.credential_id, reader.workspace_id) == key:
+                                reader.send(Revoked())
+                    continue
+                for reader in readers:
+                    snapshot = snapshots.get(reader.thread_id)
+                    reader.send(snapshot if snapshot is not None else Revoked())
 
 
 async def open_stream(

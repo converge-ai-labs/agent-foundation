@@ -610,7 +610,7 @@ There is no per-connection allow list and no check against an agent revision, be
 
 ## Uploads and assets
 
-`POST /uploads` stages bytes: a multipart `file` with a required `Idempotency-Key`, needing `write`. Its size is at most the smaller of `objects.upload_bytes` and `objects.max_bytes`.
+`POST /uploads` stages bytes: a multipart `file` with a required `Idempotency-Key`, needing `write`. The file size is at most the smaller of `objects.upload_bytes` (8 MiB by default) and `objects.max_bytes`. The multipart body has its own [ingress budget](09-runtime.md#http-ingress-and-escaping-failures).
 
 Stored bytes are never reclaimed, so each principal has one **upload budget** of `objects.upload_limit` requests per `objects.upload_window_seconds`, spent by every upload, every stored image ([03](03-tenancy.md#images)) and every [GitHub read](#skills); an exhausted budget is `rate_limited`.
 

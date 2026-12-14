@@ -69419,7 +69419,9 @@
         "summary": "List Memory Mounts",
         "tags": [
           "memories"
-        ]
+        ],
+        "x-a13n-mcp": true,
+        "x-a13n-mcp-effect": "read"
       },
       "post": {
         "operationId": "add_memory_mount",
@@ -72534,7 +72536,7 @@
     },
     "/api/v1/uploads": {
       "post": {
-        "description": "Repeating a request with the same `Idempotency-Key` and bytes returns the same upload.",
+        "description": "Replaying the same `Idempotency-Key`, bytes, `filename`, and `content_type` returns the same upload.\n\nReusing the key with different bytes, filename, or content type returns a conflict.",
         "operationId": "create_upload",
         "parameters": [
           {

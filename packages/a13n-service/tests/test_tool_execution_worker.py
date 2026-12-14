@@ -373,7 +373,11 @@ async def test_tool_heartbeat_skips_row_locks_when_not_due_and_uses_supervisor_p
     from a13n_service.runs.tables import ToolExecutionRow
     from sqlalchemy import event
 
-    runtime, lease, _ = await _setup(service, scripted_model, runs_kit)
+    await runs_kit.pause_sweeps(service)
+    resumed = await runs_kit.large_resume(service, scripted_model)
+    runtime = service.runtime
+    (lease,) = await claim(runtime, worker_id="worker-a", worker_build="test", limit=1)
+    assert lease.run_id == resumed["id"]
     supervisor_storage = open_storage(runtime.settings.database.model_copy(update={"pool_size": 2}))
     runtime = replace(runtime, supervisor_storage=supervisor_storage)
     entered, finish = asyncio.Event(), asyncio.Event()
@@ -404,6 +408,15 @@ async def test_tool_heartbeat_skips_row_locks_when_not_due_and_uses_supervisor_p
             assert (cancellations, renewed) == ((), set())
             assert primary_sql == []
             assert supervisor_sql and all("FOR UPDATE" not in sql for sql in supervisor_sql)
+            [run_select] = [sql for sql in supervisor_sql if "\nFROM runs " in sql]
+            assert set(run_select.removeprefix("SELECT ").split("\nFROM runs", 1)[0].strip().split(", ")) == {
+                "runs.id",
+                "runs.organization_id",
+                "runs.workspace_id",
+                "runs.principal_id",
+                "runs.authority",
+                "runs.cancel_requested_at",
+            }
             async with short_session(runtime.storage) as session:
                 assert (await session.get_one(ToolExecutionRow, record.execution_id)).lease_expires_at == initial_expiry
 

@@ -48,8 +48,9 @@ async def prepare(
     target: MemoryRow,
 ) -> tuple[str, dict]:
     """Copy a consistent bounded tree; the caller owns admission and rollback."""
-    source = await store.store_row(session, target.id, for_update=True)
-    files = await contents(session, target.id)
+    with refusals(target.id, runtime.settings.memory):
+        source = await store.store_row(session, target.id, for_update=True)
+        files = await contents(session, target.id)
     candidate = await insert_memory(
         session,
         actor,
@@ -61,9 +62,10 @@ async def prepare(
         ),
         settings=runtime.settings.memory,
     )
-    await store.replace_files(
-        session, runtime.settings.memory, candidate.id, files, expected_seq=0, origin=Origin(principal_id=actor.id)
-    )
+    with refusals(target.id, runtime.settings.memory):
+        await store.replace_files(
+            session, runtime.settings.memory, candidate.id, files, expected_seq=0, origin=Origin(principal_id=actor.id)
+        )
     return candidate.id, {"seq": source.seq, "files": files}
 
 
@@ -142,24 +144,25 @@ async def diff(runtime: Runtime, actor: Principal, workspace_id: str, identifier
         stores = await _stores(session, row)
         if row.candidate_memory_id not in stores:
             raise conflict(OrganizationRow.KIND, row.id, "candidate_unavailable")
-        files = await contents(session, row.candidate_memory_id)
-        before, after = row.baseline["files"].get(path, ""), files.get(path, "")
-        lines = difflib.unified_diff(
-            StringIO(before).readlines(),
-            StringIO(after).readlines(),
-            fromfile=f"baseline/{path}",
-            tofile=f"candidate/{path}",
-        )
-        # Separate unterminated content records and make final-newline changes visible.
-        display_lines = (
-            record
-            for line in lines
-            for record in ([line] if line.endswith("\n") else [f"{line}\n", "\\ No newline at end of file\n"])
-        )
-        # Bound normalized display output, including newline markers.
-        preview = list(islice(display_lines, 2001))
-        text = "".join(preview[:2000])
-        return CandidateDiff(path=path, diff=text[:65536], truncated=len(text) > 65536 or len(preview) > 2000)
+        entry = await store.find_file(session, row.candidate_memory_id, path)
+        before = row.baseline["files"].get(path, "")
+        after = "" if entry is None else entry.content
+    lines = difflib.unified_diff(
+        StringIO(before).readlines(),
+        StringIO(after).readlines(),
+        fromfile=f"baseline/{path}",
+        tofile=f"candidate/{path}",
+    )
+    # Separate unterminated content records and make final-newline changes visible.
+    display_lines = (
+        record
+        for line in lines
+        for record in ([line] if line.endswith("\n") else [f"{line}\n", "\\ No newline at end of file\n"])
+    )
+    # Bound normalized display output, including newline markers.
+    preview = list(islice(display_lines, 2001))
+    text = "".join(preview[:2000])
+    return CandidateDiff(path=path, diff=text[:65536], truncated=len(text) > 65536 or len(preview) > 2000)
 
 
 async def file(
@@ -178,9 +181,7 @@ async def file(
             raise conflict(OrganizationRow.KIND, row.id, "candidate_unavailable")
         if current.seq != candidate_seq:
             raise conflict(OrganizationRow.KIND, row.id, "review_changed")
-        entry = await session.scalar(
-            select(MemoryFileRow).where(MemoryFileRow.memory_id == row.candidate_memory_id, MemoryFileRow.path == path)
-        )
+        entry = await store.find_file(session, row.candidate_memory_id, path)
         baseline = row.baseline["files"].get(path)
         if baseline is None and entry is None:
             raise not_found("memory_file", path)

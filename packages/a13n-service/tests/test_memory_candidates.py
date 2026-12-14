@@ -1,12 +1,18 @@
 """Candidate output preserves live files until an explicitly reviewed atomic apply."""
 
 import asyncio
+from dataclasses import replace
 
 import pytest
-from a13n_service.infra.db import short_session
-from a13n_service.resources.memories.tables import MemoryFileRow, MemoryFileStoreRow
-from sqlalchemy import select
+from a13n_harness.providers.memory import Origin
+from a13n_service.infra.db import short_session, transaction
+from a13n_service.resources.memories import store
+from a13n_service.resources.memories.tables import MemoryFileRevisionRow, MemoryFileRow, MemoryFileStoreRow, MemoryRow
+from a13n_service.runs.memories import candidates, organization_history
+from a13n_service.runs.memories.organization_tables import OrganizationRow
+from sqlalchemy import event, select
 
+from .test_platform_execution import context
 from .test_runs_memory import team_memory, write_file
 
 pytestmark = pytest.mark.anyio
@@ -249,9 +255,7 @@ async def test_space_candidate_keeps_roots_and_requires_current_enabled_space(se
 
 
 async def test_replace_files_validates_final_tree_and_rolls_back_failed_publication(service):
-    from a13n_harness.providers.memory import MemoryStoreError, Origin
-    from a13n_service.infra.db import transaction
-    from a13n_service.resources.memories import store
+    from a13n_harness.providers.memory import MemoryStoreError
 
     memory = await team_memory(service)
     settings = service.runtime.settings.memory.model_copy(update={"max_total_bytes": 64})
@@ -380,3 +384,142 @@ async def test_review_queries_refuse_missing_candidate_and_other_workspace(servi
     for path, params in paths:
         response = await service.client.get(f"{endpoint(service, organization)}/{path}", params=params)
         assert response.status_code == 409 and "candidate_unavailable" in response.text
+
+
+@pytest.mark.parametrize(
+    ("limits", "status", "code"),
+    [
+        ({"max_file_bytes": 4096}, 413, "payload_too_large"),
+        ({"max_total_bytes": 65536}, 409, "conflict"),
+    ],
+)
+async def test_candidate_refuses_a_saved_tree_over_new_limits_without_partial_rows(
+    service, scripted_model, runs_kit, monkeypatch, limits, status, code
+):
+    memory = await team_memory(service)
+    for path in ("big-one.md", "big-two.md"):
+        await write_file(service, memory, path, "x" * (40 * 1024))
+    model = await runs_kit.create_model(service, scripted_model)
+    runtime = service.runtime
+    limited = runtime.settings.model_copy(update={"memory": runtime.settings.memory.model_copy(update=limits)})
+    monkeypatch.setattr(service.app.state, "runtime", replace(runtime, settings=limited))
+    response = await service.client.post(
+        f"{service.api}/memory-organizations",
+        json={"target": {"kind": "memory", "id": memory["id"]}, "model": model, "output": "candidate"},
+    )
+    assert response.status_code == status, response.text
+    error = response.json()["error"]
+    assert error["code"] == code and error["details"]["limit"] == next(iter(limits.values()))
+    if status == 409:
+        assert error["details"]["reason"] == "memory_full" and error["details"]["id"] == memory["id"]
+    async with short_session(runtime.storage) as session:
+        assert list(await session.scalars(select(MemoryRow.id))) == [memory["id"]]
+        assert list(await session.scalars(select(MemoryFileStoreRow.memory_id))) == [memory["id"]]
+        assert not await session.scalar(select(OrganizationRow.id))
+
+
+async def test_fresh_candidate_history_and_projected_review_queries(service, scripted_model, runs_kit, monkeypatch):
+    memory = await team_memory(service)
+    runtime = service.runtime
+    settings = runtime.settings.memory.model_copy(update={"revisions_per_file": 1})
+    tree = {f"notes/{i:02}.md": "x" * 4096 for i in range(64)}
+    tree.update({"README.md": "a" * 40000, "empty.md": ""})
+    async with transaction(runtime.storage) as session:
+        await store.replace_files(session, settings, memory["id"], tree, expected_seq=2, origin=Origin())
+    monkeypatch.setattr(
+        service.app.state,
+        "runtime",
+        replace(runtime, settings=runtime.settings.model_copy(update={"memory": settings})),
+    )
+    engine = runtime.storage.engine.sync_engine
+    sql = []
+
+    def capture(_, __, statement, *args):
+        sql.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        _, organization = await candidate(service, scripted_model, runs_kit, target=memory)
+        assert not any(statement.startswith("DELETE FROM memory_file_revisions") for statement in sql)
+        destination = organization["candidate_memory_id"]
+
+        sql.clear()
+        base = f"{service.api}/memory-organizations"
+        assert (await service.client.get(base)).json()["items"] == [organization]
+        assert (await service.client.get(f"{base}/{organization['id']}")).json() == organization
+        assert (
+            await organization_history.sources(
+                runtime, context(service).actor, service.tenant.workspace_id, organization["run_id"]
+            )
+            == []
+        )
+        projections = [
+            statement
+            for statement in sql
+            if statement.startswith("SELECT") and "\nFROM memory_organizations" in statement
+        ]
+        assert len(projections) == 3 and all(
+            "memory_organizations.baseline" not in statement for statement in projections
+        )
+        assert projections[-1].startswith("SELECT memory_organizations.sources ")
+
+        async with short_session(runtime.storage) as session:
+            state = await session.get_one(MemoryFileStoreRow, destination)
+            assert (state.seq, state.file_count, state.change_count, state.content_bytes, state.history_bytes) == (
+                len(tree),
+                len(tree),
+                0,
+                sum(len(text) for text in tree.values()),
+                0,
+            )
+            assert len(
+                (
+                    await session.scalars(
+                        select(MemoryFileRevisionRow).where(MemoryFileRevisionRow.memory_id == destination)
+                    )
+                ).all()
+            ) == len(tree)
+        sql.clear()
+        await edit_file(service, destination, "empty.md", "one")
+        assert sum(statement.startswith("DELETE FROM memory_file_revisions") for statement in sql) == 1
+        await edit_file(service, destination, "empty.md", "two")
+        async with short_session(runtime.storage) as session:
+            state = await session.get_one(MemoryFileStoreRow, destination)
+            assert (state.change_count, state.history_bytes, state.pruned_through_seq) == (2, 3, len(tree) + 1)
+            retained = (
+                await session.scalars(
+                    select(MemoryFileRevisionRow).where(
+                        MemoryFileRevisionRow.memory_id == destination, MemoryFileRevisionRow.path == "empty.md"
+                    )
+                )
+            ).one()
+            assert retained.previous_content == "one"
+
+        await edit_file(service, destination, "README.md", "b" * 40000)
+        sql.clear()
+        committed = []
+
+        def before_diff(*args, **kwargs):
+            assert committed, "diff formatting still holds the transaction open"
+            return unified_diff(*args, **kwargs)
+
+        def commit(_):
+            committed.append(True)
+
+        unified_diff = candidates.difflib.unified_diff
+        monkeypatch.setattr(candidates.difflib, "unified_diff", before_diff)
+        event.listen(engine, "commit", commit)
+        try:
+            response = await service.client.get(f"{endpoint(service, organization)}/diff", params={"path": "README.md"})
+        finally:
+            event.remove(engine, "commit", commit)
+        assert response.status_code == 200, response.text
+        diff = response.json()
+        assert diff["truncated"] and len(diff["diff"]) == 65536
+        assert diff["diff"].startswith("--- baseline/README.md\n+++ candidate/README.md\n@@ -1 +1 @@\n-a")
+        [file_query] = [
+            statement for statement in sql if statement.startswith("SELECT") and "\nFROM memory_files " in statement
+        ]
+        assert "WHERE memory_files.memory_id" in file_query and "AND memory_files.path =" in file_query
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)

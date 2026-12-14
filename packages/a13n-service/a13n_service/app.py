@@ -25,6 +25,7 @@ from redis.asyncio import BlockingConnectionPool, Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from sqlalchemy import text
+from starlette.routing import get_route_path
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from a13n_service.api_access import CredentialAccess, connector_callback
@@ -568,13 +569,21 @@ def build_app(
         redoc_url=None,
         generate_unique_id_function=operation_id,
     )
+    general_request_bytes = config.server.request_bytes
+    upload_request_bytes = config.objects.upload_request_bytes
+
+    def request_limit(scope: Scope) -> int:
+        if connector_callback(scope):
+            return min(config.connector_events.body_bytes, general_request_bytes)
+        if scope["method"] == "POST" and get_route_path(scope) == "/api/v1/uploads":
+            return upload_request_bytes
+        return general_request_bytes
+
     app.add_middleware(
         BodyLimit,
-        max_bytes=config.server.request_bytes,
+        max_bytes=max(general_request_bytes, upload_request_bytes),
         timeout=config.server.request_timeout,
-        limit_for=lambda scope: (
-            config.connector_events.body_bytes if connector_callback(scope) else config.server.request_bytes
-        ),
+        limit_for=request_limit,
     )
     from a13n_service.runs.realtime import router as realtime_router
 

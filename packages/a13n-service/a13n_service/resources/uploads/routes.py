@@ -24,7 +24,10 @@ async def create_upload(
     body: Annotated[UploadCreate, File()],
     idempotency_key: IdempotencyKey,
 ) -> Upload:
-    """Repeating a request with the same `Idempotency-Key` and bytes returns the same upload."""
+    """Replaying the same `Idempotency-Key`, bytes, `filename`, and `content_type` returns the same upload.
+
+    Reusing the key with different bytes, filename, or content type returns a conflict.
+    """
     await limit_uploads(request, actor.id)
     limits = runtime.settings.objects
     bound = min(limits.upload_bytes, limits.max_bytes)

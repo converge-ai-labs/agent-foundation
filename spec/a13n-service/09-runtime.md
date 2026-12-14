@@ -146,7 +146,6 @@ The generated [configuration reference](../../docs/a13n-service/configuration-re
 | 2 × `providers.operation_seconds`                                       | the kind's `lease_seconds`                    | the same, for a memory namespace purge ([11](11-memory.md#namespace-purge))                 |
 | 2 × `objects.timeout`                                                   | the checkpoint cleanup kind's `lease_seconds` | a reclamation pass leaves time to settle                                                    |
 | `worker.drain_seconds`                                                  | `server.shutdown_timeout`                     | draining workers hand off before shutdown stops waiting                                     |
-| `objects.upload_bytes`                                                  | `server.request_bytes`                        | an upload is one request body                                                               |
 | `worker.output_bytes` + 65536                                           | `control.inbox_bytes`                         | a child result always fits its parent's empty inbox ([07](07-facts-and-delivery.md#outbox)) |
 | `environments.scan_seconds` + 2 × `environments.renewal_seconds` + 10 s | 150 s, half the 300-second renewal horizon    | a due renewal finishes before the sandbox ends ([06](06-environments.md#renewal))           |
 | `memory.always_load_bytes`, inclusive                                   | `memory.context_bytes`                        | always-loaded files fit the run's memory context budget ([11](11-memory.md#settings))       |
@@ -253,7 +252,9 @@ The process reads `a13n-service` release metadata from PyPI and published securi
 
 ## HTTP ingress and escaping failures
 
-Every HTTP request body is read completely before routing, JSON parsing or database work. A body larger than `server.request_bytes` is refused with `payload_too_large` (413, `details.limit`), and a body that has not arrived within `server.request_timeout` with `request_timeout` (408); both responses close the connection. A client that disconnects while sending gets no response.
+Every HTTP request body is read completely before routing, JSON parsing or database work. The general byte limit is `server.request_bytes` (2 MiB by default). `POST /api/v1/uploads` has a separate limit of the effective [file size limit](04-resources.md#uploads-and-assets) plus 2 MiB for multipart overhead (10 MiB by default). Connector webhook callbacks retain the smaller of `server.request_bytes` and `connector_events.body_bytes`.
+
+A body that exceeds its byte limit is refused with `payload_too_large` (413, `details.limit`). A body that has not arrived within `server.request_timeout` (10 seconds by default) is refused with `request_timeout` (408). Both responses close the connection. A client that disconnects while sending gets no response.
 
 Failures that escape a route answer in the error envelope ([10](10-api.md#errors)), whose codes are listed in [02](02-layout.md#error-codes):
 

@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Response
 
-from a13n_service.infra.http import IfMatch, etag, etag_responses
+from a13n_service.infra.http import IfMatch, etag, etag_responses, mcp_operation
 from a13n_service.resources.memories.schemas import MemoryMount
 from a13n_service.resources.requests import CurrentRuntime
 from a13n_service.runs.memories import mounts
@@ -12,7 +12,7 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = APIRouter(prefix="/api/v1/threads/{thread_id}/memories", tags=["memories"])
 
 
-@router.get("", response_model=MemoryMountPage, responses=etag_responses())
+@router.get("", response_model=MemoryMountPage, responses=etag_responses(), openapi_extra=mcp_operation("read"))
 async def list_memory_mounts(
     runtime: CurrentRuntime, response: Response, workspace_id: WorkspaceId, thread_id: str, actor: Actor
 ) -> MemoryMountPage:
