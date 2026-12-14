@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass
@@ -181,6 +181,7 @@ class _SessionWire:
                 message = None
             if message is None:
                 self.disconnected = True
+                self.client._config_options_changed.set()
                 return None
             self._observe_prompt_frame(message)
             if message.get("method") != "session/update":
@@ -403,10 +404,17 @@ class AcpSessionRuntime:
 
     async def wait_for_model_option(self, timeout: float) -> None:
         """Allow a short discovery window for an option sent after session setup."""
+        await self.wait_for_config_options(lambda options: any(map(_is_model_option, options)), timeout)
+
+    async def wait_for_config_options(
+        self, predicate: Callable[[tuple[ConfigOption, ...]], bool], timeout: float
+    ) -> None:
+        """Wait until the current catalog matches, the peer disconnects, or the deadline expires."""
         changed = self.client._config_options_changed
         with suppress(TimeoutError):
             async with asyncio.timeout(timeout):
-                while not any(map(_is_model_option, self.config_options)):
+                while self.connected and not predicate(self.config_options):
+                    # No suspension between observing the catalog and arming the wait.
                     changed.clear()
                     await changed.wait()
 
@@ -713,6 +721,7 @@ class AcpSessionRuntime:
             raise
         except asyncio.CancelledError:
             self._broken = True
+            self.client._config_options_changed.set()
             self.client._revoke()
             if not self._stopping:
                 with suppress(ConnectionError, TimeoutError):

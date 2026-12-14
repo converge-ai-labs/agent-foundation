@@ -267,6 +267,40 @@ async def test_unselected_models_survive_async_config_update(tmp_path, flag):
         assert [(item.id, item.current_value) for item in acp.config_options] == [("mode", "chat"), ("model", "")]
 
 
+@pytest.mark.parametrize("finish", ["catalog", "disconnect", "cancel"])
+async def test_config_option_wait_observes_placeholder_and_wakes(tmp_path, finish):
+    changes = []
+    client = AcpEnvironmentClient(on_config_options_change=lambda: changes.append(True))
+    async with asyncio.timeout(5), AcpSessionRuntime.open(local(tmp_path, "update"), client=client) as runtime:
+        await runtime.open_session(setup(tmp_path))
+        placeholder = schema.SessionConfigOptionSelect(
+            type="select", id="model", name="Model", current_value="", options=[]
+        )
+        client.config_options = [placeholder]
+        waiter = asyncio.create_task(
+            runtime.wait_for_config_options(
+                lambda options: any(
+                    o.id == "model" and isinstance(o, schema.SessionConfigOptionSelect) and o.options for o in options
+                ),
+                30,
+            )
+        )
+        await asyncio.sleep(0)
+        assert not waiter.done()
+        if finish == "cancel":
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+        elif finish == "disconnect":
+            await runtime.connection.ext_notification("fixture/exit", {})
+            await waiter
+            assert not runtime.connected and not changes
+        else:
+            await runtime.connection.ext_method("fixture/announce_options", {})
+            await waiter
+            assert changes and any(o.id == "model" for o in runtime.config_options)
+
+
 async def test_close_session_clears_state_and_reopens_on_same_connection(tmp_path):
     async with (
         asyncio.timeout(10),

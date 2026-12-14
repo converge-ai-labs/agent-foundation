@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 
 # A short grace period for peers that publish their model selector after session setup.
 MODEL_OPTION_GRACE_SECONDS = 0.5
+PROMPT_MODEL_OPTION_GRACE_SECONDS = 5.0
 ACP_LOCAL_START_SECONDS = 30
 ACP_NPX_START_SECONDS = 180
 ACP_SESSION_SETUP_SECONDS = 60
@@ -90,6 +91,13 @@ class AcpSessionState(BaseModel):
     synced_messages: int = 0
     synced_message_key: str | None = None
     delivered_context: tuple[tuple[str, str | None, str], ...] = ()
+
+    def unbound_model_key(self, runtime: AcpSessionRuntime) -> str | None:
+        model = _model_config_option(runtime)
+        key = self.display_option_ids.get("model", model.id if model is not None else "model")
+        if _model_id(self.options.get(key, "")) and acp_current_model_id(runtime) is None:
+            return key
+        return None
 
 
 class AcpOptionValue(SurfaceModel):
@@ -340,9 +348,14 @@ def acp_current_model_id(runtime: AcpSessionRuntime) -> str | None:
     return _model_id(option.current_value) if option is not None else None
 
 
-def require_acp_model(runtime: AcpSessionRuntime, preset: AcpAgentPreset) -> None:
+def require_acp_model(
+    runtime: AcpSessionRuntime, preset: AcpAgentPreset, discovery: AcpModelDiscovery, site: str
+) -> None:
+    if not runtime.connected:
+        raise ConnectionError("The ACP option connection closed.")
     model = _model_config_option(runtime)
     if (model is not None or preset == "antigravity") and (model is None or _model_id(model.current_value) is None):
+        discovery.log(runtime, preset, site, "acp_model_unavailable")
         raise AcpError(
             "acp_model_unavailable",
             "The ACP Agent has no model selected. Refresh its options or choose a model, then retry.",
@@ -358,6 +371,52 @@ def _has_model_catalog(options: Sequence[AcpOption]) -> bool:
 
 def acp_model_needs_discovery(options: Sequence[AcpOption], preset: AcpAgentPreset) -> bool:
     return (preset == "antigravity" or any(option.is_model for option in options)) and not _has_model_catalog(options)
+
+
+async def wait_for_model_catalog(runtime: AcpSessionRuntime, timeout: float | None = None) -> None:
+    await runtime.wait_for_config_options(
+        lambda options: _has_model_catalog(_project_options(options)),
+        MODEL_OPTION_GRACE_SECONDS if timeout is None else timeout,
+    )
+    if not runtime.connected:
+        raise ConnectionError("The ACP option connection closed.")
+
+
+@dataclass(slots=True)
+class AcpModelDiscovery:
+    """One admission's discovery budget and diagnostics, never shared across Runs."""
+
+    branch: str = "resident"
+    reopened: bool = False
+    waited: float = 0.0
+
+    def log(self, runtime: AcpSessionRuntime, preset: AcpAgentPreset, site: str, event: str) -> None:
+        model = next((option for option in acp_options(runtime) if option.is_model), None)
+        get_logger(__name__).info(
+            event,
+            extra={
+                "branch": self.branch,
+                "guard_site": site,
+                "preset": preset,
+                "has_model_selector": model is not None,
+                "current_model_present": acp_current_model_id(runtime) is not None,
+                "choices_count": len(model.choices) if model else 0,
+                "wait_ms": round(self.waited * 1000),
+                "reopened": self.reopened,
+                "connected": runtime.connected,
+            },
+        )
+
+    async def wait(self, runtime: AcpSessionRuntime, preset: AcpAgentPreset, *, prompt: bool) -> None:
+        start = monotonic()
+        if not prompt or (preset != "antigravity" and _model_config_option(runtime) is None):
+            await wait_for_model_catalog(runtime)
+        if prompt and acp_model_needs_discovery(acp_options(runtime), preset):
+            remaining = PROMPT_MODEL_OPTION_GRACE_SECONDS - self.waited - (monotonic() - start)
+            await wait_for_model_catalog(runtime, max(0, remaining))
+        self.waited += monotonic() - start
+        if prompt and acp_model_needs_discovery(acp_options(runtime), preset):
+            self.log(runtime, preset, "discovery", "acp_model_discovery_timeout")
 
 
 def acp_display_option_ids(options: Sequence[AcpOption]) -> dict[Literal["model", "thinking"], str]:
@@ -393,6 +452,10 @@ def acp_option_labels(options: Sequence[AcpOption]) -> dict[str, str]:
 
 
 def acp_options(runtime: AcpSessionRuntime) -> tuple[AcpOption, ...]:
+    return _project_options(runtime.config_options)
+
+
+def _project_options(options: Sequence[ConfigOption]) -> tuple[AcpOption, ...]:
     return tuple(
         AcpOption(
             id=item.id,
@@ -408,7 +471,7 @@ def acp_options(runtime: AcpSessionRuntime) -> tuple[AcpOption, ...]:
             if isinstance(item, schema.SessionConfigOptionSelect)
             else (),
         )
-        for item in runtime.config_options
+        for item in options
     )
 
 
@@ -515,7 +578,7 @@ class _PreviewResident:
         async with acp_session_deadline():
             try:
                 await self.runtime.open_session(setup)
-                await self.runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
+                await wait_for_model_catalog(self.runtime)
             except (AcpError, RequestError, OSError):
                 return False
         self.applied.clear()
@@ -659,7 +722,7 @@ class AcpSessions:
                         runtime = await open_local_acp(resources, transport, availability, client=make_client())
                         async with acp_session_deadline():
                             await runtime.open_session(setup)
-                            await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
+                            await wait_for_model_catalog(runtime)
                         resident = entry.resident = _PreviewResident(
                             runtime, resources.pop_all(), peer_model=_peer_model(runtime)
                         )
@@ -729,6 +792,8 @@ class AcpSessions:
         resource: AcpAgentResource,
         cwd: str,
         saved_session_id: str | None,
+        saved_prompted: bool,
+        discovery: AcpModelDiscovery | None,
         channel: AcpChannel | None = None,
         interactive: bool = False,
     ) -> AsyncIterator[_Resident]:
@@ -746,6 +811,30 @@ class AcpSessions:
             ):
                 await entry.retire()
                 resident = None
+            if (
+                resident is not None
+                and discovery is not None
+                and acp_model_needs_discovery(acp_options(resident.runtime), resource.preset)
+            ):
+                existing = resident.runtime
+                try:
+                    await discovery.wait(existing, resource.preset, prompt=False)
+                except ConnectionError:
+                    await entry.retire()
+                    resident = None
+                else:
+                    peer = existing.capabilities
+                    sessions = peer.session_capabilities
+                    if (
+                        channel is None
+                        and not existing.pending_context_reset
+                        and (not saved_prompted or peer.load_session or (sessions and sessions.resume is not None))
+                        and acp_model_needs_discovery(acp_options(existing), resource.preset)
+                    ):
+                        discovery.reopened = True
+                        discovery.log(existing, resource.preset, "lease", "acp_model_resident_reopen")
+                        await entry.retire()
+                        resident = None
             if resident is None:
                 bridge = AcpHostToolBridge(())
 

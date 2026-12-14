@@ -374,7 +374,7 @@ class PreviewRuntime:
             if category != "model" or self.model_ready or "empty-model" in self.flags
         )
 
-    async def wait_for_model_option(self, grace: float) -> None:
+    async def wait_for_config_options(self, predicate, timeout: float) -> None:
         pass
 
     async def close_session(self) -> bool:
@@ -796,7 +796,7 @@ async def test_antigravity_missing_model_blocks_prompt_and_recovers(tmp_path, mo
 
         return FramePeer(record)
 
-    monkeypatch.setattr("a13n_harness_ui.acp_execution.MODEL_OPTION_GRACE_SECONDS", 0)
+    monkeypatch.setattr("a13n_harness_ui.acp_sessions.PROMPT_MODEL_OPTION_GRACE_SECONDS", 0)
     script_local_peer(monkeypatch, resource.args, open_peer)
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
@@ -831,12 +831,101 @@ async def test_antigravity_missing_model_blocks_prompt_and_recovers(tmp_path, mo
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
         result = await app.wait_root_operation(receipt.receipt_id)
         assert result.failure is not None and result.failure.code == "acp_model_unavailable"
-        assert "session/resume" in calls
+        assert calls.count("session/resume") == 1
         assert calls.count("session/prompt") == 1
         assert await app._store.threads.acp_state(thread_id) == raw
         assert app._acp_sessions.live_options(thread_id) is None
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
         assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        assert calls.count("session/prompt") == 2
+
+
+@pytest.mark.parametrize("case", ["reopen", "late", "pinned", "restore", "healthy", "retired"])
+async def test_resident_model_readiness(tmp_path, monkeypatch, case):
+    from a13n_harness_ui import acp_sessions
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    config = _ui_peer_config(tmp_path)
+    calls = []
+    peers = []
+
+    def open_peer():
+        if len(peers) == 1 and case == "retired":
+            handler, catalog = model_peer("unselected")
+            catalog["params"]["update"]["configOptions"][0]["options"] = [{"value": "other", "name": "Other"}]
+        else:
+            handler, _ = model_peer("empty-model" if len(peers) == 1 else "standard")
+
+        def record(frame):
+            calls.append(frame["method"])
+            return handler(frame)
+
+        peer = FramePeer(record)
+        peers.append(peer)
+        return peer
+
+    script_local_peer(monkeypatch, (str(_PEER), "ui", "use-http"), open_peer)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        thread_id = (await app.create_thread()).thread_id
+
+        async def prompt():
+            receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
+            result = await app.wait_root_operation(receipt.receipt_id)
+            assert result.status == "completed", result.failure
+
+        async def saved():
+            return AcpSessionState.model_validate_json(await app._store.threads.acp_state(thread_id))
+
+        await prompt()
+        before = await saved()
+        if case in {"restore", "healthy"}:
+            _, update = model_peer("unselected" if case == "restore" else "standard")
+            if case == "healthy":
+                update["params"]["update"]["configOptions"][0]["currentValue"] = "other"
+            peers[0].incoming.put_nowait(update)
+            async with asyncio.timeout(2):
+                while app._acp_sessions.options(thread_id)[0].value == "fixture-model":
+                    await asyncio.sleep(0)
+            await prompt()
+            assert calls.count("session/set_config_option") == int(case == "restore")
+            assert (await saved()).options["model"] == ("other" if case == "healthy" else "fixture-model")
+        else:
+            await app._acp_sessions.retire(thread_id)
+            assert (await app.acp_options(thread_id))[0].value == ""
+            state = await saved()
+            if case == "retired":
+                assert state.options["model"] == ""
+                assert state.option_labels.get("model") != before.option_labels["model"]
+                assert calls.count("session/prompt") == 1
+                return
+            assert state.options["model"] == "fixture-model"
+            assert state.option_labels["model"] == before.option_labels["model"]
+            assert state.display_option_ids["model"] == "model"
+            if case != "reopen":
+                if case == "pinned":
+                    resident = app._acp_sessions._threads[thread_id].resident
+                    resident.runtime._wire.pending_context_reset = True
+                monkeypatch.setattr(acp_sessions, "MODEL_OPTION_GRACE_SECONDS", 0.01 if case == "pinned" else 0.5)
+                monkeypatch.setattr(acp_sessions, "PROMPT_MODEL_OPTION_GRACE_SECONDS", 2)
+                _, update = model_peer("standard")
+                waits = []
+                original_wait = AcpSessionRuntime.wait_for_config_options
+
+                async def release_catalog(runtime, predicate, timeout):
+                    waits.append(timeout)
+                    if len(waits) == (2 if case == "pinned" else 1):
+                        peers[-1].incoming.put_nowait(update)
+                    await original_wait(runtime, predicate, timeout)
+
+                monkeypatch.setattr(AcpSessionRuntime, "wait_for_config_options", release_catalog)
+            await prompt()
+            assert calls.count("session/resume") == (2 if case == "reopen" else 1)
+            if case == "pinned":
+                assert len(waits) == 2 and 0 < waits[1] < 2
+            elif case == "late":
+                assert waits == [0.5]
         assert calls.count("session/prompt") == 2
 
 

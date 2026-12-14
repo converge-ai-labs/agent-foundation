@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -25,7 +26,9 @@ from a13n_harness_ui.web_push import WebPush
 from anyio import Event, create_task_group, fail_after
 from pydantic_ai.models.function import FunctionModel
 
-from .test_acp_execution import _ui_peer_config
+from .acp_test_support import FramePeer, script_local_peer
+from .fixtures.acp_model_script import model_peer
+from .test_acp_execution import _PEER, _ui_peer_config
 from .test_app import _settings
 from .test_coordinators import coordinator_configuration
 from .test_thread_collaboration import controller
@@ -55,6 +58,76 @@ async def _queued(tools: ThreadToolController, target, message: str, receipt, *,
         "accepted": True,
         "enqueue_id": None,
     }
+
+
+@pytest.mark.parametrize("recovery", ["session/resume", "session/load"])
+async def test_worker_messages_wait_for_coordinator_model_on_recovery(tmp_path, monkeypatch, recovery):
+    from a13n_harness_ui import acp_sessions
+
+    _ui_peer_config(tmp_path)
+    monkeypatch.setattr(acp_sessions, "PROMPT_MODEL_OPTION_GRACE_SECONDS", 3)
+    calls = []
+    recovering = Event()
+
+    def open_peer():
+        handler, ready = model_peer("standard")
+        empty, _ = model_peer("empty-model")
+
+        def record(frame):
+            method = frame["method"]
+            calls.append(method)
+            if method == recovery:
+                recovering.set()
+                asyncio.get_running_loop().call_later(0.6, peer.incoming.put_nowait, ready)
+                return empty({**frame, "method": "session/resume"})
+            replies = handler(frame)
+            if method == "initialize" and recovery == "session/load":
+                replies[0]["result"]["agentCapabilities"] = {"loadSession": True}
+            return replies
+
+        peer = FramePeer(record)
+        return peer
+
+    script_local_peer(monkeypatch, (str(_PEER), "ui", "use-http"), open_peer)
+    settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
+    with fail_after(20):
+        async with open_harness_ui_app(
+            settings, configuration_path=coordinator_configuration(tmp_path), host_mode="webui"
+        ) as app:
+            lead = await app.create_thread(
+                coordinator=True, defaults=NewThreadDefaults(project_id="project-main", agent_id="acp-fixture")
+            )
+            worker = await app.create_thread(coordinator_thread_id=lead.thread_id)
+            initial = await app.submit_thread(thread_id=lead.thread_id, prompt="Start")
+            assert (await app.wait_root_operation(initial.receipt_id)).status == RootOperationStatus.completed
+            await app._acp_sessions.retire(lead.thread_id)
+            settled = app._root_runs._on_settled
+            done = Event()
+            results = []
+
+            async def observe(project_id, operation):
+                if operation.receipt == initial:
+                    await settled(project_id, operation)
+                    return
+                results.append(operation)
+                # Force cold recovery for the buffered successor as well as the direct admission.
+                await app._acp_sessions.retire(lead.thread_id)
+                await settled(project_id, operation)
+                if len(results) == 2:
+                    done.set()
+
+            app._root_runs._on_settled = observe
+            tools = app._thread_tools
+            report = await tools.send_thread_message(
+                source_thread_id=worker.thread_id, thread_id=lead.thread_id, message="Direct report"
+            )
+            assert report["mode"] == "run"
+            await recovering.wait()
+            receipt = (await app.get_root_operation(report["receipt"]["receipt_id"])).receipt
+            await _queued(tools, lead, "Buffered report", receipt, source=worker)
+            await done.wait()
+            assert [result.status for result in results] == [RootOperationStatus.completed] * 2
+            assert calls.count(recovery) == 2 and calls.count("session/prompt") == 3
 
 
 @pytest.mark.parametrize(
