@@ -21,8 +21,10 @@ from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models import ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.openai import OpenAIResponsesModel, OpenAIResponsesModelSettings
 from pydantic_ai.models.openai._responses_websocket import ResponsesWebSocketStream
-from pydantic_ai.profiles import ModelProfileSpec
+from pydantic_ai.profiles import ModelProfile, ModelProfileSpec, merge_profile
+from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers import Provider
+from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import InvalidStatus, SecurityError
@@ -125,6 +127,20 @@ class ResponsesModel(OpenAIResponsesModel):
             history_digest_key=history_digest_key,
             websocket_connection_options=cast(Any, self._connection_options),
         )
+
+    def _instance_profile_defaults(self, profile: ModelProfile) -> ModelProfile:
+        profile = super()._instance_profile_defaults(profile)
+        # Pydantic AI 2.81 only enables cacheable instruction prefixes for GPT-6.2.
+        # Remove this default once the pinned SDK includes pydantic/pydantic-ai#17394.
+        if self.model_name == "gpt-6.3-astra" and type(self.provider) is OpenAIProvider:
+            return merge_profile(
+                profile,
+                OpenAIModelProfile(
+                    openai_responses_stable_instructions_as_input=True,
+                    openai_system_prompt_role="developer",
+                ),
+            )
+        return profile
 
     async def _reserve_websocket_lane(
         self, loop: asyncio.AbstractEventLoop, messages: Sequence[ModelMessage], settings: OpenAIResponsesModelSettings

@@ -568,9 +568,12 @@ async def test_codex_websocket_auth_and_turn_state(monkeypatch, refresh, transit
         ("gpt-6.2-sol", "websocket-auto"),
         ("gpt-6.2-sol", "websocket-default"),
         ("gpt-6.2-astra", "websocket-auto"),
+        ("gpt-6.3-astra", "full"),
+        ("gpt-6.3-astra", "http-auto"),
+        ("gpt-6.3-astra", "websocket-auto"),
     ],
 )
-async def test_gpt62_static_instruction_prefix_and_tool_continuation(model_name, path):
+async def test_static_instruction_prefix_and_tool_continuation(model_name, path):
     requests = []
     websocket = path.startswith("websocket")
 
@@ -657,6 +660,8 @@ async def test_gpt62_static_instruction_prefix_and_tool_continuation(model_name,
             await send(messages, "Agent B instructions")
 
     initial, follow_up, switched = requests
+    if model_name == "gpt-6.3-astra":
+        assert initial["input"][0]["role"] == "developer"
     assert initial["input"][0]["content"] == "Agent A instructions"
     assert "Stable append block" in initial["input"][1]["content"]
     assert "instructions" not in initial
@@ -749,9 +754,12 @@ async def test_gpt62_append_on_change_delta_continues_auto_chain(model_name):
         ("gpt-6.2-sol", "websocket-auto"),
         ("gpt-6.2-sol", "websocket-default"),
         ("gpt-6.2-astra", "websocket-auto"),
+        ("gpt-6.3-astra", "full"),
+        ("gpt-6.3-astra", "http-auto"),
+        ("gpt-6.3-astra", "websocket-auto"),
     ],
 )
-async def test_gpt62_rewrite_after_append_preserves_instruction_prefix(model_name, path):
+async def test_rewrite_after_append_preserves_instruction_prefix(model_name, path):
     websocket = path.startswith("websocket")
     settings = {"openai_transport": "websocket" if websocket else "http", "openai_store": not websocket}
     if path.endswith("-auto"):
