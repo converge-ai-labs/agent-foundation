@@ -26,7 +26,7 @@ from a13n_harness.capabilities import (
     CodeActConfig,
     SubagentCapability,
 )
-from a13n_harness.codeact.runtime import CodeActRunState
+from a13n_harness.codeact.runtime import CodeActRunState, InlineSessionBusyError
 from a13n_harness.environment import (
     EnvironmentAction,
     EnvironmentMount,
@@ -1212,7 +1212,7 @@ async def test_inline_session_lease_covers_result_validation_and_busy_restart():
     try:
         active = asyncio.create_task(state.execute_inline("saved = 41\nsaved", finish=blocked_result, **options))
         await validating.wait()
-        with pytest.raises(RuntimeError, match="already owns"):
+        with pytest.raises(InlineSessionBusyError, match="already owns"):
             await state.execute_inline("saved = 0", finish=result, **{**options, "restart": True})
         finish.set()
         assert await active == 41
@@ -1229,6 +1229,25 @@ async def test_inline_session_lease_covers_result_validation_and_busy_restart():
             await state.execute_inline("saved", finish=result, **options)
     finally:
         await state.close()
+
+
+async def test_inline_session_busy_is_a_successful_tool_result(monkeypatch):
+    from a13n_harness.tools._output import tool_execution_value
+
+    from .test_codeact_state import _code, _run
+
+    async def busy(*args, **kwargs):
+        raise InlineSessionBusyError("Another run_code call already owns the inline session")
+
+    monkeypatch.setattr(CodeActRunState, "execute_inline", busy)
+    result, [part], _ = await _run([_code("42", restart=True)])
+    assert result.output_or_raise() == "done"
+    assert part.outcome == "success"
+    assert tool_execution_value(part.content, part.metadata)["codeact"] == {
+        "status": "busy",
+        "inline_state": "unchanged",
+        "executed": False,
+    }
 
 
 @pytest.mark.parametrize(

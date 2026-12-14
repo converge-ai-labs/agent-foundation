@@ -285,10 +285,24 @@ class _BindingState:
         self.tabs.clear()
         self.screenshot = None
 
-    def target(self, ref: str) -> str:
-        if ref not in self.references:
-            raise ModelRetry("Unknown browser reference. Obtain a fresh browser_observe result for this browser.")
-        return self.references[ref]
+    def target(self, ref: str) -> str | None:
+        return self.references.get(ref)
+
+
+def _handle_unavailable(kind: Literal["reference", "screenshot", "tab"]) -> str:
+    message = {
+        "reference": "Obtain a fresh browser_observe result for this browser.",
+        "screenshot": "Take a fresh browser_screenshot.",
+        "tab": "List browser_tabs again.",
+    }[kind]
+    return json.dumps(
+        {
+            "dispatch": "not_dispatched",
+            "verification": "unverified",
+            "reason": f"{kind}_unavailable",
+            "message": message,
+        }
+    )
 
 
 BROWSER_USE_CAPABILITY_ID = "a13n.browser-use"
@@ -459,7 +473,10 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
             """
             state = select(browser, "observe")
             backend = state.binding.backend
-            query = BrowserQuery(role, name, text, state.target(ref) if ref else "", state.revision, offset, limit)
+            target = state.target(ref) if ref else ""
+            if target is None:
+                return _handle_unavailable("reference")
+            query = BrowserQuery(role, name, text, target, state.revision, offset, limit)
             try:
                 observation = await state.invoke(backend.observe(query))
             except BrowserError as exc:
@@ -532,11 +549,14 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
             """
             state = select(browser, "read")
             backend = state.binding.backend
+            target = state.target(ref) if ref else ""
+            if target is None:
+                return _handle_unavailable("reference")
             return await guarded(
                 state,
                 backend.read(
                     kind,
-                    target=state.target(ref) if ref else "",
+                    target=target,
                     revision=state.revision,
                     frame_index=frame_index,
                     offset=offset,
@@ -606,10 +626,17 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
             state = select(browser, "act")
             backend = state.binding.backend
             if isinstance(action.target, Ref):
-                action = action.model_copy(update={"target": Ref(kind="ref", ref=state.target(action.target.ref))})
+                if not action.target.ref:
+                    raise ModelRetry("Supply a non-empty reference for a ref target.")
+                target = state.target(action.target.ref)
+                if target is None:
+                    return _handle_unavailable("reference")
+                action = action.model_copy(update={"target": Ref(kind="ref", ref=target)})
             elif isinstance(action.target, Visual):
+                if not action.target.screenshot:
+                    raise ModelRetry("Supply a non-empty screenshot reference for a visual target.")
                 if state.screenshot is None or action.target.screenshot != state.screenshot[0]:
-                    raise ModelRetry("Unknown screenshot. Take a fresh browser_screenshot.")
+                    return _handle_unavailable("screenshot")
                 action = action.model_copy(
                     update={"target": action.target.model_copy(update={"screenshot": state.screenshot[1]})}
                 )
@@ -633,9 +660,12 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
             state = select(browser, "wait")
             backend = state.binding.backend
             if isinstance(condition, ElementCondition) and isinstance(condition.target, Ref):
-                condition = condition.model_copy(
-                    update={"target": Ref(kind="ref", ref=state.target(condition.target.ref))}
-                )
+                if not condition.target.ref:
+                    raise ModelRetry("Supply a non-empty reference for a ref target.")
+                target = state.target(condition.target.ref)
+                if target is None:
+                    return _handle_unavailable("reference")
+                condition = condition.model_copy(update={"target": Ref(kind="ref", ref=target)})
             return await guarded(state, backend.wait(condition, revision=state.revision, timeout=timeout))
 
         @tools.tool_plain(metadata=metadata("tabs"))
@@ -645,9 +675,13 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
             """List, open, select or close tabs accessible to this binding. Use returned t references."""
             state = select(browser, "tabs")
             backend = state.binding.backend
-            if action in {"select", "close"} and tab not in state.tabs:
-                raise ModelRetry("Unknown tab. List browser_tabs again.")
-            result = await guarded(state, backend.tabs(action, target=state.tabs.get(tab, ""), url=url))
+            target = state.tabs.get(tab)
+            if action in {"select", "close"}:
+                if not tab:
+                    raise ModelRetry("Supply a tab reference for select or close.")
+                if target is None:
+                    return _handle_unavailable("tab")
+            result = await guarded(state, backend.tabs(action, target=target or "", url=url))
             if isinstance(result, str):
                 return result
             if action != "list":
@@ -697,7 +731,10 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
                 return await guarded(state, backend.downloads())
             if not ref or not paths:
                 raise ModelRetry("Upload requires a file-input ref and 1-16 paths accepted by this Host.")
-            return await guarded(state, backend.upload(state.target(ref), tuple(paths), revision=state.revision))
+            target = state.target(ref)
+            if target is None:
+                return _handle_unavailable("reference")
+            return await guarded(state, backend.upload(target, tuple(paths), revision=state.revision))
 
         @tools.tool_plain(metadata=metadata("screenshot"))
         async def browser_screenshot(

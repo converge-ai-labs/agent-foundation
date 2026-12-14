@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, m
 from pydantic_ai import CallToolsNode, ModelRetry, ModelSettings, RunContext
 from pydantic_ai.capabilities import AbstractCapability, AgentNode, CapabilityOrdering
 from pydantic_ai.capabilities.model_fallback import ModelFallback
-from pydantic_ai.exceptions import ModelContextWindowExceededError, ToolFailed
+from pydantic_ai.exceptions import ModelContextWindowExceededError, SkipToolExecution
 from pydantic_ai.messages import (
     CapabilityEvent,
     ModelMessage,
@@ -112,7 +112,7 @@ from a13n_harness.models.request_headers import MODEL_REQUEST_HEADERS_CAPABILITY
 from a13n_harness.observation import observe_operation, observe_output, record_span_metadata
 from a13n_harness.recovery import is_recoverable_model_failure
 from a13n_harness.tools.invocation import disabled_tool_execution
-from a13n_harness.toolsets.context import HandoffToolset
+from a13n_harness.toolsets.context import HandoffToolset, _handoff_busy_result
 
 RUNTIME_CONTEXT_CAPABILITY_ID = "a13n.runtime-context"
 WORKSPACE_OUTLINE_CAPABILITY_ID = "a13n.workspace-outline"
@@ -883,8 +883,8 @@ class HandoffCapability(AbstractModelContextCapability):
     ) -> dict[str, Any]:
         metadata = tool_def.metadata or {}
         if metadata.get(HANDOFF_TOOL_METADATA_KEY) is True and ctx.deps._tool_executions.history_calls:
-            # Reject before the runtime's sequential barrier, without spending retries.
-            raise ToolFailed("Wait for retained CodeAct executions and inspect their results before summarizing.")
+            # Return before the runtime's sequential barrier can wait on the retained runner.
+            raise SkipToolExecution(_handoff_busy_result())
         if metadata.get("a13n.codeact.runner") is True:
             # Even a runner that finishes in the foreground supersedes a postponed summary.
             await self._invalidate_pending_summary(ctx)

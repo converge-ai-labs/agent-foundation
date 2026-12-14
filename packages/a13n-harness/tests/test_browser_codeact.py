@@ -1,6 +1,7 @@
 """Browser tools use the existing CodeAct catalog and final tool dispatcher."""
 
 import asyncio
+import json
 from io import BytesIO
 from unittest.mock import AsyncMock
 
@@ -118,8 +119,8 @@ async def test_direct_and_codeact_calls_share_refs_and_navigation_invalidation(b
         bindings=RunBindings.embedded(browser_backend=backend),
     )
     assert seen[1].outcome == "success"
-    assert seen[3].outcome == "failed"
-    assert "ModelRetry" in str(seen[3].content)
+    assert seen[3].outcome == "success"
+    assert json.loads(value(seen[3]))["reason"] == "reference_unavailable"
     assert seen[-1].outcome == "success"
     assert backend.interact.await_count == 2
 
@@ -333,7 +334,34 @@ async def test_programming_expires_native_refs_and_screenshots_across_call_paths
         capabilities=(BrowserUseCapability(),),
         bindings=RunBindings.embedded(browser_backend=backend),
     )
-    assert "Unknown browser reference" in str(seen[3].content)
-    assert seen[4].outcome == "failed" and "ModelRetry" in str(seen[4].content)
-    assert "Unknown screenshot" in str(seen[5].content)
-    backend.interact.assert_not_awaited()
+    assert all(part.outcome == "success" for part in seen[3:])
+    assert [json.loads(value(part))["reason"] for part in seen[3:]] == [
+        "reference_unavailable",
+        "screenshot_unavailable",
+        "screenshot_unavailable",
+    ]
+    backend.interact.assert_not_called()
+
+
+async def test_nested_unavailable_ref_can_be_refreshed_without_failed_feed(backend):
+    _, seen, _ = await _run(
+        [
+            _code("""
+import json
+action = {'kind': 'click', 'target': {'kind': 'ref', 'ref': 'e1'}}
+for attempt in range(2):
+    result = json.loads(await browser_act(action=action))
+    assert result['reason'] == 'reference_unavailable'
+    assert result['dispatch'] == 'not_dispatched'
+    assert result['verification'] == 'unverified'
+assert '[e1]' in await browser_observe()
+await browser_act(action=action)
+""")
+        ],
+        capabilities=(BrowserUseCapability(),),
+        bindings=RunBindings.embedded(browser_backend=backend),
+    )
+    assert seen[0].outcome == "success"
+    assert value(seen[0]) == "Clicked"
+    backend.interact.assert_awaited_once()
+    assert backend.interact.call_args.args[0].target.ref == "opaque-button"

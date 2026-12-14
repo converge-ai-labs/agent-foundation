@@ -71,6 +71,7 @@ async def _run(
     tool_search: ToolSearchPlan | None = None,
     plugins: tuple[AbstractHarnessPlugin, ...] = (),
     profile: ModelProfile | None = None,
+    retries: int | None = None,
 ):
     requests = 0
     returns: list[ToolReturnPart] = []
@@ -89,7 +90,9 @@ async def _run(
         yield {0: DeltaToolCall(name=name, json_args=json.dumps(args), tool_call_id=f"call-{index}")}
 
     executable = HarnessBuilder().build(
-        AgentSpec(usage_limits=usage_limits or UsageLimits(), toolset_instructions=toolset_instructions),
+        AgentSpec(
+            usage_limits=usage_limits or UsageLimits(), toolset_instructions=toolset_instructions, retries=retries
+        ),
         output_type=str,
         model=FunctionModel(stream_function=model, profile=profile),
         capabilities=capabilities,
@@ -816,26 +819,51 @@ def test_proxy_configuration_errors_explain_how_to_fix_the_source() -> None:
 
 
 async def test_unavailable_proxy_target_tells_agent_to_rediscover_without_executing() -> None:
-    from pydantic_ai.messages import ToolReturnPart
+    effects = []
 
     def value() -> int:
-        pytest.fail("An unavailable name must never fall back to another tool")
+        effects.append("value")
+        return 42
 
-    result, _ = await _run(
+    result, returns = await _run(
         (_group(value),),
-        [("call_tool", {"group": "crm", "tool": "missing", "arguments": {}})],
+        [
+            ("call_tool", {"group": "crm", "tool": "missing", "arguments": {}}),
+            ("call_tool", {"group": "crm", "tool": "value", "arguments": {}}),
+            ("call_tool", {"group": "missing", "tool": "value", "arguments": {}}),
+        ],
+        retries=0,
+        usage_limits=UsageLimits(tool_calls_limit=4),
     )
     assert result.output_or_raise() == "done"
-    retry = next(
-        part
-        for message in result.all_messages()
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, ToolReturnPart) and part.outcome == "retried"
+    assert effects == ["value"]
+    assert all(part.outcome == "success" for part in returns)
+    assert returns[1].content == 42
+    for part, missing_field in ((returns[0], "tool"), (returns[2], "group")):
+        assert part.content == {
+            "status": "unavailable",
+            "code": "tool_unavailable",
+            "field": missing_field,
+            "executed": False,
+            "message": "Rediscover current groups or tools on this surface.",
+        }
+
+
+async def test_invalid_proxy_call_envelopes_use_native_validation_before_lookup() -> None:
+    def value() -> int:
+        pytest.fail("An invalid envelope must not execute a target")
+
+    result, returns = await _run(
+        (_group(value),),
+        [
+            ("call_tool", {"group": "missing", "tool": "missing"}),
+            ("call_tool", {"group": "missing", "tool": "missing", "arguments": {}, "extra": True}),
+        ],
     )
-    error = json.loads(retry.content)["error"]
-    assert (error["source"], error["code"], error["details"]["field"]) == ("system", "tool_unavailable", "tool")
-    assert "Rediscover available tools" in error["details"]["hint"]
+    assert result.output_or_raise() == "done"
+    assert len(returns) == 2 and all(part.outcome == "retried" for part in returns)
+    assert "arguments" in str(returns[0].content)
+    assert "extra" in str(returns[1].content)
 
 
 async def test_empty_groups_leave_direct_tools_unchanged() -> None:
@@ -1883,11 +1911,12 @@ async def test_proxy_controls_cannot_target_another_surface_group() -> None:
     assert result.output_or_raise() == "done"
     assert not effects
     assert len(returns) == 4
-    for (control, _), retry in zip(calls, returns, strict=True):
-        assert retry.outcome == "retried"
-        assert retry.tool_name == control
-        assert "pull_request" not in str(retry.content)
-        assert "GitHub operations" not in str(retry.content)
+    for (control, _), part in zip(calls, returns, strict=True):
+        assert part.outcome == "success"
+        assert part.tool_name == control
+        assert part.content["field"] == "group" and part.content["status"] == "unavailable"
+        assert "pull_request" not in str(part.content)
+        assert "GitHub operations" not in str(part.content)
 
 
 async def test_codeact_uses_the_selected_proxy_controls_native_forwarder() -> None:
@@ -1904,6 +1933,19 @@ async def test_codeact_uses_the_selected_proxy_controls_native_forwarder() -> No
         (_group(customer), _connector_surface(pull_request), CodeActCapability()),
         [
             ("run_code", {"code": "await call_tool(group='github', tool='pull_request', arguments={})"}),
+            (
+                "run_code",
+                {
+                    "code": """
+try:
+    await call_tool(group='github', tool='pull_request', arguments={})
+    await call_connector_tool(group='github', tool='pull_request', arguments={})
+except RuntimeError:
+    caught = True
+caught
+"""
+                },
+            ),
             ("run_code", {"code": "await call_connector_tool(group='github', tool='pull_request', arguments={})"}),
         ],
     )
@@ -1911,7 +1953,8 @@ async def test_codeact_uses_the_selected_proxy_controls_native_forwarder() -> No
     assert effects == ["github"]
     failure = json.loads(returns[0].content)
     assert failure["codeact"]["status"] == "failed"
-    assert failure["error"]["nested_errors"][0]["type"] == "ModelRetry"
+    assert failure["error"]["nested_errors"][0]["type"] == "RuntimeError"
+    assert returns[1].outcome == "success" and "true" in str(returns[1].content).lower()
     assert "pull request" in str(returns[-1].content)
 
 

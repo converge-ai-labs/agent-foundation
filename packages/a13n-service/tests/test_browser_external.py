@@ -16,7 +16,6 @@ from a13n_service.runs.attempts import AuthorityRevoked
 from a13n_service.runs.browsers import admission, execution, lifecycle, maintenance
 from a13n_service.runs.browsers.tables import BrowserRow
 from a13n_service.tenancy.tables import GrantRow
-from pydantic_ai import ModelRetry
 from sqlalchemy import delete
 
 from .test_browsers import Supplier, bound_run, command, pending_browser_work
@@ -466,8 +465,9 @@ async def test_inline_child_reconnect_fences_root_tab_waiting_for_shared_backend
         assert "not dispatched" in stale.result()
         assert not any(method == "Target.closeTarget" for method, *_ in supplier.protocol_calls)
         assert "[t2]" in await tab(root)
-        with pytest.raises(ModelRetry, match="Unknown tab"):
-            await tab(root, action="close", tab="t1")
+        unavailable = json.loads(await tab(root, action="close", tab="t1"))
+        assert unavailable["reason"] == "tab_unavailable"
+        assert unavailable["dispatch"] == "not_dispatched"
         assert "No tabs remain" in await tab(root, action="close", tab="t2")
 
 

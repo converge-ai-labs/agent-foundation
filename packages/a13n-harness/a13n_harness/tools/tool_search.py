@@ -19,6 +19,15 @@ from a13n_harness.tools.diagnostics import INVALID_ARGUMENT, system_error, tool_
 PROXY_MEMBERSHIP_KEY = "a13n.tool_search.member"
 PROXY_CONTROL_KEY = "a13n.tool_search.control"
 PROXY_GROUPS_KEY = "a13n.tool_search.groups"
+PROXY_LOOKUP_UNAVAILABLE_MESSAGE = "Rediscover current groups or tools on this surface."
+
+
+class ProxyLookupUnavailableError(Exception):
+    """An identity is absent from the current prepared proxy surface."""
+
+    def __init__(self, field: Literal["group", "tool"]) -> None:
+        super().__init__(PROXY_LOOKUP_UNAVAILABLE_MESSAGE)
+        self.field = field
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,28 +226,7 @@ def resolve_proxy_tool(
     directory = proxy_directory(tools, groups=groups)
     name = directory.get((group, tool))
     if name is None:
-        available_groups = sorted({key[0] for key in directory})
-        if group not in available_groups:
-            raise ModelRetry(
-                tool_error_text(
-                    system_error(
-                        "tool_unavailable",
-                        "The requested group is unavailable in this step.",
-                        field="group",
-                        hint=f"Choose a current group. Available groups: {', '.join(available_groups) or '(none)'}.",
-                    )
-                )
-            )
-        raise ModelRetry(
-            tool_error_text(
-                system_error(
-                    "tool_unavailable",
-                    "The requested tool is unavailable in this step.",
-                    field="tool",
-                    hint="Rediscover available tools and use an exact current group and local tool name.",
-                )
-            )
-        )
+        raise ProxyLookupUnavailableError("tool" if any(key[0] == group for key in directory) else "group")
     return name
 
 

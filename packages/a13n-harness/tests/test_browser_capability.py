@@ -64,13 +64,56 @@ async def test_native_tools_keep_compact_refs_local_and_invalidate_after_navigat
         Click(kind="click", target=Ref(kind="ref", ref="opaque-target")), revision="revision-a"
     )
     await call("browser_navigate", url="https://example.com")
-    with pytest.raises(ModelRetry):
-        await call("browser_act", action={"kind": "click", "target": {"kind": "ref", "ref": "e1"}})
+    action = {"kind": "click", "target": {"kind": "ref", "ref": "e1"}}
+    assert json.loads(await call("browser_act", action=action))["reason"] == "reference_unavailable"
     another = BrowserUseCapability(backend).get_toolset().tools
+    result = await another["browser_act"].function_schema.call(
+        {"action": Click(kind="click", target=Ref(kind="ref", ref="e1"))}, None
+    )
+    assert json.loads(result)["reason"] == "reference_unavailable"
+    backend.interact.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "backend_method"),
+    [
+        ("observe", {"ref": "e9"}, "observe"),
+        ("read", {"ref": "e9"}, "read"),
+        ("wait", {"condition": {"kind": "element", "target": {"kind": "ref", "ref": "e9"}}}, "wait"),
+        ("files", {"action": "upload", "ref": "e9", "paths": ["/host/file"]}, "upload"),
+    ],
+)
+async def test_unavailable_ref_is_not_forwarded_to_backend(tool, args, backend_method):
+    backend = AsyncMock(spec=BrowserBackend)
+    schema = BrowserUseCapability(backend).get_toolset().tools[f"browser_{tool}"].function_schema
+    assert json.loads(await schema.call(schema.validator.validate_python(args), None)) == {
+        "dispatch": "not_dispatched",
+        "verification": "unverified",
+        "reason": "reference_unavailable",
+        "message": "Obtain a fresh browser_observe result for this browser.",
+    }
+    getattr(backend, backend_method).assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("act", {"action": {"kind": "click", "target": {"kind": "ref", "ref": ""}}}),
+        ("act", {"action": {"kind": "click", "target": {"kind": "visual", "screenshot": "", "x": 0.5, "y": 0.5}}}),
+        ("wait", {"condition": {"kind": "element", "target": {"kind": "ref", "ref": ""}}}),
+        ("tabs", {"action": "select"}),
+        ("files", {"action": "upload", "paths": ["/host/file"]}),
+        ("files", {"action": "upload", "ref": "e9"}),
+        ("files", {"ref": "e9"}),
+        ("navigate", {"action": "reload", "url": "https://example.test"}),
+    ],
+)
+async def test_handle_and_operation_argument_validation_still_requests_retry(tool, args):
+    backend = AsyncMock(spec=BrowserBackend)
+    schema = BrowserUseCapability(backend).get_toolset().tools[f"browser_{tool}"].function_schema
     with pytest.raises(ModelRetry):
-        await another["browser_act"].function_schema.call(
-            {"action": Click(kind="click", target=Ref(kind="ref", ref="e1"))}, None
-        )
+        await schema.call(schema.validator.validate_python(args), None)
+    assert not backend.mock_calls
 
 
 async def test_target_discriminator_is_required_in_both_tool_schema_and_validation():
@@ -297,10 +340,9 @@ async def test_tab_references_are_run_local_and_switching_clears_element_referen
     assert "[t1] selected" in await call("browser_tabs")
     await call("browser_tabs", action="select", tab="t1")
     backend.tabs.assert_awaited_with("select", target="target-a", url="")
-    with pytest.raises(ModelRetry):
-        await call("browser_act", action={"kind": "click", "target": {"kind": "ref", "ref": "e1"}})
-    with pytest.raises(ModelRetry):
-        await call("browser_tabs", action="close", tab="t2")
+    action = {"kind": "click", "target": {"kind": "ref", "ref": "e1"}}
+    assert json.loads(await call("browser_act", action=action))["reason"] == "reference_unavailable"
+    assert json.loads(await call("browser_tabs", action="close", tab="t2"))["reason"] == "tab_unavailable"
 
 
 @pytest.mark.parametrize("embedded_backend", [False, True])
@@ -317,14 +359,23 @@ async def test_reused_definition_resolves_each_run_backend_and_resets_references
     calls = 0
 
     async def model(messages, info):
+        from pydantic_ai.messages import ToolReturnPart
+
         nonlocal calls
         calls += 1
-        if calls == 5:
+        if calls in (5, 6):
             second.interact.assert_not_awaited()
-            assert "Unknown browser reference" in str(messages)
-        if calls in (1, 5):
+            part = messages[-1].parts[-1]
+            assert isinstance(part, ToolReturnPart) and part.outcome == "success"
+            assert json.loads(part.content) == {
+                "dispatch": "not_dispatched",
+                "verification": "unverified",
+                "reason": "reference_unavailable",
+                "message": "Obtain a fresh browser_observe result for this browser.",
+            }
+        if calls in (1, 6):
             yield {0: DeltaToolCall(name="browser_observe", json_args="{}", tool_call_id=str(calls))}
-        elif calls in (2, 4, 6):
+        elif calls in (2, 4, 5, 7):
             yield {
                 0: DeltaToolCall(
                     name="browser_act",
@@ -337,7 +388,7 @@ async def test_reused_definition_resolves_each_run_backend_and_resets_references
 
     owner = BrowserUseCapability(default if embedded_backend else None)
     executable = HarnessBuilder().build(
-        AgentSpec(), model=FunctionModel(stream_function=model), capabilities=(owner,), output_type=str
+        AgentSpec(retries=0), model=FunctionModel(stream_function=model), capabilities=(owner,), output_type=str
     )
     bindings = RunBindings.embedded() if embedded_backend else RunBindings.embedded(browser_backend=first)
     assert (await executable.run("first", bindings=bindings)).output_or_raise() == "done"
@@ -443,16 +494,16 @@ async def test_element_and_tab_refs_never_alias_later_targets():
 
     assert "[e1]" in await call("browser_observe")
     assert "[e2]" in await call("browser_observe")
-    with pytest.raises(ModelRetry):
-        await call("browser_act", action={"kind": "click", "target": {"kind": "ref", "ref": "e1"}})
+    action = {"kind": "click", "target": {"kind": "ref", "ref": "e1"}}
+    assert json.loads(await call("browser_act", action=action))["reason"] == "reference_unavailable"
     await call("browser_act", action={"kind": "click", "target": {"kind": "ref", "ref": "e2"}})
     backend.interact.assert_awaited_once_with(Click(kind="click", target=Ref(kind="ref", ref="second")), revision="r2")
     assert "[t1]" in await call("browser_tabs")
     listing = await call("browser_tabs")
     assert "[t1]" not in listing
     assert "[t2] selected" in listing and "[t3]" in listing
-    with pytest.raises(ModelRetry):
-        await call("browser_tabs", action="close", tab="t1")
+    assert json.loads(await call("browser_tabs", action="close", tab="t1"))["reason"] == "tab_unavailable"
+    assert backend.tabs.await_count == 2
 
 
 async def test_browser_tools_have_stable_managed_ids():
@@ -640,16 +691,12 @@ async def test_named_browser_refs_are_scoped_and_runtime_change_only_invalidates
         assert f"[t{n}]" in await call("tabs", browser=key)
         assert f"[e{n}]" in await call("observe", browser=key)
         assert (await call("screenshot", browser=key)).return_value["screenshot"] == f"s{n}"
-    with pytest.raises(ModelRetry, match="Unknown tab"):
-        await call("tabs", action="select", tab="t1", browser="second")
-    with pytest.raises(ModelRetry, match="Unknown browser reference"):
-        await call("act", action={"kind": "click", "target": {"kind": "ref", "ref": "e1"}}, browser="second")
-    with pytest.raises(ModelRetry, match="screenshot"):
-        await call(
-            "act",
-            action={"kind": "click", "target": {"kind": "visual", "screenshot": "s1", "x": 0.5, "y": 0.5}},
-            browser="second",
-        )
+    assert json.loads(await call("tabs", action="select", tab="t1", browser="second"))["reason"] == "tab_unavailable"
+    ref_action = {"kind": "click", "target": {"kind": "ref", "ref": "e1"}}
+    assert json.loads(await call("act", action=ref_action, browser="second"))["reason"] == "reference_unavailable"
+    visual_action = {"kind": "click", "target": {"kind": "visual", "screenshot": "s1", "x": 0.5, "y": 0.5}}
+    assert json.loads(await call("act", action=visual_action, browser="second"))["reason"] == "screenshot_unavailable"
+    second.interact.assert_not_awaited()
     with pytest.raises(ModelRetry, match="does not support browser_js"):
         await call("js", expression="1")
     with pytest.raises(ModelRetry, match="Unknown browser binding"):

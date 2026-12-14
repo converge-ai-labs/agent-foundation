@@ -36,7 +36,9 @@ from a13n_harness.tools.metadata import _cached_method_function_schema
 from a13n_harness.tools.tool_search import (
     PROXY_CONTROL_KEY,
     PROXY_GROUPS_KEY,
+    PROXY_LOOKUP_UNAVAILABLE_MESSAGE,
     PROXY_MEMBERSHIP_KEY,
+    ProxyLookupUnavailableError,
     ProxyToolSearchConfig,
     ToolSearchMembership,
     active_proxy_tools,
@@ -356,15 +358,19 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         ] = None,
         offset: Annotated[int, Field(ge=0, description="Offset into this query's current-step matches.")] = 0,
     ) -> dict[str, Any]:
-        tools = active_proxy_tools(ctx)
-        directory = proxy_directory(tools, groups=self.groups)
-        if group is not None and not any(key[0] == group for key in directory):
-            raise ModelRetry(
-                f"Group {group!r} is unavailable in this step. Choose a current group or omit group to search all.\n{_group_summary(tools, self.groups)}"
-            )
         if limit is not None and limit > self.config.max_results:
             raise ModelRetry(f"limit must not exceed {self.config.max_results}")
+        tools = active_proxy_tools(ctx)
+        directory = proxy_directory(tools, groups=self.groups)
         matches, exact = _search_matches(tools, directory, query, group)
+        if group is not None and not any(key[0] == group for key in directory):
+            return {
+                **_unavailable("group"),
+                "detail": "summary" if detail == "auto" else detail,
+                "tools": [],
+                "total": 0,
+                "next_offset": None,
+            }
         if detail == "auto":
             if exact and len(matches) == 1 and offset == 0:
                 entry = await proxy_discovery_entry(ctx, matches[0])
@@ -434,7 +440,11 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         tool: Annotated[str, Field(description="Exact local tool name, not its grouped canonical name.")],
     ) -> dict[str, Any]:
         tools = active_proxy_tools(ctx)
-        prepared = tools[resolve_proxy_tool(tools, group, tool, groups=self.groups)]
+        try:
+            name = resolve_proxy_tool(tools, group, tool, groups=self.groups)
+        except ProxyLookupUnavailableError as exc:
+            return _unavailable(exc.field)
+        prepared = tools[name]
         result = {"detail": "full", "tool": await proxy_discovery_entry(ctx, prepared)}
         if _json_bytes(result) > self.config.max_search_bytes:
             raise _entry_too_large(prepared, "full")
@@ -450,9 +460,12 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         ],
     ) -> Any:
         tools = active_proxy_tools(ctx)
-        name, values = resolve_proxy_call(
-            tools, {"group": group, "tool": tool, "arguments": arguments}, groups=self.groups
-        )
+        try:
+            name, values = resolve_proxy_call(
+                tools, {"group": group, "tool": tool, "arguments": arguments}, groups=self.groups
+            )
+        except ProxyLookupUnavailableError as exc:
+            return {**_unavailable(exc.field), "executed": False}
         if ctx.usage_limits is not None:
             projected = deepcopy(ctx.usage)
             projected.tool_calls += 2  # This outer envelope and one native target call.
@@ -625,13 +638,13 @@ def _entry_too_large(tool: ToolsetTool[AgentContext], detail: str) -> ToolFailed
     )
 
 
-def _group_summary(tools: dict[str, ToolsetTool[AgentContext]], scope: frozenset[str]) -> str:
-    groups = {
-        member.group: member.description
-        for tool in tools.values()
-        if (member := proxy_membership(tool.tool_def)) is not None and member.group in scope
+def _unavailable(field: Literal["group", "tool"]) -> dict[str, str]:
+    return {
+        "status": "unavailable",
+        "code": "tool_unavailable",
+        "field": field,
+        "message": PROXY_LOOKUP_UNAVAILABLE_MESSAGE,
     }
-    return "Available groups:\n" + "\n".join(f"- {name}: {description}" for name, description in sorted(groups.items()))
 
 
 async def proxy_discovery_entry(ctx: RunContext[AgentContext], tool: ToolsetTool[AgentContext]) -> dict[str, Any]:

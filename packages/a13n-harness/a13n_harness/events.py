@@ -376,7 +376,7 @@ class CodeActToolCallCompletedPayload(_FirstPartyPayload):
 class CodeActExecutionCompletedPayload(_FirstPartyPayload):
     type: Literal["codeact_execution_completed"] = "codeact_execution_completed"
     execution_id: str = Field(pattern=r"^codeact-[a-f0-9]{32}$", max_length=64)
-    status: Literal["completed", "failed", "timed_out", "cancelled"]
+    status: Literal["completed", "failed", "timed_out", "cancelled", "busy"]
     duration_ms: int = Field(ge=0)
     call_count: int = Field(ge=0)
     cumulative_bytes: int = Field(ge=0)
