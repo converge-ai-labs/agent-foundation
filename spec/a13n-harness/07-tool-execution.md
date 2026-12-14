@@ -222,6 +222,12 @@ The complete UTF-8 JSON discovery or description response fits `max_search_bytes
 
 Call accepts exactly `group`, `tool`, and an `arguments` object. The envelope intentionally does not combine all member parameter schemas. The model discovers an exact schema, then supplies matching arguments; it can reuse a known current schema without another search. The original prepared validator remains authoritative, including native conversions and custom validation hooks.
 
+#### Unavailable Lookups
+
+The controls resolve names against their current prepared surface. Discovery, listing, description, and native calls return `status: "unavailable"`, `code: "tool_unavailable"`, the missing `field` (`"group"` or `"tool"`), and a message to rediscover on that surface. Discovery and listing additionally return an empty page (`tools: []`, `total: 0`, `next_offset: null`) with the requested `detail`, or `"summary"` for `"auto"`. These results fit the discovery byte budget and disclose no submitted identity or other surface inventory.
+
+A native call miss returns `executed: false`; only the outer call counts toward usage and no retry allowance is spent. Invalid control arguments still produce corrective retries. Inside CodeAct, a proxy call miss raises a catchable `RuntimeError` in the sandbox before target dispatch. Deferred resume still requires the captured target and arguments to match the current directory.
+
 #### Native Dispatch and Failures
 
 An ordinary model proxy call resolves the envelope, creates a fresh nested call identity, and calls the same `ToolManager.handle_call()` used by native execution. The original target retains its prepared Toolset, managed policy identity, wrappers, validation/execution hooks, approvals, credentials, timeout, return integration, and native retry state. Retry messages are correlated to the outer model call without also spending that envelope's retry allowance for target errors. The proxy never invokes an underlying Python function or MCP transport directly and never retries side effects itself.

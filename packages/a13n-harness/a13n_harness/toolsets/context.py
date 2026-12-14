@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from secrets import token_urlsafe
-from typing import Annotated
+from typing import Annotated, Literal, TypedDict
 
 from pydantic import Field
 from pydantic_ai import RunContext, Tool
@@ -35,6 +35,20 @@ from ._instructions import InstructionFunctionToolset, tool_guidance
 from .events import HandoffSummaryEvent
 
 _HANDOFF_INSTRUCTION = tool_guidance("summarize")
+
+
+class HandoffDeferredResult(TypedDict):
+    status: Literal["busy", "already_prepared"]
+    accepted: Literal[False]
+    message: str
+
+
+def _handoff_busy_result() -> HandoffDeferredResult:
+    return {
+        "status": "busy",
+        "accepted": False,
+        "message": "Wait for retained CodeAct executions and inspect their results before summarizing.",
+    }
 
 
 class HandoffToolset:
@@ -92,15 +106,19 @@ class HandoffToolset:
                 description="Logical file paths to remind the resumed agent to inspect; no contents are loaded.",
             ),
         ] = None,
-    ) -> str:
+    ) -> str | HandoffDeferredResult:
         self._require_context(ctx)
         if _NESTED_TOOL_EXECUTION.get():
             raise ToolFailed("Handoff must be called directly, outside CodeAct.")
         if ctx.deps._tool_executions.history_calls:
-            raise ToolFailed("Wait for retained CodeAct executions and inspect their results before summarizing.")
+            return _handoff_busy_result()
         async with self._state_lock:
             if self._state.summary is not None:
-                raise ToolFailed("A context summary is already prepared for the next model boundary.")
+                return {
+                    "status": "already_prepared",
+                    "accepted": False,
+                    "message": "An earlier summary is already pending. This submission did not replace it.",
+                }
             rendered = _render_summary(content)
             operation_id = self._state.operation_id or f"handoff-{token_urlsafe(9)}"
             state = _HandoffState(

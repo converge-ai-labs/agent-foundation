@@ -282,7 +282,19 @@ async def test_retained_runner_keeps_discovery_until_safe_replacement(tmp_path, 
         stage = steps - int(pending and steps > 2)
         # Repeated busy feedback must not exhaust the model/tool retry budget.
         if replacement == "summarize" and stage >= 4:
-            assert "Wait for retained CodeAct" in ModelMessagesTypeAdapter.dump_json(messages).decode()
+            busy = [
+                part
+                for part in messages[-1].parts
+                if isinstance(part, ToolReturnPart) and part.tool_name == "summarize"
+            ]
+            if stage <= 7:
+                [part] = busy
+                assert part.outcome == "success"
+                assert part.content == {
+                    "status": "busy",
+                    "accepted": False,
+                    "message": "Wait for retained CodeAct executions and inspect their results before summarizing.",
+                }
             stage = 3 if stage <= 6 else stage - 3
         if fast and stage == 4:
             assert restored == ["summarize"]
@@ -367,16 +379,20 @@ async def test_retained_runner_keeps_discovery_until_safe_replacement(tmp_path, 
         ),
     )
     try:
-        async with asyncio.timeout(20):
-            result = await executable.run(
-                "Compute A then B",
-                bindings=RunBindings.embedded(
-                    tool_execution=runtime,
-                    codeact_state=CodeActStateOwner(),
-                    environment=_local_environment(tmp_path),
-                ),
-            )
-            assert result.output_or_raise() == "done"
+        from pydantic_ai.tool_manager import ToolManager
+
+        mode = "sequential" if replacement == "summarize" else "parallel"
+        with ToolManager.parallel_execution_mode(mode):
+            async with asyncio.timeout(20):
+                result = await executable.run(
+                    "Compute A then B",
+                    bindings=RunBindings.embedded(
+                        tool_execution=runtime,
+                        codeact_state=CodeActStateOwner(),
+                        environment=_local_environment(tmp_path),
+                    ),
+                )
+                assert result.output_or_raise() == "done"
         assert completed == ["b"]
         if replacement == "compact":
             assert len(compact_inputs) == 1

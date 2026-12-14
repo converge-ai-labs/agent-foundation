@@ -55,7 +55,7 @@ from a13n_harness.events import (
 from a13n_harness.guidance import guidance_hint, retry_guidance_page
 from a13n_harness.tool_execution import _OWNED_TOOL_EXECUTION
 from a13n_harness.tools._deferred_dispatch import FORWARDED_TOOL_KEY, ToolCallForwarder
-from a13n_harness.tools.tool_search import proxy_control, proxy_membership
+from a13n_harness.tools.tool_search import ProxyLookupUnavailableError, proxy_control, proxy_membership
 
 from ._instructions import tool_instruction
 
@@ -534,7 +534,10 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                 forwarder = (prepared.tool_def.metadata or {}).get(FORWARDED_TOOL_KEY)
                 if not isinstance(forwarder, ToolCallForwarder):
                     raise RuntimeError("ToolSearch call control is missing its native forwarder")
-                canonical_name, kwargs = forwarder.resolve(active_tools, kwargs)
+                try:
+                    canonical_name, kwargs = forwarder.resolve(active_tools, kwargs)
+                except ProxyLookupUnavailableError as exc:
+                    raise RuntimeError(f"ToolSearch {exc.field} unavailable. {exc}") from exc
                 prepared = active_tools[canonical_name]
                 if not is_codeact_tool_eligible(canonical_name, prepared):
                     raise RuntimeError(
@@ -670,9 +673,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             return await self._success_result(execution, budget=budget)
 
         def fail(exc: BaseException, message: str) -> Any:
-            inline_state = (
-                "unchanged" if source_path is not None or isinstance(exc, InlineSessionBusyError) else "reset"
-            )
+            inline_state = "unchanged" if source_path is not None else "reset"
             return self._fail_execution(
                 exc,
                 message,
@@ -738,10 +739,13 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             status = "cancelled"
             error_type = type(exc).__name__
             raise
-        except InlineSessionBusyError as exc:
-            error_type = type(exc).__name__
-            return fail(
-                exc, "The inline session is busy. Wait for its active execution before another run_code or restart."
+        except InlineSessionBusyError:
+            status = "busy"
+            return ToolReturn(
+                return_value={
+                    "codeact": {"status": "busy", "inline_state": "unchanged", "executed": False},
+                    "message": "Wait for the active run_code execution and inspect its result before another run_code or restart.",
+                }
             )
         except TimeoutError as exc:
             status = "timed_out"
@@ -777,7 +781,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                     side_effect_uncertain=(
                         budget.side_effect_uncertain
                         if stop.is_set() and status == "completed"
-                        else status != "completed" and budget.started > 0
+                        else status not in {"completed", "busy"} and budget.started > 0
                     ),
                 ),
             )

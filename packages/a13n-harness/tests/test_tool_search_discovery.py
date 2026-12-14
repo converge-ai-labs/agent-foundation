@@ -294,25 +294,54 @@ async def test_describe_control_name_validation(names):
         ProxyToolSearchConfig(**names)
 
 
-async def test_nonempty_punctuation_query_is_not_browsing_and_describe_checks_availability():
-    from pydantic_ai.messages import ToolReturnPart
-
-    result, _ = await _run(
-        (_group(_operation),),
+async def test_invalid_discovery_arguments_take_precedence_over_missing_group():
+    _, results = await _run(
+        (_group(_operation, config=ProxyToolSearchConfig(max_results=1)),),
         [
-            ("discover_tools", {"query": "?!__"}),
-            ("describe_tool", {"group": "crm", "tool": "missing"}),
+            ("discover_tools", {"query": "?!__", "group": "missing"}),
+            ("list_tools", {"group": "missing", "limit": 2}),
         ],
     )
-    retries = [
-        p.content
-        for m in result.all_messages()
-        for p in m.parts
-        if isinstance(p, ToolReturnPart) and p.outcome == "retried"
-    ]
-    assert len(retries) == 2
-    assert "operation keywords" in retries[0]
-    assert "unavailable" in retries[1]
+    assert all(part.outcome == "retried" for part in results)
+    assert "operation keywords" in results[0].content
+    assert "limit must not exceed 1" in results[1].content
+
+
+async def test_unavailable_discovery_results_are_bounded_and_do_not_echo_names():
+    config = ProxyToolSearchConfig(
+        search_name="find_ops", list_name="browse_ops", describe_name="show_op", max_search_bytes=1024
+    )
+    missing = "unavailable-name" * 256
+    _, results = await _run(
+        (_group(_operation, config=config),),
+        [
+            ("find_ops", {"query": "operation", "group": missing}),
+            ("browse_ops", {"group": missing, "detail": "full"}),
+            ("show_op", {"group": "crm", "tool": missing}),
+            ("show_op", {"group": missing, "tool": missing}),
+            ("browse_ops", {"group": "crm"}),
+        ],
+        retries=0,
+    )
+    common = {
+        "status": "unavailable",
+        "code": "tool_unavailable",
+        "message": "Rediscover current groups or tools on this surface.",
+    }
+    for part, detail in zip(results[:2], ("summary", "full"), strict=True):
+        assert part.content == {
+            **common,
+            "field": "group",
+            "detail": detail,
+            "tools": [],
+            "total": 0,
+            "next_offset": None,
+        }
+    assert results[2].content == {**common, "field": "tool"}
+    assert results[3].content == {**common, "field": "group"}
+    assert all(part.outcome == "success" for part in results)
+    assert all(len(json.dumps(part.content).encode()) <= 1024 for part in results)
+    assert results[4].content["tools"][0]["tool"] == "_operation"
 
 
 @pytest.mark.parametrize("limit", [1, 10])

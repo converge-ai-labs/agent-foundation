@@ -2236,6 +2236,66 @@ async def test_concurrent_handoff_summaries_are_rejected_before_state_transition
     assert "start" in _user_text(calls[1])
 
 
+async def test_handoff_repeat_preserves_the_pending_summary_and_operation() -> None:
+    steps = 0
+
+    async def model(messages, _info):
+        nonlocal steps
+        steps += 1
+        if steps == 1:
+            # Unresolved provider work keeps the first handoff pending across the next tool step.
+            yield {0: NativeToolCallPart("web_search", {}, tool_call_id="native")}
+            content, files = "first summary", ["first.md"]
+        elif steps == 2:
+            content, files = "replacement summary", ["replacement.md"]
+        else:
+            [duplicate] = [
+                part
+                for part in messages[-1].parts
+                if isinstance(part, ToolReturnPart) and part.tool_call_id == "handoff-2"
+            ]
+            assert duplicate.outcome == "success"
+            assert duplicate.content == {
+                "status": "already_prepared",
+                "accepted": False,
+                "message": "An earlier summary is already pending. This submission did not replace it.",
+            }
+            yield "done"
+            return
+        yield {
+            1: DeltaToolCall(
+                name="summarize",
+                json_args=json.dumps({"content": content, "files_to_inspect": files}),
+                tool_call_id=f"handoff-{steps}",
+            )
+        }
+
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        capabilities=(HandoffCapability(),),
+    )
+    handoff_events = []
+    async with executable.stream("start", bindings=RunBindings.embedded()) as run:
+        async for item in run:
+            if (
+                isinstance(item, HarnessEvent)
+                and isinstance(item.event, HarnessExtensionEvent)
+                and item.event.kind == "context"
+            ):
+                handoff_events.append(item.event.payload)
+    assert run.result is not None and run.result.output_or_raise() == "done"
+    assert [event["type"] for event in handoff_events] == ["handoff_started", "handoff_prepared"]
+    state = run.result.state.agent_context_state.entries["a13n.handoff"].data
+    assert state == {
+        "operation_id": handoff_events[0]["operation_id"],
+        "summary": "# Context Summary\n\nfirst summary",
+        "files": ["first.md"],
+    }
+    assert state["operation_id"] == handoff_events[1]["operation_id"]
+
+
 async def test_compaction_preserves_the_effective_request_model() -> None:
     from dataclasses import replace
 

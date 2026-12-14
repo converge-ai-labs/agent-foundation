@@ -577,7 +577,7 @@ async def test_navigation_reports_final_url_history_and_load_state(isolated_back
 async def test_screenshot_visual_click_crop_and_stale_viewport(isolated_backend, device_scale):
     from urllib.parse import quote
 
-    from pydantic_ai import ModelRetry, ToolReturn
+    from pydantic_ai import ToolReturn
 
     async with isolated_backend() as backend:
         await backend.browser.send(
@@ -609,11 +609,16 @@ async def test_screenshot_visual_click_crop_and_stale_viewport(isolated_backend,
         )
         assert outcome["dispatch"] == "dispatched", outcome
         assert await backend.browser.evaluate(backend.page, "document.body.dataset.clicks") == "1"
-        with pytest.raises(ModelRetry, match="screenshot"):
+        outcome = json.loads(
             await call(
                 "browser_act",
                 action={"kind": "click", "target": {"kind": "visual", "screenshot": "s1", "x": 0.3, "y": 0.4}},
             )
+        )
+        assert outcome["dispatch"] == "not_dispatched"
+        assert outcome["verification"] == "unverified"
+        assert outcome["reason"] == "screenshot_unavailable"
+        assert await backend.browser.evaluate(backend.page, "document.body.dataset.clicks") == "1"
         # Screenshot/read do not revoke semantic refs.
         assert (
             json.loads(await call("browser_act", action={"kind": "click", "target": {"kind": "ref", "ref": ref}}))[
@@ -646,8 +651,6 @@ async def test_screenshot_visual_click_crop_and_stale_viewport(isolated_backend,
 async def test_filtered_subtree_pagination_preserves_root_reference(isolated_backend):
     from urllib.parse import quote
 
-    from pydantic_ai import ModelRetry
-
     async with isolated_backend() as backend:
         await backend.navigate(
             "data:text/html," + quote('<form aria-label="Actions"><button>First</button><button>Second</button></form>')
@@ -666,8 +669,10 @@ async def test_filtered_subtree_pagination_preserves_root_reference(isolated_bac
         assert 'button: "Second"' in second and 'button: "First"' not in second
         assert "Second" in await call("browser_read", ref=root)
         await call("browser_navigate", url="about:blank")
-        with pytest.raises(ModelRetry, match="reference"):
-            await call("browser_observe", ref=root)
+        outcome = json.loads(await call("browser_observe", ref=root))
+        assert outcome["dispatch"] == "not_dispatched"
+        assert outcome["verification"] == "unverified"
+        assert outcome["reason"] == "reference_unavailable"
 
 
 async def test_visual_double_click_stops_after_page_scroll(isolated_backend):

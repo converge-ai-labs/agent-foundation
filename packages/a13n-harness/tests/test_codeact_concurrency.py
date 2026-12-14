@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
-from a13n_harness import AgentContext, HarnessBuilder, RunBindings
+from a13n_harness import AgentContext, HarnessBuilder, HarnessEvent, HarnessExtensionEvent, RunBindings
 from a13n_harness._tool_execution import TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.capabilities import CodeActCapability, CodeActConfig
 from a13n_harness.capabilities.tool_execution import ToolExecutionCapability
@@ -273,18 +273,20 @@ async def test_cross_step_busy_inline_restart_preserves_the_active_feed():
         nonlocal requests
         requests += 1
         if requests == 1:
-            code, restart = "saved = await hold()\nsaved", False
+            code, restart = "saved = await hold()\nsaved + 1", False
         elif requests == 2:
             await asyncio.wait_for(entered.wait(), 5)
             code, restart = "saved = 0", True
         elif requests == 3:
             busy = await execution("code-2")
-            assert busy.record.status == "failed"
-            assert json.loads(busy.record.error)["error"]["inline_state"] == "unchanged"
-            assert "Wait for its active execution" in json.loads(busy.record.error)["error"]["message"]
+            assert busy.record.status == "succeeded"
+            assert busy.result.return_value == {
+                "codeact": {"status": "busy", "inline_state": "unchanged", "executed": False},
+                "message": "Wait for the active run_code execution and inspect its result before another run_code or restart.",
+            }
             assert not (await execution_without_wait("code-1")).terminal
             finish.set()
-            assert (await execution("code-1")).result.return_value == 41
+            assert (await execution("code-1")).result.return_value == 42
             code, restart = "saved + 1", False
         else:
             assert (await execution("code-3")).result.return_value == 42
@@ -316,12 +318,22 @@ async def test_cross_step_busy_inline_restart_preserves_the_active_feed():
         ),
     )
     try:
-        result = await executable.run(
+        payloads = []
+        async with executable.stream(
             "busy restart",
             previous_state=previous,
             bindings=RunBindings.embedded(tool_execution=runtime, codeact_state=CodeActStateOwner()),
-        )
-        assert result.output_or_raise() == "bindings preserved"
+        ) as stream:
+            async for item in stream:
+                if isinstance(item, HarnessEvent) and isinstance(item.event, HarnessExtensionEvent):
+                    payloads.append(item.event.payload)
+        assert stream.result is not None and stream.result.output_or_raise() == "bindings preserved"
+        [busy_event] = [
+            p for p in payloads if p.get("type") == "codeact_execution_completed" and p.get("status") == "busy"
+        ]
+        assert busy_event["call_count"] == 0
+        assert busy_event["side_effect_uncertain"] is False
+        assert busy_event.get("error_type") is None
     finally:
         finish.set()
         await runtime.close()
