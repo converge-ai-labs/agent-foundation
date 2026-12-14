@@ -7,6 +7,7 @@ The private reservation seam is pinned and tested against our reviewed minor lin
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
@@ -21,8 +22,11 @@ from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models import ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.openai import OpenAIResponsesModel, OpenAIResponsesModelSettings
 from pydantic_ai.models.openai._responses_websocket import ResponsesWebSocketStream
-from pydantic_ai.profiles import ModelProfileSpec
+from pydantic_ai.profiles import ModelProfile, ModelProfileSpec, merge_profile
+from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers import Provider
+from pydantic_ai.providers.azure import AzureProvider
+from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import InvalidStatus, SecurityError
@@ -97,6 +101,11 @@ def _websocket_options(
     return options
 
 
+def _is_gpt_6_2_or_later(model_name: str) -> bool:
+    match = re.match(r"^gpt-(\d+)(?:\.(\d+))?(?:$|-)", model_name)
+    return match is not None and (int(match[1]), int(match[2] or 0)) >= (6, 2)
+
+
 class ResponsesModel(OpenAIResponsesModel):
     """Native Responses with explicit Host endpoint policy and actual transport events."""
 
@@ -125,6 +134,17 @@ class ResponsesModel(OpenAIResponsesModel):
             history_digest_key=history_digest_key,
             websocket_connection_options=cast(Any, self._connection_options),
         )
+
+    def _instance_profile_defaults(self, profile: ModelProfile) -> ModelProfile:
+        profile = super()._instance_profile_defaults(profile)
+        if isinstance(self.provider, (OpenAIProvider, AzureProvider)) and _is_gpt_6_2_or_later(self.model_name):
+            # Keep stable instructions in the cacheable input prefix and preserve assistant phases
+            # without waiting for the SDK's model catalog to catch up.
+            return merge_profile(
+                profile,
+                OpenAIModelProfile(openai_responses_stable_instructions_as_input=True, openai_supports_phase=True),
+            )
+        return profile
 
     async def _reserve_websocket_lane(
         self, loop: asyncio.AbstractEventLoop, messages: Sequence[ModelMessage], settings: OpenAIResponsesModelSettings

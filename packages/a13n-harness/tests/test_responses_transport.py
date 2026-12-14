@@ -10,7 +10,7 @@ from a13n_harness import HarnessBuilder, HarnessState
 from a13n_harness.compaction import CompactionInput, CompactionResult
 from a13n_harness.models.responses import ResponsesModel
 from a13n_harness.state import encode_messages
-from openai import AsyncOpenAI
+from openai import AsyncAzureOpenAI, AsyncOpenAI
 from pydantic_ai import Agent
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.messages import (
@@ -24,13 +24,47 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.profiles.openai import OpenAIModelProfile
+from pydantic_ai.providers.azure import AzureProvider
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTProvider
+from pydantic_ai.providers.openai_codex import OpenAICodexProvider
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from websockets.asyncio.server import serve
 
 from .test_first_party_events import _collect_extensions, _payloads
 
 pytestmark = pytest.mark.anyio
 PARAMETERS = ModelRequestParameters()
+INSTRUCTION_TRANSPORT_CASES = [
+    ("gpt-6.2-sol", "full"),
+    ("gpt-6.2-sol", "http-auto"),
+    ("gpt-6.2-sol", "websocket-auto"),
+    ("gpt-6.2-sol", "websocket-default"),
+    ("gpt-6.2-astra", "http-auto"),
+    ("gpt-6.2-astra", "websocket-auto"),
+    ("gpt-6.3-astra", "full"),
+    ("gpt-6.3-astra", "http-auto"),
+    ("gpt-6.3-astra", "websocket-auto"),
+    ("gpt-6.3-astra", "azure-http-auto"),
+    ("gpt-6.3-astra-2026-12-11", "full"),
+    ("gpt-6.4-sol", "http-auto"),
+    ("gpt-6.4-sol", "websocket-auto"),
+]
+
+
+def responses_provider(*, azure=False, **client_options):
+    if azure:
+        return AzureProvider(
+            openai_client=AsyncAzureOpenAI(
+                api_key="test-key",
+                azure_endpoint="https://test.openai.azure.com",
+                api_version="2025-04-01-preview",
+                **client_options,
+            )
+        )
+    return OpenAIProvider(openai_client=AsyncOpenAI(api_key="test-key", **client_options))
 
 
 def events(response_id="resp-test"):
@@ -73,7 +107,16 @@ def events(response_id="resp-test"):
 
 
 @asynccontextmanager
-async def endpoint(*, process_request=None, handler=None, model_name="gpt-5", settings=None, report_store=False):
+async def endpoint(
+    *,
+    process_request=None,
+    handler=None,
+    model_name="gpt-5",
+    settings=None,
+    report_store=False,
+    azure=False,
+    profile=None,
+):
     sockets, requests, http_requests = [], [], []
 
     async def respond(socket):
@@ -86,8 +129,23 @@ async def endpoint(*, process_request=None, handler=None, model_name="gpt-5", se
                 await socket.send(json.dumps(event))
 
     async def http_respond(request):
-        http_requests.append(json.loads(request.content))
+        payload = json.loads(request.content)
+        http_requests.append(payload)
         frames = events(f"resp-{len(http_requests)}")
+        if not payload.get("stream"):
+            return httpx2.Response(
+                200,
+                json={
+                    **frames[-1]["response"],
+                    "output": [
+                        {
+                            **frames[1]["item"],
+                            "status": "completed",
+                            "content": [{**frames[2]["part"], "text": frames[3]["delta"]}],
+                        }
+                    ],
+                },
+            )
         return httpx2.Response(
             200,
             headers={"content-type": "text/event-stream"},
@@ -97,11 +155,16 @@ async def endpoint(*, process_request=None, handler=None, model_name="gpt-5", se
     async with serve(handler or respond, "127.0.0.1", 0, process_request=process_request) as server:
         port = server.sockets[0].getsockname()[1]
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(http_respond)) as http:
-            client = AsyncOpenAI(api_key="test-key", base_url=f"http://127.0.0.1:{port}/v1", http_client=http)
+            provider = (
+                responses_provider(azure=True, http_client=http)
+                if azure
+                else responses_provider(base_url=f"http://127.0.0.1:{port}/v1", http_client=http)
+            )
             model = ResponsesModel(
                 model_name,
-                provider=OpenAIProvider(openai_client=client),
+                provider=provider,
                 settings={"openai_transport": "websocket", "openai_store": False} if settings is None else settings,
+                profile=profile,
             )
             yield model, sockets, requests, http_requests
 
@@ -111,6 +174,131 @@ async def consume(model, messages, settings=None):
         async for _ in response:
             pass
         return response.get()
+
+
+@pytest.mark.parametrize("azure", [False, True], ids=["openai", "azure"])
+@pytest.mark.parametrize(
+    ("model_name", "enabled"),
+    [
+        ("gpt-6.2-sol", True),
+        ("gpt-6.2-astra", True),
+        ("gpt-6.3-astra", True),
+        ("gpt-6.3-astra-2026-12-11", True),
+        ("gpt-6.4-sol", True),
+        ("gpt-6.10-mini", True),
+        ("gpt-7", True),
+        ("gpt-7-astra", True),
+        ("gpt-7.1-pro", True),
+        ("gpt-6-astra", False),
+        ("gpt-6-sol", False),
+        ("gpt-6.1-sol", False),
+        ("gpt-6.1-terra", False),
+        ("gpt-5.6-sol", False),
+        ("gpt-4o", False),
+        ("gpt-oss-120b", False),
+        ("gpt-audio", False),
+        ("gpt-live", False),
+        ("custom-alias", False),
+    ],
+)
+async def test_responses_profile_defaults_by_model_name(azure, model_name, enabled):
+    async with httpx2.AsyncClient() as http:
+        provider = responses_provider(azure=azure, http_client=http)
+        profile = ResponsesModel(model_name, provider=provider).profile
+        assert profile.get("openai_responses_stable_instructions_as_input", False) is enabled
+        upstream = OpenAIResponsesModel(model_name, provider=provider).profile
+        if enabled:
+            assert profile["openai_supports_phase"] is True
+            assert profile.get("openai_system_prompt_role") is None
+            assert profile == {
+                **upstream,
+                "openai_responses_stable_instructions_as_input": True,
+                "openai_supports_phase": True,
+            }
+        else:
+            assert profile == upstream
+
+
+async def test_responses_explicit_profile_takes_precedence():
+    def customize(default):
+        assert default["openai_responses_stable_instructions_as_input"] is True
+        assert default["openai_supports_phase"] is True
+        return {**default, "openai_supports_phase": False}
+
+    async with httpx2.AsyncClient() as http:
+        provider = responses_provider(http_client=http)
+        model = ResponsesModel(
+            "gpt-6.3-astra",
+            provider=provider,
+            profile=OpenAIModelProfile(
+                openai_responses_stable_instructions_as_input=False,
+                openai_supports_phase=False,
+                openai_system_prompt_role="developer",
+            ),
+        )
+        assert model.profile["openai_responses_stable_instructions_as_input"] is False
+        assert model.profile["openai_supports_phase"] is False
+        assert model.profile["openai_system_prompt_role"] == "developer"
+        callable_profile = ResponsesModel("gpt-6.3-astra", provider=provider, profile=customize).profile
+        assert callable_profile["openai_responses_stable_instructions_as_input"] is True
+        assert callable_profile["openai_supports_phase"] is False
+
+
+@pytest.mark.parametrize("provider_name", ["codex", "chatgpt", "compatible"])
+async def test_responses_does_not_change_other_provider_profiles(provider_name):
+    from datetime import UTC, datetime, timedelta
+
+    from .providers_model.test_chatgpt import MemoryStore
+    from .test_model_auth import _codex_credentials, _CodexSource
+
+    async with httpx2.AsyncClient() as http:
+        if provider_name == "codex":
+            credentials = _codex_credentials(marker="initial", expires_at=datetime.now(UTC) + timedelta(hours=1))
+            provider = OpenAICodexProvider(credential_source=_CodexSource(credentials), http_client=http)
+        elif provider_name == "chatgpt":
+            provider = OpenAIChatGPTProvider(credential_source=MemoryStore(), http_client=http)
+        else:
+            provider = OpenAICompatibleProvider(
+                "compatible", base_url="https://compatible.example/v1", http_client=http
+            )
+        profile = ResponsesModel("gpt-6.3-astra", provider=provider).profile
+        assert profile == OpenAIResponsesModel("gpt-6.3-astra", provider=provider).profile
+
+
+@pytest.mark.parametrize("model_name", ["gpt-6.3-astra", "gpt-6.4-sol"])
+@pytest.mark.parametrize("supports_phase", [True, False], ids=["default", "disabled"])
+async def test_responses_stateless_replay_preserves_assistant_phase(model_name, supports_phase):
+    async with endpoint(
+        model_name=model_name,
+        settings={"openai_transport": "http", "openai_store": False},
+        profile=None if supports_phase else OpenAIModelProfile(openai_supports_phase=False),
+    ) as (model, _, _, http_requests):
+        messages = [
+            ModelRequest(parts=[UserPromptPart("turn 1")]),
+            ModelResponse(
+                parts=[
+                    TextPart("Checking", provider_name=model.system, provider_details={"phase": "commentary"}),
+                    TextPart("Result", provider_name=model.system, provider_details={"phase": "final_answer"}),
+                    TextPart("Unlabelled", provider_name=model.system),
+                ],
+                provider_name=model.system,
+            ),
+            ModelRequest(parts=[UserPromptPart("turn 2")]),
+        ]
+        await consume(model, messages)
+
+    (request,) = http_requests
+    assert "previous_response_id" not in request
+    assistant_items = [item for item in request["input"] if item.get("role") == "assistant"]
+    assert [item["content"] for item in assistant_items] == ["Checking", "Result", "Unlabelled"]
+    commentary, final_answer, unlabelled = assistant_items
+    if supports_phase:
+        assert commentary["phase"] == "commentary"
+        assert final_answer["phase"] == "final_answer"
+    else:
+        assert "phase" not in commentary
+        assert "phase" not in final_answer
+    assert "phase" not in unlabelled
 
 
 @pytest.mark.parametrize("provider_compaction", [False, True], ids=["response-id", "provider-compaction-item"])
@@ -560,17 +748,8 @@ async def test_codex_websocket_auth_and_turn_state(monkeypatch, refresh, transit
             assert len(source.saved) == (2 if transition == "token_rotation" else 1)
 
 
-@pytest.mark.parametrize(
-    ("model_name", "path"),
-    [
-        ("gpt-6.2-sol", "full"),
-        ("gpt-6.2-sol", "http-auto"),
-        ("gpt-6.2-sol", "websocket-auto"),
-        ("gpt-6.2-sol", "websocket-default"),
-        ("gpt-6.2-astra", "websocket-auto"),
-    ],
-)
-async def test_gpt62_static_instruction_prefix_and_tool_continuation(model_name, path):
+@pytest.mark.parametrize(("model_name", "path"), INSTRUCTION_TRANSPORT_CASES)
+async def test_static_instruction_prefix_and_tool_continuation(model_name, path):
     requests = []
     websocket = path.startswith("websocket")
 
@@ -623,11 +802,13 @@ async def test_gpt62_static_instruction_prefix_and_tool_continuation(model_name,
         httpx2.AsyncClient(transport=httpx2.MockTransport(reply_http)) as http,
     ):
         port = server.sockets[0].getsockname()[1]
-        client = AsyncOpenAI(api_key="test-key", http_client=http, websocket_base_url=f"ws://127.0.0.1:{port}/v1")
+        provider = responses_provider(
+            azure=path.startswith("azure"), http_client=http, websocket_base_url=f"ws://127.0.0.1:{port}/v1"
+        )
         settings = {"openai_transport": "websocket" if websocket else "http", "openai_store": not websocket}
         if path.endswith("-auto"):
             settings["openai_previous_response_id"] = "auto"
-        model = ResponsesModel(model_name, provider=OpenAIProvider(openai_client=client), settings=settings)
+        model = ResponsesModel(model_name, provider=provider, settings=settings)
 
         async def send(messages, instruction):
             parameters = ModelRequestParameters(
@@ -657,7 +838,8 @@ async def test_gpt62_static_instruction_prefix_and_tool_continuation(model_name,
             await send(messages, "Agent B instructions")
 
     initial, follow_up, switched = requests
-    assert initial["input"][0]["content"] == "Agent A instructions"
+    assert initial["input"][0] == {"role": "system", "content": "Agent A instructions"}
+    assert initial["input"][1]["role"] == "system"
     assert "Stable append block" in initial["input"][1]["content"]
     assert "instructions" not in initial
     assert "instructions" not in follow_up
@@ -669,48 +851,24 @@ async def test_gpt62_static_instruction_prefix_and_tool_continuation(model_name,
         assert [item["type"] for item in follow_up["input"]] == ["function_call_output"]
     assert "previous_response_id" not in switched
     assert "instructions" not in switched
-    assert switched["input"][0]["content"] == "Agent B instructions"
+    assert switched["input"][0] == {"role": "system", "content": "Agent B instructions"}
     assert switched["input"][1] == initial["input"][1]
     assert all(item.get("content") != "Agent A instructions" for item in switched["input"])
 
 
-@pytest.mark.parametrize("model_name", ["gpt-6.2-sol", "gpt-6.2-astra"])
-async def test_gpt62_append_on_change_delta_continues_auto_chain(model_name):
-    requests = []
+@pytest.mark.parametrize(("model_name", "path"), INSTRUCTION_TRANSPORT_CASES)
+async def test_append_on_change_delta_preserves_instruction_prefix(model_name, path):
+    websocket = path.startswith("websocket")
+    settings = {"openai_transport": "websocket" if websocket else "http", "openai_store": not websocket}
+    if path.endswith("-auto"):
+        settings["openai_previous_response_id"] = "auto"
 
-    def reply(request):
-        requests.append(request)
-        n = len(requests)
-        return httpx2.Response(
-            200,
-            json={
-                "id": f"resp-{n}",
-                "object": "response",
-                "created_at": 0,
-                "status": "completed",
-                "model": model_name,
-                "output": [
-                    {
-                        "type": "message",
-                        "id": f"msg-{n}",
-                        "role": "assistant",
-                        "status": "completed",
-                        "content": [{"type": "output_text", "text": f"reply-{n}", "annotations": []}],
-                    }
-                ],
-                "parallel_tool_calls": True,
-                "tool_choice": "auto",
-                "tools": [],
-            },
-        )
-
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda req: reply(json.loads(req.content)))) as http:
-        client = AsyncOpenAI(api_key="test-key", http_client=http)
-        model = ResponsesModel(
-            model_name,
-            provider=OpenAIProvider(openai_client=client),
-            settings={"openai_previous_response_id": "auto", "openai_store": True},
-        )
+    async with endpoint(model_name=model_name, settings=settings, azure=path.startswith("azure")) as (
+        model,
+        sockets,
+        ws_requests,
+        http_requests,
+    ):
         catalog = "Catalog V1"
         agent = Agent(model, instructions="Static A")
 
@@ -718,46 +876,61 @@ async def test_gpt62_append_on_change_delta_continues_auto_chain(model_name):
         def catalog_instructions():
             return catalog
 
-        first = await agent.run("turn 1")
-        catalog = "Catalog V2"
-        second = await agent.run("turn 2", message_history=first.all_messages())
-        await agent.run("turn 3", message_history=second.all_messages())
+        async def turn(prompt, history=None):
+            if not websocket:
+                return (await agent.run(prompt, message_history=history)).all_messages()
+            async with agent.run_stream(prompt, message_history=history) as result:
+                assert await result.get_output() == "OK"
+                return result.all_messages()
 
-    req1, req2, req3 = requests
-    assert "previous_response_id" not in req1
-    assert "instructions" not in req1
-    assert req1["input"][0]["content"] == "Static A"
-    assert "Catalog V1" in req1["input"][1]["content"]
+        async with model:
+            first = await turn("turn 1")
+            catalog = "Catalog V2"
+            second = await turn("turn 2", first)
+            await turn("turn 3", second)
 
-    # An append-on-change update continues the stored chain and sends only the
-    # new user turn plus the incremental context delta, without resending Static A.
-    assert req2["previous_response_id"] == "resp-1"
-    assert "instructions" not in req2
-    assert any("Catalog V2" in item.get("content", "") for item in req2["input"])
-    assert all(item.get("content") != "Static A" for item in req2["input"])
+    if websocket:
+        assert len(sockets) == 1
+        assert not http_requests
+        initial, appended, unchanged = ws_requests
+    else:
+        assert not ws_requests
+        initial, appended, unchanged = http_requests
 
-    assert req3["previous_response_id"] == "resp-2"
-    assert "instructions" not in req3
-    assert [item["content"] for item in req3["input"]] == ["turn 3"]
+    assert all("instructions" not in request for request in (initial, appended, unchanged))
+    assert "previous_response_id" not in initial
+    assert initial["input"][0] == {"role": "system", "content": "Static A"}
+    assert initial["input"][1]["role"] == "system"
+    assert "Catalog V1" in initial["input"][1]["content"]
+    assert sum("Catalog V2" in str(item.get("content", "")) for item in appended["input"]) == 1
+
+    if path == "full":
+        assert "previous_response_id" not in appended
+        assert "previous_response_id" not in unchanged
+        assert appended["input"][: len(initial["input"])] == initial["input"]
+        assert unchanged["input"][: len(appended["input"])] == appended["input"]
+        assert sum("Catalog V2" in str(item.get("content", "")) for item in unchanged["input"]) == 1
+    else:
+        # Continue the chain with only the update and user turn, then send just the next user turn.
+        assert appended["previous_response_id"] == "resp-1"
+        assert all(item.get("content") != "Static A" for item in appended["input"])
+        assert unchanged["previous_response_id"] == "resp-2"
+        assert unchanged["input"] == [{"role": "user", "content": "turn 3"}]
 
 
-@pytest.mark.parametrize(
-    ("model_name", "path"),
-    [
-        ("gpt-6.2-sol", "full"),
-        ("gpt-6.2-sol", "http-auto"),
-        ("gpt-6.2-sol", "websocket-auto"),
-        ("gpt-6.2-sol", "websocket-default"),
-        ("gpt-6.2-astra", "websocket-auto"),
-    ],
-)
-async def test_gpt62_rewrite_after_append_preserves_instruction_prefix(model_name, path):
+@pytest.mark.parametrize(("model_name", "path"), INSTRUCTION_TRANSPORT_CASES)
+async def test_rewrite_after_append_preserves_instruction_prefix(model_name, path):
     websocket = path.startswith("websocket")
     settings = {"openai_transport": "websocket" if websocket else "http", "openai_store": not websocket}
     if path.endswith("-auto"):
         settings["openai_previous_response_id"] = "auto"
 
-    async with endpoint(model_name=model_name, settings=settings) as (model, sockets, ws_requests, http_requests):
+    async with endpoint(model_name=model_name, settings=settings, azure=path.startswith("azure")) as (
+        model,
+        sockets,
+        ws_requests,
+        http_requests,
+    ):
         catalog = "Catalog V1"
         request_local = "Request-local V1"
         agent = Agent(model, instructions="Static A")
@@ -796,7 +969,8 @@ async def test_gpt62_rewrite_after_append_preserves_instruction_prefix(model_nam
         "Request-local V1",
         "Request-local V2",
     ]
-    assert initial["input"][0]["content"] == "Static A"
+    assert initial["input"][0] == {"role": "system", "content": "Static A"}
+    assert initial["input"][1]["role"] == "system"
     assert "Catalog V1" in initial["input"][1]["content"]
     assert sum("Catalog V2" in str(item.get("content", "")) for item in appended["input"]) == 1
 
