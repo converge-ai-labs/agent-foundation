@@ -17,6 +17,7 @@ from a13n_service.infra.crypto import secret_hash
 from a13n_service.infra.db import lock, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.runs.attempts import (
+    HEARTBEAT_RUN_COLUMNS,
     AuthorityRevoked,
     Lease,
     LeaseLost,
@@ -235,7 +236,12 @@ async def heartbeat(
             return (), set()
         unfinished_runs = {row.run_id for row in rows if row.completed_at is None}
         runs = (
-            {run.id: run for run in await session.scalars(select(RunRow).where(RunRow.id.in_(unfinished_runs)))}
+            {
+                run.id: run
+                for run in await session.scalars(
+                    select(RunRow).options(HEARTBEAT_RUN_COLUMNS).where(RunRow.id.in_(unfinished_runs))
+                )
+            }
             if unfinished_runs
             else {}
         )

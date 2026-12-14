@@ -2,6 +2,7 @@
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from a13n_service.infra import cursors
 from a13n_service.infra.db import short_session, transaction
@@ -153,7 +154,10 @@ async def create(
 async def get(runtime: Runtime, actor: Principal, workspace_id: str, organization_id: str) -> MemoryOrganization:
     async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
-        return view(await find_row(session, actor, OrganizationRow, scope, organization_id, "read"))
+        row = await find_row(
+            session, actor, OrganizationRow, scope, organization_id, "read", options=(defer(OrganizationRow.baseline),)
+        )
+        return view(row)
 
 
 async def listing(
@@ -163,7 +167,9 @@ async def listing(
         scope = await workspace_scope(session, actor, workspace_id, "read")
         rows, next_cursor = await cursors.keyset_page(
             session,
-            select(OrganizationRow).where(OrganizationRow.workspace_id == scope.workspace_id),
+            select(OrganizationRow)
+            .options(defer(OrganizationRow.baseline))
+            .where(OrganizationRow.workspace_id == scope.workspace_id),
             (OrganizationRow.created_at, OrganizationRow.id),
             kind="memory_organizations",
             owner=workspace_id,

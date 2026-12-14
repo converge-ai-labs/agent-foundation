@@ -129,7 +129,7 @@ async def image_body(request: Request, actor: Actor, runtime: CurrentRuntime) ->
     await limit_uploads(request, actor.id)
     limits = runtime.settings.objects
     data = await request.body()
-    bound = min(limits.upload_bytes, limits.max_bytes)
+    bound = min(1024 * 1024, limits.upload_bytes, limits.max_bytes)
     if len(data) > bound:
         raise ServiceError("payload_too_large", "Image exceeds its byte limit", {"limit": bound})
     return data

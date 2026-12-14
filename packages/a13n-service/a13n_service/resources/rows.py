@@ -11,6 +11,7 @@ from pydantic import BaseModel, JsonValue
 from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.interfaces import ORMOption
 
 from a13n_service.infra.audit import record
 from a13n_service.infra.errors import disabled, not_found
@@ -54,6 +55,7 @@ async def find_row[R: Row](
     *,
     lock: bool = False,
     require_active: bool = True,
+    options: Sequence[ORMOption] = (),
 ) -> R:
     """Row `row_id` of the workspace, on which the actor may `verb`.
 
@@ -61,7 +63,7 @@ async def find_row[R: Row](
     archived workspace unless `require_active=False` (offboarding): resource rows apply that rule here, as
     `workspace_scope` does for workspace paths.
     """
-    query = select(row_type).filter_by(id=row_id, workspace_id=scope.workspace_id)
+    query = select(row_type).filter_by(id=row_id, workspace_id=scope.workspace_id).options(*options)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     row = await session.scalar(query)

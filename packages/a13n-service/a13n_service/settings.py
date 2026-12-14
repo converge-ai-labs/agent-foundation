@@ -99,7 +99,7 @@ class Server(Section):
     # Proxy addresses (IPs or CIDRs) whose X-Forwarded-For and X-Forwarded-Proto headers are trusted, so client
     # addresses, which rate limits key on, are the real clients' behind a reverse proxy.
     trusted_proxies: tuple[str, ...] = ()
-    request_bytes: int = Field(default=2097152, ge=1024, le=33554432)
+    request_bytes: int = Field(default=2 * 1024 * 1024, ge=1024, le=33554432)
     request_timeout: float = Field(default=10, gt=0, le=60)
     readiness_timeout: float = Field(default=2, gt=0, le=30)
     shutdown_timeout: int = Field(default=15, ge=1, le=300)
@@ -166,7 +166,7 @@ class Objects(Section):
     # Reserved for checkpoint reclamation in control/all processes.
     cleanup_max_pool_connections: int = Field(default=4, ge=1, le=1024)
     timeout: float = Field(default=5, gt=0, le=60)
-    upload_bytes: int = Field(default=1048576, ge=1, le=33554432)
+    upload_bytes: int = Field(default=8 * 1024 * 1024, ge=1, le=33554432)
     upload_limit: int = Field(default=60, ge=1, le=1000)
     upload_window_seconds: int = Field(default=60, ge=1, le=3600)
 
@@ -177,6 +177,11 @@ class Objects(Section):
         if self.path_style and self.addressing_style not in (None, "path"):
             raise ValueError("objects.path_style=true conflicts with objects.addressing_style other than path")
         return self
+
+    @property
+    def upload_request_bytes(self) -> int:
+        """File limit plus room for the multipart envelope."""
+        return min(self.upload_bytes, self.max_bytes) + 2 * 1024 * 1024
 
     @property
     def effective_addressing_style(self) -> Literal["auto", "path", "virtual"]:
@@ -1105,8 +1110,6 @@ class Settings(Section):
             ),
             # Draining workers hand off before shutdown stops waiting for them.
             ("worker.drain_seconds", worker.drain_seconds, "server.shutdown_timeout", self.server.shutdown_timeout),
-            # An upload is one request body.
-            ("objects.upload_bytes", self.objects.upload_bytes, "server.request_bytes", self.server.request_bytes),
             # A child result, its output plus the envelope naming it, always fits the parent's empty inbox.
             ("worker.output_bytes", worker.output_bytes + 65536, "control.inbox_bytes", control.inbox_bytes),
             # A renewal due halfway to a hosted sandbox's expiry finishes before it: the pass that just missed it may

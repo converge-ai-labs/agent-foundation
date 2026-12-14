@@ -576,7 +576,7 @@
   "Get Trace": "获取 trace",
   "The trace's spans.": "Trace 的 span。",
   "List Trace Spans": "列出 trace span",
-  "Repeating a request with the same `Idempotency-Key` and bytes returns the same upload.": "相同 `Idempotency-Key` 和字节内容重复请求，返回同一上传。",
+  "Replaying the same `Idempotency-Key`, bytes, `filename`, and `content_type` returns the same upload.\n\nReusing the key with different bytes, filename, or content type returns a conflict.": "使用相同的 `Idempotency-Key`、字节内容、`filename` 和 `content_type` 重试时，返回同一条上传记录。\n\n如果字节内容、文件名或内容类型有变化，重用该键会返回冲突。",
   "Create Upload": "创建上传",
   "Summarize Usage": "汇总用量",
   "List Run Usage": "列出运行用量",

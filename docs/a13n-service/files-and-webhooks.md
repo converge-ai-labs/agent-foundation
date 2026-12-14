@@ -9,7 +9,7 @@ Use assets to pass files into a conversation or retrieve files an agent produces
 
 To attach a local file, first upload its bytes, then create an asset from the returned upload ID. You need a workspace API key with `write` permission. Set `A13N_SERVICE_URL` to your Service origin and `A13N_API_KEY` to that key.
 
-1. Choose a local file such as `report.pdf`. The default upload limit is 1 MiB (`objects.upload_bytes`).
+1. Choose a local file such as `report.pdf`. The default file limit is 8 MiB (`objects.upload_bytes`).
 2. Choose an idempotency key for this upload. Keep the key when retrying the same request.
 3. Send multipart form data with a part named `file`:
 

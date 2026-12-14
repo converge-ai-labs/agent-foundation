@@ -89,10 +89,9 @@ cache-keys = [
     { file = "../../docs/a13n-service/meta.json" },
 ]
 
-# SQLAlchemy loads psycopg through its configured driver; FastAPI loads
-# python-multipart to parse the upload endpoints' multipart forms.
+# FastAPI loads python-multipart to parse the upload endpoints' multipart forms.
 [tool.deptry.per_rule_ignores]
-DEP002 = ["psycopg", "python-multipart"]
+DEP002 = ["python-multipart"]
 
 [tool.deptry]
 known_first_party = ["a13n_service"]

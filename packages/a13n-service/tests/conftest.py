@@ -2368,6 +2368,22 @@ async def attempt(
     return asyncio.create_task(execute(runtime, leases[0], control))
 
 
+async def large_resume(service: SimpleNamespace, scripted_model: ScriptedModel) -> dict[str, Any]:
+    """Leave an accepted Run with a large, immutable resume payload for lease supervision tests."""
+    client_tool = {"name": "lookup", "description": "Look up a value", "parameters_json_schema": {"type": "object"}}
+    agent = await create_agent(service, scripted_model, client_tools=[client_tool])
+    scripted_model.call("lookup", {}, call_id="call_lookup")
+    started = await start_thread(service, agent, "Look it up")
+    await (await attempt(service))
+    response = await service.client.post(
+        f"{service.api}/runs/{started['run']['id']}/resume",
+        json={"approvals": {}, "calls": {"call_lookup": {"status": "returned", "value": "x" * (240 * 1024)}}},
+        headers=fresh_key(),
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
 async def pause_sweeps(service: SimpleNamespace) -> None:
     """Stop the control sweeps, so the test alone drives acceptance, lease expiry and outbox delivery."""
     for sweeps in [task for task in service.app.state.background if task.get_name() == "control-sweeps"]:
@@ -2448,6 +2464,7 @@ def runs_kit() -> SimpleNamespace:
         attempt=attempt,
         platform_runtime=platform_runtime,
         pause_sweeps=pause_sweeps,
+        large_resume=large_resume,
         streamed_text=streamed_text,
         bearer=bearer,
         frames=frames,

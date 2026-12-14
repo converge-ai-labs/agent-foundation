@@ -4,12 +4,11 @@ from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.db import short_session
-from a13n_service.infra.errors import invalid
+from a13n_service.infra.errors import invalid, not_found
 from a13n_service.runs.memories.organization_schemas import OrganizationHistory, OrganizationSource
 from a13n_service.runs.memories.organization_tables import OrganizationProgressRow, OrganizationRow
 from a13n_service.runs.runtime import Runtime
-from a13n_service.runs.sessions import find_session
-from a13n_service.runs.tables import RunRow, ThreadRow
+from a13n_service.runs.tables import RunRow, SessionRow, ThreadRow
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope
 
@@ -26,12 +25,19 @@ async def select_sources(
 ) -> list[OrganizationSource]:
     if selection is None:
         return []
+    selected = await session.execute(
+        select(SessionRow.id, SessionRow.purpose).where(
+            SessionRow.workspace_id == scope.workspace_id, SessionRow.id.in_(selection.session_ids)
+        )
+    )
+    purposes = {identifier: purpose for identifier, purpose in selected}
     for identifier in selection.session_ids:
-        owner = await find_session(session, scope.workspace_id, identifier)
-        if owner.purpose != "conversation":
+        if identifier not in purposes:
+            raise not_found("session", identifier)
+        if purposes[identifier] != "conversation":
             raise invalid("history.session_ids", "Select conversation Sessions")
     query = (
-        select(RunRow)
+        select(RunRow.session_id, RunRow.thread_id, RunRow.id, RunRow.sealed_at)
         .join(ThreadRow, ThreadRow.id == RunRow.thread_id)
         .where(
             RunRow.workspace_id == scope.workspace_id,
@@ -51,11 +57,11 @@ async def select_sources(
         query = query.where(RunRow.sealed_at >= selection.after)
     if selection.before is not None:
         query = query.where(RunRow.sealed_at <= selection.before)
-    rows = list(
-        await session.scalars(
+    rows = (
+        await session.execute(
             query.order_by(RunRow.sealed_at, RunRow.id).limit(selection.max_runs + (memory_id is None))
         )
-    )
+    ).all()
     if memory_id is None and len(rows) > selection.max_runs:
         raise invalid(
             "history.max_runs", "History exceeds max_runs; narrow the seal-time window or select fewer Sessions"
@@ -74,15 +80,15 @@ async def sources(
     if origin is None:
         return None
     async with short_session(runtime.storage) as session:
-        row = await session.scalar(
-            select(OrganizationRow).where(
+        selected = await session.scalar(
+            select(OrganizationRow.sources).where(
                 OrganizationRow.workspace_id == workspace_id, OrganizationRow.run_id == origin
             )
         )
-        if row is None:
+        if selected is None:
             return None
         await workspace_scope(session, actor, workspace_id, "read")
-        return [OrganizationSource.model_validate(item) for item in row.sources]
+        return [OrganizationSource.model_validate(item) for item in selected]
 
 
 async def authorize_tool(

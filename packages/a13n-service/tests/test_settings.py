@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from a13n_logging import LogFormat
-from a13n_service.settings import Server, Settings, Worker, load_settings
+from a13n_service.settings import Objects, Server, Settings, Worker, load_settings
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
@@ -194,7 +194,6 @@ def test_a_distribution_section_cannot_shadow_a_core_section() -> None:
         ({"worker": {"lease_seconds": 12}}, "objects.timeout"),
         ({"outbox": {"by_kind": {"webhook": {"lease_seconds": 20}}}}, "control.webhook_timeout"),
         ({"worker": {"drain_seconds": 20}}, "worker.drain_seconds"),
-        ({"objects": {"upload_bytes": 4194304}}, "objects.upload_bytes"),
         ({"control": {"inbox_bytes": 1048576}}, "worker.output_bytes"),
         ({"environments": {"scan_seconds": 30, "renewal_seconds": 60}}, r"environments.scan_seconds \+ 2"),
         ({"memory": {"always_load_bytes": 40000}}, "memory.always_load_bytes"),
@@ -231,6 +230,13 @@ def test_object_addressing_environment_overrides_file(
     monkeypatch.setenv("A13N_OBJECTS__ADDRESSING_STYLE", "unsupported")
     with pytest.raises(ValueError, match="addressing_style"):
         load_settings(config)
+
+
+def test_upload_request_budget_follows_the_effective_file_limit() -> None:
+    mib = 1024 * 1024
+    assert Objects().upload_request_bytes == 10 * mib
+    assert Objects(max_bytes=mib).upload_request_bytes == 3 * mib
+    assert Objects(upload_bytes=mib).upload_request_bytes == 3 * mib
 
 
 def test_a_key_file_replaces_the_key_ring() -> None:

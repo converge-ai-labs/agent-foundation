@@ -9,6 +9,7 @@ from datetime import datetime
 
 from sqlalchemy import exists, func, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 from sqlalchemy.orm.interfaces import ORMOption
 
 from a13n_service.infra.crypto import secret_hash
@@ -22,6 +23,16 @@ from a13n_service.tenancy.tables import WorkspaceRow
 
 # Attempt statuses under which a lease can be held.
 _HOLDING = ("leased", "running")
+
+HEARTBEAT_RUN_COLUMNS = load_only(
+    RunRow.id,
+    RunRow.organization_id,
+    RunRow.workspace_id,
+    RunRow.principal_id,
+    RunRow.authority,
+    RunRow.cancel_requested_at,
+    raiseload=True,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +197,9 @@ async def renew(
     async with transaction(storage) as session:
         runs = {
             run.id: run
-            for run in await session.scalars(select(RunRow).where(RunRow.id.in_({lease.run_id for lease in leases})))
+            for run in await session.scalars(
+                select(RunRow).options(HEARTBEAT_RUN_COLUMNS).where(RunRow.id.in_({lease.run_id for lease in leases}))
+            )
         }
         principals = await execution_principals(
             session, access, [run for run in runs.values() if run.cancel_requested_at is None]

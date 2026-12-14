@@ -2093,7 +2093,7 @@
           "type": "number"
         },
         "upload_bytes": {
-          "default": 1048576,
+          "default": 8388608,
           "maximum": 33554432,
           "minimum": 1,
           "title": "Upload Bytes",

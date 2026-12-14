@@ -2,11 +2,17 @@
 
 import pytest
 from a13n_service.infra.db import short_session, transaction
+from a13n_service.infra.errors import ServiceError
+from a13n_service.resources.memories.schemas import OrganizationHistory
+from a13n_service.runs.memories.organization_history import select_sources
 from a13n_service.runs.memories.organization_tables import FileOrganizationRow, OrganizationRow, SpaceOrganizationRow
+from a13n_service.runs.sessions import new_session
 from a13n_service.runs.tables import SessionRow
+from a13n_service.tenancy.authorize import WorkspaceScope
 from sqlalchemy import event, func, select
 
 from .test_memory_spaces import create_space, due, patch, save
+from .test_platform_execution import context
 from .test_runs_memory import team_memory, text, tool_names, tool_result
 
 pytestmark = pytest.mark.anyio
@@ -317,3 +323,59 @@ async def test_organization_orm_leaves_legacy_sequence_to_older_replicas(service
     async with short_session(storage) as session:
         for model, _, _ in targets:
             assert (await session.execute(select(model.__table__.c.observed_seq, model.processed_seq))).one() == (0, 5)
+
+
+async def test_history_source_selection_projects_two_queries_with_many_sessions(service, scripted_model, runs_kit):
+    agent = await runs_kit.create_agent(service, scripted_model)
+    completed = []
+    for value in ("First", "Second"):
+        started = await runs_kit.start_thread(service, agent, value)
+        scripted_model.say("Done")
+        await (await runs_kit.attempt(service))
+        await scripted_model.request()
+        completed.append(started)
+    tenant = service.tenant
+    storage = service.runtime.storage
+    scope = WorkspaceScope(tenant.organization_id, tenant.workspace_id)
+    actor = context(service).actor
+    async with transaction(storage) as session:
+        empty = [new_session(tenant.organization_id, tenant.workspace_id, actor.id) for _ in range(20)]
+        managed = new_session(tenant.organization_id, tenant.workspace_id, actor.id)
+        managed.purpose = "memory_organization"
+        session.add_all([*empty, managed])
+        empty_ids, managed_id = [row.id for row in empty], managed.id
+
+    first, second = (item["thread"]["session_id"] for item in completed)
+    engine = storage.engine.sync_engine
+    statements = []
+
+    def capture(_, __, statement, *args):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        async with short_session(storage) as session:
+            single = await select_sources(session, actor, scope, OrganizationHistory(session_ids=(first,)))
+            assert len(statements) == 2
+            statements.clear()
+            batch = await select_sources(
+                session, actor, scope, OrganizationHistory(session_ids=(second, *empty_ids, first))
+            )
+            assert len(statements) == 2
+            assert statements[0].startswith("SELECT sessions.id, sessions.purpose ")
+            assert statements[1].startswith("SELECT runs.session_id, runs.thread_id, runs.id, runs.sealed_at ")
+            assert single == batch[:1]
+            assert [source.run_id for source in batch] == [item["run"]["id"] for item in completed]
+            bound = batch[1].sealed_at
+            window = OrganizationHistory(session_ids=(first, second), after=bound, before=bound, max_runs=1)
+            assert await select_sources(session, actor, scope, window) == batch[1:]
+            assert await select_sources(session, actor, scope, OrganizationHistory(session_ids=tuple(empty_ids))) == []
+            for session_ids, code in (
+                ((managed_id, "missing"), "invalid_argument"),
+                (("missing", managed_id), "not_found"),
+            ):
+                with pytest.raises(ServiceError) as refused:
+                    await select_sources(session, actor, scope, OrganizationHistory(session_ids=session_ids))
+                assert refused.value.code == code
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)

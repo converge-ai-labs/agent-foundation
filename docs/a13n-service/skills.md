@@ -57,7 +57,7 @@ The declared name becomes the model-visible name and directory component. Use a 
 | `SKILL.md`       | 256 KiB    |
 | Relative path    | 1024 bytes |
 
-Archive files must use relative paths and stored or deflate compression. Links and encrypted entries are rejected. The upload endpoint has a separate size limit: `objects.upload_bytes`, 1 MiB by default.
+Archive files must use relative paths and stored or deflate compression. Links and encrypted entries are rejected. The upload endpoint has a separate size limit: `objects.upload_bytes`, 8 MiB by default.
 
 ## Add a skill
 

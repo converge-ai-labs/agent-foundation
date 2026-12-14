@@ -536,16 +536,24 @@ async def test_a_heartbeat_takes_the_same_statements_for_one_or_many_attempts(
     service, scripted_model, runs_kit
 ) -> None:  # type: ignore[no-untyped-def]
     runtime = service.runtime
-    agent = await runs_kit.create_agent(service, scripted_model)
-    for _ in range(8):
-        await runs_kit.start_thread(service, agent, "hi")
+    resumed = await runs_kit.large_resume(service, scripted_model)
+    for _ in range(7):
+        await runs_kit.start_thread(service, {"id": resumed["agent_id"]}, "hi")
     leases = await claim(runtime, worker_id="worker-test", worker_build="test", limit=8)
-    assert len(leases) == 8
+    assert len(leases) == 8 and leases[0].run_id == resumed["id"]
     for batch in (leases[:1], leases):
         with _statements(runtime) as polled:
             assert await renew(runtime.storage, runtime.access, batch, extend=(), seconds=30) == ({}, set())
         # Runs, their workspaces, the principals and their grants.
         assert len(polled) == 4, polled
+        assert set(polled[0].removeprefix("SELECT ").split("\nFROM runs", 1)[0].strip().split(", ")) == {
+            "runs.id",
+            "runs.organization_id",
+            "runs.workspace_id",
+            "runs.principal_id",
+            "runs.authority",
+            "runs.cancel_requested_at",
+        }
         due = {lease.attempt_id for lease in batch}
         with _statements(runtime) as extending:
             assert await renew(runtime.storage, runtime.access, batch, extend=due, seconds=30) == ({}, due)
