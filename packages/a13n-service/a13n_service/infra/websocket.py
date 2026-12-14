@@ -8,6 +8,9 @@ from starlette.websockets import WebSocketState
 
 from a13n_service.infra.errors import ServiceError
 
+# Non-execution routes retain the original Service WebSocket message ceiling.
+DEFAULT_MESSAGE_BYTES = 1024 * 1024
+
 
 class AcceptedSocket:
     subprotocol = "eip.v1"

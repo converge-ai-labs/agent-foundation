@@ -14,7 +14,7 @@ from a13n_service.distribution import OSS
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
 from a13n_service.runs.execute import _realtime_activity, _watch_realtime_limits
-from a13n_service.runs.realtime import Channel
+from a13n_service.runs.realtime import Channel, _bounded_text
 from a13n_service.runs.tables import RunRow
 from a13n_service.runs.usage import totals
 from pydantic_ai.messages import (
@@ -29,6 +29,7 @@ from pydantic_ai.realtime.codec import BinaryAudio, OutputTranscript, ResponseDo
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel
 from pydantic_ai.usage import RequestUsage
 from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosedError
 
 from .http_support import serve_http
 from .test_realtime import OPENAI_AUDIO_OFFER, ScriptedRealtimeProvider, ScriptedWebRTCProvider, create_voice_agent
@@ -52,6 +53,33 @@ async def _call(service, voice, **options):
             if options.get("transport") == "webrtc":
                 assert json.loads(await socket.recv())["type"] == "answer"
             yield socket, ticket
+
+
+def test_realtime_raw_text_limit_counts_utf8_bytes():
+    at_limit = "é" * (2**19)
+    assert _bounded_text(at_limit) is at_limit
+    with pytest.raises(ServiceError, match="Realtime message is too large"):
+        _bounded_text(at_limit + "x")
+
+
+async def test_webrtc_rejects_a_binary_first_frame(service, runs_kit):
+    voice = await create_voice_agent(service, runs_kit)
+    response = await service.client.post(
+        f"{service.api}/realtime/sessions", json={"agent_id": voice["id"], "transport": "webrtc"}
+    )
+    assert response.status_code == 201, response.text
+    ticket = response.json()
+    async with serve_http(service.app, lifespan="off") as url, asyncio.timeout(15):
+        async with connect(
+            url.replace("http://", "ws://", 1) + ticket["websocket_path"],
+            subprotocols=[ticket["subprotocol"], ticket["ticket"]],
+        ) as socket:
+            await socket.send(b"x" * (2**20 + 1))
+            error = json.loads(await socket.recv())
+            assert error["type"] == "error" and error["code"] == "invalid_argument"
+            with pytest.raises(ConnectionClosedError) as closed:
+                await socket.recv()
+            assert closed.value.rcvd is not None and closed.value.rcvd.code == 1008
 
 
 async def test_ticket_rejects_duration_over_worker_ceiling(service, runs_kit):

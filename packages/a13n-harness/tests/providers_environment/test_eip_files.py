@@ -5,8 +5,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from a13n_envd_client import AcceptedWebSocketTransport, EIPDeviceConnection, EIPSession, RequestCoordinator
 from a13n_envd_client.eip import v1 as eip
 from a13n_envd_client.errors import EIPRequestTimeoutError, EIPSessionStateError
+from a13n_envd_client.websocket import WebSocketConnection
 from a13n_harness.environment.files import FileWriteResult
 from a13n_harness.environment.models import EnvironmentError, EnvironmentOperationReceipt
 from a13n_harness.providers.environment.eip.files import EIPFileOperator
@@ -128,12 +130,35 @@ async def test_closed_session_control_setup_is_converted():
         ('"\\\n\x01', 400, 8192, "replace"),
         ("中", 1400, 8192, "create"),
         ("x", 16 * 1024 * 1024, 16 * 1024 * 1024, "create"),
+        pytest.param("x", 128 * 1024, 65_536, "replace", id="accepted-websocket"),
     ],
 )
 async def test_large_text_writes_select_streaming_before_dispatch(monkeypatch, unit, count, request_limit, mode):
-    files, session = operator(methods=("file.write_text", "file.open_writer"))
-    session.max_request_bytes = request_limit
-    session.client = SimpleNamespace(file_write_text=AsyncMock())
+    methods = ("file.write_text", "file.open_writer")
+    if request_limit == 65_536:
+        # Leave daemon limits large: the real client must discover the carrier's smaller local ceiling.
+        carrier = Mock(spec=WebSocketConnection, subprotocol="eip.v1")
+        transport = AcceptedWebSocketTransport(carrier, max_request_bytes=request_limit)
+        coordinator = RequestCoordinator(transport)
+        limits = eip.EIPLimits.model_construct(
+            max_request_bytes=16 * 1024 * 1024,
+            max_response_bytes=16 * 1024 * 1024,
+            max_transfer_frame_bytes=1024 * 1024,
+        )
+        coordinator.configure_limits(limits)
+        device = EIPDeviceConnection(coordinator, eip.DeviceDescriptor.model_construct(limits=limits), max_in_flight=1)
+        descriptor = eip.SessionDescriptor.model_construct(
+            limits=limits, available_methods=methods, working_directory="/"
+        )
+        session = EIPSession(device, Mock(), descriptor)
+        assert session.max_request_bytes == 65_536
+        files = EIPFileOperator(session=session, environment_id="env", execution_id="workspace", generation="1")
+        no_inline = carrier.send
+    else:
+        files, session = operator(methods=methods)
+        session.max_request_bytes = request_limit
+        session.client = SimpleNamespace(file_write_text=AsyncMock())
+        no_inline = session.client.file_write_text
     text = unit * count
     expected = text.encode()
 
@@ -159,7 +184,7 @@ async def test_large_text_writes_select_streaming_before_dispatch(monkeypatch, u
     assert result.bytes_written == len(expected)
     writer.assert_awaited_once()
     assert writer.call_args.kwargs == {"mode": mode}
-    session.client.file_write_text.assert_not_called()
+    no_inline.assert_not_called()
 
 
 async def test_inline_text_timeout_does_not_retry_as_a_stream():

@@ -608,11 +608,11 @@ async def test_control_records_handshake_and_connection_lifetime(monkeypatch, tr
     socket.app.state.runtime = runtime
     socket.scope = {"subprotocols": [realtime.SUBPROTOCOL, "token"]}
     socket.client_state = socket.application_state = WebSocketState.CONNECTED
-    socket.receive_text.return_value = json.dumps(
-        {"type": "offer", "sdp": "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}
-    )
     incoming: asyncio.Queue[dict[str, str | int]] = asyncio.Queue()
     socket.receive.side_effect = incoming.get
+    if transport == "webrtc" and scenario != "offer_timeout":
+        offer = json.dumps({"type": "offer", "sdp": "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"})
+        incoming.put_nowait({"type": "websocket.receive", "text": offer})
     monkeypatch.setattr(realtime, "Pipe", lambda *args, **kwargs: control)
     monkeypatch.setattr(realtime, "_lookup", AsyncMock(return_value=ticket))
     monkeypatch.setattr(realtime, "_connection_principal", AsyncMock())
@@ -630,7 +630,7 @@ async def test_control_records_handshake_and_connection_lifetime(monkeypatch, tr
     if scenario in {"disconnect", "restart"}:
         incoming.put_nowait({"type": "websocket.disconnect", "code": 1012 if scenario == "restart" else 1000})
     elif scenario == "offer_timeout":
-        socket.receive_text.side_effect = TimeoutError
+        socket.receive.side_effect = TimeoutError
     elif scenario != "attach_timeout":
         pipe_frames.put_nowait(b"a")
         failed_before_ready = scenario in {"provider_failure", "disconnect_after_seal"}

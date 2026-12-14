@@ -28,7 +28,7 @@ from a13n_service.infra.errors import ServiceError, invalid
 from a13n_service.infra.http import error_response, request_id
 from a13n_service.infra.ids import Key, ObjectId, new_object_id
 from a13n_service.infra.telemetry import meter
-from a13n_service.infra.websocket import secure
+from a13n_service.infra.websocket import DEFAULT_MESSAGE_BYTES, secure
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.resources.agents import stored
 from a13n_service.resources.agents.schemas import AgentOverride
@@ -971,6 +971,12 @@ def _error_code(error: RedisError | ServiceError | ValidationError | TimeoutErro
     return error.code
 
 
+def _bounded_text(text: str) -> str:
+    if len(text) > DEFAULT_MESSAGE_BYTES or len(text.encode()) > DEFAULT_MESSAGE_BYTES:
+        raise invalid("type", "Realtime message is too large")
+    return text
+
+
 async def connect(socket: WebSocket, workspace_id: str) -> None:
     """Redeem a ticket and relay Alpha Realtime frames."""
     runtime: Runtime = socket.app.state.runtime
@@ -1002,7 +1008,13 @@ async def connect(socket: WebSocket, workspace_id: str) -> None:
         ACTIVE_CONNECTIONS.add(1, {"transport": start.transport})
         async with asyncio.timeout(10):
             if start.transport == "webrtc":
-                offer = WebRTCOffer.model_validate_json(await socket.receive_text())
+                message = await socket.receive()
+                if message["type"] == "websocket.disconnect":
+                    raise WebSocketDisconnect(code=message["code"], reason=message.get("reason"))
+                text = message.get("text")
+                if not isinstance(text, str):
+                    raise invalid("type", "Expected a JSON WebRTC offer")
+                offer = WebRTCOffer.model_validate_json(_bounded_text(text))
                 lines = [line.strip() for line in offer.sdp.splitlines()]
                 # Only negotiate audio. Provider data channels could bypass Service controls.
                 media = [line.split() for line in lines if line.startswith("m=")]
@@ -1161,7 +1173,7 @@ async def relay(
                 frame = b"b" + audio
             else:
                 try:
-                    payload: object = json.loads(event.get("text") or "")
+                    payload: object = json.loads(_bounded_text(event.get("text") or ""))
                 except (ValueError, RecursionError):
                     raise invalid("type", "Expected a JSON realtime command") from None
                 if ready.is_set() and isinstance(payload, dict) and payload.get("type") == "input":

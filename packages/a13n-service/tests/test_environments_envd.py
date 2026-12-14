@@ -1395,8 +1395,8 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
             payload = bytes(range(256)) * 20000
 
             async def chunks():
-                for offset in range(0, len(payload), 65536):
-                    yield payload[offset : offset + 65536]
+                # The EIP writer, not the application iterator, owns frame sizing.
+                yield payload
 
             async with await connector.open() as execution:
                 from uuid import uuid4
@@ -1427,7 +1427,40 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
                 result = await files.write_bytes_stream(path, chunks(), mode="create")
                 assert result.bytes_written == len(payload)
                 assert b"".join([chunk async for chunk in files.read_bytes_stream(path)]) == payload
-                await check_screen_stream(service, incarnation.session, workspace, monkeypatch)
+                # Call the generated EIP methods directly so Harness does not
+                # choose binary streaming before exercising the larger control budget.
+                from a13n_envd_client import EIPTransportError
+                from a13n_envd_client.eip import v1 as eip
+
+                logical = incarnation.session
+                assert logical is not None
+                assert logical.max_request_bytes == 4 * 2**20 - 64
+                assert logical.max_response_bytes == 4 * 2**20
+                text_path = eip.EIPPath(path=str(workspace / "control.txt"))
+                text = "x" * (logical.max_request_bytes - 1024)
+                write = eip.FileWriteTextParams(
+                    context=eip.EIPCallContext(operation_id="op-large-request"),
+                    path=text_path,
+                    mode=eip.FileWriteMode.CREATE,
+                    text=text,
+                )
+                assert (await logical.client.file_write_text(write)).bytes_written == len(text)
+                read_size = 2 * 2**20
+                read = eip.FileReadTextParams(
+                    context=eip.EIPCallContext(operation_id="op-large-response"),
+                    path=text_path,
+                    line_limit=1,
+                    max_line_length=read_size,
+                    text_byte_limit=read_size,
+                )
+                assert (await logical.client.file_read_text(read)).text == text[:read_size]
+                with pytest.raises(EIPTransportError, match="exceeds the negotiated limit"):
+                    await logical.client.file_write_text(
+                        write.model_copy(update={"text": "y" * logical.max_request_bytes})
+                    )
+                assert (workspace / "control.txt").read_text() == text
+                assert not logical.is_closed
+                await check_screen_stream(service, logical, workspace, monkeypatch)
                 await check_interrupted_upload(files, workspace)
                 if reconnect == "resume":
                     await check_transfer_cancellation_and_timeout(files, workspace, service, monkeypatch)

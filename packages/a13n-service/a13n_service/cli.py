@@ -25,9 +25,11 @@ from a13n_service.distribution import OSS
 from a13n_service.infra.db import Storage
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.telemetry import serve_metrics
+from a13n_service.infra.websocket import DEFAULT_MESSAGE_BYTES
 from a13n_service.migrations import apps as app_migrations
 from a13n_service.migrations import run_objects
 from a13n_service.migrations.runner import check, generate, heads, upgrade
+from a13n_service.runs.environments.clients.limits import TRANSFER_FRAME_BYTES
 from a13n_service.settings import ProcessRole, Settings, load_settings
 from a13n_service.tenancy.bootstrap import AlreadyBootstrapped, BootstrapInput, bootstrap
 from a13n_service.tenancy.users import reset_account_password, set_account_status
@@ -80,7 +82,7 @@ def run(ctx: click.Context, role: ProcessRole, dev_app: str | None, dev_assets: 
         timeout_graceful_shutdown=settings.server.shutdown_timeout,
         log_config=None,
         access_log=False,
-        ws_max_size=1024 * 1024,
+        ws_max_size=max(DEFAULT_MESSAGE_BYTES, settings.client_environments.message_bytes, TRANSFER_FRAME_BYTES),
         ws_max_queue=8,
         ws_per_message_deflate=False,
         ssl_certfile=str(settings.server.tls_certificate) if settings.server.tls_certificate else None,
