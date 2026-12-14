@@ -323,7 +323,7 @@ async def test_disabled_then_enabled_chat_does_not_replay_a_prefix_captured_whil
 @pytest.mark.parametrize("answer", ["  可以。\n 开始吧。  ", "", "invalid\ufffc", "invalid\x00", None])
 async def test_acp_prediction_uses_bounded_context_and_standalone_stream(tmp_path, monkeypatch, answer):
     root = _prediction_config(tmp_path, acp=True)
-    (tmp_path / "AGENTS.md").write_text("<GLOBAL> 中文")
+    (tmp_path / "AGENTS.md").write_text("<GLOBAL> 中文", encoding="utf-8")
     (tmp_path / "workspace/AGENTS.md").write_text("<PROJECT> conventions")
     for file, text in {
         "global/MEMORY.md": "Global memory & terminology",
