@@ -2,6 +2,7 @@ import asyncio
 import re
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from math import inf
 from unittest.mock import AsyncMock, Mock
 
 import httpx2
@@ -11,6 +12,7 @@ from a13n_harness import PluginPostRunContext
 from a13n_harness.content import ContentMetadata
 from a13n_harness.models.transport import create_model_http_client
 from a13n_harness.providers.model import routes
+from a13n_harness_ui import dictation_workspace
 from a13n_harness_ui.app import HarnessUiIntegrations, open_harness_ui_app
 from a13n_harness_ui.chat_titles import TitleMessage
 from a13n_harness_ui.input_prediction import (
@@ -322,6 +324,8 @@ async def test_disabled_then_enabled_chat_does_not_replay_a_prefix_captured_whil
 
 @pytest.mark.parametrize("answer", ["  可以。\n 开始吧。  ", "", "invalid\ufffc", "invalid\x00", None])
 async def test_acp_prediction_uses_bounded_context_and_standalone_stream(tmp_path, monkeypatch, answer):
+    # Exercise workspace context independently of its best-effort lookup deadline.
+    monkeypatch.setattr("a13n_harness_ui.app._DICTATION_REFERENCE_SECONDS", inf)
     root = _prediction_config(tmp_path, acp=True)
     (tmp_path / "AGENTS.md").write_text("<GLOBAL> 中文", encoding="utf-8")
     (tmp_path / "workspace/AGENTS.md").write_text("<PROJECT> conventions")
@@ -407,17 +411,15 @@ async def test_acp_prediction_uses_bounded_context_and_standalone_stream(tmp_pat
         assert parameters.output_mode == "text" and parameters.allow_text_output and not parameters.allow_image_output
         assert not (parameters.native_tools or parameters.function_tools or parameters.output_tools)
         reference = messages[0].parts[0].content
-        assert re.findall(r'^<([\w-]+) trust="reference-only">$', reference, re.MULTILINE) == [
-            "global-guidance",
-            "project-guidance",
-            "memory-context",
-            "thread-context",
-            "conversation",
-        ]
+        sections = ["global-guidance", "memory-context", "thread-context", "conversation"]
+        if dictation_workspace._DIRECTORY_FDS:
+            sections.insert(1, "project-guidance")
+        assert re.findall(r'^<([\w-]+) trust="reference-only">$', reference, re.MULTILINE) == sections
         assert reference.endswith("\n</conversation>")
         assert "User: 请审核 &lt;改动&gt;。" in reference and "Assistant: done:" in reference
         assert "Title: Review &lt;change&gt;" in reference and "Project: Main" in reference
-        assert "&lt;GLOBAL&gt; 中文" in reference and "&lt;PROJECT&gt; conventions" in reference
+        assert "&lt;GLOBAL&gt; 中文" in reference
+        assert ("&lt;PROJECT&gt; conventions" in reference) == dictation_workspace._DIRECTORY_FDS
         assert "Global memory &amp; terminology" in reference and "Ask to merge after a review" in reference
         assert "decisions/deep.md" in reference and "decision body is not read" not in reference
         suggestion = await _published(app, thread.thread_id)

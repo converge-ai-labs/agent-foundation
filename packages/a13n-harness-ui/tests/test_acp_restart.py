@@ -277,7 +277,9 @@ async def test_acp_user_stop_excludes_restart(tmp_path, monkeypatch, race):
 @pytest.mark.parametrize("case", ["unsupported", "resume-error", "options-error", "model-missing"])
 async def test_acp_restart_exclusion_or_failure_does_not_block_native_family(tmp_path, monkeypatch, case):
     unsupported = case == "unsupported"
-    settings, config, journal = configure(tmp_path, monkeypatch, "none" if unsupported else "resume", case)
+    settings, config, journal = configure(
+        tmp_path, monkeypatch, "none" if unsupported else "resume", case, shutdown_timeout_seconds=5
+    )
     native_started, native_release = Event(), Event()
     requests = 0
 
