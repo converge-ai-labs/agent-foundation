@@ -72,6 +72,24 @@ async def test_immediate_results_are_not_lost_and_calls_are_not_repeated(redis_u
         assert all(isinstance(response.outcome, Result) for response in responses)
 
 
+async def test_redis_envelopes_have_room_for_control_metadata_at_the_message_ceiling(redis_url):
+    async def dispatch(call):
+        return call.params
+
+    async with routers(redis_url, dispatch) as (worker, _, _):
+        limit = worker.config.message_bytes
+        call = request(seconds=10).model_copy(update={"params": {"text": "x" * (limit - 128)}})
+        assert len(call.model_dump_json().encode()) > limit
+        response = await worker.call(call)
+        assert isinstance(response.outcome, Result) and response.outcome.value == call.params
+        assert len(response.model_dump_json().encode()) > limit
+
+        oversized = call.model_copy(update={"params": {"text": "x" * (limit + 8192)}})
+        with pytest.raises(EnvironmentError, match="exceeds the transport limit") as error:
+            await worker.call(oversized)
+        assert error.value.details == {"dispatch_stage": "pre_dispatch"}
+
+
 async def test_lost_reply_has_unknown_outcome_without_replaying(redis_url):
     worker = Routing(RedisSettings(url=SecretStr(redis_url)), ClientEnvironments())
     try:

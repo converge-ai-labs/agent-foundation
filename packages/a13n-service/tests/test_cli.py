@@ -19,6 +19,21 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 
+@pytest.mark.parametrize(
+    ("message_bytes", "ws_max_size"), [(1024, 2**20), (4 * 2**20, 4 * 2**20), (32 * 2**20, 32 * 2**20)]
+)
+def test_server_sizes_websocket_messages_without_increasing_queue(
+    monkeypatch, clean_environment, message_bytes, ws_max_size
+):
+    options = {}
+    monkeypatch.setenv("A13N_CLIENT_ENVIRONMENTS__MESSAGE_BYTES", str(message_bytes))
+    monkeypatch.setattr(service_cli.uvicorn, "run", lambda app, **kwargs: options.update(kwargs))
+    result = CliRunner().invoke(main, ["run"], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert options["ws_max_size"] == ws_max_size
+    assert options["ws_max_queue"] == 8
+
+
 def test_bootstrap_then_operator_disables_and_enables_a_user(
     settings: Settings, tmp_path: Path, clean_environment: None
 ) -> None:

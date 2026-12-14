@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 from redis.exceptions import RedisError
 
 from a13n_service.infra.errors import ServiceError
+from a13n_service.runs.environments.clients.limits import TRANSFER_FRAME_BYTES
 from a13n_service.runs.environments.clients.service import Attachment, validate_attachment
 from a13n_service.runs.environments.schemas import ClientConnectionObservation, EnvironmentView
 
@@ -188,7 +189,12 @@ class Connections:
         routing = None
         try:
             device = await EIPDeviceConnection.initialize(
-                AcceptedWebSocketTransport(carrier),
+                AcceptedWebSocketTransport(
+                    carrier,
+                    max_request_bytes=self.config.message_bytes,
+                    max_response_bytes=self.config.message_bytes,
+                    max_transfer_frame_bytes=TRANSFER_FRAME_BYTES,
+                ),
                 expected_device_id=attachment.device_id,
                 initialization_timeout=self.config.initialization_seconds,
             )

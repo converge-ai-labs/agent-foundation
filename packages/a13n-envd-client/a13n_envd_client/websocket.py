@@ -69,6 +69,10 @@ class AcceptedWebSocketTransport:
         self._closed = False
 
     @property
+    def max_request_bytes(self) -> int:
+        return self._max_request_bytes
+
+    @property
     def max_response_bytes(self) -> int:
         return self._max_response_bytes
 

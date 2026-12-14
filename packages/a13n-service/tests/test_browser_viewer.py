@@ -1,7 +1,11 @@
 """Current Browser input grants admit private VNC relays without exposing upstream URLs."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from a13n_service.infra.db import now, transaction
@@ -11,9 +15,10 @@ from a13n_service.runs.browsers import viewer
 from a13n_service.runs.browsers.tables import BrowserRow
 from a13n_service.tenancy.tables import PrincipalRow
 from starlette.requests import Request
+from starlette.websockets import WebSocket
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
-from websockets.exceptions import InvalidStatus
+from websockets.exceptions import ConnectionClosedError, InvalidStatus
 
 from .http_support import serve_http
 from .test_browsers import bound_run, command, setup
@@ -115,6 +120,10 @@ async def test_viewer_relay_and_public_credentials(service, runs_kit, scripted_m
             async with connect(url, subprotocols=["binary", viewer.PROTOCOL + public["token"]], proxy=None) as socket:
                 await socket.send(b"real websocket bytes")
                 assert await socket.recv() == b"real websocket bytes"
+                await socket.send(b"x" * (2**20 + 1))
+                with pytest.raises(ConnectionClosedError) as error:
+                    await socket.recv()
+                assert error.value.rcvd is not None and error.value.rcvd.code == 1009
             assert len(connections) == 1
             await connections[0].wait_closed()
         # A disconnected viewer does not release or stop the Browser.
@@ -125,6 +134,57 @@ async def test_viewer_relay_and_public_credentials(service, runs_kit, scripted_m
         with pytest.raises(InvalidStatus):
             async with connect(url, subprotocols=["binary", viewer.PROTOCOL + "fixture-token"], proxy=None):
                 pass
+
+
+async def test_oversized_viewer_frame_stops_upstream_forwarder_before_closing(monkeypatch):
+    upstream_waiting = asyncio.Event()
+    closing = asyncio.Event()
+    stopped_waiting = asyncio.Event()
+    sent = []
+
+    async def push():
+        upstream_waiting.set()
+        try:
+            await closing.wait()
+        finally:
+            stopped_waiting.set()
+        yield b"concurrent upstream frame"
+
+    @asynccontextmanager
+    async def upstream(*args, **kwargs):
+        yield push()
+
+    monkeypatch.setattr(viewer, "authorize", AsyncMock(return_value=SimpleNamespace(url="ws://fixture.invalid")))
+    monkeypatch.setattr(viewer, "connect", upstream)
+
+    async def receive():
+        if not sent:
+            return {"type": "websocket.connect"}
+        await upstream_waiting.wait()
+        return {"type": "websocket.receive", "bytes": b"x" * (2**20 + 1)}
+
+    async def send(message):
+        sent.append(message)
+        if message["type"] == "websocket.close":
+            # While the ASGI close is in flight, a still-running forwarder would
+            # try to send on Starlette's already-disconnected application state.
+            closing.set()
+            await stopped_waiting.wait()
+
+    socket = WebSocket(
+        {
+            "type": "websocket",
+            "query_string": b"",
+            "app": SimpleNamespace(state=SimpleNamespace(runtime=None)),
+            "subprotocols": ["binary", viewer.PROTOCOL + "fixture"],
+        },
+        receive,
+        send,
+    )
+    async with asyncio.timeout(2):
+        await viewer.relay(socket, "browser")
+    assert [message["type"] for message in sent] == ["websocket.accept", "websocket.close"]
+    assert sent[-1]["code"] == 1009
 
 
 async def test_iframe_viewer_remains_direct(service, runs_kit, scripted_model):

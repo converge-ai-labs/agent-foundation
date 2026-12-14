@@ -8,8 +8,10 @@ from a13n_envd_client import (
     AcceptedWebSocketTransport,
     ControlFrame,
     EIPProtocolError,
+    EIPTransportError,
 )
 from a13n_envd_client.eip.v1 import DataFrame, DataFrameKind, encode_data_frame
+from a13n_envd_client.transport import ControlRequestLimit
 from websockets.asyncio.server import ServerConnection
 
 
@@ -38,6 +40,28 @@ def test_accepted_websocket_requires_exact_eip_subprotocol() -> None:
     connection = FakeAcceptedConnection(subprotocol=None)
     with pytest.raises(ValueError, match=r"eip\.v1"):
         accepted(connection)
+
+
+def test_websocket_transport_exposes_its_effective_control_request_limit() -> None:
+    async def scenario() -> None:
+        connection = cast(ServerConnection, FakeAcceptedConnection())
+        assert AcceptedWebSocketTransport(connection).max_request_bytes == 1024 * 1024
+        transport = AcceptedWebSocketTransport(connection, max_request_bytes=65_536)
+        assert isinstance(transport, ControlRequestLimit)
+        transport.set_limits(
+            max_request_bytes=16 * 1024 * 1024,
+            max_response_bytes=16 * 1024 * 1024,
+            max_transfer_frame_bytes=16 * 1024 * 1024,
+        )
+        assert transport.max_request_bytes == 65_536
+        await transport.send(ControlFrame(b" " * 65_536))
+        with pytest.raises(EIPTransportError, match="negotiated byte limit"):
+            await transport.send(ControlFrame(b" " * 65_537))
+        transport.set_limits(max_request_bytes=4096, max_response_bytes=4096, max_transfer_frame_bytes=4096)
+        assert transport.max_request_bytes == 4096
+        await transport.close()
+
+    asyncio.run(scenario())
 
 
 def test_websocket_transport_maps_text_and_binary_messages() -> None:

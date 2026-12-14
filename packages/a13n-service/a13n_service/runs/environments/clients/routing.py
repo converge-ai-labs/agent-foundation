@@ -20,6 +20,7 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
 
+from a13n_service.runs.environments.clients.limits import REDIS_ENVELOPE_BYTES
 from a13n_service.runs.tool_executions.routing import Caller
 from a13n_service.settings import ClientEnvironments, RedisSettings
 
@@ -259,6 +260,7 @@ class Replies:
 class Routing:
     def __init__(self, redis: RedisSettings, config: ClientEnvironments) -> None:
         self.config = config
+        self._envelope_bytes = config.message_bytes + REDIS_ENVELOPE_BYTES
         # A lost PUBLISH response must not cause implicit Redis command replay.
         self.redis = Redis.from_url(
             redis.url.get_secret_value(),
@@ -282,12 +284,12 @@ class Routing:
             )
         replies = self._replies.get(environment_id)
         if replies is None:
-            replies = Replies(self.redis, environment_id, self.config.message_bytes)
+            replies = Replies(self.redis, environment_id, self._envelope_bytes)
             self._replies[environment_id] = replies
         elif replies.task.done():
             # Existing Sessions still hold this subscription's lifetime. Restart
             # its reader without losing their references or reviving failed calls.
-            replies.start(self.redis, environment_id, self.config.message_bytes)
+            replies.start(self.redis, environment_id, self._envelope_bytes)
         replies.users += 1
         try:
             yield replies
@@ -306,7 +308,7 @@ class Routing:
     async def call(self, request: Request) -> Response:
         remaining = (request.expires_at - datetime.now(UTC)).total_seconds()
         payload = request.model_dump_json()
-        if len(payload.encode()) > self.config.message_bytes:
+        if len(payload.encode()) > self._envelope_bytes:
             raise EnvironmentError(
                 "Client request exceeds the transport limit.",
                 code="environment_request_invalid",
@@ -379,7 +381,7 @@ class Routing:
 
     async def _publish(self, response: Response) -> None:
         payload = response.model_dump_json()
-        if len(payload.encode()) > self.config.message_bytes:
+        if len(payload.encode()) > self._envelope_bytes:
             payload = Response(
                 id=response.id,
                 environment_id=response.environment_id,
@@ -459,7 +461,7 @@ class Routing:
                     if message is None:
                         continue
                     raw = message["data"]
-                    if not isinstance(raw, str) or len(raw.encode()) > self.config.message_bytes:
+                    if not isinstance(raw, str) or len(raw.encode()) > self._envelope_bytes:
                         continue
                     try:
                         request = Request.model_validate_json(raw)

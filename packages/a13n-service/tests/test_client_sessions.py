@@ -14,6 +14,32 @@ from .test_client_routing import request
 pytestmark = pytest.mark.anyio
 
 
+def test_session_transport_exposes_its_effective_request_ceiling():
+    from a13n_envd_client.transport import ControlRequestLimit
+    from a13n_service.runs.environments.clients.worker import SessionTransport
+    from a13n_service.settings import ClientEnvironments
+
+    config = ClientEnvironments()
+    runtime = SimpleNamespace(
+        settings=SimpleNamespace(client_environments=config), client_routing=SimpleNamespace(redis=None)
+    )
+    calls = SimpleNamespace(
+        runtime=runtime, target=SimpleNamespace(environment_id="env"), online=SimpleNamespace(epoch="epoch")
+    )
+    opened = SimpleNamespace(
+        descriptor=SimpleNamespace(session_id="ses", limits=SimpleNamespace(max_transfer_frame_bytes=4 * 2**20))
+    )
+    transport = SessionTransport(calls, opened)
+    assert isinstance(transport, ControlRequestLimit)
+    assert transport.max_request_bytes == 4 * 2**20 - 64
+    assert transport.max_response_bytes == 4 * 2**20
+    assert transport.streams.limit == 2**20
+    transport.set_limits(max_request_bytes=65_536, max_response_bytes=128 * 1024, max_transfer_frame_bytes=65_536)
+    assert transport.max_request_bytes == 65_536 - 64
+    assert transport.max_response_bytes == 128 * 1024
+    assert transport.streams.limit == 65_536
+
+
 @pytest.mark.parametrize("retirement", ["takeover", "renewal", "detach"])
 @pytest.mark.parametrize("pending", ["borrower", "transfer"])
 @pytest.mark.parametrize("same_worker", [False, True])

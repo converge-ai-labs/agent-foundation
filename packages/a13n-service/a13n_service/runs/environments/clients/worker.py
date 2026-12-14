@@ -15,6 +15,7 @@ from a13n_envd_client import (
     EIPDeviceConnection,
     EIPMethodError,
     EIPTransportClosedError,
+    EIPTransportError,
     RequestCoordinator,
 )
 from a13n_envd_client.eip import v1 as eip
@@ -33,6 +34,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from a13n_service.infra.db import transaction
 from a13n_service.runs.attempts import AuthorityRevoked, Lease, LeaseLost, lock_lease
 from a13n_service.runs.environments.clients.connections import Presence, owner_key
+from a13n_service.runs.environments.clients.limits import FORWARDED_REQUEST_RESERVE_BYTES, TRANSFER_FRAME_BYTES
 from a13n_service.runs.environments.clients.observations import Incarnation
 from a13n_service.runs.environments.clients.observations import current as tool_observation
 from a13n_service.runs.environments.clients.routing import (
@@ -310,6 +312,7 @@ class Client:
                     request_timeout=self.runtime.settings.client_environments.request_seconds + _RECEIPT_SECONDS + 1,
                 )
                 coordinator.configure_limits(result.device_descriptor.limits)
+                coordinator.configure_limits(result.descriptor.limits)
                 device = EIPDeviceConnection(coordinator, result.device_descriptor, max_in_flight=32)
 
                 async def owner_current() -> bool:
@@ -324,9 +327,15 @@ class Client:
                         # No proof of ownership permits dispatch on this logical binding.
                         return False
 
+                # The writer must size its chunks for the full binary frame cap
+                # on Control, not just the larger native Session limit.
+                limits = result.descriptor.limits
+                descriptor = result.descriptor.model_copy(
+                    update={"limits": limits.model_copy(update={"max_transfer_frame_bytes": transport.streams.limit})}
+                )
                 async with device:
                     session = await device.bind_open_session(
-                        result.descriptor, readiness_timeout=timeout, owner_current=owner_current
+                        descriptor, readiness_timeout=timeout, owner_current=owner_current
                     )
                     async with AsyncExitStack() as lifetime:
                         if not isinstance(self.lease, (FileCaller, LifecycleCaller)):
@@ -350,8 +359,8 @@ class SessionTransport:
         self.incoming: asyncio.Queue[EIPTransportFrame | Exception] = asyncio.Queue(128)
         self.pending: set[asyncio.Task[None]] = set()
         self.closed = False
-        self.request_bytes = calls.runtime.settings.client_environments.message_bytes
-        self.response_bytes = self.request_bytes
+        self._request_bytes = calls.runtime.settings.client_environments.message_bytes
+        self.response_bytes = self._request_bytes
 
         async def attach(params: dict[str, object]) -> dict[str, JsonValue]:
             return await calls.call("transfer.attach", params)
@@ -365,16 +374,20 @@ class SessionTransport:
             calls.online.epoch,
             attach,
             release,
-            opened.descriptor.limits.max_transfer_frame_bytes,
+            min(opened.descriptor.limits.max_transfer_frame_bytes, TRANSFER_FRAME_BYTES),
             self.incoming.put,
         )
+
+    @property
+    def max_request_bytes(self) -> int:
+        return max(1, self._request_bytes - FORWARDED_REQUEST_RESERVE_BYTES)
 
     @property
     def max_response_bytes(self) -> int:
         return self.response_bytes
 
     def set_limits(self, *, max_request_bytes: int, max_response_bytes: int, max_transfer_frame_bytes: int) -> None:
-        self.request_bytes = min(self.request_bytes, max_request_bytes)
+        self._request_bytes = min(self._request_bytes, max_request_bytes)
         self.response_bytes = min(self.response_bytes, max_response_bytes)
         self.streams.limit = min(self.streams.limit, max_transfer_frame_bytes)
 
@@ -392,8 +405,8 @@ class SessionTransport:
         if isinstance(frame, eip.DataFrame):
             await self.streams.send(frame)
             return
-        if len(frame.payload) > self.request_bytes:
-            raise ValueError("Client request exceeds the negotiated limit")
+        if len(frame.payload) > self.max_request_bytes:
+            raise EIPTransportError("Client request exceeds the negotiated limit")
         request = eip.decode_model(frame.payload, eip.JsonRpcRequest)
         if request.eip_session != self.session_id:
             raise ValueError("Request belongs to a different client Session")

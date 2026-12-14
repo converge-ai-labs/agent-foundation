@@ -17,6 +17,7 @@ from websockets.typing import Subprotocol
 
 from a13n_service.infra.db import now, short_session
 from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.websocket import DEFAULT_MESSAGE_BYTES
 from a13n_service.runs.browsers import control, lifecycle
 from a13n_service.runs.browsers.schemas import BrowserViewer
 from a13n_service.runs.browsers.tables import BrowserRow
@@ -75,6 +76,7 @@ async def relay(socket: WebSocket, browser_id: str) -> None:
     runtime: Runtime = socket.app.state.runtime
     offered = socket.scope.get("subprotocols", [])
     tokens = [value.removeprefix(PROTOCOL) for value in offered if value.startswith(PROTOCOL)]
+    close_code = 1008
     try:
         if socket.query_params or len(tokens) != 1 or "binary" not in offered:
             raise ServiceError("forbidden", "Browser viewer credential is required")
@@ -88,6 +90,7 @@ async def relay(socket: WebSocket, browser_id: str) -> None:
             async with anyio.create_task_group() as tasks:
 
                 async def to_guest() -> None:
+                    nonlocal close_code
                     try:
                         while True:
                             message = await socket.receive()
@@ -95,6 +98,9 @@ async def relay(socket: WebSocket, browser_id: str) -> None:
                                 break
                             data = message.get("bytes")
                             if not isinstance(data, bytes):
+                                break
+                            if len(data) > DEFAULT_MESSAGE_BYTES:
+                                close_code = 1009
                                 break
                             await upstream.send(data)
                     except (WebSocketDisconnect, WebSocketException, OSError):
@@ -120,4 +126,4 @@ async def relay(socket: WebSocket, browser_id: str) -> None:
     finally:
         if socket.application_state is not WebSocketState.DISCONNECTED:
             with anyio.move_on_after(1, shield=True), suppress(WebSocketDisconnect):
-                await socket.close(code=1008)
+                await socket.close(code=close_code)
