@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness import RunBindings
-from a13n_harness.capabilities import BrowserUseCapability, CodeActConfig
+from a13n_harness.capabilities import BrowserUseCapability
 from a13n_harness.capabilities.browser import (
     BrowserBackend,
     BrowserElement,
@@ -21,6 +21,7 @@ from PIL import Image
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import BinaryContent, ToolReturnPart
 
+from .test_codeact import _control_runner_timeout
 from .test_codeact_state import _code, _run
 
 pytestmark = pytest.mark.anyio
@@ -199,24 +200,28 @@ async def test_takeover_keeps_host_handback_policy_without_replaying_action(back
     backend.read.assert_awaited_once()
 
 
-async def test_runner_timeout_cancels_nested_browser_work_without_replay(backend):
-    cancelled = []
+async def test_runner_timeout_cancels_nested_browser_work_without_replay(backend, monkeypatch):
+    expire = _control_runner_timeout(monkeypatch)
+    cancelled = asyncio.Event()
 
     async def slow(*args, **kwargs):
+        expire()
         try:
-            await asyncio.sleep(30)
-        finally:
-            cancelled.append(True)
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
 
     backend.read.side_effect = slow
-    _, seen, _ = await _run(
-        [_code("await browser_read()")],
-        capabilities=(BrowserUseCapability(),),
-        bindings=RunBindings.embedded(browser_backend=backend, instruction_reference_root="/release-guidance"),
-        config=CodeActConfig(timeout_seconds=0.1),
-    )
+    async with asyncio.timeout(10):
+        _, seen, _ = await _run(
+            [_code("await browser_read()")],
+            capabilities=(BrowserUseCapability(),),
+            bindings=RunBindings.embedded(browser_backend=backend, instruction_reference_root="/release-guidance"),
+        )
     assert seen[0].outcome == "failed"
-    assert cancelled == [True]
+    assert cancelled.is_set()
+    assert "CodeAct execution exceeded its timeout" in str(seen[0].content)
     assert "Guidance:" not in str(seen[0].content)
     backend.read.assert_awaited_once()
 

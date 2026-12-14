@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -66,6 +67,29 @@ def _tool_returns(messages: list[ModelMessage], name: str) -> list[ToolReturnPar
         for part in message.parts
         if isinstance(part, ToolReturnPart) and part.tool_name == name
     ]
+
+
+def _control_runner_timeout(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """Expire the real runner timeout only after the test reaches the callback under test."""
+    import asyncio
+
+    from a13n_harness.toolsets import codeact as runner_module
+
+    deadline: asyncio.Timeout | None = None
+
+    def timeout(_seconds: float) -> asyncio.Timeout:
+        nonlocal deadline
+        deadline = asyncio.timeout(None)
+        return deadline
+
+    def expire() -> None:
+        assert deadline is not None
+        deadline.reschedule(asyncio.get_running_loop().time())
+
+    monkeypatch.setattr(
+        runner_module, "asyncio", SimpleNamespace(timeout=timeout, CancelledError=asyncio.CancelledError)
+    )
+    return expire
 
 
 def _codeact_tools(*tools: Any, allowed: tuple[str, ...]) -> Capability[Any]:
@@ -1211,9 +1235,12 @@ async def test_inline_session_lease_covers_result_validation_and_busy_restart():
     ("runner", "failure"),
     [("run_code", "concurrent"), ("run_program", "timeout"), ("run_code", "deferred")],
 )
-async def test_codeact_failure_projects_settled_calls(tmp_path: Path, runner: str, failure: str) -> None:
+async def test_codeact_failure_projects_settled_calls(
+    tmp_path: Path, runner: str, failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import asyncio
 
+    expire = _control_runner_timeout(monkeypatch) if failure == "timeout" else None
     released = asyncio.Event()
     effects: list[str] = []
     completion_order: list[str] = []
@@ -1228,7 +1255,8 @@ async def test_codeact_failure_projects_settled_calls(tmp_path: Path, runner: st
 
     async def second() -> None:
         effects.append("second")
-        if failure == "timeout":
+        if expire is not None:
+            expire()
             await asyncio.Event().wait()
         if failure == "deferred":
             raise CallDeferred()
@@ -1285,13 +1313,14 @@ async def test_codeact_failure_projects_settled_calls(tmp_path: Path, runner: st
         output_type=str,
         model=FunctionModel(stream_function=model),
         capabilities=(
-            CodeActCapability(CodeActConfig(timeout_seconds=0.5 if failure == "timeout" else 10)),
+            CodeActCapability(CodeActConfig(timeout_seconds=10)),
             _codeact_tools(first, second, allowed=("first", "second")),
         ),
     )
-    result = await executable.run(
-        "inspect prior work", bindings=RunBindings.embedded(environment=_local_environment(tmp_path))
-    )
+    async with asyncio.timeout(10):
+        result = await executable.run(
+            "inspect prior work", bindings=RunBindings.embedded(environment=_local_environment(tmp_path))
+        )
     assert result.output_or_raise() == "handled"
     assert requests == 2
     assert effects == ["private-argument", "second"]
