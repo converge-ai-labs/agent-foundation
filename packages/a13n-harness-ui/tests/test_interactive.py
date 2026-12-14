@@ -1154,6 +1154,113 @@ async def test_ultrafast_thread_selection_and_reset_reach_runtime_without_mutati
     assert model_path.read_bytes() == original
 
 
+@pytest.mark.anyio
+async def test_legacy_codex_auto_service_tier_recovers_across_inherit_off_and_reset(tmp_path, monkeypatch):
+    import json
+
+    import a13n_harness_ui.model_accounts.codex_transport as runtime
+    import httpx2
+    import pydantic_ai.models
+    import yaml
+    from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
+
+    monkeypatch.setattr(pydantic_ai.models, "ALLOW_MODEL_REQUESTS", True)
+
+    path = await _seed(tmp_path, monkeypatch)
+    model_path = path.parent / "models/codex.yaml"
+    document = yaml.safe_load(model_path.read_text())
+    document["route"] = "openai-codex:gpt-6.3-astra"
+    document["settings"] = {"openai_service_tier": "auto"}
+    model_path.write_text(yaml.safe_dump(document))
+    original = model_path.read_bytes()
+
+    captured: list[tuple[dict[str, object], str]] = []
+
+    def sse_ok() -> bytes:
+        events = [
+            {
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {"id": "msg_1", "type": "message", "role": "assistant", "status": "in_progress", "content": []},
+            },
+            {
+                "type": "response.output_text.delta",
+                "item_id": "msg_1",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": "OK",
+            },
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_1",
+                    "object": "response",
+                    "created_at": 0,
+                    "status": "completed",
+                    "model": "gpt-6.3-astra",
+                    "output": [
+                        {
+                            "id": "msg_1",
+                            "type": "message",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [{"type": "output_text", "text": "OK", "annotations": []}],
+                        }
+                    ],
+                    "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+                },
+            },
+        ]
+        return "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        captured.append((json.loads(request.content), request.headers["x-codex-routing-hint"]))
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=sse_ok())
+
+    class _StaticSource:
+        async def load(self) -> OpenAICodexCredentials:
+            return OpenAICodexCredentials(
+                access_token="codex-access-test",
+                refresh_token="codex-refresh-test",
+                account_id="account-test",
+            )
+
+        async def save(self, credentials: OpenAICodexCredentials) -> None:
+            return None
+
+    real_model_cls = runtime.SubscriptionCodexModel
+
+    def build_model(model_name, **kwargs):
+        kwargs["credential_source"] = _StaticSource()
+        kwargs["http_client"] = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
+        return real_model_cls(model_name, **kwargs)
+
+    monkeypatch.setattr(runtime, "SubscriptionCodexModel", build_model)
+    async with open_harness_ui_app(
+        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")), configuration_path=path
+    ) as app:
+        backend = SessionBackend(app, CliRequest(), tmp_path, Status())
+        await backend.initialize()
+        renderer = StreamRenderer(backend.status)
+        try:
+            await backend.execute(renderer, prompt="Inherited auto")
+            await backend.fast("off")
+            await backend.execute(renderer, prompt="Explicit off")
+            await backend.fast("reset")
+            await backend.execute(renderer, prompt="Reset to inherited auto")
+        finally:
+            renderer.transcript.close()
+
+    assert len(captured) == 3
+    assert "service_tier" not in captured[0][0]
+    assert captured[0][1] == "model=gpt-6.3-astra"
+    assert captured[1][0]["service_tier"] == "default"
+    assert captured[1][1] == "model=gpt-6.3-astra;tier=default"
+    assert "service_tier" not in captured[2][0]
+    assert captured[2][1] == "model=gpt-6.3-astra"
+    assert model_path.read_bytes() == original
+
+
 @pytest.mark.parametrize("reviewer", ["skip", "custom/reviewer"])
 def test_api_setup_requires_explicit_review_model_even_without_advanced(reviewer: str) -> None:
     wizard = SetupWizard()

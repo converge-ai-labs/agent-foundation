@@ -178,6 +178,16 @@ vi.mock("../transport/context", () => ({
               : Promise.resolve({
                   data: {
                     name: "Reviewed model",
+                    supports_service_tier: [
+                      "codex",
+                      "openai-responses",
+                      "openai-chat",
+                    ].includes(
+                      String(
+                        (body as { body?: { connection?: string } })?.body
+                          ?.connection ?? "",
+                      ),
+                    ),
                     presets: [
                       {
                         value: "high",
@@ -979,5 +989,157 @@ it("clears explicit cache overrides when disabling OpenRouter caching", async ()
     thinking: "high",
     max_tokens: 4000,
     cache: false,
+  });
+});
+
+it("writes default for Standard and removes both tier keys for Provider default", async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const codexPriority = `schema_version: '1'
+kind: model
+id: model-codex
+name: Codex
+route: openai-codex:gpt-6.3-astra
+authentication: {kind: codex_subscription}
+settings:
+  openai_service_tier: priority
+  service_tier: flex
+`;
+  mount(codexPriority);
+  await openDefaults(user);
+  const speed = await screen.findByRole("combobox", { name: "Service speed" });
+  expect(speed.textContent).toBe("Fast - priority usage");
+
+  await user.click(speed);
+  await user.click(await screen.findByRole("option", { name: "Standard" }));
+  expect(parse(source()).settings).toEqual({ openai_service_tier: "default" });
+  expect(
+    (await screen.findByRole("combobox", { name: "Service speed" }))
+      .textContent,
+  ).toBe("Standard");
+
+  // Reloading the saved YAML renders Standard rather than a custom tier.
+  const savedStandard = source();
+  cleanup();
+  mount(savedStandard);
+  await openDefaults(user);
+  const reloadedSpeed = await screen.findByRole("combobox", {
+    name: "Service speed",
+  });
+  expect(reloadedSpeed.textContent).toBe("Standard");
+
+  // Switching to Provider default deletes both tier keys and retains settings: {}.
+  await user.click(reloadedSpeed);
+  await user.click(
+    await screen.findByRole("option", { name: "Provider default" }),
+  );
+  expect(parse(source()).settings).toEqual({});
+  expect(
+    (await screen.findByRole("combobox", { name: "Service speed" }))
+      .textContent,
+  ).toBe("Provider default");
+});
+
+it("reads generic service_tier and clears it when changing Service speed", async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const genericPriority = `schema_version: '1'
+kind: model
+id: model-generic
+name: Generic tier
+route: openai-responses:gpt-6.3-astra
+authentication: {kind: api_key, credential_ref: key-saved}
+settings:
+  service_tier: priority
+`;
+  mount(genericPriority);
+  expect(await screen.findByText(/Priority speed/)).toBeTruthy();
+  await openDefaults(user);
+  const speed = await screen.findByRole("combobox", { name: "Service speed" });
+  expect(speed.textContent).toBe("Fast - priority usage");
+
+  await user.click(speed);
+  await user.click(
+    await screen.findByRole("option", { name: "Provider default" }),
+  );
+  expect(parse(source()).settings).toEqual({});
+
+  // Falsy native scalar falls back to generic service_tier, matching Python truthiness.
+  cleanup();
+  mount(`schema_version: '1'
+kind: model
+id: model-falsy-native
+name: Falsy native tier
+route: openai-responses:gpt-6.3-astra
+authentication: {kind: api_key, credential_ref: key-saved}
+settings:
+  openai_service_tier: false
+  service_tier: priority
+`);
+  expect(await screen.findByText(/Priority speed/)).toBeTruthy();
+  await openDefaults(user);
+  expect(
+    (await screen.findByRole("combobox", { name: "Service speed" }))
+      .textContent,
+  ).toBe("Fast - priority usage");
+});
+
+it("preserves existing auto or custom service_tier on unrelated edits and disables on extra_body conflict", async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const legacyAuto = `schema_version: '1'
+kind: model
+id: model-auto
+name: Legacy auto
+route: openai-codex:gpt-6.3-astra
+authentication: {kind: codex_subscription}
+settings:
+  openai_service_tier: auto
+`;
+  mount(legacyAuto);
+  await openDefaults(user);
+  const speed = await screen.findByRole("combobox", { name: "Service speed" });
+  expect(speed.textContent).toBe("Current: auto");
+  const contextBudget = screen.getByRole("combobox", {
+    name: "Context budget",
+  });
+  await user.click(contextBudget);
+  await user.click(
+    await screen.findByRole("option", { name: /Compact - 64,000 tokens/ }),
+  );
+  expect(parse(source()).settings).toEqual({ openai_service_tier: "auto" });
+  expect(parse(source()).model_characteristics.context_window_tokens).toBe(
+    64000,
+  );
+
+  cleanup();
+  const extraBodyConflict = `schema_version: '1'
+kind: model
+id: model-extra
+name: Extra body tier
+route: openai-codex:gpt-6.3-astra
+authentication: {kind: codex_subscription}
+settings:
+  openai_service_tier: priority
+  extra_body:
+    service_tier: auto
+`;
+  mount(extraBodyConflict);
+  await waitFor(() => expect(screen.queryByText(/Priority speed/)).toBeNull());
+  await openDefaults(user);
+  const conflictSpeed = await screen.findByRole("combobox", {
+    name: "Service speed",
+  });
+  expect(conflictSpeed.textContent).toBe("Custom (extra_body)");
+  expect(
+    screen.getByText(
+      "Fast is controlled by extra_body or extra_headers. Edit the Model configuration first.",
+    ),
+  ).toBeTruthy();
+  await user.click(conflictSpeed);
+  const standardOption = await screen.findByRole("option", {
+    name: "Standard",
+  });
+  expect(standardOption.getAttribute("aria-disabled")).toBe("true");
+  expect(parse(source()).settings).toEqual({
+    openai_service_tier: "priority",
+    extra_body: { service_tier: "auto" },
   });
 });

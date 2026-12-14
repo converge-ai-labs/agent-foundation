@@ -108,6 +108,8 @@ auto_prompt_cache:
 
 使用 `settings` 传递提供方原生参数（`max_tokens`、`temperature`、`thinking`、`openai_reasoning_effort`、`anthropic_thinking`、`google_thinking_config`、`service_tier`、`openai_transport: websocket|http`、`extra_headers`、`extra_body`）。
 
+在 OpenAI 或 Codex 连接中，打开单个模型的 **模型默认设置 → 服务速度** 可选择 **提供商默认**（移除 `openai_service_tier` 和 `service_tier`）、**标准**（写入 `openai_service_tier: default`）或 **快速（优先处理）**（写入 `openai_service_tier: priority`）。Codex 订阅请求会将顶层 `auto` 省略为提供方默认行为，同时保留 `default`、`priority` 等显式档位以及原始 `extra_body.service_tier` 覆写。
+
 使用 `model_configuration.base_url` 配置自定义 HTTP/API 密钥端点或网关（例如 `route: google-cloud:<model-id>` 搭配 `base_url: https://gateway.example.com`）。订阅路由与原生 `xai:` gRPC 不支持自定义 `base_url`。
 
 ## 订阅登录与 API 密钥

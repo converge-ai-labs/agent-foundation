@@ -36,6 +36,16 @@ _CODEX_TURN_STATE_HEADER = "x-codex-turn-state"
 _CODEX_DYNAMIC_HEADERS = frozenset({_CODEX_ROUTING_HINT_HEADER, _CODEX_TURN_STATE_HEADER})
 
 
+def _normalize_codex_service_tier(settings: dict[str, Any]) -> str | None:
+    """Resolve the effective tier for Codex, omitting the unsupported ``auto`` sentinel."""
+    service_tier = settings.get("openai_service_tier") or settings.get("service_tier")
+    if service_tier == "auto":
+        settings.pop("openai_service_tier", None)
+        settings.pop("service_tier", None)
+        return None
+    return service_tier if isinstance(service_tier, str) and service_tier else None
+
+
 @dataclass(slots=True)
 class _CodexTurnState:
     value: str | None = None
@@ -84,9 +94,9 @@ class _CodexRequestHeaders:
         headers = {
             name: value for name, value in (raw_headers or {}).items() if name.lower() not in _CODEX_DYNAMIC_HEADERS
         }
-        service_tier = settings.get("openai_service_tier") or settings.get("service_tier")
+        service_tier = _normalize_codex_service_tier(settings)
         routing_hint = f"model={self._model_name}"
-        if isinstance(service_tier, str) and service_tier:
+        if service_tier is not None:
             routing_hint = f"{routing_hint};tier={service_tier}"
         active_request = self._active_request.get()
         if active_request is None:
@@ -163,18 +173,23 @@ class _CodexResponsesModel(ResponsesModel):
         settings, parameters = super().prepare_request(model_settings, model_request_parameters)
         if settings is None:
             return None, parameters
+        updated: dict[str, Any] | None = None
+        if (settings.get("openai_service_tier") or settings.get("service_tier")) == "auto":
+            updated = dict(settings)
+            _normalize_codex_service_tier(updated)
         extra_body = settings.get("extra_body")
         reasoning = extra_body.get("reasoning") if isinstance(extra_body, Mapping) else None
         # The raw body is merged after profile-based rendering on both transports.
-        if not isinstance(extra_body, Mapping) or not isinstance(reasoning, Mapping) or "mode" not in reasoning:
-            return settings, parameters
-        body = dict(extra_body)
-        remaining = {key: value for key, value in reasoning.items() if key != "mode"}
-        if remaining:
-            body["reasoning"] = remaining
-        else:
-            del body["reasoning"]
-        return {**settings, "extra_body": body}, parameters
+        if isinstance(extra_body, Mapping) and isinstance(reasoning, Mapping) and "mode" in reasoning:
+            body = dict(extra_body)
+            remaining = {key: value for key, value in reasoning.items() if key != "mode"}
+            if remaining:
+                body["reasoning"] = remaining
+            else:
+                del body["reasoning"]
+            updated = dict(settings) if updated is None else updated
+            updated["extra_body"] = body
+        return (cast(ModelSettings, updated) if updated is not None else settings), parameters
 
     def _websocket_unsupported_reason(self) -> str | None:
         # This adapter prepares the known Codex OAuth credentials before every reservation.

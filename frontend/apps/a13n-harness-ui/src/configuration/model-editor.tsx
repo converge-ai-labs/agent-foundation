@@ -664,6 +664,22 @@ function LoadedModelEditor({
       },
     );
   }
+  const effectiveServiceTier = (() => {
+    const native = value?.settings?.openai_service_tier;
+    if (native) return native;
+    const generic = value?.settings?.service_tier;
+    if (generic) return generic;
+    return undefined;
+  })();
+  const serviceTierConflict = (() => {
+    const extraBody = value?.settings?.extra_body;
+    return (
+      extraBody != null &&
+      typeof extraBody === "object" &&
+      !Array.isArray(extraBody) &&
+      "service_tier" in extraBody
+    );
+  })();
   const defaultsSummary = [
     selectedPreset ? t(selectedPreset.label) : t("Custom settings"),
     contextBudget
@@ -674,9 +690,13 @@ function LoadedModelEditor({
           count: Number(value?.settings.max_tokens),
         })
       : null,
-    value?.settings?.openai_service_tier === "priority"
-      ? t("Priority speed")
-      : null,
+    serviceTierConflict
+      ? null
+      : effectiveServiceTier === "priority"
+        ? t("Priority speed")
+        : effectiveServiceTier === "ultrafast"
+          ? t("Ultrafast")
+          : null,
   ]
     .filter(Boolean)
     .join(" - ");
@@ -893,31 +913,68 @@ function LoadedModelEditor({
         {options.data?.supports_service_tier && (
           <ChoiceField
             label={t("Service speed")}
-            value={String(value.settings?.openai_service_tier ?? "auto")}
+            value={
+              serviceTierConflict
+                ? "__extra_body__"
+                : effectiveServiceTier === undefined
+                  ? ""
+                  : String(effectiveServiceTier)
+            }
+            description={
+              serviceTierConflict
+                ? t(
+                    "Fast is controlled by extra_body or extra_headers. Edit the Model configuration first.",
+                  )
+                : undefined
+            }
             options={[
-              { value: "auto", label: t("Standard") },
-              { value: "priority", label: t("Fast - priority usage") },
-              ...(![undefined, "auto", "priority"].includes(
-                value.settings?.openai_service_tier as string | undefined,
-              )
+              ...(serviceTierConflict
                 ? [
                     {
-                      value: String(value.settings?.openai_service_tier),
+                      value: "__extra_body__",
+                      label: t("Custom (extra_body)"),
+                      disabled: true,
+                    },
+                  ]
+                : []),
+              {
+                value: "",
+                label: t("Provider default"),
+                disabled: serviceTierConflict,
+              },
+              {
+                value: "default",
+                label: t("Standard"),
+                disabled: serviceTierConflict,
+              },
+              {
+                value: "priority",
+                label: t("Fast - priority usage"),
+                disabled: serviceTierConflict,
+              },
+              ...(!serviceTierConflict &&
+              effectiveServiceTier !== undefined &&
+              effectiveServiceTier !== "default" &&
+              effectiveServiceTier !== "priority"
+                ? [
+                    {
+                      value: String(effectiveServiceTier),
                       label: t("Current: {{value}}", {
-                        value: value.settings?.openai_service_tier,
+                        value: effectiveServiceTier,
                       }),
+                      disabled: true,
                     },
                   ]
                 : []),
             ]}
-            onValueChange={(tier) =>
-              update({
-                settings: {
-                  ...value.settings,
-                  openai_service_tier: tier,
-                },
-              })
-            }
+            onValueChange={(tier) => {
+              if (serviceTierConflict || tier === "__extra_body__") return;
+              const settings = { ...value.settings };
+              delete settings.service_tier;
+              if (tier) settings.openai_service_tier = tier;
+              else delete settings.openai_service_tier;
+              update({ settings });
+            }}
           />
         )}
       </SettingsSection>
