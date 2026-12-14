@@ -88,7 +88,7 @@ Docker templates have a private `/workspace` and may bind explicitly approved ex
 
 Environment containers run on the host Engine outside this Compose project. Delete them through Console or the API before removing the stack.
 
-The stack sets `stop_grace_period: 30s`, which is shorter than the default 300-second retained-tool shutdown grace. To allow retained calls to finish, set a longer Compose grace period covering HTTP drain, attempt drain, retained-tool completion and cleanup; use the [shutdown budget](../../kubernetes/README.md#shutdown-time) and verify it under load.
+The stack sets `stop_grace_period: 420s` to cover the default shutdown budget, including retained tools and telemetry flush. If you increase Service shutdown timeouts, adjust the [shutdown budget](../../kubernetes/README.md#shutdown-time) and verify it under load.
 
 ## Environment monitoring
 

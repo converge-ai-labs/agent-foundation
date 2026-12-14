@@ -86,6 +86,8 @@ spec:
           {{- include "a13n.container" (merge (dict "kubernetesManagement" true "environmentOnly" true) $writer) | nindent 10 }}
           args: ["a13n-service", "--config", "/app/service.toml", "run", "--role", "control"]
           env:
+            - name: A13N_DATABASE__AUTO_MIGRATE
+              value: "false"
             {{- include "a13n.monitoringEnv" $writer | nindent 12 }}
             - name: A13N_SERVER__HOST
               value: "127.0.0.1"

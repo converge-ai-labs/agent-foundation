@@ -11,11 +11,13 @@ imagePullSecrets: []
 existingSecret: a13n-service-secrets
 # The externally reachable Service URL; browsers may change state only from its origin.
 publicUrl: http://127.0.0.1:8000
+# Internal platform-tool endpoint; empty uses the in-namespace Control Service.
+controlUrl: ""
 # Addresses or CIDRs of the front proxies whose forwarded client addresses are trusted.
 trustedProxies: []
 # Must cover HTTP shutdown, background-task cleanup and client/telemetry shutdown together.
-# Increase this when raising server.shutdown_timeout or worker.drain_seconds in Service settings.
-terminationGracePeriodSeconds: 60
+# Adjust this when increasing HTTP, worker, or retained-tool shutdown timeouts.
+terminationGracePeriodSeconds: 420
 # Each role runs replicaCount Pods, or with autoscaling enabled, keeps its CPU near the target share of its request.
 roles:
   control:

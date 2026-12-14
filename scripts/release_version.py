@@ -303,14 +303,18 @@ def changed_harness_pin_consumers(
     event_name: str = "",
     before_push: str = "",
 ) -> tuple[str, ...]:
-    """Return consumers whose Harness-group pin changed in release-dependencies.toml."""
+    """Return consumers whose package manifest or Harness-group pins changed."""
     revisions = _resolve_diff_revisions(root, event_name=event_name, before_push=before_push)
     if revisions is None:
         return ()
     base, head = revisions
-    changed = _git(root, "diff", "--name-only", base, head, "--", RELEASE_DEPENDENCIES_FILE.as_posix()).strip()
-    if not changed:
-        return ()
+    manifests = {consumer: _RELEASE_DEPENDENCY_MANIFESTS[consumer].as_posix() for consumer in HARNESS_PIN_CONSUMERS}
+    pins_file = RELEASE_DEPENDENCIES_FILE.as_posix()
+    changed = set(
+        _git(root, "diff", "--name-only", "--no-renames", base, head, "--", pins_file, *manifests.values()).splitlines()
+    )
+    if pins_file not in changed:
+        return tuple(consumer for consumer in HARNESS_PIN_CONSUMERS if manifests[consumer] in changed)
     after = parse_release_dependencies(
         _git(root, "show", f"{head}:{RELEASE_DEPENDENCIES_FILE.as_posix()}"),
         label=f"{head}:{RELEASE_DEPENDENCIES_FILE}",
@@ -324,7 +328,8 @@ def changed_harness_pin_consumers(
     return tuple(
         consumer
         for consumer in HARNESS_PIN_CONSUMERS
-        if any(before[consumer][package] != after[consumer][package] for package in HARNESS_PACKAGES)
+        if manifests[consumer] in changed
+        or any(before[consumer][package] != after[consumer][package] for package in HARNESS_PACKAGES)
     )
 
 

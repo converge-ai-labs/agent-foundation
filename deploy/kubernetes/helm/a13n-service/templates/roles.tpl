@@ -52,8 +52,12 @@ spec:
         - name: service
           {{- include "a13n.container" (merge (dict "kubernetesManagement" true) .) | nindent 10 }}
           args: ["a13n-service", "--config", "/app/service.toml", "run", "--role", {{ $role | quote }}]
-          {{- if or .Values.metrics.enabled .Values.monitoring.vmagent.enabled (and .Values.monitoring.deploymentPreset.enabled (eq $role "control")) }}
+          {{- if or (eq $role "control") .Values.metrics.enabled .Values.monitoring.vmagent.enabled }}
           env:
+            {{- if eq $role "control" }}
+            - name: A13N_DATABASE__AUTO_MIGRATE
+              value: "false"
+            {{- end }}
             {{- if .Values.metrics.enabled }}
             - name: A13N_TELEMETRY__METRICS_PORT
               value: {{ .Values.metrics.port | quote }}

@@ -30,6 +30,7 @@ services:
     image: &service-image ${A13N_SERVICE_IMAGE:-ghcr.io/converge-ai-labs/a13n-service:dev}
     environment: &service-environment
       A13N_SERVER__PUBLIC_URL: http://127.0.0.1:${A13N_PORT:-8080}
+      A13N_SERVER__CONTROL_URL: http://127.0.0.1:8000
       A13N_DATABASE__URL: postgresql+psycopg://a13n_service:a13n_service@postgres:5432/a13n_service
       A13N_DATABASE__AUTO_MIGRATE: "false"
       A13N_REDIS__URL: redis://redis:6379/0
@@ -59,7 +60,7 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-    stop_grace_period: 30s
+    stop_grace_period: 420s
 volumes:
   postgres:
   redis:

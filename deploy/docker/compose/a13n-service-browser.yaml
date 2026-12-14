@@ -36,6 +36,7 @@ services:
       A13N_SERVER__HOST: 127.0.0.1
       A13N_SERVER__PORT: ${A13N_PORT:-8080}
       A13N_SERVER__PUBLIC_URL: ${A13N_PUBLIC_URL:-http://127.0.0.1:${A13N_PORT:-8080}}
+      A13N_SERVER__CONTROL_URL: http://127.0.0.1:${A13N_PORT:-8080}
       A13N_DATABASE__URL: postgresql+psycopg://a13n_service:a13n_service@127.0.0.1:${A13N_POSTGRES_PORT:-15432}/a13n_service
       A13N_REDIS__URL: redis://127.0.0.1:${A13N_REDIS_PORT:-16379}/0
       A13N_BROWSERS__ROOT: /app/var/browsers
@@ -56,7 +57,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    stop_grace_period: 30s
+    stop_grace_period: 420s
 volumes:
   postgres:
   redis:

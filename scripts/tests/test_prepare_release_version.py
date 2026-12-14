@@ -679,12 +679,15 @@ def _fi_data(text: str) -> str:
     return f"data {len(encoded)}\n{text}\n"
 
 
-_PIN_CONSUMER_CASES: list[tuple[dict[str, str], tuple[str, ...]]] = [
-    ({}, ()),
-    ({"a13n-harness-ui": "==0.43.2"}, ("a13n-harness-ui",)),
-    ({"a13n-service": "==0.44.0"}, ("a13n-service",)),
-    ({"a13n-harness-ui": "==1.0.0", "a13n-service": "==1.0.0"}, ("a13n-harness-ui", "a13n-service")),
-    ({"a13n-harness-ui": "==0.44.0rc1", "a13n-service": "==0.44.0rc1"}, ("a13n-harness-ui", "a13n-service")),
+_PIN_CONSUMER_CASES: list[tuple[dict[str, str], tuple[str, ...], tuple[str, ...]]] = [
+    ({}, (), ()),
+    ({"a13n-harness-ui": "==0.43.2"}, (), ("a13n-harness-ui",)),
+    ({"a13n-service": "==0.44.0"}, (), ("a13n-service",)),
+    ({"a13n-harness-ui": "==1.0.0", "a13n-service": "==1.0.0"}, (), ("a13n-harness-ui", "a13n-service")),
+    ({"a13n-harness-ui": "==0.44.0rc1", "a13n-service": "==0.44.0rc1"}, (), ("a13n-harness-ui", "a13n-service")),
+    ({}, ("a13n-harness-ui",), ("a13n-harness-ui",)),
+    ({}, ("a13n-service",), ("a13n-service",)),
+    ({"a13n-service": "==0.44.0"}, ("a13n-harness-ui",), ("a13n-harness-ui", "a13n-service")),
 ]
 
 
@@ -709,15 +712,27 @@ def _pin_repos(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str
         "M 100644 inline release-dependencies.toml\n",
         _fi_data(base_deps),
     ]
+    for consumer in ("a13n-harness-ui", "a13n-service"):
+        stream.extend(
+            [f"M 100644 inline packages/{consumer}/pyproject.toml\n", _fi_data("[project]\ndependencies = []\n")]
+        )
     mark = 2
     ref_names = ["refs/heads/base"]
-    for idx, (edits, _expected) in enumerate(_PIN_CONSUMER_CASES):
+    for idx, (edits, manifests, _expected) in enumerate(_PIN_CONSUMER_CASES):
         edited = base_deps
         for consumer, pin in edits.items():
             for dep in ("a13n-harness", "a13n-stream-protocol"):
                 edited = _replace_dep_text(edited, consumer, dep, pin)
-        if not edits:
+        if not edits and not manifests:
             edited = _replace_dep_text(edited, "a13n-harness", "a13n-envd-client", ">=0.8.99,<0.9.0")
+        manifest_changes = []
+        for consumer in manifests:
+            manifest_changes.extend(
+                [
+                    f"M 100644 inline packages/{consumer}/pyproject.toml\n",
+                    _fi_data('[project]\ndependencies = ["pydantic-ai>=2,<3"]\n'),
+                ]
+            )
         bump_mark = mark
         merge_mark = mark + 1
         mark += 2
@@ -732,6 +747,7 @@ def _pin_repos(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str
                 "from :1\n",
                 "M 100644 inline release-dependencies.toml\n",
                 _fi_data(edited),
+                *manifest_changes,
                 f"commit {merge_ref}\n",
                 f"mark :{merge_mark}\n",
                 f"committer Test <test@example.com> {1700000000 + merge_mark} +0000\n",
@@ -740,6 +756,7 @@ def _pin_repos(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str
                 f"merge :{bump_mark}\n",
                 "M 100644 inline release-dependencies.toml\n",
                 _fi_data(edited),
+                *manifest_changes,
             ]
         )
         ref_names.extend([bump_ref, merge_ref])
@@ -801,9 +818,8 @@ def _pin_consumer_results(
     def _run_case(name: str, params: dict, work: Path) -> object:
         repo = work / "repo"
         shutil.copytree(template_repo, repo)
-        if name == "test_changed_harness_pin_consumers_supports_patch_minor_major_and_rc":
-            edits = params["edits"]
-            idx = next(i for i, (case_edits, _) in enumerate(_PIN_CONSUMER_CASES) if case_edits == edits)
+        if name == "test_changed_harness_pin_consumers_on_push_and_pull_request":
+            idx = _PIN_CONSUMER_CASES.index((params["edits"], params["manifests"], params["expected"]))
             base_sha = refs["refs/heads/base"]
             (repo / ".git/HEAD").write_text(f"ref: refs/heads/bump-{idx}\n", encoding="utf-8")
             push_res = changed_harness_pin_consumers(repo, event_name="push", before_push=base_sha)
@@ -828,7 +844,7 @@ def _pin_consumer_results(
         raise AssertionError(f"Unexpected task: {name}")
 
     target_names = {
-        "test_changed_harness_pin_consumers_supports_patch_minor_major_and_rc",
+        "test_changed_harness_pin_consumers_on_push_and_pull_request",
         "test_changed_harness_pin_consumers_handles_initial_file_and_invalid_pins",
     }
     tasks: list[tuple[str, str, dict, Path]] = []
@@ -847,11 +863,12 @@ def _pin_consumer_results(
         return {nodeid: future.result() for nodeid, future in futures.items()}
 
 
-@pytest.mark.parametrize(("edits", "expected"), _PIN_CONSUMER_CASES)
-def test_changed_harness_pin_consumers_supports_patch_minor_major_and_rc(
+@pytest.mark.parametrize(("edits", "manifests", "expected"), _PIN_CONSUMER_CASES)
+def test_changed_harness_pin_consumers_on_push_and_pull_request(
     request: pytest.FixtureRequest,
     _pin_consumer_results: dict[str, object],
     edits: dict[str, str],
+    manifests: tuple[str, ...],
     expected: tuple[str, ...],
 ) -> None:
     push_res, dispatch_res, pr_res = _pin_consumer_results[request.node.nodeid]  # type: ignore[misc]
