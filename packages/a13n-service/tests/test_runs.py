@@ -372,20 +372,28 @@ async def test_a_draining_worker_hands_the_run_off(serve, settings, scripted_mod
     # A handoff is not a failure: it spends no attempt, even of a run that may be attempted only once.
     once = settings.model_copy(update={"worker": settings.worker.model_copy(update={"max_attempts": 1})})
     async with serve(settings=once) as service:
+        await runs_kit.pause_sweeps(service)
         agent = await runs_kit.create_agent(service, scripted_model)
         submitted = await runs_kit.start_thread(service, agent, "hand me off")
         run_id = submitted["run"]["id"]
         gate = asyncio.Event()
         scripted_model.say("aborted", gate=gate)
-        await (await runs_kit.attempt(service, handoff=True))
-        gate.set()
+        draining = await runs_kit.attempt(service, handoff=True)
+        try:
+            await asyncio.wait_for(asyncio.shield(draining), timeout=10)
+        finally:
+            gate.set()
+            if not draining.done():
+                draining.cancel()
+                await asyncio.gather(draining, return_exceptions=True)
         handed = await runs_kit.get_run(service, run_id)
         assert handed["status"] == "accepted"
         # The request was cancelled as it started; whether it reached the model does not matter.
         scripted_model.turns.clear()
 
         scripted_model.say("Continued")
-        await (await runs_kit.attempt(service))
+        resumed = await runs_kit.attempt(service)
+        await asyncio.wait_for(resumed, timeout=10)
         run = await runs_kit.get_run(service, run_id)
         assert run["status"] == "completed" and run["output"] == "Continued" and run["attempts"] == 1, run
         attempts = (await service.client.get(f"{service.api}/runs/{run_id}/attempts")).json()["items"]

@@ -16,7 +16,17 @@ TESTCONTAINERS_NOTICE = "The @wait_container_is_ready decorator is deprecated"
 
 
 def main() -> None:
-    arguments = [str(SUITE), "-v", "-rfEs", "--durations=0", "-W", f"ignore:{TESTCONTAINERS_NOTICE}:DeprecationWarning"]
+    # Keep session-scoped image preparation outside the per-test timeout. Later CLI overrides win.
+    arguments = [
+        str(SUITE),
+        "-v",
+        "-rfEs",
+        "--durations=0",
+        "-o",
+        "timeout_func_only=true",
+        "-W",
+        f"ignore:{TESTCONTAINERS_NOTICE}:DeprecationWarning",
+    ]
     raise SystemExit(pytest.main([*arguments, *sys.argv[1:]]))
 
 

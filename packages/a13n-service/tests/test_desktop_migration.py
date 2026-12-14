@@ -32,6 +32,7 @@ async def cancel_fixture_run(service, run_id):
 @pytest.fixture
 async def legacy(database, serve, scripted_model, runs_kit, monkeypatch):
     async with serve() as service:
+        await runs_kit.pause_sweeps(service)
         first, environment_id, *_ = await create_desktop(service, scripted_model, runs_kit, monkeypatch)
         run_id = first["run"]["id"]
         tenant = service.tenant
@@ -100,6 +101,7 @@ async def test_downgrade_refuses_live_computer_control_without_changing_data(
     database, serve, scripted_model, runs_kit, monkeypatch
 ):
     async with serve() as service:
+        await runs_kit.pause_sweeps(service)
         desktop = await create_desktop(service, scripted_model, runs_kit, monkeypatch)
         await cancel_fixture_run(service, desktop[0]["run"]["id"])
         await begin(service, desktop)

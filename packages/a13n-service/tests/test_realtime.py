@@ -580,6 +580,7 @@ async def test_app_opens_realtime_over_http_and_websocket(
                             audio = await provider.connection.outgoing.get()
                             assert isinstance(audio, BinaryAudio) and audio.data == pcm
                             await provider.connection.incoming.put(AudioDelta(pcm))
+                            assert await socket.recv() == pcm
                         elif transport == "webrtc":
                             for call_id, allowed, expected in (
                                 ("call_declined", False, "denied"),
@@ -602,8 +603,6 @@ async def test_app_opens_realtime_over_http_and_websocket(
                             assert calls == ["lookup_order"]
                         await provider.connection.incoming.put(OutputTranscript("Hello!", is_final=True))
                         await provider.connection.incoming.put(ResponseDone())
-                        if transport == "websocket" and audio_enabled:
-                            assert await socket.recv() == pcm
                         transcript = server_frame(await socket.recv())
                         assert transcript["type"] == "transcript" and transcript["text"] == "Hello!"
                         if api == "openai.live" and transport == "webrtc":
@@ -851,8 +850,9 @@ async def test_split_realtime_stops_when_no_capable_worker_attaches(
                 accepted = json.loads(await socket.recv())
                 assert accepted["type"] == "accepted"
                 assert json.loads(await socket.recv())["type"] == "error"
-        run = await runs_kit.get_run(service, accepted["run_id"])
+            run = await runs_kit.sealed(service, accepted["run_id"])
         assert run["status"] == "failed"
+        assert run["failure"]["code"] == "realtime_unavailable"
         assert run["attempts"] == 0
 
 

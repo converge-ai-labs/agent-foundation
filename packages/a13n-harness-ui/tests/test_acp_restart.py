@@ -336,7 +336,7 @@ async def test_acp_restart_exclusion_or_failure_does_not_block_native_family(tmp
 
 
 async def test_acp_chained_graceful_restarts_resume_and_notify_coordinator(tmp_path, monkeypatch):
-    settings, config, journal = configure(tmp_path, monkeypatch, behavior="chained")
+    settings, config, journal = configure(tmp_path, monkeypatch, behavior="chained", shutdown_timeout_seconds=5)
     notices = []
     notified = Event()
 

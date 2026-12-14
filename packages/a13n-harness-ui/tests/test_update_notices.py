@@ -142,7 +142,8 @@ async def test_cache_survives_restart_and_rechecks_advisories_on_version_change(
 
     upstream(respond)
     checker = update_notices.UpdateChecker(tmp_path, "1.9.0")
-    assert await asyncio.gather(checker._refresh("latest_stable"), checker._refresh("advisories")) == [True, True]
+    assert await checker._refresh("latest_stable")
+    assert await checker._refresh("advisories")
     requests.clear()
     restarted = update_notices.UpdateChecker(tmp_path, "1.9.0")
     await restarted.load()

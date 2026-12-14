@@ -22,6 +22,7 @@ import yaml
 from a13n_service.settings import load_settings
 
 from dev.fixtures.process import fixture_process
+from e2e.service import __main__ as service_entrypoint
 from e2e.service.scripted import user_texts
 from e2e.service.selection import LANES, Journey
 from e2e.service.stack import LEASE_SECONDS, ServiceProcess, Stores, unavailable, write_config
@@ -101,6 +102,24 @@ def _cluster_stubs(tmp_path_factory: pytest.TempPathFactory) -> Path:
     for command in ("kind", "kubectl", "docker", "zstd", "make"):
         (bin_dir / command).symlink_to(dispatcher)
     return bin_dir
+
+
+@pytest.mark.parametrize("override_option", ["-o", "--override-ini"])
+def test_service_e2e_timeout_default_precedes_cli_overrides(monkeypatch, override_option):
+    forwarded = ["--collect-only", override_option, "timeout_func_only=false"]
+
+    def run(args):
+        assert args[-len(forwarded) :] == forwarded
+        defaults = args[: -len(forwarded)]
+        index = defaults.index("-o")
+        assert defaults[index + 1] == "timeout_func_only=true"
+        return pytest.ExitCode.OK
+
+    monkeypatch.setattr(sys, "argv", ["e2e.service", *forwarded])
+    monkeypatch.setattr(pytest, "main", run)
+    with pytest.raises(SystemExit) as exit_info:
+        service_entrypoint.main()
+    assert exit_info.value.code == pytest.ExitCode.OK
 
 
 # Both wrappers run the shared preparation script. Exercise success in each
