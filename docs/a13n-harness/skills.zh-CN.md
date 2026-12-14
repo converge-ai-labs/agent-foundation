@@ -167,7 +167,9 @@ capability = SkillsCapability(
 - **交付模式（`gate.delivery`）**：默认 `reject` 暂停调用并返回 `SKILL.md` 路径供 `view`/`read_skill` 读取；`reject_and_inline` 在只匹配单个技能且全文不超过 `max_inline_bytes`（上限 `20,000` 字节）时直接内联正文；`off` 关闭触发暂停。
 - **按技能覆盖（`overrides`）**：`trigger_override.mode` 支持 `inherit`（默认继承）、`none`（清空规则）、`replace`（替换）与 `append`（追加并去重，单技能最多 128 条）。`SkillGatePolicy` 还可设置单次运行中每个技能触发暂停的次数（`max_blocks_per_skill`，默认 4）和每个检查点列出的读取目标数（`max_skills_per_checkpoint`，默认 8）。
 
-审阅检查点返回 `code: "skill_review_required"` 且 `executed: false`，提醒模型暂停仅用于对照文档核对调用及按需补读配套资料，核对后可直接重发或调整参数。触发暂停适用于请求—响应式运行；Live 实时会话保留技能目录与读取工具，不会触发暂停。工具执行权限独立于技能审阅，仅在技能审阅通过后生效。
+命中的调用会成功返回技能审阅检查点，标记为 `code: "skill_review_required"` 和 `executed: false`。模型读取列出或内联的 `SKILL.md`，按需补读配套资料，再重发或调整调用。调用继续时仍须通过工具权限检查。Live 实时会话保留技能目录和读取工具，不触发暂停。
+
+在 CodeAct 中，命中的嵌套调用会停止当前脚本，返回 `paused_for_skill_review`。之前或并行启动的调用可能已经生效；请根据 `completed_calls` 和技能指引判断后续工作。`run_code` 会重置交互式解释器，显式存储的值会保留。
 
 ## 扩展技能目录
 

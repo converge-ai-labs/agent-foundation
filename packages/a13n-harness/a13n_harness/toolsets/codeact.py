@@ -34,7 +34,7 @@ from a13n_harness._review_context import record_approval_denials
 from a13n_harness.capabilities._skill_checkpoint import _SkillReviewDelivery, _SkillReviewRequired
 from a13n_harness.capabilities._skill_reads import _SkillPage, page_metadata, visible_pages
 from a13n_harness.codeact.config import CodeActConfig
-from a13n_harness.codeact.executor import OutputCall, is_sandbox_panic
+from a13n_harness.codeact.executor import OutputCall, _StopFeed, is_sandbox_panic
 from a13n_harness.codeact.programs import (
     ProgramValidationError,
     load_program_source,
@@ -225,7 +225,12 @@ class _ExecutionBudget:
     records: list[_CallRecord] = field(default_factory=list)
     supplemental: list[tuple[int, list[UserContent]]] = field(default_factory=list)
     nested_errors: list[dict[str, Any]] = field(default_factory=list)
-    skill_checkpoints: dict[int, _SkillReviewDelivery] = field(default_factory=dict)
+    skill_checkpoints: list[tuple[int, str, _SkillReviewDelivery]] = field(default_factory=list)
+
+    @property
+    def side_effect_uncertain(self) -> bool:
+        return any(record.outcome in {"failed", "cancelled", "deferred"} for record in self.records)
+
     skill_pages: list[_SkillPage] = field(default_factory=list)
 
     def note_error(
@@ -393,9 +398,9 @@ class CodeActToolset(WrapperToolset[AgentContext]):
     ) -> Any:
         if name not in {_RUN_CODE, _RUN_PROGRAM}:
             return await self.wrapped.call_tool(name, tool_args, ctx, tool)
-        from a13n_harness.capabilities.skills import _skill_decision_scope, _skill_decision_visibility
+        from a13n_harness.capabilities.skills import _skill_decision, _skill_decision_scope
 
-        with _skill_decision_scope(ctx.deps, _skill_decision_visibility(ctx)):
+        with _skill_decision_scope(ctx.deps, _skill_decision(ctx)):
             if name == _RUN_CODE:
                 result = await self._run_code(ctx, **tool_args)
             else:
@@ -485,10 +490,11 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         started_at = time.monotonic()
         status = "failed"
         error_type: str | None = None
-        from a13n_harness.capabilities.skills import _skill_decision_scope, _skill_decision_visibility
+        from a13n_harness.capabilities.skills import _skill_decision, _skill_decision_scope
 
-        visible_skills = _skill_decision_visibility(ctx)
+        decision = _skill_decision(ctx)
         budget = _ExecutionBudget(self.config)
+        stop = asyncio.Event()
         await _emit(
             ctx,
             CodeActExecutionStartedPayload(
@@ -581,7 +587,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             nested_boundary = "tool_execution"
             nested_token = _NESTED_TOOL_EXECUTION.set(True)
             try:
-                with _skill_decision_scope(ctx.deps, visible_skills):
+                with _skill_decision_scope(ctx.deps, decision, nested=True):
                     result = await manager.handle_call(
                         call,
                         wrap_validation_errors=False,
@@ -602,15 +608,11 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                     record.outcome = "completed"
                     return result
             except _SkillReviewRequired as exc:
-                from a13n_harness.capabilities.skills import _take_skill_checkpoint
-
-                _take_skill_checkpoint(ctx.deps, call_id)
-                record.outcome = "failed"
-                record.error_type = "skill_review_required"
-                budget.skill_checkpoints[ordinal] = exc.delivery
-                # This is advisory control flow, not a completed nested result.
-                # Account for the checkpoint once, in the model-facing envelope.
-                return exc.delivery.value(inline=False)
+                # An inline approval override can reach this gate after the start event.
+                record.outcome = "paused"
+                budget.skill_checkpoints.append((ordinal, canonical_name, exc.delivery))
+                stop.set()
+                return None  # The snapshot driver abandons this feed before delivering a value.
             except ValidationError as exc:
                 if nested_started is None:
                     message = _format_validation_error(exc, prepared.tool_def.parameters_json_schema)
@@ -641,7 +643,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                 message = f"Nested tool {canonical_name!r} failed with {type(exc).__name__}"
                 raise RuntimeError(message + ("\n" + hint if hint is not None else "")) from None
             finally:
-                if deferred and record.outcome != "completed":
+                if deferred and record.outcome not in {"completed", "paused"}:
                     budget.failed_deferral = True
                 _NESTED_TOOL_EXECUTION.reset(nested_token)
                 if nested_started is not None:
@@ -688,42 +690,45 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                 await budget.add_bytes(input_size, label="program inputs")
             boundary = "sandbox"
             async with asyncio.timeout(self.config.timeout_seconds):
-                if source_path is None:
-                    result = await self.state.execute_inline(
-                        code,
-                        dispatch=dispatch,
-                        admit=admit,
-                        prepare_args=prepare_args,
-                        release=budget.release,
-                        valid_names=set(catalog.definitions),
-                        sequential_names=sequential_names,
-                        output_names=catalog.output_names,
-                        global_sequential=global_sequential,
-                        restart=restart,
-                        finish=finish,
+                try:
+                    if source_path is None:
+                        result = await self.state.execute_inline(
+                            code,
+                            dispatch=dispatch,
+                            admit=admit,
+                            prepare_args=prepare_args,
+                            release=budget.release,
+                            valid_names=set(catalog.definitions),
+                            sequential_names=sequential_names,
+                            output_names=catalog.output_names,
+                            stop=stop,
+                            global_sequential=global_sequential,
+                            restart=restart,
+                            finish=finish,
+                        )
+                    else:
+                        execution = await self.state.execute_program(
+                            code,
+                            script_name=source_path,
+                            inputs=program_inputs(inputs if inputs is not None else {}),
+                            dispatch=dispatch,
+                            admit=admit,
+                            prepare_args=prepare_args,
+                            release=budget.release,
+                            valid_names=set(catalog.definitions),
+                            sequential_names=sequential_names,
+                            output_names=catalog.output_names,
+                            stop=stop,
+                            global_sequential=global_sequential,
+                        )
+                        result = await finish(execution)
+                except _StopFeed:
+                    result = await _paused_for_skill_review(
+                        ctx, budget, inline_state="reset" if source_path is None else "unchanged"
                     )
-                else:
-                    execution = await self.state.execute_program(
-                        code,
-                        script_name=source_path,
-                        inputs=program_inputs(inputs if inputs is not None else {}),
-                        dispatch=dispatch,
-                        admit=admit,
-                        prepare_args=prepare_args,
-                        release=budget.release,
-                        valid_names=set(catalog.definitions),
-                        sequential_names=sequential_names,
-                        output_names=catalog.output_names,
-                        global_sequential=global_sequential,
-                    )
-                    result = await finish(execution)
             status = "completed"
             return result
         except OutputCall as call:
-            if budget.skill_checkpoints:
-                error = RuntimeError("Review the skill checkpoint before submitting final output")
-                error_type = type(error).__name__
-                return fail(error, str(error))
             if budget.failed_deferral:
                 error = RuntimeError("CodeAct cannot submit final output after a failed deferred call")
                 error_type = type(error).__name__
@@ -773,7 +778,11 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                     call_count=budget.started,
                     cumulative_bytes=budget.cumulative_bytes,
                     error_type=error_type,
-                    side_effect_uncertain=status not in {"completed", "busy"} and budget.started > 0,
+                    side_effect_uncertain=(
+                        budget.side_effect_uncertain
+                        if stop.is_set() and status == "completed"
+                        else status not in {"completed", "busy"} and budget.started > 0
+                    ),
                 ),
             )
 
@@ -785,28 +794,14 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             value = {"output": execution.printed}
         else:
             value = output
-        pages = budget.skill_pages.copy()
-        preserve = False
-        if budget.skill_checkpoints:
-            from a13n_harness.tools._output import FINAL_TOOL_OUTPUT_HARD_CHARS
-
-            ceiling = min(self.config.max_output_bytes - budget.cumulative_bytes, FINAL_TOOL_OUTPUT_HARD_CHARS)
-            value, inline_pages = _settle_skill_reviews(
-                budget, {"result": value}, {"result_omitted": True}, ceiling=ceiling, inline=True
-            )
-            pages.extend(inline_pages)
-            preserve = bool(inline_pages)
-            if _fits_skill_output(value, ceiling):
-                await budget.add_bytes(bounded_json_size(value, ceiling), label="final output")
-        else:
-            size = bounded_json_size(value, self.config.max_output_bytes)
-            await budget.add_bytes(size, label="final output")
-        metadata = page_metadata(pages, preserve=preserve) if pages else None
+        size = bounded_json_size(value, self.config.max_output_bytes)
+        await budget.add_bytes(size, label="final output")
+        metadata = page_metadata(budget.skill_pages) if budget.skill_pages else None
         retained = visible_pages(metadata, value)
         return ToolReturn(
             return_value=value,
             content=budget.ordered_supplemental() or None,
-            metadata=page_metadata(retained, preserve=preserve) if retained else None,
+            metadata=page_metadata(retained) if retained else None,
         )
 
     @staticmethod
@@ -837,8 +832,6 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         }
         payload: dict[str, Any] = {"codeact": metadata, "error": error}
         diagnostic_cap = _MAX_DIAGNOSTIC_BYTES
-        if budget.skill_checkpoints:
-            payload, _ = _settle_skill_reviews(budget, payload, payload, ceiling=diagnostic_cap, inline=False)
         details: dict[str, Any] = {"boundary": boundary}
         if inline_state is not None:
             details["inline_state"] = inline_state
@@ -1012,55 +1005,104 @@ def _sanitize_name(name: str) -> str:
     return value or "_"
 
 
-def _settle_skill_reviews(
-    budget: _ExecutionBudget,
-    payload: dict[str, Any],
-    fallback: dict[str, Any],
-    *,
-    ceiling: int,
-    inline: bool,
-) -> tuple[dict[str, Any], list[_SkillPage]]:
+async def _paused_for_skill_review(
+    ctx: RunContext[AgentContext], budget: _ExecutionBudget, *, inline_state: str
+) -> ToolReturn:
+    from a13n_harness.capabilities.skills import _record_skill_checkpoint
+    from a13n_harness.tools._output import FINAL_TOOL_OUTPUT_HARD_CHARS
+
+    completed = [
+        {"ordinal": record.ordinal, "tool": record.canonical_name}
+        for record in sorted(budget.records, key=lambda record: record.ordinal)
+        if record.outcome == "completed"
+    ]
+    shown: list[dict[str, Any]] = []
+    summary = {
+        "status": "paused_for_skill_review",
+        "inline_state": inline_state,
+        "started_calls": sum(record.outcome != "paused" for record in budget.records),
+        "completed_calls": shown,
+        "omitted_calls": len(completed),
+        "side_effect_uncertain": budget.side_effect_uncertain,
+    }
     reviews: list[dict[str, Any]] = []
+    payload = {
+        "codeact": summary,
+        "skill_reviews": reviews,
+        "message": (
+            "Execution paused to load skill guidance before the listed calls. Earlier or parallel calls may have taken "
+            "effect. Review the guidance and completed calls, then run only the remaining work. Explicitly stored "
+            "values persist."
+        ),
+    }
+    ordinary = budget.config.max_output_bytes - budget.cumulative_bytes
+
+    def size_if_fits(ceiling: int) -> int | None:
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        if len(text) <= FINAL_TOOL_OUTPUT_HARD_CHARS:
+            size = len(text.encode("utf-8"))
+            if size <= ceiling:
+                return size
+        return None
+
+    checkpoints = sorted(budget.skill_checkpoints, key=lambda item: item[0])
+    delivered: list[tuple[_SkillReviewDelivery, bool]] = []
     pages: list[_SkillPage] = []
-    envelope = {**payload, "skill_reviews": reviews}
-    for _, delivery in sorted(budget.skill_checkpoints.items()):
-        candidates = (delivery.value(), delivery.value(inline=False)) if inline else (delivery.value(inline=False),)
-        reviews.append(candidates[-1])
-        if len(reviews) == 1 and not _fits_skill_output(envelope, ceiling):
-            envelope = {**fallback, "skill_reviews": reviews}
-        for value in candidates:
-            reviews[-1] = value
-            if _fits_skill_output(envelope, ceiling):
-                if "content" in value and delivery.page is not None:
+    for ordinal, _, delivery in checkpoints:
+        for inline in (True, False) if delivery.checkpoint.content is not None else (False,):
+            reviews.append({"ordinal": ordinal, **delivery.value(inline=inline)})
+            if size_if_fits(ordinary) is not None:
+                delivered.append((delivery, inline))
+                if inline and delivery.page is not None:
                     pages.append(delivery.page)
                 break
-        else:
             reviews.pop()
-            break
+
     if not reviews:
-        # Like other runner diagnostics, deliver one actionable non-inline
-        # review even when prior arguments used the ordinary result budget.
-        delivery = budget.skill_checkpoints[min(budget.skill_checkpoints)]
-        reviews.append(delivery.value(inline=False))
-        envelope = {**fallback, "skill_reviews": reviews}
-        if not _fits_skill_output(envelope, _MAX_DIAGNOSTIC_BYTES):
-            reviews[0] = {
-                "code": "skill_review_required",
-                "executed": False,
-                "message": "Read this skill's SKILL.md and review the invocation before reissuing.",
-                "skills": [{"name": delivery.checkpoint.skills[0].name}],
-            }
-    return envelope, pages
+        # The reserved diagnostic allowance keeps the first pause actionable even
+        # when already-started calls spent the entire ordinary output budget.
+        ordinal, _, delivery = checkpoints[0]
+        reviews.append({"ordinal": ordinal, **delivery.value(inline=False)})
+        if size_if_fits(_MAX_DIAGNOSTIC_BYTES) is None:
+            checkpoint = delivery.checkpoint
+            delivery = replace(
+                delivery,
+                checkpoint=checkpoint.model_copy(
+                    update={
+                        "skills": checkpoint.skills[:1],
+                        "omitted_skills": checkpoint.omitted_skills + len(checkpoint.skills) - 1,
+                    }
+                ),
+            )
+            reviews[0] = {"ordinal": ordinal, **delivery.value(inline=False)}
+            if size_if_fits(_MAX_DIAGNOSTIC_BYTES) is None:
+                # An arbitrarily deep path or heavily escaped tool identity may
+                # not fit. Preserve the complete, bounded skill name.
+                reviews[0]["skills"] = [{"name": checkpoint.skills[0].name}]
+                reviews[0].pop("tool_id")
+        assert size_if_fits(_MAX_DIAGNOSTIC_BYTES) is not None
+        delivered.append((delivery, False))
+        ceiling = _MAX_DIAGNOSTIC_BYTES
+    else:
+        ceiling = ordinary
 
-
-def _fits_skill_output(value: Any, ceiling: int) -> bool:
-    if ceiling <= 0:
-        return False
-    try:
-        bounded_json_size(value, ceiling)
-    except ValueError:
-        return False
-    return True
+    for item in completed:
+        shown.append(item)
+        summary["omitted_calls"] = len(completed) - len(shown)
+        if size_if_fits(ceiling) is None:
+            shown.pop()
+            summary["omitted_calls"] = len(completed) - len(shown)
+            break
+    if (size := size_if_fits(ordinary)) is not None:
+        await budget.add_bytes(size, label="skill review")
+    for delivery, inline in delivered:
+        await _record_skill_checkpoint(ctx.deps, delivery, inline=inline)
+    retained = visible_pages(page_metadata(pages, preserve=True), payload)
+    return ToolReturn(
+        return_value=payload,
+        content=budget.ordered_supplemental() or None,
+        metadata=page_metadata(retained, preserve=True) if retained else None,
+    )
 
 
 async def _unwrap_tool_return(result: Any, *, ordinal: int, budget: _ExecutionBudget) -> Any:

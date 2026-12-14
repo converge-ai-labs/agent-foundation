@@ -9,7 +9,7 @@ from typing import Any, Literal, cast
 
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai import RunContext
-from pydantic_ai.exceptions import ApprovalRequired
+from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, SkipToolValidation
 from pydantic_ai.messages import ModelRequest, TextContent
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import ToolsetTool
@@ -373,9 +373,23 @@ def gate_tool(tool: ToolsetTool[AgentContext]) -> ToolsetTool[AgentContext]:
 
     async def validate_authorized(ctx: RunContext[AgentContext], /, **args: Any) -> None:
         if ctx.deps._run_capability("a13n.skills") is not None:
-            from a13n_harness.capabilities.skills import _preflight_skill_gate
+            from a13n_harness.capabilities._skill_checkpoint import _SkillReviewRequired
+            from a13n_harness.capabilities.skills import (
+                _is_nested_skill_dispatch,
+                _preflight_skill_gate,
+                _queue_skill_checkpoint,
+            )
 
-            await _preflight_skill_gate(ctx, tool.tool_def, args)
+            delivery = await _preflight_skill_gate(ctx, tool.tool_def, args)
+            if delivery is not None:
+                if _is_nested_skill_dispatch(ctx.deps):
+                    raise _SkillReviewRequired(delivery)
+                _queue_skill_checkpoint(ctx.deps, delivery)
+                # Initial deferred kinds bypass the execution wrapper. Approved
+                # overrides instead settle at that wrapper without deferring again.
+                if not ctx.tool_call_approved and tool.tool_def.kind in {"unapproved", "external"}:
+                    raise CallDeferred()
+                raise SkipToolValidation(args)
         check = await check_permission(ctx, tool.tool_def, args)
         ctx = replace(ctx, tool_call_approved=check.approval.approved)
         with tool_approval_scope(ctx.deps, check.approval), tool_call_source_scope(ctx):

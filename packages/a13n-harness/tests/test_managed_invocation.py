@@ -716,7 +716,9 @@ async def test_guidance_rebuild_preserves_all_native_retry_fields(structured) ->
     async def handler(args):
         raise error
 
-    ctx = SimpleNamespace(deps=SimpleNamespace(instruction_reference_root="/release-guidance"))
+    ctx = SimpleNamespace(
+        deps=SimpleNamespace(instruction_reference_root="/release-guidance", _run_capability=lambda _: None)
+    )
     with pytest.raises(ToolRetryError) as raised:
         await ToolExecutionBoundaryCapability().wrap_tool_execute(
             ctx,
