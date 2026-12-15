@@ -28,18 +28,21 @@ from a13n_harness.providers.model.realtime import (
     live_desktop_media_policy,
     prepare_live_desktop_settings,
 )
+from a13n_harness.tools import permission_gate
+from a13n_harness.tools.permissions import ToolPermissionsCapability
 from pydantic import TypeAdapter
 from pydantic_ai import BinaryImage, ToolReturn
+from pydantic_ai.capabilities import HandleDeferredToolCalls
 from pydantic_ai.messages import CapabilityEvent
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.xai import XaiProvider
-from pydantic_ai.realtime.codec import CancelResponse
+from pydantic_ai.realtime.codec import CancelResponse, ResponseDone, ToolCall, ToolResult
 from pydantic_ai.realtime.google import GoogleRealtimeModel, GoogleRealtimeModelSettings
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel
 from pydantic_ai.realtime.openai_live import OpenAILiveModel
 from pydantic_ai.realtime.xai import XaiRealtimeModel
-from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.tools import DeferredToolResults, ToolDefinition
 
 from .test_computer_environment import COMPUTER_ACTIONS, Computer
 from .test_environment_core import _Binding
@@ -119,8 +122,8 @@ class _ScreenComputer(Computer):
             self.close_count += 1
 
 
-def _executable(*, overlay=False):
-    capabilities = [dynamic.DynamicEnvironmentCapability(dynamic.DynamicEnvironmentConfiguration())]
+def _executable(*extra, overlay=False):
+    capabilities = [dynamic.DynamicEnvironmentCapability(dynamic.DynamicEnvironmentConfiguration()), *extra]
     if overlay:
         capabilities.append(OverlayCapability())
     return HarnessBuilder().build(AgentDefinition(agent=AgentSpec(), output_type=str, capabilities=tuple(capabilities)))
@@ -229,6 +232,33 @@ async def test_live_observation_anchor_rotates_only_on_demand(monkeypatch):
         assert (await tools.computer_click("live", point))["ok"]
         assert preview.inputs[-1].observation.target_id == "display-two"
         assert preview.inputs[-1].point == ComputerPoint(x=150, y=150)
+        await _finish(stream)
+
+
+async def test_live_rejects_geometry_disproved_before_the_next_delivered_frame():
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=True)
+    stream = _executable().live(
+        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig("control", "desktop")
+    )
+    async with stream:
+        computer.frames.put_nowait((b"landscape", (640, 480)))
+        await _image(model)
+        tools = _tools(stream)
+        point = ComputerPoint(x=500, y=250)
+        computer.dimensions = (480, 640)
+        stale = await tools.computer_click("live", point)
+        assert stale["error"]["code"] == "environment_stale_mount"
+        assert stale["error"]["details"]["dispatch_stage"] == "pre_dispatch"
+        assert not computer.inputs
+
+        # Capture can already have buffered an old frame. It must not restore the stale basis.
+        computer.frames.put_nowait((b"buffered landscape", (640, 480)))
+        assert (await tools.computer_click("live", point))["error"]["code"] == "live_desktop_unavailable"
+        computer.frames.put_nowait((b"portrait", (480, 640)))
+        assert (await _image(model)).data == b"portrait"
+        assert (await tools.computer_click("live", point))["ok"]
+        assert computer.inputs[0].point == ComputerPoint(x=240, y=160)
         await _finish(stream)
 
 
@@ -454,6 +484,52 @@ async def test_unsupported_models_do_not_start_silent_media():
     assert not computer.open_targets
 
 
+async def test_control_without_media_keeps_explicit_observations_and_targetless_inputs():
+    computer = _ScreenComputer("desktop")
+    other = _ScreenComputer("other")
+    model = _Model()
+    stream = _executable().live(
+        model=model,
+        environments={"desktop": computer.mount(), "other": other.mount()},
+        default_environment="other",
+        desktop=LiveDesktopConfig("control", "desktop", "display-two"),
+    )
+    async with stream:
+        consume = asyncio.create_task(_collect(stream))
+        tools = _tools(stream)
+        desktop = stream.desktop
+        assert desktop is not None and not desktop.media_policy.enabled
+        point = ComputerPoint(x=500, y=250)
+        assert (await tools.computer_click("live", point))["error"]["code"] == "live_desktop_unavailable"
+
+        other_display = await tools.computer_observe(alias="desktop", target_id="display-one")
+        wrong_mount = await tools.computer_observe(alias="other", target_id="display-two")
+        for shot in (other_display, wrong_mount):
+            result = await tools.computer_click(shot.return_value["observation_id"], point)
+            assert result["error"]["code"] == "environment_stale_mount"
+
+        shot = await tools.computer_observe(alias="desktop", target_id="display-two")
+        reference = shot.return_value["observation_id"]
+        args = json.dumps({"observation_id": reference, "point": point.model_dump()})
+        done = await asyncio.wait_for(_call(model, "computer_click", args), 3)
+        assert json.loads(done.output)["ok"]
+        assert (await tools.computer_press_keys(["enter"]))["ok"]
+        assert (await tools.computer_write_clipboard("sample"))["ok"]
+        assert (await tools.computer_press_keys(["enter"], alias="other"))["error"]["code"] == (
+            "environment_selection_invalid"
+        )
+
+        await desktop.yield_control()
+        denied = await asyncio.wait_for(_call(model, "computer_click", args, call_id="after-yield"), 3)
+        assert json.loads(denied.output)["error"]["code"] == "environment_denied"
+        assert (await tools.computer_press_keys(["enter"]))["error"]["code"] == "environment_denied"
+        assert (await tools.computer_write_clipboard("denied"))["error"]["code"] == "environment_denied"
+        assert [request.kind for request in computer.inputs] == ["click", "press_keys"]
+        assert not other.inputs and not computer.open_targets
+        await stream.close()
+        await asyncio.wait_for(consume, 3)
+
+
 async def test_overlay_emits_replacement_state_and_pointer_cursor():
     computer = _ScreenComputer("desktop")
     model = _Model(supports_image_input=True)
@@ -521,6 +597,73 @@ async def test_native_tool_call_dispatches_batch_with_typed_steps():
         assert json.loads(result.output)["completed_steps"] == 3
         assert [step.kind for step in computer.inputs] == ["click", "type_text", "press_keys"]
         assert computer.inputs[0].point == ComputerPoint(x=80, y=264)
+        await stream.close()
+        await asyncio.wait_for(consume, 3)
+
+
+@pytest.mark.parametrize("interruption", ["target_changed", "barge_in", "approval"])
+async def test_native_tool_keeps_validation_entry_across_permission_wait(monkeypatch, interruption):
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=True)
+    waiting, release = asyncio.Event(), asyncio.Event()
+    check = permission_gate.check_permission
+
+    async def check_permission(ctx, tool_def, args):
+        if tool_def.name == "computer_click" and ctx.tool_call_id == "waiting" and interruption != "approval":
+            waiting.set()
+            await release.wait()
+        return await check(ctx, tool_def, args)
+
+    async def approve(ctx, requests):
+        (call,) = requests.approvals
+        assert call.tool_call_id == "waiting"
+        waiting.set()
+        await release.wait()
+        return DeferredToolResults(approvals={call.tool_call_id: True})
+
+    extras = []
+    if interruption == "approval":
+        extras = [
+            ToolPermissionsCapability.from_spec(rules={EnvironmentAction.COMPUTER_CLICK.value: "ask"}),
+            HandleDeferredToolCalls(approve),
+        ]
+    monkeypatch.setattr(permission_gate, "check_permission", check_permission)
+    stream = _executable(*extras).live(
+        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig("control", "desktop")
+    )
+    async with stream:
+        consume = asyncio.create_task(_collect(stream))
+        computer.frames.put_nowait((b"display one", (640, 480)))
+        await _image(model)
+        args = '{"observation_id":"live","point":{"x":500,"y":250}}'
+        await model.connection.events.put(
+            ToolCall("waiting", tool_name="computer_click", args=args, response_usage_follows=True)
+        )
+        await model.connection.events.put(ResponseDone())
+        try:
+            await asyncio.wait_for(waiting.wait(), 3)
+            assert not computer.inputs
+            if interruption == "barge_in":
+                assert await stream.barge_in()
+                expected_reason = "barge_in"
+            else:
+                assert stream.desktop is not None
+                await stream.desktop.switch(LiveDesktopConfig("control", "desktop", "display-two"))
+                computer.frames.put_nowait((b"display two", (640, 480)))
+                assert (await _image(model)).data == b"display two"
+                assert computer.open_targets == ["display-one", "display-two"]
+                expected_reason = "target_changed"
+        finally:
+            release.set()
+        async with asyncio.timeout(3):
+            sent = await model.connection.sent.get()
+            while not isinstance(sent, ToolResult):
+                sent = await model.connection.sent.get()
+        assert sent.tool_call_id == "waiting"
+        result = json.loads(sent.output)
+        assert result["error"]["code"] == "live_desktop_interrupted"
+        assert result["error"]["details"] == {"reason": expected_reason, "dispatch_stage": "pre_dispatch"}
+        assert not computer.inputs and not computer.observations
         await stream.close()
         await asyncio.wait_for(consume, 3)
 

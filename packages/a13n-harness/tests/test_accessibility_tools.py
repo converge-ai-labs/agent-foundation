@@ -22,6 +22,7 @@ from a13n_harness.environment.models import (
     EnvironmentError,
     EnvironmentOperationReceipt,
 )
+from a13n_harness.live_desktop import LiveDesktopBinding, LiveDesktopConfig, _LiveTarget
 from a13n_harness.toolsets._accessibility_references import AccessibilityReferences
 from a13n_harness.toolsets.accessibility import _AX, _UIA, _Atspi, _Inspect, _Range
 from a13n_harness.toolsets.computer import ComputerToolset
@@ -166,6 +167,46 @@ async def test_backend_tool_schema_has_only_union_of_mount_permissions():
         denied = await tool.function(ref=roots["nodes"][0]["reference"], request={"op": "toggle"})
         assert not denied["ok"]
         assert denied["error"]["code"] == "environment_request_invalid"
+
+
+@pytest.mark.anyio
+async def test_live_accessibility_input_without_frames_stays_on_the_configured_execution(monkeypatch):
+    actions = ACCESSIBILITY_READ_ACTIONS | {EnvironmentAction.COMPUTER_UIA_INVOKE}
+    first, desktop = _mount("one", actions=actions)
+    second, other = _mount("two", actions=actions)
+    runtime = create_environment_runtime(mounts={"one": first, "two": second}, default_mount="two")
+    live = LiveDesktopBinding(LiveDesktopConfig("control", "one"))
+
+    async def execute(node, request, *, readback):
+        desktop.calls.append(request.request.op)
+        return AccessibilityMutationResult(
+            receipt=EnvironmentOperationReceipt(
+                execution_id=node.execution_id,
+                observed_generation=node.observed_generation,
+                operation_id="op-live-invoke",
+                stage="completed",
+                outcome="succeeded",
+            ),
+            effect="executed",
+            native_status="returned_success",
+            dispatch_complete=True,
+        )
+
+    monkeypatch.setattr(desktop, "execute", execute)
+    async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
+        tools = ComputerToolset(env, live=live).get_toolset().tools
+        roots = tools["computer_accessibility_roots"].function
+        invoke = tools["computer_uia"].function
+        selected = (await roots(alias="one"))["nodes"][0]["reference"]
+        elsewhere = (await roots(alias="two"))["nodes"][0]["reference"]
+        request = {"op": "invoke"}
+        assert (await invoke(ref=elsewhere, request=request))["error"]["code"] == "environment_stale_mount"
+        assert (await invoke(ref=selected, request=request))["ok"]
+        live.config = LiveDesktopConfig("guide", "one")
+        live.interrupt("yield")
+        assert (await invoke(ref=selected, request=request))["error"]["code"] == "environment_denied"
+    assert desktop.calls == ["roots", "invoke"]
+    assert other.calls == ["roots"]
 
 
 @pytest.mark.anyio
@@ -321,7 +362,6 @@ async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordi
 
     from a13n_harness.environment.accessibility import AccessibilityImageProjection, AccessibilityRootScope
     from a13n_harness.environment.computer import ComputerObservation, ComputerPoint, ComputerScreenshot
-    from a13n_harness.live_desktop import LiveDesktopBinding, _LiveTarget
 
     first, one = _mount("one", actions=ACCESSIBILITY_READ_ACTIONS | {EnvironmentAction.COMPUTER_OBSERVE})
     second, two = _mount("two")
@@ -372,7 +412,7 @@ async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordi
         )
         live = None
         if reference == "live":
-            live = LiveDesktopBinding("guide")
+            live = LiveDesktopBinding(LiveDesktopConfig(mount="one"))
             live.target = _LiveTarget(
                 "one", observation.target_id, observation.execution_id, observation.observed_generation
             )

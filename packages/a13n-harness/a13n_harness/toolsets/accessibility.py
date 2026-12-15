@@ -344,7 +344,7 @@ class AccessibilityToolset:
         if self._observation is None:
             raise EnvironmentError("Screenshot reference unavailable.", code="environment_not_found")
         if reference == "live" and self._live is not None:
-            admission = self._live.admit(alias=alias)
+            admission = self._live.admit(self._environment, alias=alias)
             observation = await self._observation(reference, admission=admission)
             self.register_observation(observation, admission.target.mount)
             return observation
@@ -403,7 +403,7 @@ class AccessibilityToolset:
         if live is None:
             result = await invoke()
         else:
-            admission = live.admit(mutate=True)
+            admission = live.admit(self._environment, mutate=True, require_live_frame=False)
             if (node.execution_id, node.observed_generation) != (
                 admission.target.execution_id,
                 admission.target.generation,
@@ -416,7 +416,11 @@ class AccessibilityToolset:
                 live.require_mount(self._environment, admission)
 
             async def execute(_: None):
-                return await live.gate.dispatch(admission.epoch, invoke)
+                async def checked(before_dispatch: ComputerDispatchCheck):
+                    live.require_mount(self._environment, admission)
+                    return await invoke(before_dispatch)
+
+                return await live.gate.dispatch(admission.epoch, checked)
 
             result = await live.gate.run(admission.epoch, prepare, execute)
         response = {

@@ -414,7 +414,7 @@ class ComputerToolset:
             if live is None:
                 result = await self._environment.computer.write_clipboard(text, alias=alias)
             else:
-                admission = live.admit(alias=alias, mutate=True)
+                admission = live.admit(self._environment, alias=alias, mutate=True, require_live_frame=False)
 
                 async def prepare() -> None:
                     live.require_mount(self._environment, admission)
@@ -497,7 +497,7 @@ class ComputerToolset:
     ) -> ComputerObservation:
         live = self._live
         if reference == "live" and live is not None and self._coordinate_space == "normalized_1000":
-            return await live.resolve(self._environment, admission or live.admit(alias=alias))
+            return await live.resolve(self._environment, admission or live.admit(self._environment, alias=alias))
         observation = self._observation(reference)
         if live is not None and admission is not None:
             live.check_observation(admission, observation)
@@ -544,7 +544,7 @@ class ComputerToolset:
             if live is None:
                 observation = self._observation(reference) if reference is not None else None
                 return await self._execute(self._project(step, observation), alias=alias)
-            admission = live.admit(alias=alias, mutate=True)
+            admission = live.admit(self._environment, alias=alias, mutate=True, require_live_frame=reference == "live")
 
             async def prepare() -> ComputerInput:
                 live.require_mount(self._environment, admission)
@@ -597,7 +597,11 @@ class ComputerToolset:
             if not 1 <= len(steps) <= 8:
                 raise EnvironmentError("A batch requires one to eight steps.", code="environment_request_invalid")
             live = self._live
-            admission = live.admit(alias=alias, mutate=True) if live is not None else None
+            admission = (
+                live.admit(self._environment, alias=alias, mutate=True, require_live_frame=observation_id == "live")
+                if live is not None
+                else None
+            )
 
             async def prepare() -> tuple[tuple[ComputerInput, ...], str | None, str]:
                 observation = await self._resolve_observation(observation_id, alias=alias, admission=admission)

@@ -15,8 +15,8 @@ import anyio
 from a13n_logging import get_logger
 from pydantic import TypeAdapter
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, ValidatedToolArgs, WrapperCapability
-from pydantic_ai.capabilities.abstract import WrapToolExecuteHandler
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ValidatedToolArgs, WrapperCapability
+from pydantic_ai.capabilities.abstract import WrapToolExecuteHandler, WrapToolValidateHandler
 from pydantic_ai.exceptions import ModelRetry, RunCancelled, ToolFailed, UsageLimitExceeded, UserError
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -54,7 +54,7 @@ from a13n_harness.context import AgentContext, RunBindings
 from a13n_harness.environment.sources import EnvironmentEntry
 from a13n_harness.errors import PluginError, RunError
 from a13n_harness.events import enqueued_input_events
-from a13n_harness.live_desktop import LiveDesktopConfig, LiveDesktopController
+from a13n_harness.live_desktop import LiveDesktopConfig, LiveDesktopController, _ControlSnapshot
 from a13n_harness.model_context import (
     ModelContextHistory,
     ModelContextInputOrigin,
@@ -69,6 +69,8 @@ from a13n_harness.providers.model.realtime import live_desktop_media_policy, pre
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.state import HarnessState
 from a13n_harness.tools._output import _render_tool_return
+from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
+from a13n_harness.tools.permissions import ToolPermissionsCapability
 from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord, _stable_id
 
 if TYPE_CHECKING:
@@ -131,6 +133,10 @@ class _LiveCapability(AbstractCapability[AgentContext]):
         self.pending: dict[str, ModelContextProjection] = {}
         self.ambiguous: set[tuple[str, str | None]] = set()
         self.unordered: set[tuple[str, str | None]] = set()
+        self._desktop_calls: dict[tuple[str | None, str], _ControlSnapshot] = {}
+
+    def get_ordering(self) -> CapabilityOrdering:
+        return CapabilityOrdering(position="outermost", wraps=(ToolPermissionsCapability,))
 
     def connected(self) -> None:
         # Connection instructions are not canonical user input. Keep only this
@@ -160,6 +166,8 @@ class _LiveCapability(AbstractCapability[AgentContext]):
             self.pending[call_id] = projection
 
     def settled(self, event: FunctionToolResultEvent) -> None:
+        if self._desktop_calls:
+            self._desktop_calls.pop((self.stream.run_id, event.part.tool_call_id), None)
         projection = self.pending.pop(event.part.tool_call_id, ModelContextProjection())
         content = event.content or ()
         if isinstance(event.part, ToolReturnPart) and event.part.outcome == "success":
@@ -268,6 +276,29 @@ class _LiveCapability(AbstractCapability[AgentContext]):
                 confirmed.append(block)
             projection._confirm(tuple(confirmed))
 
+    async def wrap_tool_validate(
+        self,
+        ctx: RunContext[AgentContext],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: str | dict[str, Any],
+        handler: WrapToolValidateHandler,
+    ) -> dict[str, Any]:
+        identity = (tool_def.metadata or {}).get(TOOL_IDENTITY_KEY)
+        desktop = self.stream.desktop
+        if (
+            desktop is not None
+            and ctx.run_id == self.stream.run_id
+            and isinstance(identity, ToolIdentity)
+            and identity.tool_id.startswith("environment.computer.")
+        ):
+            # Approval revalidates the same call. It must not select a new desktop.
+            self._desktop_calls.setdefault(
+                (ctx.run_id, call.tool_call_id), desktop._binding.snapshot(ctx.deps.environment)
+            )
+        return await handler(args)
+
     async def wrap_tool_execute(
         self,
         ctx: RunContext[AgentContext],
@@ -277,9 +308,17 @@ class _LiveCapability(AbstractCapability[AgentContext]):
         args: ValidatedToolArgs,
         handler: WrapToolExecuteHandler,
     ) -> Any:
-        result = await handler(args)
         if ctx.run_id != self.stream.run_id:
-            return result
+            return await handler(args)
+        desktop = self.stream.desktop
+        key = (ctx.run_id, call.tool_call_id)
+        entry = self._desktop_calls.get(key)
+        if desktop is None or entry is None:
+            result = await handler(args)
+        else:
+            with desktop._binding.tool_entry(entry):
+                result = await handler(args)
+            self._desktop_calls.pop(key, None)
         return await self._with_context(ctx, call, result)
 
     async def _with_context(self, ctx: RunContext[AgentContext], call: ToolCallPart, result: Any) -> Any:

@@ -345,6 +345,10 @@ class BoundEnvironment(ABC):
     ) -> tuple[str, frozenset[EnvironmentAction]]:
         """Select one command mount and return its effective actions for dispatch planning."""
 
+    def _mount_execution(self, alias: str) -> tuple[str, str]:
+        """Capture the selected mount's current execution ID and generation without I/O."""
+        raise EnvironmentError("Desktop mount is unavailable.", code="environment_selection_invalid")
+
     @abstractmethod
     def resolve_path(self, path: str, *, alias: str | None = None) -> EnvironmentPath:
         """Resolve a model-facing selector into one captured internal mount path."""

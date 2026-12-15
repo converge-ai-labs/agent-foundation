@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal
@@ -187,25 +189,37 @@ class LiveControlGate:
 @dataclass(frozen=True, slots=True)
 class _LiveTarget:
     mount: str
-    target_id: str
+    target_id: str | None
     execution_id: str
     generation: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ControlSnapshot:
+    epoch: _ControlEpoch
+    mode: LiveDesktopMode
+    target: _LiveTarget | None
+    dimensions: tuple[int, int] | None
 
 
 @dataclass(frozen=True, slots=True)
 class _Admission:
     epoch: _ControlEpoch
     target: _LiveTarget
+    dimensions: tuple[int, int] | None
 
 
 class LiveDesktopBinding:
     """Local tools share one live target and a lazy EIP coordinate anchor."""
 
-    def __init__(self, mode: LiveDesktopMode, *, max_dimension: int = 1280) -> None:
-        self.mode = mode
+    def __init__(self, config: LiveDesktopConfig, *, max_dimension: int = 1280) -> None:
+        self.config = config
+        self.paused = False
+        self._tool_entry: ContextVar[_ControlSnapshot | None] = ContextVar("live_desktop_tool_entry", default=None)
         self.gate = LiveControlGate()
         self.target: _LiveTarget | None = None
         self.dimensions: tuple[int, int] | None = None
+        self._stale_dimensions: tuple[int, int] | None = None
         self.overlay: _OverlayRunCapability | None = None
         self._max_dimension = max_dimension
         self._anchor: ComputerObservation | None = None
@@ -219,38 +233,96 @@ class LiveDesktopBinding:
         if new_share:
             self.target = None
             self.dimensions = None
+            self._stale_dimensions = None
 
-    def begin_frame(self, width: int, height: int) -> None:
-        if self.dimensions is not None and self.dimensions != (width, height):
+    def begin_frame(self, dimensions: tuple[int, int]) -> bool:
+        if dimensions == self._stale_dimensions:
+            return False
+        if self.dimensions is not None and self.dimensions != dimensions:
             self.interrupt("target_changed")
             self.dimensions = None
+        return True
 
-    def admit(self, *, alias: str | None = None, mutate: bool = False) -> _Admission:
-        if mutate and self.mode != "control":
-            raise EnvironmentError("Live desktop is in guide mode.", code="environment_denied")
+    def delivered_frame(self, dimensions: tuple[int, int], share_epoch: int) -> None:
+        # An in-flight send can finish after a lazy observation disproves its geometry.
+        if share_epoch == self.gate.epoch.share_epoch and dimensions != self._stale_dimensions:
+            self._stale_dimensions = None
+            self.dimensions = dimensions
+
+    def snapshot(self, environment: BoundEnvironment) -> _ControlSnapshot:
         target = self.target
-        if target is None or self.dimensions is None:
-            raise EnvironmentError("No Environment desktop frame is active.", code="live_desktop_unavailable")
+        mount = self.config.mount
+        if target is None and mount is not None and not self.paused:
+            try:
+                execution_id, generation = environment._mount_execution(mount)
+            except EnvironmentError:
+                pass  # Preserve the unavailable target if the mount opens during validation.
+            else:
+                target = _LiveTarget(mount, self.config.target_id, execution_id, generation)
+        return _ControlSnapshot(self.gate.epoch, self.config.mode, target, self.dimensions)
+
+    @contextmanager
+    def tool_entry(self, snapshot: _ControlSnapshot | None) -> Iterator[None]:
+        token = self._tool_entry.set(snapshot)
+        try:
+            yield
+        finally:
+            self._tool_entry.reset(token)
+
+    def admit(
+        self,
+        environment: BoundEnvironment,
+        *,
+        alias: str | None = None,
+        mutate: bool = False,
+        require_live_frame: bool = True,
+    ) -> _Admission:
+        entry = self._tool_entry.get()
+        if entry is not None:
+            self.gate.check(entry.epoch)
+        current = self.snapshot(environment)
+        if entry is not None and entry != current:
+            raise EnvironmentError(
+                "The live desktop changed during tool validation.",
+                code="environment_stale_mount",
+                details={"dispatch_stage": "pre_dispatch"},
+            )
+        if mutate and current.mode != "control":
+            raise EnvironmentError("Live desktop is in guide mode.", code="environment_denied")
+        target = current.target
+        if target is None or (require_live_frame and (self.target is None or current.dimensions is None)):
+            raise EnvironmentError("No Environment desktop is active for this input.", code="live_desktop_unavailable")
         if alias is not None and alias != target.mount:
             raise EnvironmentError("The active desktop is on another mount.", code="environment_selection_invalid")
-        return _Admission(self.gate.epoch, target)
+        return _Admission(current.epoch, target, current.dimensions if require_live_frame else None)
 
     def require_mount(self, environment: BoundEnvironment, admission: _Admission) -> EnvironmentMountInfo:
         self.gate.check(admission.epoch)
         target = admission.target
         for mount in environment.snapshot.mounts:
-            if mount.name == target.mount and mount.descriptor.generation == target.generation:
+            if mount.name == target.mount and environment._mount_execution(target.mount) == (
+                target.execution_id,
+                target.generation,
+            ):
                 return mount
-        raise EnvironmentError("The active desktop mount changed.", code="environment_stale_mount")
+        raise EnvironmentError(
+            "The active desktop mount changed.",
+            code="environment_stale_mount",
+            details={"dispatch_stage": "pre_dispatch"},
+        )
 
     def check_observation(self, admission: _Admission, observation: ComputerObservation) -> None:
         target = admission.target
         if (
             observation.execution_id != target.execution_id
             or observation.observed_generation != target.generation
-            or observation.target_id != target.target_id
+            or (target.target_id is not None and observation.target_id != target.target_id)
         ):
-            raise EnvironmentError("Observation belongs to another desktop target.", code="environment_stale_mount")
+            raise EnvironmentError(
+                "Observation belongs to another desktop target.",
+                code="environment_stale_mount",
+                details={"dispatch_stage": "pre_dispatch"},
+            )
 
     async def resolve(self, environment: BoundEnvironment, admission: _Admission) -> ComputerObservation:
         """Stream frames allocate no Basis slots. Only a live tool resolves an ordinary observe anchor."""
@@ -268,6 +340,15 @@ class LiveDesktopBinding:
                 )
                 self.require_mount(environment, admission)
                 self.check_observation(admission, screenshot.observation)
+                if (screenshot.observation.width, screenshot.observation.height) != admission.dimensions:
+                    self._stale_dimensions = admission.dimensions
+                    self.dimensions = None
+                    self.interrupt("target_changed")
+                    raise EnvironmentError(
+                        "The observed desktop geometry differs from the delivered frame.",
+                        code="environment_stale_mount",
+                        details={"dispatch_stage": "pre_dispatch"},
+                    )
                 self._anchor = screenshot.observation
                 self._anchor_at = started
             return self._anchor
@@ -277,18 +358,20 @@ class LiveDesktopController:
     """Share one desktop through a running native live session."""
 
     def __init__(self, config: LiveDesktopConfig, policy: LiveDesktopMediaPolicy) -> None:
-        self.config = config
         self.media_policy = policy
         self.error: EnvironmentError | None = None
-        self._binding = LiveDesktopBinding(config.mode, max_dimension=policy.max_dimension)
+        self._binding = LiveDesktopBinding(config, max_dimension=policy.max_dimension)
         self._session: RealtimeSession | None = None
         self._environment: BoundEnvironment | None = None
         self._pump: asyncio.Task[None] | None = None
         self._change = asyncio.Lock()
         self._pending = asyncio.Event()
         self._latest: tuple[bytes, int, int] | None = None
-        self._paused = False
         self._closed = False
+
+    @property
+    def config(self) -> LiveDesktopConfig:
+        return self._binding.config
 
     def _start(self, context: AgentContext, session: RealtimeSession) -> None:
         self._session = session
@@ -300,7 +383,7 @@ class LiveDesktopController:
 
     def _restart_pump(self) -> None:
         self.error = None
-        if self._session is not None and self.media_policy.enabled and not self._paused and not self._closed:
+        if self._session is not None and self.media_policy.enabled and not self._binding.paused and not self._closed:
             self._pump = asyncio.create_task(self._run_pump(self._session, self.config))
 
     async def _stop_pump(self) -> None:
@@ -358,13 +441,15 @@ class LiveDesktopController:
                 await self._clear_overlay()
 
     async def _send_frame(self, session: RealtimeSession, jpeg: bytes, width: int, height: int) -> None:
-        self._binding.begin_frame(width, height)
-        await session.send(BinaryImage(data=jpeg, media_type="image/jpeg"), respond=False)
-        self._binding.dimensions = (width, height)
+        dimensions = (width, height)
+        share_epoch = self._binding.gate.epoch.share_epoch
+        if self._binding.begin_frame(dimensions):
+            await session.send(BinaryImage(data=jpeg, media_type="image/jpeg"), respond=False)
+            self._binding.delivered_frame(dimensions, share_epoch)
 
     def offer_frame(self, jpeg: bytes, *, width: int, height: int) -> bool:
         """Offer a Host guide frame; replace an older pending frame if the provider is busy."""
-        if not self.media_policy.enabled or self.config.mount is not None or self._paused or self._closed:
+        if not self.media_policy.enabled or self.config.mount is not None or self._binding.paused or self._closed:
             return False
         if not jpeg or width < 1 or height < 1:
             raise ValueError("A desktop frame requires JPEG data and positive pixel dimensions")
@@ -380,37 +465,34 @@ class LiveDesktopController:
             if (self.config.mount, self.config.target_id) == (config.mount, config.target_id):
                 if config.mode != self.config.mode:
                     self._binding.interrupt("yield" if config.mode == "guide" else "target_changed")
-                    self._binding.mode = config.mode
-                    self.config = config
+                    self._binding.config = config
                     await self._clear_overlay()
                 return
             self._binding.interrupt("target_changed", new_share=True)
-            self._binding.mode = config.mode
-            self.config = config
+            self._binding.config = config
             await self._stop_pump()
             await self._clear_overlay()
             self._restart_pump()
 
     async def pause(self) -> None:
         async with self._change:
-            if not self._paused and not self._closed:
-                self._paused = True
+            if not self._binding.paused and not self._closed:
+                self._binding.paused = True
                 self._binding.interrupt("yield", new_share=True)
                 await self._stop_pump()
                 await self._clear_overlay()
 
     async def resume(self) -> None:
         async with self._change:
-            if self._paused and not self._closed:
-                self._paused = False
+            if self._binding.paused and not self._closed:
+                self._binding.paused = False
                 self._restart_pump()
 
     async def yield_control(self) -> None:
         """Return control to the human while continuing to share the desktop in guide mode."""
         async with self._change:
             self._binding.interrupt("yield")
-            self._binding.mode = "guide"
-            self.config = replace(self.config, mode="guide")
+            self._binding.config = replace(self.config, mode="guide")
             await self._clear_overlay()
 
     async def _barge_in(self) -> None:
@@ -421,6 +503,7 @@ class LiveDesktopController:
         async with self._change:
             if not self._closed:
                 self._closed = True
+                self._binding.paused = True
                 self._binding.interrupt("stopped", new_share=True)
                 await self._stop_pump()
                 await self._binding.gate.drain()
