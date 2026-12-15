@@ -416,6 +416,7 @@ class LiveDesktopController:
         overlay = context._run_capability(OVERLAY_CAPABILITY_ID)
         if isinstance(overlay, _OverlayRunCapability):
             self._binding.overlay = overlay
+            overlay.updates_paused = self._binding.paused
         await self._restart_pump()
 
     async def _restart_pump(self) -> None:

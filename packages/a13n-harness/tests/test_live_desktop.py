@@ -780,6 +780,30 @@ async def test_overlay_without_capture_binds_share_and_rejects_updates_until_res
     ]
 
 
+async def test_overlay_stays_paused_when_live_session_opens_during_takeover():
+    model = _Model(supports_image_input=False)
+    stream = _executable(overlay=True).live(model=model, desktop=LiveDesktopConfig(mount="desktop"))
+    desktop = stream.desktop
+    assert desktop is not None
+    await desktop.pause()
+    async with stream, asyncio.timeout(5):
+        args = '{"upsert":[{"id":"point","kind":"point","x":100,"y":200}]}'
+        denied = await _call(model, "overlay_set", args, call_id="paused")
+        assert not json.loads(denied.output)["ok"]
+        await desktop.resume()
+        accepted = await _call(model, "overlay_set", args, call_id="resumed")
+        assert json.loads(accepted.output)["ok"]
+        events = await _finish(stream)
+    snapshots = [
+        item.event.payload
+        for item in events
+        if isinstance(item, HarnessEvent)
+        and isinstance(item.event, CapabilityEvent)
+        and item.event.kind == "a13n.desktop.overlay"
+    ]
+    assert snapshots and all(snap.target.mount == "desktop" for snap in snapshots)
+
+
 async def test_native_tool_call_dispatches_batch_with_typed_steps():
     computer = _ScreenComputer("desktop")
     model = _Model(supports_image_input=True)
