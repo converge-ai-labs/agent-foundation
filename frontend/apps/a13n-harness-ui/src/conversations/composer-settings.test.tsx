@@ -390,7 +390,7 @@ it("keeps saved ACP option mutations mounted across subpage navigation and resol
   } as unknown as Transport;
 
   function Harness() {
-    const options = useAcpOptions("thread-acp", true, false, "acp-agy", "c1");
+    const options = useAcpOptions("thread-acp", true, false, "acp-agy");
     const modelOpt = options.data?.find((item) => item.id === "model");
     return (
       <ThreadRunChoices
@@ -411,7 +411,6 @@ it("keeps saved ACP option mutations mounted across subpage navigation and resol
             active={false}
             agentId="acp-agy"
             preset="antigravity"
-            continuation="c1"
             options={options}
           />
         }
@@ -498,7 +497,7 @@ it("shows a loading indicator on the ACP trigger while externalLoading is active
     loading?: boolean;
     quotaAlert?: string;
   }) {
-    const change = useAcpOptionChange("thread-scope", active, agentId, "c1");
+    const change = useAcpOptionChange("thread-scope", active, agentId);
     return (
       <>
         <ThreadRunChoices

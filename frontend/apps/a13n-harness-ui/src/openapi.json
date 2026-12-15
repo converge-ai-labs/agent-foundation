@@ -13112,6 +13112,22 @@
             ],
             "title": "Value"
           },
+          "value_known": {
+            "type": "boolean",
+            "title": "Value Known",
+            "default": true
+          },
+          "value_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value Label"
+          },
           "choices": {
             "items": {
               "$ref": "#/components/schemas/AcpOptionValue"
@@ -37377,6 +37393,7 @@
               "thread_links",
               "acp_commands",
               "acp_options",
+              "acp_catalog_reset",
               "connector_offers",
               "draft",
               "inbox",

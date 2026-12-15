@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,8 +45,13 @@ if TYPE_CHECKING:
 
 # A short grace period for peers that publish their model selector after session setup.
 MODEL_OPTION_GRACE_SECONDS = 0.5
-# A real prompt can wait longer for a required catalog before rejecting the Run.
-PROMPT_MODEL_OPTION_GRACE_SECONDS = 5.0
+# Let asynchronous option updates settle before declaring the catalog missing.
+PROMPT_MODEL_OPTION_GRACE_SECONDS = 3.0
+_CATALOG_RECOVERY_SECONDS = 60.0
+_CATALOG_ATTEMPT_SECONDS = 15.0
+_CATALOG_REOPEN_DELAYS = (0, 1, 2, 3)
+_CATALOG_SNAPSHOT_LIMIT = 64
+_CATALOG_SNAPSHOT_SECONDS = 900.0
 ACP_LOCAL_START_SECONDS = 30
 ACP_NPX_START_SECONDS = 180
 ACP_SESSION_SETUP_SECONDS = 60
@@ -53,7 +59,8 @@ ACP_RPC_SECONDS = 15
 ACP_CLOSE_SECONDS = 2
 IDLE_SESSION_LIMIT = 16
 PREVIEW_SESSION_LIMIT = 2
-_IDLE_SESSION_SECONDS = 300.0
+_IDLE_SESSION_SECONDS = 900.0
+_CatalogKey = tuple[str, str, str]
 
 
 class AcpCommand(SurfaceModel):
@@ -106,6 +113,8 @@ class AcpOption(SurfaceModel):
     description: str | None = None
     category: str | None = None
     value: str | bool
+    value_known: bool = True
+    value_label: str | None = None
     choices: tuple[AcpOptionValue, ...] = ()
 
     @property
@@ -287,6 +296,7 @@ async def open_local_acp(
     client: AcpEnvironmentClient | None = None,
     host_tools: AcpHostToolBridge | None = None,
     capabilities: schema.ClientCapabilities | None = None,
+    discovery: AcpModelDiscovery | None = None,
 ) -> AcpSessionRuntime:
     if availability == "missing":
         raise AcpError(
@@ -294,8 +304,15 @@ async def open_local_acp(
             "The ACP executable was not found on the Host. Check the command or install the CLI.",
         )
     npx = availability == "npx_fallback"
+    extended_start = npx and (discovery is None or discovery.attempt == 1)
+    start = monotonic()
+    timeout = (
+        ACP_NPX_START_SECONDS
+        if extended_start
+        else (discovery.remaining() if discovery is not None else ACP_LOCAL_START_SECONDS)
+    )
     try:
-        async with asyncio.timeout(ACP_NPX_START_SECONDS if npx else ACP_LOCAL_START_SECONDS):
+        async with asyncio.timeout(timeout):
             return await resources.enter_async_context(
                 AcpSessionRuntime.open(transport, client=client, host_tools=host_tools, capabilities=capabilities)
             )
@@ -310,15 +327,20 @@ async def open_local_acp(
         raise AcpError(
             "acp_launch_failed", "The ACP Agent could not start. Check the executable and arguments on the Host."
         ) from exc
+    finally:
+        if extended_start and discovery is not None:
+            discovery.extend_for_npx(monotonic() - start)
 
 
 @asynccontextmanager
-async def acp_session_deadline(*, enabled: bool = True) -> AsyncIterator[None]:
+async def acp_session_deadline(
+    *, enabled: bool = True, timeout: float = ACP_SESSION_SETUP_SECONDS
+) -> AsyncIterator[None]:
     if not enabled:
         yield
         return
     try:
-        async with asyncio.timeout(ACP_SESSION_SETUP_SECONDS):
+        async with asyncio.timeout(timeout):
             yield
     except TimeoutError as exc:
         raise AcpError(
@@ -355,13 +377,13 @@ def require_acp_model(
 ) -> None:
     if not runtime.connected:
         raise ConnectionError("The ACP option connection closed.")
+    if acp_model_needs_discovery(acp_options(runtime), preset):
+        discovery.log(runtime, preset, site, "acp_catalog_unavailable")
+        raise _MissingCatalog(retryable=False)
     model = _model_config_option(runtime)
-    if (model is not None or preset == "antigravity") and (model is None or _model_id(model.current_value) is None):
+    if model is not None and _model_id(model.current_value) is None:
         discovery.log(runtime, preset, site, "acp_model_unavailable")
-        raise AcpError(
-            "acp_model_unavailable",
-            "The ACP Agent has no model selected. Refresh its options or choose a model, then retry.",
-        )
+        raise AcpError("acp_model_unavailable", "The ACP Agent has no model selected. Choose a model before sending.")
 
 
 def _has_model_catalog(options: Sequence[AcpOption]) -> bool:
@@ -384,42 +406,114 @@ async def wait_for_model_catalog(runtime: AcpSessionRuntime, timeout: float | No
         raise ConnectionError("The ACP option connection closed.")
 
 
+def can_reopen_for_missing_catalog(
+    runtime: AcpSessionRuntime, *, channel: AcpChannel | None, saved_prompted: bool
+) -> bool:
+    if channel is not None or runtime.pending_context_reset:
+        return False
+    if not saved_prompted:
+        return True
+    peer = runtime.capabilities
+    sessions = peer.session_capabilities
+    return peer.load_session or (sessions is not None and sessions.resume is not None)
+
+
+class _PreviewDisconnected(ConnectionError):
+    """A reused preview disconnected before discovery finished."""
+
+
+class _MissingCatalog(AcpError):
+    def __init__(self, *, retryable: bool) -> None:
+        super().__init__(
+            "acp_catalog_unavailable",
+            "The ACP Agent did not provide a model catalog. Check the agent service or network.",
+        )
+        self.retryable = retryable
+
+
 @dataclass(slots=True)
 class AcpModelDiscovery:
-    """One admission's discovery budget and diagnostics, never shared across Runs."""
+    """One pre-prompt admission's catalog recovery budget."""
 
+    thread_id: str | None = None
+    run_id: str | None = None
     branch: str = "resident"
-    reopened: bool = False
-    waited: float = 0.0
+    attempt: int = field(init=False, default=0)
+    _deadline: float = field(init=False, default=0)
+    _attempt_deadline: float = field(init=False, default=0)
+
+    def remaining(self) -> float:
+        return max(0, min(self._deadline, self._attempt_deadline) - monotonic())
+
+    def extend_for_npx(self, elapsed: float) -> None:
+        self._deadline += elapsed
+        self._attempt_deadline += elapsed
+
+    async def open[T](self, stack: AsyncExitStack, prepare: Callable[[AsyncExitStack], Awaitable[T]]) -> T:
+        self._deadline = monotonic() + _CATALOG_RECOVERY_SECONDS
+        for self.attempt, delay in enumerate(_CATALOG_REOPEN_DELAYS, start=1):
+            if delay:
+                await asyncio.sleep(delay)
+            self._attempt_deadline = monotonic() + _CATALOG_ATTEMPT_SECONDS
+            try:
+                async with AsyncExitStack() as resources:
+                    result = await prepare(resources)
+                    await stack.enter_async_context(resources.pop_all())
+                    return result
+            except (_MissingCatalog, _PreviewDisconnected) as exc:
+                has_next = self.attempt < len(_CATALOG_REOPEN_DELAYS)
+                if (
+                    (isinstance(exc, _MissingCatalog) and not exc.retryable)
+                    or not has_next
+                    or monotonic() + _CATALOG_REOPEN_DELAYS[self.attempt] >= self._deadline
+                ):
+                    raise
+                get_logger(__name__).info(
+                    "acp_catalog_reopen",
+                    extra={
+                        "thread_id": self.thread_id,
+                        "run_id": self.run_id,
+                        "attempt": self.attempt,
+                        "open_method": self.branch,
+                        "retire_reason": "catalog_missing" if isinstance(exc, _MissingCatalog) else "disconnected",
+                    },
+                )
+        raise AssertionError("unreachable catalog recovery state")
 
     def log(self, runtime: AcpSessionRuntime, preset: AcpAgentPreset, site: str, event: str) -> None:
         model = next((option for option in acp_options(runtime) if option.is_model), None)
         get_logger(__name__).info(
             event,
             extra={
-                "branch": self.branch,
+                "thread_id": self.thread_id,
+                "run_id": self.run_id,
+                "attempt": self.attempt,
+                "open_method": self.branch,
                 "guard_site": site,
                 "preset": preset,
-                "has_model_selector": model is not None,
                 "current_model_present": acp_current_model_id(runtime) is not None,
                 "choices_count": len(model.choices) if model else 0,
-                "wait_ms": round(self.waited * 1000),
-                "reopened": self.reopened,
-                "connected": runtime.connected,
             },
         )
 
-    async def wait(self, runtime: AcpSessionRuntime, preset: AcpAgentPreset, *, prompt: bool) -> None:
-        start = monotonic()
-        # Probe optional selectors briefly; only required, incomplete catalogs use the remaining prompt budget.
-        if not prompt or (preset != "antigravity" and _model_config_option(runtime) is None):
-            await wait_for_model_catalog(runtime)
-        if prompt and acp_model_needs_discovery(acp_options(runtime), preset):
-            remaining = PROMPT_MODEL_OPTION_GRACE_SECONDS - self.waited - (monotonic() - start)
-            await wait_for_model_catalog(runtime, max(0, remaining))
-        self.waited += monotonic() - start
-        if prompt and acp_model_needs_discovery(acp_options(runtime), preset):
-            self.log(runtime, preset, "discovery", "acp_model_discovery_timeout")
+    async def require_catalog(
+        self,
+        runtime: AcpSessionRuntime,
+        preset: AcpAgentPreset,
+        *,
+        channel: AcpChannel | None = None,
+        saved_prompted: bool = False,
+        probe_optional: bool = False,
+    ) -> None:
+        if probe_optional and not acp_model_needs_discovery(acp_options(runtime), preset):
+            await wait_for_model_catalog(runtime, min(MODEL_OPTION_GRACE_SECONDS, self.remaining()))
+        if acp_model_needs_discovery(acp_options(runtime), preset):
+            await wait_for_model_catalog(runtime, min(PROMPT_MODEL_OPTION_GRACE_SECONDS, self.remaining()))
+        if acp_model_needs_discovery(acp_options(runtime), preset):
+            self.log(runtime, preset, "discovery", "acp_catalog_missing")
+            raise _MissingCatalog(
+                retryable=can_reopen_for_missing_catalog(runtime, channel=channel, saved_prompted=saved_prompted)
+            )
 
 
 def acp_display_option_ids(options: Sequence[AcpOption]) -> dict[Literal["model", "thinking"], str]:
@@ -484,6 +578,7 @@ async def apply_acp_options(
     defaults: Mapping[str, str | bool],
     overrides: Mapping[str, str | bool],
     strict: frozenset[str],
+    discovery: AcpModelDiscovery | None = None,
 ) -> None:
     desired = {**defaults, **overrides}
     options = {option.id: option for option in acp_options(runtime)}
@@ -500,9 +595,14 @@ async def apply_acp_options(
             if option.value == value:
                 continue
             try:
-                async with asyncio.timeout(ACP_RPC_SECONDS):
+                timeout = min(ACP_RPC_SECONDS, discovery.remaining()) if discovery is not None else ACP_RPC_SECONDS
+                async with asyncio.timeout(timeout):
                     await runtime.set_config_option(key, value)
             except (AcpError, RequestError, TimeoutError) as exc:
+                if discovery is not None and isinstance(exc, TimeoutError):
+                    raise
+                if isinstance(exc, AcpError) and exc.code == "acp_auth_required":
+                    raise
                 if not runtime.connected:
                     raise ConnectionError("The ACP option connection closed.") from exc
                 error = exc
@@ -531,15 +631,20 @@ def _peer_model(runtime: AcpSessionRuntime) -> AcpOptionValue | None:
 @dataclass(slots=True)
 class _Resident:
     digest: str
-    options_scope: str
+    catalog_key: _CatalogKey
     runtime: AcpSessionRuntime
     host_tools: AcpHostToolBridge
     resources: AsyncExitStack
     schedule_tools: bool = False
+    catalog_generation: int = 0
     unrestored_options: frozenset[str] = frozenset()
     settled: bool = False
     observe_extension: PeerExtensionObserver | None = None
     usage_coverage: PeerUsageCoverage | None = None
+
+    @property
+    def options_scope(self) -> str:
+        return self.catalog_key[1]
 
     @property
     def recoverable(self) -> bool:
@@ -558,9 +663,20 @@ class _ThreadSession:
     resident: _Resident | None = None
     last_used: float = field(default_factory=monotonic)
 
-    async def retire(self) -> None:
+    async def retire(self, reason: str, discovery: AcpModelDiscovery) -> None:
         if self.resident is not None:
             resident, self.resident = self.resident, None
+            get_logger(__name__).info(
+                "acp_session_retired",
+                extra={
+                    "thread_id": discovery.thread_id,
+                    "run_id": discovery.run_id,
+                    "attempt": discovery.attempt,
+                    "open_method": discovery.branch,
+                    "retire_reason": reason,
+                    "last_used_age": round(monotonic() - self.last_used, 2),
+                },
+            )
             await resident.resources.aclose()
 
 
@@ -571,20 +687,21 @@ class _PreviewResident:
     applied: dict[str, str | bool] = field(default_factory=dict)
     peer_model: AcpOptionValue | None = None
     needs_reset: bool = False
+    baseline: bool = False
 
-    async def reset(self, setup: AcpSessionSetup) -> bool:
+    async def reset(self, setup: AcpSessionSetup, discovery: AcpModelDiscovery) -> bool:
         try:
-            async with asyncio.timeout(ACP_CLOSE_SECONDS):
+            async with asyncio.timeout(min(ACP_CLOSE_SECONDS, discovery.remaining())):
                 if not await self.runtime.close_session():
                     return False
-        except (AcpError, RequestError, OSError):
-            return False
-        async with acp_session_deadline():
-            try:
+            async with acp_session_deadline(timeout=discovery.remaining()):
                 await self.runtime.open_session(setup)
-                await wait_for_model_catalog(self.runtime)
-            except (AcpError, RequestError, OSError):
-                return False
+        except AcpError as exc:
+            if exc.code in {"acp_auth_required", "acp_option_invalid", "acp_session_setup_timeout"}:
+                raise
+            return False
+        except (RequestError, OSError):
+            return False
         self.applied.clear()
         self.peer_model = _peer_model(self.runtime)
         self.needs_reset = False
@@ -615,20 +732,114 @@ class _PreviewSession:
                 await resident.resources.aclose()
 
 
+def _catalog_key(resource: AcpAgentResource, cwd: str) -> _CatalogKey:
+    return resource.id, acp_options_scope(resource, cwd), canonical_digest(resource.default_options)
+
+
+def _catalog_schema(options: Sequence[AcpOption]) -> tuple[AcpOption, ...]:
+    return tuple(
+        option.model_copy(update={"value": False if isinstance(option.value, bool) else "", "value_known": False})
+        for option in options
+    )
+
+
 class AcpSessions:
-    """Own separate resident connections for Threads and new-chat previews."""
+    """Own resident connections and share only read-only catalog metadata."""
 
     def __init__(self, on_options_change: Callable[[str | None], None] | None = None) -> None:
         self._threads: dict[str, _ThreadSession] = {}
-        self._previews: dict[tuple[str, str], _PreviewSession] = {}
+        self._previews: dict[_CatalogKey, _PreviewSession] = {}
+        self._catalogs: OrderedDict[tuple[_CatalogKey, str | None], tuple[float, tuple[AcpOption, ...]]] = OrderedDict()
+        self._catalog_loads: dict[tuple[_CatalogKey, str | None], asyncio.Task[tuple[AcpOption, ...]]] = {}
+        self._catalog_generation = 0
         self._on_options_change = on_options_change
         self._closed = False
 
+    def _remember_catalog(
+        self, key: _CatalogKey, options: tuple[AcpOption, ...], generation: int, *, baseline: bool = False
+    ) -> None:
+        if generation != self._catalog_generation or not _has_model_catalog(options):
+            return
+        model = next(option for option in options if option.is_model)
+        schema = _catalog_schema(options)
+        expires = monotonic() + _CATALOG_SNAPSHOT_SECONDS
+        model_id = _model_id(model.value)
+        if model_id is not None:
+            slot = (key, canonical_digest(model_id))
+            self._catalogs[slot] = (expires, schema)
+            self._catalogs.move_to_end(slot)
+        if baseline:
+            self._catalogs[key, None] = (expires, schema)
+            self._catalogs.move_to_end((key, None))
+        while len(self._catalogs) > _CATALOG_SNAPSHOT_LIMIT:
+            self._catalogs.popitem(last=False)
+
+    def _cached_catalog(self, key: _CatalogKey, model: str | None) -> tuple[AcpOption, ...] | None:
+        slot = (key, canonical_digest(model) if model is not None else None)
+        if (cached := self._catalogs.get(slot)) is not None and cached[0] > monotonic():
+            self._catalogs.move_to_end(slot)
+            return cached[1]
+        self._catalogs.pop(slot, None)
+        return None
+
+    async def catalog_options(
+        self, resource: AcpAgentResource, cwd: str, saved: AcpSessionState | None
+    ) -> tuple[AcpOption, ...]:
+        key = _catalog_key(resource, cwd)
+        model_key = saved.display_option_ids.get("model", "model") if saved else "model"
+        model = _model_id(saved.options.get(model_key, "")) if saved else None
+        options = self._cached_catalog(key, model)
+        if options is None:
+            slot = (key, canonical_digest(model) if model is not None else None)
+            load = self._catalog_loads.get(slot)
+            if load is None:
+
+                async def discover() -> tuple[AcpOption, ...]:
+                    try:
+                        preview = await self.preview_options(
+                            resource, cwd, saved_model=(model_key, model) if model is not None else None
+                        )
+                        return _catalog_schema(preview.options)
+                    finally:
+                        if self._catalog_loads.get(slot) is asyncio.current_task():
+                            del self._catalog_loads[slot]
+
+                load = self._catalog_loads[slot] = asyncio.create_task(discover())
+                # A disconnected waiter must neither cancel discovery nor leave its error unobserved.
+                load.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
+            try:
+                options = await asyncio.shield(load)
+            except asyncio.CancelledError:
+                caller = asyncio.current_task()
+                if not load.cancelled() or (caller is not None and caller.cancelling()):
+                    raise
+                raise HarnessUiError("The ACP preview configuration changed.", code="acp_session_unavailable") from None
+        if saved is None:
+            return options
+        return tuple(
+            option.model_copy(
+                update={
+                    "value": saved.options[option.id],
+                    "value_known": True,
+                    "value_label": saved.option_labels.get(option.id),
+                }
+            )
+            if option.id in saved.options
+            else option
+            for option in options
+        )
+
     async def preview_options(
-        self, resource: AcpAgentResource, cwd: str, request: AcpOptionPreviewChange | None = None
+        self,
+        resource: AcpAgentResource,
+        cwd: str,
+        request: AcpOptionPreviewChange | None = None,
+        *,
+        saved_model: tuple[str, str] | None = None,
     ) -> AcpOptionsPreview:
         scope = acp_options_scope(resource, cwd)
-        key = (scope, canonical_digest(resource.default_options))
+        key = _catalog_key(resource, cwd)
+        generation = self._catalog_generation
         selection = request.selection if request is not None else None
         change = request.change if request is not None else None
         if (selection is not None and selection.scope != scope) or (change is not None and selection is None):
@@ -640,8 +851,8 @@ class AcpSessions:
         setup = AcpSessionSetup(cwd=cwd)
 
         while True:
-            if self._closed:
-                raise HarnessUiError("The ACP session owner is closed.", code="acp_session_unavailable")
+            if self._closed or generation != self._catalog_generation:
+                raise HarnessUiError("The ACP preview configuration changed.", code="acp_session_unavailable")
             entry = self._previews.setdefault(key, _PreviewSession())
             try:
                 async with entry.use():
@@ -650,23 +861,26 @@ class AcpSessions:
                     if self._previews.get(key) is not entry:
                         continue
                     try:
-                        result = await self._read_preview(entry, scope, resource, setup, target, change)
+                        result = await self._read_preview(
+                            entry, key, resource, setup, target, change, generation, saved_model
+                        )
                         if not _has_model_catalog(result.options):
                             await entry.retire()
                     except AcpError as exc:
                         resident = entry.resident
-                        if (
-                            exc.code != "acp_option_invalid"
-                            or resident is None
-                            or not _has_model_catalog(acp_options(resident.runtime))
-                        ):
+                        keep = (isinstance(exc, _MissingCatalog) and not exc.retryable) or (
+                            exc.code == "acp_option_invalid"
+                            and resident is not None
+                            and _has_model_catalog(acp_options(resident.runtime))
+                        )
+                        if not keep:
                             await entry.retire()
                         raise
                     except BaseException:
                         await entry.retire()
                         raise
                     finally:
-                        if entry.resident is None:
+                        if entry.resident is None and self._previews.get(key) is entry:
                             del self._previews[key]
                         else:
                             entry.last_used = monotonic()
@@ -680,92 +894,118 @@ class AcpSessions:
     async def _read_preview(
         self,
         entry: _PreviewSession,
-        scope: str,
+        key: _CatalogKey,
         resource: AcpAgentResource,
         setup: AcpSessionSetup,
         target: dict[str, str | bool],
         change: AcpOptionChange | None,
+        generation: int,
+        saved_model: tuple[str, str] | None,
     ) -> AcpOptionsPreview:
         def make_client() -> AcpEnvironmentClient:
             def options_changed() -> None:
                 current = entry.resident
                 if (
-                    self._on_options_change is not None
-                    and current is not None
+                    current is not None
                     and current.runtime.client is client
                     and current.runtime.session_idle
                     and not entry.lock.locked()
                 ):
-                    self._on_options_change(None)
+                    self._remember_catalog(key, acp_options(current.runtime), generation, baseline=current.baseline)
+                    if self._on_options_change is not None:
+                        self._on_options_change(None)
 
             client = AcpEnvironmentClient(on_config_options_change=options_changed)
             return client
 
         defaults = resource.default_options
-        desired = {**defaults, **target}
-        while True:
-            resident = entry.resident
-            if resident is not None:
-                model = next((option for option in acp_options(resident.runtime) if option.is_model), None)
-                # A changed model must see the merged options from a clean session when
-                # resource defaults may already have affected model-dependent settings.
-                changing_model = model is not None and model.id in target and target[model.id] != model.value
-                reusable = (
-                    not resident.needs_reset
-                    and not (defaults and changing_model)
-                    and all(desired.get(key) == value for key, value in resident.applied.items())
-                )
-                if not resident.runtime.connected or (not reusable and not await resident.reset(setup)):
-                    await entry.retire()
-                    resident = None
-            reused = resident is not None
+        overrides = dict([saved_model]) if saved_model is not None else target
+        desired = {**defaults, **overrides}
+        discovery = AcpModelDiscovery(branch="preview")
+
+        async def discover(resources: AsyncExitStack) -> AcpOptionsPreview:
+            current = entry.resident
             try:
-                if resident is None:
-                    async with AsyncExitStack() as resources:
-                        transport, availability = resolve_local_transport(resource, setup.cwd)
-                        runtime = await open_local_acp(resources, transport, availability, client=make_client())
-                        async with acp_session_deadline():
-                            await runtime.open_session(setup)
-                            await wait_for_model_catalog(runtime)
-                        resident = entry.resident = _PreviewResident(
-                            runtime, resources.pop_all(), peer_model=_peer_model(runtime)
-                        )
-                runtime = resident.runtime
+                probe_optional = True
+                if current is not None:
+                    model = next((option for option in acp_options(current.runtime) if option.is_model), None)
+                    # Reapply model-dependent defaults on a clean session after a model change.
+                    changing_model = model is not None and model.id in overrides and overrides[model.id] != model.value
+                    reusable = (
+                        not current.needs_reset
+                        and not (defaults and changing_model)
+                        and all(desired.get(key) == value for key, value in current.applied.items())
+                    )
+                    if not current.runtime.connected or (not reusable and not await current.reset(setup, discovery)):
+                        await entry.retire()
+                        current = None
+                    probe_optional = not reusable
+                if current is None:
+                    transport, availability = resolve_local_transport(resource, setup.cwd)
+                    runtime = await open_local_acp(
+                        resources, transport, availability, client=make_client(), discovery=discovery
+                    )
+                    async with acp_session_deadline(timeout=discovery.remaining()):
+                        await runtime.open_session(setup)
+                else:
+                    runtime = current.runtime
+                await discovery.require_catalog(runtime, resource.preset, probe_optional=probe_optional)
+                peer_model = _peer_model(runtime)
                 if desired:
                     model = next((option for option in acp_options(runtime) if option.is_model), None)
                     strict = frozenset({change.id}) if change and model and change.id == model.id else frozenset(target)
-                    resident.needs_reset = True
+                    if current is not None:
+                        current.needs_reset = True
                     try:
-                        await apply_acp_options(runtime, defaults=defaults, overrides=target, strict=strict)
-                    except AcpError as exc:
-                        # A cold catalog may still be discovering a saved option.
-                        options = acp_options(runtime)
-                        incomplete = acp_model_needs_discovery(options, resource.preset) or (
-                            not any(option.is_model for option in options)
-                            and not target.keys() <= {option.id for option in options}
+                        await apply_acp_options(
+                            runtime, defaults=defaults, overrides=overrides, strict=strict, discovery=discovery
                         )
-                        if exc.code != "acp_option_invalid" or change is not None or not incomplete:
+                    except AcpError as exc:
+                        if exc.code != "acp_option_invalid" or change is not None:
+                            raise
+                        options = acp_options(runtime)
+                        if acp_model_needs_discovery(options, resource.preset):
+                            await discovery.require_catalog(runtime, resource.preset)
+                        # An optional selector can arrive after the first preview read.
+                        if any(option.is_model for option in options) or target.keys() <= {
+                            option.id for option in options
+                        }:
                             raise
                 if not runtime.connected:
                     raise ConnectionError("The ACP preview connection closed.")
-                options = acp_options(runtime)
-                resident.applied = {item.id: item.value for item in options if desired.get(item.id) == item.value}
-                resident.needs_reset = False
-                return AcpOptionsPreview(
-                    scope=scope,
-                    options=options,
-                    commands=acp_commands(runtime) or (),
-                    selections={key: value for key, value in resident.applied.items() if key in target},
-                    peer_model=resident.peer_model,
-                )
-            except (RequestError, ConnectionError, OSError, TimeoutError) as exc:
+                if acp_model_needs_discovery(acp_options(runtime), resource.preset):
+                    await discovery.require_catalog(runtime, resource.preset)
+            except _MissingCatalog:
                 await entry.retire()
-                if not reused:
-                    raise HarnessUiError(
-                        "Could not read the external ACP options.", code="acp_session_unavailable"
-                    ) from exc
+                raise
+            except (RequestError, OSError) as exc:
+                if current is not None and not current.runtime.connected:
+                    await entry.retire()
+                    raise _PreviewDisconnected() from exc
+                raise
 
-    async def prune_idle_previews(self, *, keep: tuple[str, str] | None = None) -> None:
+            if current is None:
+                current = entry.resident = _PreviewResident(runtime, resources.pop_all(), peer_model=peer_model)
+            options = acp_options(runtime)
+            current.applied = {item.id: item.value for item in options if desired.get(item.id) == item.value}
+            current.needs_reset = False
+            current.baseline = not overrides
+            self._remember_catalog(key, options, generation, baseline=current.baseline)
+            return AcpOptionsPreview(
+                scope=key[1],
+                options=options,
+                commands=acp_commands(runtime) or (),
+                selections={key: value for key, value in current.applied.items() if key in target},
+                peer_model=current.peer_model,
+            )
+
+        try:
+            async with AsyncExitStack() as resources:
+                return await discovery.open(resources, discover)
+        except (RequestError, OSError) as exc:
+            raise HarnessUiError("Could not read the external ACP options.", code="acp_session_unavailable") from exc
+
+    async def prune_idle_previews(self, *, keep: _CatalogKey | None = None) -> None:
         candidates = sorted(
             (entry.last_used, scope, entry)
             for scope, entry in self._previews.items()
@@ -777,7 +1017,7 @@ class AcpSessions:
             if self._previews.get(scope) is entry and not entry.users and entry.last_used == last_used:
                 await self.retire_preview(scope)
 
-    async def retire_preview(self, scope: tuple[str, str]) -> None:
+    async def retire_preview(self, scope: _CatalogKey) -> None:
         if (entry := self._previews.get(scope)) is not None:
             async with entry.use():
                 if self._previews.get(scope) is entry:
@@ -785,7 +1025,19 @@ class AcpSessions:
                     del self._previews[scope]
 
     async def clear_previews(self) -> None:
-        await asyncio.gather(*(self.retire_preview(scope) for scope in tuple(self._previews)))
+        self._catalog_generation += 1
+        self._catalogs.clear()
+        loads, self._catalog_loads = self._catalog_loads, {}
+        previews, self._previews = self._previews, {}
+        for load in loads.values():
+            load.cancel()
+
+        async def retire(entry: _PreviewSession) -> None:
+            async with entry.use():
+                await entry.retire()
+
+        await asyncio.gather(*loads.values(), return_exceptions=True)
+        await asyncio.gather(*(retire(entry) for entry in previews.values()))
 
     @asynccontextmanager
     async def lease(
@@ -797,64 +1049,42 @@ class AcpSessions:
         cwd: str,
         saved_session_id: str | None,
         saved_prompted: bool,
-        discovery: AcpModelDiscovery | None,
+        discovery: AcpModelDiscovery,
         channel: AcpChannel | None = None,
         interactive: bool = False,
         schedule_tools: bool = False,
     ) -> AsyncIterator[_Resident]:
         if self._closed:
             raise AcpError("acp_sessions_closed", "The ACP session owner is closed.")
+        key = _catalog_key(resource, cwd)
         entry = self._threads.setdefault(thread_id, _ThreadSession())
         async with entry.lock:
             if self._closed or self._threads.get(thread_id) is not entry:
                 raise AcpError("acp_session_retired", "The ACP session was retired before admission.")
             resident = entry.resident
-            if resident is not None and (
-                resident.digest != digest
-                or resident.runtime.session_id != saved_session_id
-                or not resident.runtime.connected
-                # A peer may cache the setup catalogue. Reopen to announce added
+            if resident is not None:
+                reason = None
+                if resident.digest != digest or resident.runtime.session_id != saved_session_id:
+                    reason = "session_mismatch"
+                elif not resident.runtime.connected:
+                    reason = "disconnected"
+                # The bridge does not advertise tools/list_changed. Reopen to announce added
                 # tools where possible; the bound Run scope handles removals.
-                or (schedule_tools and not resident.schedule_tools and (not saved_prompted or resident.recoverable))
-            ):
-                await entry.retire()
-                resident = None
-            if (
-                resident is not None
-                and discovery is not None
-                and acp_model_needs_discovery(acp_options(resident.runtime), resource.preset)
-            ):
-                existing = resident.runtime
-                try:
-                    await discovery.wait(existing, resource.preset, prompt=False)
-                except ConnectionError:
-                    await entry.retire()
+                elif schedule_tools and not resident.schedule_tools and (not saved_prompted or resident.recoverable):
+                    reason = "schedule_tools_added"
+                if reason is not None:
+                    await entry.retire(reason, discovery)
                     resident = None
-                else:
-                    peer = existing.capabilities
-                    sessions = peer.session_capabilities
-                    if (
-                        channel is None
-                        and not existing.pending_context_reset
-                        and (not saved_prompted or peer.load_session or (sessions and sessions.resume is not None))
-                        and acp_model_needs_discovery(acp_options(existing), resource.preset)
-                    ):
-                        discovery.reopened = True
-                        discovery.log(existing, resource.preset, "lease", "acp_model_resident_reopen")
-                        await entry.retire()
-                        resident = None
             if resident is None:
+                generation = self._catalog_generation
                 bridge = AcpHostToolBridge(())
 
                 def options_changed() -> None:
                     current = entry.resident
-                    if (
-                        self._on_options_change is not None
-                        and current is not None
-                        and current.runtime.client is client
-                        and current.runtime.session_idle
-                    ):
-                        self._on_options_change(thread_id)
+                    if current is not None and current.runtime.client is client:
+                        self._remember_catalog(key, acp_options(current.runtime), current.catalog_generation)
+                        if self._on_options_change is not None:
+                            self._on_options_change(thread_id)
 
                 async def extension_received(method: str, params: dict) -> None:
                     current = entry.resident
@@ -899,6 +1129,7 @@ class AcpSessions:
                             client=client,
                             host_tools=bridge,
                             capabilities=capabilities,
+                            discovery=discovery,
                         )
                     else:
                         runtime = await resources.enter_async_context(
@@ -908,21 +1139,30 @@ class AcpSessions:
                         )
                     resident = entry.resident = _Resident(
                         digest,
-                        acp_options_scope(resource, cwd),
+                        key,
                         runtime,
                         bridge,
                         resources.pop_all(),
                         schedule_tools=schedule_tools,
+                        catalog_generation=generation,
                     )
+            retire_reason = None
             try:
                 yield resident
             except BaseException as exc:
                 # A rejected attachment never reaches the peer. Other failures
                 # may have changed the external session, so retire the connection.
-                if not (isinstance(exc, AcpError) and exc.code == "acp_input_unsupported"):
-                    await entry.retire()
+                keep = (isinstance(exc, AcpError) and exc.code == "acp_input_unsupported") or (
+                    isinstance(exc, _MissingCatalog) and not exc.retryable
+                )
+                if not keep:
+                    retire_reason = "catalog_missing" if isinstance(exc, _MissingCatalog) else "failed"
                 raise
             finally:
+                if resident.runtime.connected:
+                    self._remember_catalog(key, acp_options(resident.runtime), resident.catalog_generation)
+                if retire_reason is not None:
+                    await entry.retire(retire_reason, discovery)
                 resident.observe_extension = None
                 entry.last_used = monotonic()
 
@@ -938,7 +1178,7 @@ class AcpSessions:
         entry = self._threads.get(thread_id)
         return entry is not None and monotonic() - entry.last_used >= _IDLE_SESSION_SECONDS
 
-    async def retire_idle(self, thread_id: str, saved: AcpSessionState) -> bool:
+    async def retire_idle(self, thread_id: str, saved: AcpSessionState, *, force: bool = False) -> bool:
         entry = self._threads.get(thread_id)
         if entry is None or entry.lock.locked():
             return False
@@ -947,6 +1187,7 @@ class AcpSessions:
             if (
                 resident is None
                 or not resident.recoverable
+                or (not force and monotonic() - entry.last_used < _IDLE_SESSION_SECONDS)
                 or resident.digest != saved.digest
                 or resident.runtime.session_id != saved.session_id
                 # Session/new is used before the first prompt. A user-selected option
@@ -956,7 +1197,7 @@ class AcpSessions:
             ):
                 return False
             with CancelScope(shield=True):
-                await entry.retire()
+                await entry.retire("idle", AcpModelDiscovery(thread_id))
                 if self._threads.get(thread_id) is entry:
                     del self._threads[thread_id]
             return True
@@ -1048,6 +1289,7 @@ class AcpSessions:
                 resident.runtime.client.clear_context_window()
             resident.unrestored_options = frozenset() if option.is_model else resident.unrestored_options - {change.id}
             resident.settled = settled
+            self._remember_catalog(resident.catalog_key, options, resident.catalog_generation)
             entry.last_used = monotonic()
             return options, resident.unrestored_options
 
@@ -1057,7 +1299,7 @@ class AcpSessions:
             async with entry.lock:
                 if self._threads.get(thread_id) is entry:
                     del self._threads[thread_id]
-                    await entry.retire()
+                    await entry.retire("explicit", AcpModelDiscovery(thread_id))
 
     async def close(self) -> None:
         self._closed = True

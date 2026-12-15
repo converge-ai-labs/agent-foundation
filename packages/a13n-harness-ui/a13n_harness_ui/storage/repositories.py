@@ -375,7 +375,8 @@ class ThreadRepository:
             return None
         return state
 
-    async def save_acp_state(self, thread_id: str, value: str) -> bool:
+    async def save_acp_state(self, thread_id: str, value: str) -> tuple[bool, bool]:
+        """Save the peer state and report changes to commands and display options."""
         async with transaction(self._sessions) as session:
             record = await session.get(ThreadRecord, thread_id)
             if record is None:
@@ -385,7 +386,12 @@ class ThreadRepository:
             # Title ownership belongs to the metadata transaction, not a Run snapshot.
             state["peer_title"] = previous.get("peer_title")
             record.acp_state_json = json.dumps(state)
-            return state.get("commands", []) != previous.get("commands", [])
+            commands_changed = state.get("commands", []) != previous.get("commands", [])
+            options_changed = any(
+                state.get(key, {}) != previous.get(key, {})
+                for key in ("options", "option_labels", "display_option_ids")
+            )
+            return commands_changed, options_changed
 
     async def external_context(self, thread_id: str) -> ExternalContext:
         """Read a detached latest value without loading or changing a checkpoint."""

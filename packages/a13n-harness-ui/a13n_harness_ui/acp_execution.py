@@ -7,6 +7,7 @@ import json
 import os
 from base64 import b64encode
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -73,6 +74,7 @@ from pydantic_ai.usage import RunUsage
 from a13n_harness_ui.acp_inputs import AcpInputs
 from a13n_harness_ui.acp_peer_display import PeerToolDisplay, peer_cost, profile_enabled, usage_coverage
 from a13n_harness_ui.acp_sessions import (
+    ACP_RPC_SECONDS,
     AcpModelDiscovery,
     AcpSessions,
     AcpSessionState,
@@ -867,7 +869,8 @@ class AcpTurn(AbstractHarnessPlugin):
 
             group.start_soon(lambda: watch(steer_cancel, steering=True))
             if restart is not None:
-                group.start_soon(lambda: watch(restart.pause_requested, steering=False))
+                pause_requested = restart.pause_requested
+                group.start_soon(lambda: watch(pause_requested, steering=False))
             try:
                 response = await prompt_task
             except asyncio.CancelledError:
@@ -1017,31 +1020,27 @@ class AcpTurn(AbstractHarnessPlugin):
             if self.on_skill_catalog is not None:
                 self.on_skill_catalog(skill_catalog or BoundSkillCatalog(items=()))
 
-        discovery = AcpModelDiscovery()
-        async with self.sessions.lease(
-            thread_id=context.thread_id,
-            digest=self.digest,
-            resource=self.resource,
-            cwd=self.setup.cwd,
-            saved_session_id=saved_id,
-            saved_prompted=saved is not None and saved.prompted,
-            discovery=None if self.prewarm else discovery,
-            channel=self.channel,
-            interactive=self.inputs is not None and not context.unattended,
-            schedule_tools=any(isinstance(capability, ScheduleCapability) for capability in self.capabilities),
-        ) as resident:
+        discovery = AcpModelDiscovery(context.thread_id, context.run_id)
+        history = previous.message_history
+        quiet_call_id: str | None = None
+
+        async def prepare_peer(resources: AsyncExitStack) -> Callable[[], Awaitable[HarnessRunResult[str | None]]]:
+            resident = await resources.enter_async_context(
+                self.sessions.lease(
+                    thread_id=context.thread_id,
+                    digest=self.digest,
+                    resource=self.resource,
+                    cwd=self.setup.cwd,
+                    saved_session_id=saved_id,
+                    saved_prompted=saved is not None and saved.prompted,
+                    discovery=discovery,
+                    channel=self.channel,
+                    interactive=self.inputs is not None and not context.unattended,
+                    schedule_tools=any(isinstance(capability, ScheduleCapability) for capability in self.capabilities),
+                )
+            )
             runtime, bridge = resident.runtime, resident.host_tools
-            if not self.prewarm:
-                resident.settled = False
             peer = runtime.capabilities
-            session = peer.session_capabilities
-            if (
-                restart is not None
-                and not resuming
-                and not (peer.load_session or (session and session.resume is not None))
-            ):
-                restart.finished(context.thread_id)
-                restart = None
             prompt_capabilities = peer.prompt_capabilities or schema.PromptCapabilities()
             blocks, retained_user_items = self.build_prompt_blocks(
                 exchange.input.value, prompt_capabilities=prompt_capabilities
@@ -1054,7 +1053,6 @@ class AcpTurn(AbstractHarnessPlugin):
             completion_input = bool(retained_user_items) and all(
                 item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in retained_user_items
             )
-            history = previous.message_history
             messages = [*history, user_message] if user_message is not None and not completion_input else list(history)
             # The external agent runs its own model loop. This RunContext only
             # binds Host capabilities and never invokes a native model.
@@ -1071,7 +1069,6 @@ class AcpTurn(AbstractHarnessPlugin):
             # The peer discovers its catalog at session open, which can happen during
             # prewarm. Only a dispatched prompt binds the catalog for execution.
             quiet_tools: FunctionToolset[AgentContext] = FunctionToolset()
-            quiet_call_id: str | None = None
 
             @quiet_tools.tool
             async def finish_silently(ctx: RunContext[AgentContext]) -> dict[str, Any]:
@@ -1133,90 +1130,106 @@ class AcpTurn(AbstractHarnessPlugin):
                     toolsets = (*toolsets, questions_toolset)
             if self.ask_user_question_mode == "async" and not context.unattended:
                 capabilities = (*capabilities, AsyncUserInteractionCapability())
-            async with bridge.prepare(run_context, capabilities=capabilities, toolsets=toolsets) as scope:
-                if self.shell_review is not None and not self.prewarm:
-                    _bind_shell_review(binding, scope.context, interactions)
-                opened_fresh_session = False
-                resume_instructions: tuple[str, ...] = ()
-                opening_session = runtime.session_id is None
-                if opening_session:
-                    recovering = saved.session_id if saved is not None and saved.prompted else None
-                    opened_fresh_session = recovering is None
-                    workspace_guidance = await to_thread.run_sync(
-                        workspace_agents_instructions,
-                        self.resource.preset,
-                        self.setup.cwd,
-                        self.setup.additional_directories,
-                        runtime.initialization.agent_info,
+            scope = await resources.enter_async_context(
+                bridge.prepare(run_context, capabilities=capabilities, toolsets=toolsets)
+            )
+            if self.shell_review is not None and not self.prewarm:
+                _bind_shell_review(binding, scope.context, interactions)
+            opened_fresh_session = False
+            resume_instructions: tuple[str, ...] = ()
+            opening_session = runtime.session_id is None
+            if opening_session:
+                recovering = saved.session_id if saved is not None and saved.prompted else None
+                opened_fresh_session = recovering is None
+                workspace_guidance = await to_thread.run_sync(
+                    workspace_agents_instructions,
+                    self.resource.preset,
+                    self.setup.cwd,
+                    self.setup.additional_directories,
+                    runtime.initialization.agent_info,
+                )
+                skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset)
+                session_instructions = (
+                    _host_framing(await scope.tool_names()),
+                    *self.setup.instructions,
+                    *workspace_guidance,
+                    *(await scope.instructions()),
+                    *((skills_index,) if skills_index is not None else ()),
+                )
+                if restart_state is not None and restart_state.first_prompt_pending:
+                    # Some peers receive setup guidance only with the first
+                    # prompt. That prompt was never sent on the old connection.
+                    resume_instructions = session_instructions
+                discovery.branch = "new" if opened_fresh_session else "recovery"
+                async with acp_session_deadline(enabled=self.channel is None, timeout=discovery.remaining()):
+                    await runtime.open_session(
+                        AcpSessionSetup(
+                            cwd=self.setup.cwd,
+                            instructions=session_instructions,
+                            mcp_servers=self.setup.mcp_servers,
+                            additional_directories=self.setup.additional_directories,
+                        ),
+                        saved_session_id=recovering,
+                        discovery=scope,
                     )
-                    skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset)
-                    session_instructions = (
-                        _host_framing(await scope.tool_names()),
-                        *self.setup.instructions,
-                        *workspace_guidance,
-                        *(await scope.instructions()),
-                        *((skills_index,) if skills_index is not None else ()),
+            else:
+                discovery.branch = "resident"
+            await discovery.require_catalog(
+                runtime,
+                self.resource.preset,
+                channel=self.channel,
+                saved_prompted=saved is not None and saved.prompted,
+                probe_optional=opening_session,
+            )
+            if opening_session:
+                strict = saved.explicit_options if saved is not None and not self.prewarm else frozenset()
+                if opened_fresh_session and (saved is None or not saved.prompted):
+                    await apply_acp_options(
+                        runtime,
+                        defaults=self.resource.default_options,
+                        overrides=saved.options if saved is not None else {},
+                        strict=strict,
+                        discovery=discovery,
                     )
-                    if restart_state is not None and restart_state.first_prompt_pending:
-                        # Some peers receive setup guidance only with the first
-                        # prompt. That prompt was never sent on the old connection.
-                        resume_instructions = session_instructions
-                    async with acp_session_deadline(enabled=self.channel is None):
-                        await runtime.open_session(
-                            AcpSessionSetup(
-                                cwd=self.setup.cwd,
-                                instructions=session_instructions,
-                                mcp_servers=self.setup.mcp_servers,
-                                additional_directories=self.setup.additional_directories,
-                            ),
-                            saved_session_id=recovering,
-                            discovery=scope,
-                        )
-                        discovery.branch = "new" if opened_fresh_session else "recovery"
-                        discovery.waited = 0.0
-                        if (
-                            self.prewarm
-                            or acp_model_needs_discovery(acp_options(runtime), self.resource.preset)
-                            or (saved is not None and saved.options)
-                            or (opened_fresh_session and self.resource.default_options)
-                        ):
-                            await discovery.wait(runtime, self.resource.preset, prompt=not self.prewarm)
-                elif not self.prewarm and acp_model_needs_discovery(acp_options(runtime), self.resource.preset):
-                    await discovery.wait(runtime, self.resource.preset, prompt=True)
-                # Distinguish an incomplete catalog from a rejected explicit choice.
-                if not self.prewarm and acp_model_needs_discovery(acp_options(runtime), self.resource.preset):
-                    require_acp_model(runtime, self.resource.preset, discovery, "catalog")
-                if opening_session:
-                    strict = saved.explicit_options if saved is not None and not self.prewarm else frozenset()
-                    if opened_fresh_session and (saved is None or not saved.prompted):
+                elif saved is not None:
+                    if resuming:
+                        strict |= frozenset(key for key, value in saved.options.items() if value != "")
+                    if self.channel is None:
                         await apply_acp_options(
-                            runtime,
-                            defaults=self.resource.default_options,
-                            overrides=saved.options if saved is not None else {},
-                            strict=strict,
+                            runtime, defaults={}, overrides=saved.options, strict=strict, discovery=discovery
                         )
-                    elif saved is not None:
-                        if resuming:
-                            strict |= frozenset(key for key, value in saved.options.items() if value != "")
-                        if self.channel is None:
-                            await apply_acp_options(runtime, defaults={}, overrides=saved.options, strict=strict)
-                        else:
+                    else:
+                        async with asyncio.timeout(min(ACP_RPC_SECONDS, discovery.remaining())):
                             await runtime.restore_options(saved.options, strict=strict)
-                elif not self.prewarm and saved is not None:
-                    # Replay choices that prewarm could not apply, plus explicit first-turn selections.
-                    keys = resident.unrestored_options | saved.explicit_options
-                    if unbound_model_key(saved, runtime) is not None:
-                        keys = frozenset(saved.options)
-                    if keys:
-                        await apply_acp_options(
-                            runtime,
-                            defaults={},
-                            overrides={key: value for key, value in saved.options.items() if key in keys},
-                            strict=saved.explicit_options,
-                        )
-                    resident.unrestored_options = frozenset()
+            elif not self.prewarm and saved is not None:
+                # Replay choices that prewarm could not apply, plus explicit first-turn selections.
+                keys = resident.unrestored_options | saved.explicit_options
+                if unbound_model_key(saved, runtime) is not None:
+                    keys = frozenset(saved.options)
+                if keys:
+                    await apply_acp_options(
+                        runtime,
+                        defaults={},
+                        overrides={key: value for key, value in saved.options.items() if key in keys},
+                        strict=saved.explicit_options,
+                        discovery=discovery,
+                    )
+                resident.unrestored_options = frozenset()
+            if not self.prewarm:
+                require_acp_model(runtime, self.resource.preset, discovery, "options")
+
+            async def run_with_catalog() -> HarnessRunResult[str | None]:
+                nonlocal restart
                 if not self.prewarm:
-                    require_acp_model(runtime, self.resource.preset, discovery, "options")
+                    resident.settled = False
+                session = peer.session_capabilities
+                if (
+                    restart is not None
+                    and not resuming
+                    and not (peer.load_session or (session and session.resume is not None))
+                ):
+                    restart.finished(context.thread_id)
+                    restart = None
                 session_id = runtime.session_id
                 assert session_id is not None
                 commands = acp_commands(runtime)
@@ -1732,14 +1745,14 @@ class AcpTurn(AbstractHarnessPlugin):
                         self.runtime = None
                     commands = acp_commands(runtime)
                     final_options = acp_options(runtime)
-                    turn.session = turn.session.model_copy(
-                        update={
-                            "options": {option.id: option.value for option in final_options},
-                            "option_labels": acp_option_labels(final_options),
-                            "display_option_ids": acp_display_option_ids(final_options),
-                            "commands": commands if commands is not None else turn.session.commands,
-                        }
-                    )
+                    updates: dict[str, Any] = {"commands": commands} if commands is not None else {}
+                    if not acp_model_needs_discovery(final_options, self.resource.preset):
+                        updates.update(
+                            options={option.id: option.value for option in final_options},
+                            option_labels=acp_option_labels(final_options),
+                            display_option_ids=acp_display_option_ids(final_options),
+                        )
+                    turn.session = turn.session.model_copy(update=updates)
                     transcript.finish()
                     await publish()
                     cancelled = response.stop_reason == "cancelled"
@@ -1800,3 +1813,9 @@ class AcpTurn(AbstractHarnessPlugin):
                     _messages=tuple(messages),
                     _new_message_index=len(history),
                 )
+
+            return run_with_catalog
+
+        async with AsyncExitStack() as resources:
+            run = await discovery.open(resources, prepare_peer)
+            return await run()

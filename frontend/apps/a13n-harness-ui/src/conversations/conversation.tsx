@@ -68,7 +68,6 @@ import {
   acpOptionsKey,
   acpRunBlock,
   acpThinkingOption,
-  hasSelectableAcpModel,
   useAcpOptionChange,
   useAcpOptions,
 } from "./acp-options";
@@ -1123,15 +1122,10 @@ function ConversationContent({
     detail.data?.model_display?.model_id ?? savedExternalModel;
   const savedExternalThinking =
     detail.data?.model_display?.thinking_summary ?? undefined;
-  const optionsKey = acpOptionsKey(
-    threadId,
-    acpAgent,
-    detail.data?.continuation_id,
-  );
+  const acpCwd = thread?.configuration.local_roots?.[0];
+  const optionsKey = acpOptionsKey(threadId, acpAgent, acpCwd);
   const acpOptionsScope = JSON.stringify(optionsKey);
   const [acpPickerScope, setAcpPickerScope] = useState<string>();
-  useEffect(() => setAcpPickerScope(undefined), [acpOptionsScope]);
-  const acpPickerOpened = acpPickerScope === acpOptionsScope;
   const snapshotOperation = display.snapshot?.root_operation;
   const { savedFailure, settled, retainedFailure } = rootFailureState(
     observedOperation.data ??
@@ -1142,57 +1136,33 @@ function ConversationContent({
   );
   const failureCode = savedFailure?.code ?? retainedFailure?.error_code;
   const acpAuthFailure = failureCode === "acp_auth_required";
-  const acpModelFailure = failureCode === "acp_model_unavailable";
-  const acpSetupFailure = acpAuthFailure || acpModelFailure;
-  const acpFailureReceipt = acpSetupFailure
+  const acpFailureReceipt = acpAuthFailure
     ? savedFailure
       ? settled?.receipt.receipt_id
       : retainedFailure?.execution_id
     : undefined;
+  const failedCatalogReceipt =
+    failureCode === "acp_catalog_unavailable"
+      ? (settled?.receipt.receipt_id ??
+        retainedFailure?.execution_id ??
+        failureCode)
+      : null;
+  const pickerScope = JSON.stringify([acpOptionsScope, failedCatalogReceipt]);
+  const acpPickerOpened = acpPickerScope === pickerScope;
   const acpOptionsFetchEnabled =
     acpOptionsEnabled &&
     !acpActive &&
-    (!savedExternalModel ||
-      acpModelFailure ||
-      acpPickerOpened ||
-      queries.getQueryData(optionsKey) !== undefined);
+    (acpPickerOpened ||
+      (savedExternalModel
+        ? queries.getQueryData(optionsKey) !== undefined
+        : !failedCatalogReceipt));
   const acpOptions = useAcpOptions(
     threadId,
     acpOptionsFetchEnabled,
     acpActive,
     acpAgent,
-    detail.data?.continuation_id,
+    acpCwd,
   );
-  const modelRecoveryKey = acpModelFailure
-    ? JSON.stringify([acpOptionsScope, acpFailureReceipt])
-    : undefined;
-  // Query invalidation retains cached data. Track successful cache writes since
-  // observing this failure, without comparing browser and server timestamps.
-  const optionsRevision =
-    queries.getQueryState(optionsKey)?.dataUpdateCount ?? 0;
-  const [modelRecovery, setModelRecovery] = useState<{
-    key: string;
-    baseline: number;
-  }>();
-  const recovery =
-    modelRecovery?.key === modelRecoveryKey
-      ? modelRecovery
-      : modelRecoveryKey
-        ? { key: modelRecoveryKey, baseline: optionsRevision }
-        : undefined;
-  if (recovery !== modelRecovery) setModelRecovery(recovery);
-  const awaitingModelRecovery =
-    recovery !== undefined && optionsRevision <= recovery.baseline;
-  const refetchAcpOptions = acpOptions.refetch;
-  useEffect(() => {
-    if (acpOptionsFetchEnabled && awaitingModelRecovery)
-      void refetchAcpOptions({ cancelRefetch: false });
-  }, [
-    acpOptionsFetchEnabled,
-    awaitingModelRecovery,
-    recovery,
-    refetchAcpOptions,
-  ]);
   const ownerCanCompose = !guest && !readOnly && !thread?.archived;
   const modelOption = acpModelOption(acpOptions.data);
   const thinkingOption = acpThinkingOption(acpOptions.data);
@@ -1207,9 +1177,7 @@ function ConversationContent({
       ? acpAgent
       : undefined;
   const effectiveExternalModelId =
-    acpOptions.data !== undefined
-      ? acpBoundModelId(acpOptions.data)
-      : savedExternalModelId;
+    acpBoundModelId(acpOptions.data) ?? savedExternalModelId;
   const acpQuotaAlert = useAcpQuotaAlert(
     antigravityAgentId,
     effectiveExternalModelId,
@@ -1236,12 +1204,7 @@ function ConversationContent({
     modelRoute: selectedNativeModel?.route,
     active: acpActive,
   });
-  const acpChange = useAcpOptionChange(
-    threadId,
-    acpActive,
-    acpAgent,
-    detail.data?.continuation_id,
-  );
+  const acpChange = useAcpOptionChange(threadId, acpActive, acpAgent, acpCwd);
   const acpCommandsEnabled =
     !!acpAgent && !guest && !readOnly && !thread?.archived;
   const acpCommands = useQuery({
@@ -1488,20 +1451,14 @@ function ConversationContent({
             ?.name ??
           acpAgent ??
           "",
-        hasData:
-          !awaitingModelRecovery &&
-          (!!savedExternalModel || acpOptions.data !== undefined),
-        hasModel: !awaitingModelRecovery && !!effectiveExternalModelId,
+        hasData: !!savedExternalModel || acpOptions.data !== undefined,
+        hasModel: !!effectiveExternalModelId,
         modelOption,
-        preset: acpPreset,
         isFetching: acpOptions.isFetching,
         isError: acpOptions.isError,
         error: acpOptions.error,
-        connectionBlocked: owns(acpOptions.error),
-        onRetryLoad: () => void refetchAcpOptions({ cancelRefetch: false }),
         updating: acpChange.isPending,
         updateError: acpChange.error,
-        onRetryUpdate: acpChange.retry,
         onDismissUpdateError: acpChange.reset,
         acpAuthPath,
         t,
@@ -1563,13 +1520,13 @@ function ConversationContent({
         guest ||
         readOnly ||
         thread?.archived ||
-        (acpSetupFailure && !retryParts.length)
+        (acpAuthFailure && !retryParts.length)
           ? undefined
           : () => {
               if (!canSubmitNow()) return;
               void submitContinuation(draft, transport, threadId, {
                 captureAppContext: () => appContexts?.capture(threadId) ?? [],
-                retryParts: acpSetupFailure ? retryParts : undefined,
+                retryParts: acpAuthFailure ? retryParts : undefined,
               }).finally(reconcile);
             }
       }
@@ -2096,28 +2053,14 @@ function ConversationContent({
                     draft.submission.kind === "pending" ||
                     draft.submission.kind === "unknown"
                   }
-                  onExternalOptionsOpen={() => {
-                    setAcpPickerScope(acpOptionsScope);
-                    if (
-                      acpOptionsFetchEnabled &&
-                      !acpChange.isPending &&
-                      (!hasSelectableAcpModel(acpOptions.data) ||
-                        acpOptions.isStale ||
-                        acpOptions.isError)
-                    )
-                      void acpOptions.refetch({ cancelRefetch: false });
-                  }}
+                  onExternalOptionsOpen={() => setAcpPickerScope(pickerScope)}
                   externalLoading={acpBlock?.kind === "loading"}
                   externalModel={
-                    acpOptions.data !== undefined
-                      ? acpOptionLabel(modelOption, t("No model selected"))
-                      : savedExternalModel
+                    acpOptionLabel(modelOption) ?? savedExternalModel
                   }
                   externalModelId={effectiveExternalModelId}
                   externalThinking={
-                    acpOptions.data !== undefined
-                      ? acpOptionLabel(thinkingOption)
-                      : savedExternalThinking
+                    acpOptionLabel(thinkingOption) ?? savedExternalThinking
                   }
                   quotaAlert={acpQuotaAlert ?? codexQuotaAlert}
                   quota={
@@ -2142,9 +2085,9 @@ function ConversationContent({
                       active={acpActive}
                       agentId={acpAgent}
                       preset={acpPreset}
+                      cwd={acpCwd}
                       options={acpOptions}
                       change={acpChange}
-                      continuation={detail.data?.continuation_id}
                     />
                   }
                   onAgentChange={(value) => {

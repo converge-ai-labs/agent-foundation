@@ -10,7 +10,6 @@ import {
   AcpOptionFields,
   acpBoundModelId,
   acpModelOption,
-  hasSelectableAcpModel,
   acpOptionLabel,
   acpRunBlock,
   acpSelectedLabels,
@@ -428,8 +427,9 @@ function NewConversation({
     enabled: acpEnabled && !override,
     retry: false,
     refetchOnWindowFocus: false,
-    staleTime: ({ state }) =>
-      hasSelectableAcpModel(state.data?.options) ? Infinity : 0,
+    staleTime: Infinity,
+    retryOnMount: false,
+    refetchOnReconnect: false,
     queryFn: ({ signal }) =>
       result(
         transport.client.POST("/api/acp-agents/{agent_id}/options", {
@@ -445,8 +445,9 @@ function NewConversation({
     enabled: acpEnabled && !!override,
     retry: false,
     refetchOnWindowFocus: false,
-    staleTime: ({ state }) =>
-      hasSelectableAcpModel(state.data?.options) ? Infinity : 0,
+    staleTime: Infinity,
+    retryOnMount: false,
+    refetchOnReconnect: false,
     queryFn: override
       ? ({ signal }) =>
           result(
@@ -477,7 +478,6 @@ function NewConversation({
   const acpModel = acpModelOption(acp.data?.options);
   const acpModelId = acpBoundModelId(acp.data?.options);
   const acpReadError = resettingOverride ? null : acp.error;
-  const retryAcpOptions = () => void acp.refetch({ cancelRefetch: false });
   const acpChange = useMutation({
     mutationFn: ({
       change,
@@ -601,18 +601,11 @@ function NewConversation({
         hasData: acp.data !== undefined,
         hasModel: !!acpModelId && !resettingOverride,
         modelOption: acpModel,
-        preset: effectiveAgent?.preset,
         isFetching: acp.isFetching || resettingOverride,
         isError: !resettingOverride && acp.isError,
         error: acpReadError,
-        connectionBlocked: owns(acpReadError),
-        onRetryLoad: retryAcpOptions,
         updating: acpUpdating,
         updateError: acpUpdateError,
-        onRetryUpdate:
-          acpChangeMatches && acpChange.variables
-            ? () => acpChange.mutate(acpChange.variables!)
-            : undefined,
         onDismissUpdateError: () => acpChange.reset(),
         acpAuthPath,
         t,
@@ -1120,15 +1113,6 @@ function NewConversation({
                         default_model_id: null,
                         model_controls: {},
                       });
-                    }}
-                    onExternalOptionsOpen={() => {
-                      if (
-                        !convertedId &&
-                        !acpUpdating &&
-                        (acp.isError ||
-                          !hasSelectableAcpModel(acp.data?.options))
-                      )
-                        retryAcpOptions();
                     }}
                     externalLoading={acpBlock?.kind === "loading"}
                     externalModel={acpOptionLabel(

@@ -217,10 +217,19 @@ it("routes ACP option invalidations to the matching active queries without prewa
       receive({ kind: "acp_options", epoch: "epoch", sequence: 2 });
       await vi.advanceTimersByTimeAsync(216);
     });
-    expect(active.queryFn).toHaveBeenCalledTimes(3);
+    expect(active.queryFn).toHaveBeenCalledTimes(2);
     expect(override.queryFn).toHaveBeenCalledTimes(2);
     expect(preview.queryFn).toHaveBeenCalledOnce();
     expect(queries.getQueryState(preview.queryKey)?.isInvalidated).toBe(true);
+    expect(queries.getQueryState(idle.queryKey)?.isInvalidated).toBe(false);
+    expect(detail.queryFn).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      receive({ kind: "acp_catalog_reset", epoch: "epoch", sequence: 3 });
+      await vi.advanceTimersByTimeAsync(216);
+    });
+    expect(active.queryFn).toHaveBeenCalledTimes(3);
+    expect(override.queryFn).toHaveBeenCalledTimes(3);
     expect(idle.queryFn).toHaveBeenCalledOnce();
     expect(queries.getQueryState(idle.queryKey)?.isInvalidated).toBe(true);
     expect(detail.queryFn).toHaveBeenCalledTimes(2);

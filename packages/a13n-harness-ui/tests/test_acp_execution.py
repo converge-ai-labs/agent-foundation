@@ -18,6 +18,7 @@ import pytest
 from a13n_harness import HarnessBuilder
 from a13n_harness.acp import (
     AcpEnvironmentClient,
+    AcpError,
     AcpSessionRuntime,
     AcpSessionSetup,
     LocalStdioTransport,
@@ -42,6 +43,7 @@ from a13n_harness_ui.acp_sessions import (
     AcpOptionSelection,
     AcpSessions,
     AcpSessionState,
+    acp_options_scope,
     local_transport,
 )
 from a13n_harness_ui.acp_usage import estimate_acp_usage
@@ -352,6 +354,7 @@ class PreviewRuntime:
         self.model_ready = model_ready
         self.connected = True
         self.session_idle = True
+        self.pending_context_reset = False
         self.config_options: tuple[schema.SessionConfigOptionSelect, ...] = ()
 
     async def open_session(self, setup: AcpSessionSetup) -> None:
@@ -431,21 +434,106 @@ class NotifyingLock(asyncio.Lock):
         return await super().acquire()
 
 
-async def test_acp_preview_retires_empty_model_catalog_and_preserves_saved_choice(tmp_path, scripted_preview):
+async def test_acp_preview_reopens_when_the_catalog_is_missing(tmp_path, scripted_preview):
     sessions = AcpSessions()
     methods, runtimes, release_model = scripted_preview
     resource = _preview_resource("wait-for-model", "empty-model")
     cwd = str(tmp_path)
     try:
-        preview = await sessions.preview_options(resource, cwd)
-        request = AcpOptionPreviewChange(selection=_selection(preview.scope, model="b"))
-        incomplete = await sessions.preview_options(resource, cwd, request)
-        assert not incomplete.selections and not runtimes[-1].connected
-        assert next(option for option in incomplete.options if option.is_model).choices == ()
+        with pytest.raises(HarnessUiError) as missing:
+            await sessions.preview_options(resource, cwd)
+        assert missing.value.code == "acp_catalog_unavailable"
+        assert methods.count("initialize") == 4
+        assert all(not runtime.connected for runtime in runtimes)
         release_model.set()
-        recovered = await sessions.preview_options(resource, cwd, request)
-        assert recovered.selections == {"model": "b"}
-        assert methods.count("initialize") == 3
+        result = await sessions.preview_options(resource, cwd)
+        assert next(option for option in result.options if option.is_model).choices
+    finally:
+        await sessions.close()
+
+
+async def test_catalog_snapshot_singleflight_survives_cancelled_read(tmp_path, monkeypatch, scripted_preview):
+    methods, _, _ = scripted_preview
+    sessions = AcpSessions()
+    resource = _preview_resource()
+    cwd = str(tmp_path)
+    started, release = asyncio.Event(), asyncio.Event()
+    preview = sessions.preview_options
+
+    async def delayed_preview(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return await preview(*args, **kwargs)
+
+    monkeypatch.setattr(sessions, "preview_options", delayed_preview)
+    first = asyncio.create_task(sessions.catalog_options(resource, cwd, None))
+    try:
+        await started.wait()
+        second = asyncio.create_task(sessions.catalog_options(resource, cwd, None))
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+        assert {item.id: item.value for item in await second} == {"model": "", "mode": ""}
+        assert methods.count("initialize") == 1
+        assert await sessions.catalog_options(resource, cwd, None)
+        assert methods.count("initialize") == 1
+    finally:
+        await sessions.close()
+
+
+async def test_catalog_invalidation_replaces_preview_during_cleanup(tmp_path, monkeypatch, scripted_preview):
+    methods, runtimes, _ = scripted_preview
+    sessions = AcpSessions()
+    resource = _preview_resource("close-session")
+    cwd = str(tmp_path)
+    started = asyncio.Event()
+    original_wait = PreviewRuntime.wait_for_config_options
+
+    async def block_reused_preview(runtime, predicate, timeout):
+        if runtime is runtimes[0]:
+            started.set()
+            await asyncio.Future()
+        await original_wait(runtime, predicate, timeout)
+
+    try:
+        # A selected preview seeds only its model variant. The default catalog still needs discovery.
+        await sessions.preview_options(
+            resource, cwd, AcpOptionPreviewChange(selection=_selection(acp_options_scope(resource, cwd), model="b"))
+        )
+        monkeypatch.setattr(PreviewRuntime, "wait_for_config_options", block_reused_preview)
+        reader = asyncio.create_task(sessions.catalog_options(resource, cwd, None))
+        async with asyncio.timeout(2):
+            await started.wait()
+        await asyncio.gather(sessions.clear_previews(), sessions.preview_options(resource, cwd))
+        with pytest.raises(HarnessUiError) as invalidated:
+            await reader
+        assert invalidated.value.code == "acp_session_unavailable"
+        assert not runtimes[0].connected and runtimes[1].connected
+        assert await sessions.catalog_options(resource, cwd, None)
+        assert methods.count("initialize") == 2
+    finally:
+        await sessions.close()
+
+
+async def test_acp_preview_reset_propagates_auth_required(tmp_path, monkeypatch, scripted_preview):
+    methods, _, _ = scripted_preview
+    sessions = AcpSessions()
+    resource = _preview_resource("close-session")
+    cwd = str(tmp_path)
+    try:
+        await sessions.preview_options(
+            resource, cwd, AcpOptionPreviewChange(selection=_selection(acp_options_scope(resource, cwd), model="b"))
+        )
+
+        async def require_auth(_runtime, _setup):
+            raise AcpError("acp_auth_required", "Sign in again.")
+
+        monkeypatch.setattr(PreviewRuntime, "open_session", require_auth)
+        with pytest.raises(HarnessUiError) as rejected:
+            await sessions.preview_options(resource, cwd)
+        assert rejected.value.code == "acp_auth_required"
+        assert methods.count("initialize") == 1
     finally:
         await sessions.close()
 
@@ -564,7 +652,7 @@ async def test_acp_preview_falls_back_to_fresh_connection(tmp_path: Path, script
                     resource, cwd, AcpOptionPreviewChange(selection=_selection(base.scope, model="a"))
                 )
             ).selections == {"model": "a"}
-            retired = sessions._previews[base.scope, canonical_digest({})].resident
+            retired = sessions._previews[resource.id, base.scope, canonical_digest({})].resident
             assert retired is not None
             if failure == "disconnected":
                 runtimes[-1].connected = False
@@ -599,7 +687,7 @@ async def test_acp_preview_pruning_does_not_wait_on_queued_read(
 
     try:
         a, b = [await sessions.preview_options(resource, str(path)) for path in paths[:2]]
-        entry = sessions._previews[a.scope, canonical_digest({})]
+        entry = sessions._previews[resource.id, a.scope, canonical_digest({})]
         lock = entry.lock = NotifyingLock()
         monkeypatch.setattr(sessions, "_read_preview", gated_read)
         async with asyncio.timeout(10), asyncio.TaskGroup() as group:
@@ -616,7 +704,7 @@ async def test_acp_preview_pruning_does_not_wait_on_queued_read(
             release[3].set()
             assert await second_a == a
             release[2].set()
-        assert sessions._previews[a.scope, canonical_digest({})] is entry
+        assert sessions._previews[resource.id, a.scope, canonical_digest({})] is entry
     finally:
         await sessions.close()
 
@@ -673,7 +761,7 @@ async def test_acp_auth_and_configuration_changes_clear_preview_residents(tmp_pa
         assert len(sessions._previews) == 1
         async with app.summary_events() as events, asyncio.timeout(10):
             assert (await app.acp_auth(resource.id, AcpAuthRequest(action="logout"))).state == "logout_completed"
-            while (event := await events.receive()).kind != "acp_options":
+            while (event := await events.receive()).kind != "acp_catalog_reset":
                 pass
             assert event.thread_id is None
             assert not sessions._previews
@@ -684,7 +772,7 @@ async def test_acp_auth_and_configuration_changes_clear_preview_residents(tmp_pa
         assert not sessions._previews
 
 
-async def test_acp_default_options_only_seed_fresh_sessions_across_configuration_changes(tmp_path: Path) -> None:
+async def test_acp_default_options_only_seed_fresh_sessions_across_configuration_changes(tmp_path, monkeypatch):
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.cli import CliRequest
     from a13n_harness_ui.interactive.backend import SessionBackend
@@ -721,13 +809,14 @@ async def test_acp_default_options_only_seed_fresh_sessions_across_configuration
         initial = {"model": "b", "reasoning_effort": "high", "mode": "plan"}
         catalog = await app.acp_agent_options("acp-fixture", "project-main")
         warm = await app.create_thread(defaults=defaults)
-        assert {opt.id: opt.value for opt in await app.acp_options(warm.thread_id)} == initial
+        assert {opt.id for opt in await app.acp_options(warm.thread_id)} == initial.keys()
+        assert await app._store.threads.acp_state(warm.thread_id) is None
         await prompt(warm.thread_id)
         original = await saved(warm.thread_id)
         assert original.prompted and original.options == initial
 
         unprompted = await app.create_thread(defaults=defaults)
-        await app.acp_options(unprompted.thread_id)
+        await app.acp_options(unprompted.thread_id, AcpOptionChange(id="mode", value="plan"))
         assert (await saved(unprompted.thread_id)).options == initial
         await app._acp_sessions.retire(unprompted.thread_id)
 
@@ -748,7 +837,7 @@ async def test_acp_default_options_only_seed_fresh_sessions_across_configuration
         async with app.summary_events() as events, asyncio.timeout(10):
             definition.write_text(json.dumps(updated))
             await app.reload_configuration()
-            while (event := await events.receive()).kind != "acp_options":
+            while (event := await events.receive()).kind != "acp_catalog_reset":
                 pass
             assert event.thread_id is None
         assert (await app.acp_agent_options("acp-fixture", "project-main")).scope == catalog.scope
@@ -773,9 +862,17 @@ async def test_acp_default_options_only_seed_fresh_sessions_across_configuration
         await prompt(fresh.thread_id)
         assert (await saved(fresh.thread_id)).options == {"model": "a", "reasoning_effort": "low", "mode": "chat"}
 
+        changed = Mock()
+        monkeypatch.setattr(app._root_runs._executor, "_publish_acp_options", changed)
+        await prompt(fresh.thread_id)
+        changed.assert_not_called()
+        await app.acp_options(fresh.thread_id, AcpOptionChange(id="model", value="b"))
+        changed.assert_called_once_with(fresh.thread_id)
 
-@pytest.mark.parametrize("case", ["cold", "prewarmed", "explicit", "explicit-empty"])
-async def test_antigravity_missing_model_blocks_prompt_and_recovers(tmp_path, monkeypatch, case):
+
+async def test_antigravity_recovers_before_first_prompt_and_preserves_state_when_recovery_exhausts(
+    tmp_path, monkeypatch
+):
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
@@ -783,8 +880,7 @@ async def test_antigravity_missing_model_blocks_prompt_and_recovers(tmp_path, mo
     definition = tmp_path / "acp_agents" / "fixture.yaml"
     resource = AcpAgentResource.model_validate_json(definition.read_text()).model_copy(update={"preset": "antigravity"})
     definition.write_text(resource.model_dump_json(exclude_none=True))
-    unavailable = "empty-model" if case == "explicit-empty" else "mode-only"
-    modes = iter(("standard", unavailable, "standard", unavailable, "legacy"))
+    modes = iter(("mode-only", "empty-model", "mode-only", "standard", *("empty-model",) * 4))
     calls: list[str] = []
 
     def open_peer():
@@ -796,48 +892,26 @@ async def test_antigravity_missing_model_blocks_prompt_and_recovers(tmp_path, mo
 
         return FramePeer(record)
 
-    monkeypatch.setattr("a13n_harness_ui.acp_sessions.PROMPT_MODEL_OPTION_GRACE_SECONDS", 0)
     script_local_peer(monkeypatch, resource.args, open_peer)
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
-        preview = await app.acp_agent_options("acp-fixture", None)
-        assert any(option.is_model and option.value == "fixture-model" for option in preview.options)
-        selection = _selection(preview.scope, model="fixture-model") if case.startswith("explicit") else None
-        thread = await app.create_thread(acp_options=selection)
+        thread = await app.create_thread()
         thread_id = thread.thread_id
-        initial = await app._store.threads.acp_state(thread_id)
-        if case == "prewarmed":
-            assert {option.id: option.value for option in await app.acp_options(thread_id)} == {"mode": "default"}
-            assert (await app.acp_options(thread_id))[0].value == "fixture-model"
-        else:
-            receipt = await app.submit_thread(thread_id=thread_id, prompt="First message")
-            result = await app.wait_root_operation(receipt.receipt_id)
-            assert result.status == "failed"
-            assert result.failure is not None and result.failure.code == "acp_model_unavailable"
-            assert "session/prompt" not in calls
-            assert await app._store.threads.acp_state(thread_id) == initial
-            if initial is not None:
-                assert not AcpSessionState.model_validate_json(initial).prompted
-            assert app._acp_sessions.live_options(thread_id) is None
         receipt = await app.submit_thread(thread_id=thread_id, prompt="First message")
         assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        assert calls.count("session/new") == 4
         assert calls.count("session/prompt") == 1
-        raw = await app._store.threads.acp_state(thread_id)
-        assert raw is not None and AcpSessionState.model_validate_json(raw).prompted
+        saved = await app._store.threads.acp_state(thread_id)
+        assert saved is not None and AcpSessionState.model_validate_json(saved).prompted
 
-        # Losing the model on a reopened, previously prompted session neither sends
-        # a second prompt nor replaces the saved session used to retry recovery.
         await app._acp_sessions.retire(thread_id)
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
         result = await app.wait_root_operation(receipt.receipt_id)
-        assert result.failure is not None and result.failure.code == "acp_model_unavailable"
-        assert calls.count("session/resume") == 1
+        assert result.failure is not None and result.failure.code == "acp_catalog_unavailable"
+        assert calls.count("session/resume") == 4
         assert calls.count("session/prompt") == 1
-        assert await app._store.threads.acp_state(thread_id) == raw
-        assert app._acp_sessions.live_options(thread_id) is None
-        receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
-        assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
-        assert calls.count("session/prompt") == 2
+        assert await app._store.threads.acp_state(thread_id) == saved
+        assert next(item for item in await app.acp_options(thread_id) if item.is_model).value == "fixture-model"
 
 
 async def test_disconnect_during_model_discovery_reports_session_unavailable(tmp_path, monkeypatch):
@@ -911,16 +985,15 @@ async def test_incomplete_prompted_resident_limits_replacement(tmp_path, monkeyp
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
         result = await app.wait_root_operation(receipt.receipt_id)
         assert result.status == "failed" and result.failure is not None
-        assert result.failure.code == "acp_model_unavailable"
-        assert len(peers) == 1 + int(can_resume)
-        assert calls.count("session/resume") == int(can_resume)
+        assert result.failure.code == "acp_catalog_unavailable"
+        assert len(peers) == 1 + 3 * int(can_resume)
+        assert calls.count("session/resume") == 3 * int(can_resume)
         assert calls.count("session/new") == calls.count("session/prompt") == 1
         assert await app._store.threads.acp_state(thread_id) == saved
 
 
-@pytest.mark.parametrize("case", ["reopen", "late", "pinned", "restore", "healthy", "retired"])
+@pytest.mark.parametrize("case", ["late", "pinned", "restore", "healthy"])
 async def test_resident_model_readiness(tmp_path, monkeypatch, case):
-    from a13n_harness_ui import acp_sessions
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
@@ -929,11 +1002,7 @@ async def test_resident_model_readiness(tmp_path, monkeypatch, case):
     peers = []
 
     def open_peer():
-        if len(peers) == 1 and case == "retired":
-            handler, catalog = model_peer("unselected")
-            catalog["params"]["update"]["configOptions"][0]["options"] = [{"value": "other", "name": "Other"}]
-        else:
-            handler, _ = model_peer("empty-model" if len(peers) == 1 else "standard")
+        handler, _ = model_peer("standard")
 
         def record(frame):
             calls.append(frame["method"])
@@ -970,41 +1039,62 @@ async def test_resident_model_readiness(tmp_path, monkeypatch, case):
             assert calls.count("session/set_config_option") == int(case == "restore")
             assert (await saved()).options["model"] == ("other" if case == "healthy" else "fixture-model")
         else:
-            await app._acp_sessions.retire(thread_id)
-            assert (await app.acp_options(thread_id))[0].value == ""
-            state = await saved()
-            if case == "retired":
-                assert state.options["model"] == ""
-                assert state.option_labels.get("model") != before.option_labels["model"]
-                assert calls.count("session/prompt") == 1
-                return
-            assert state.options["model"] == "fixture-model"
-            assert state.option_labels["model"] == before.option_labels["model"]
-            assert state.display_option_ids["model"] == "model"
-            if case != "reopen":
-                if case == "pinned":
-                    resident = app._acp_sessions._threads[thread_id].resident
-                    resident.runtime._wire.pending_context_reset = True
-                monkeypatch.setattr(acp_sessions, "MODEL_OPTION_GRACE_SECONDS", 0.01 if case == "pinned" else 0.5)
-                monkeypatch.setattr(acp_sessions, "PROMPT_MODEL_OPTION_GRACE_SECONDS", 2)
-                _, update = model_peer("standard")
-                waits = []
-                original_wait = AcpSessionRuntime.wait_for_config_options
-
-                async def release_catalog(runtime, predicate, timeout):
-                    waits.append(timeout)
-                    if len(waits) == (2 if case == "pinned" else 1):
-                        peers[-1].incoming.put_nowait(update)
-                    await original_wait(runtime, predicate, timeout)
-
-                monkeypatch.setattr(AcpSessionRuntime, "wait_for_config_options", release_catalog)
-            await prompt()
-            assert calls.count("session/resume") == (2 if case == "reopen" else 1)
             if case == "pinned":
-                assert len(waits) == 2 and 0 < waits[1] < 2
-            elif case == "late":
-                assert waits == [0.5]
+                runtime = app._acp_sessions._threads[thread_id].resident.runtime
+                runtime._wire.pending_context_reset = True
+            _, update = model_peer("empty-model")
+            peers[0].incoming.put_nowait(update)
+            async with asyncio.timeout(2):
+                while app._acp_sessions.options(thread_id)[0].value:
+                    await asyncio.sleep(0)
+            # An options read returns the last confirmed model without changing the resident.
+            assert (await app.acp_options(thread_id))[0].value == before.options["model"]
+            assert await saved() == before
+            original_wait = AcpSessionRuntime.wait_for_config_options
+
+            async def release_catalog(runtime, predicate, timeout):
+                _, catalog = model_peer("standard")
+                peers[0].incoming.put_nowait(catalog)
+                await original_wait(runtime, predicate, timeout)
+
+            monkeypatch.setattr(AcpSessionRuntime, "wait_for_config_options", release_catalog)
+            await prompt()
+        assert calls.count("session/new") == 1
         assert calls.count("session/prompt") == 2
+
+
+async def test_new_acp_session_waits_for_an_optional_selector_then_its_catalog(tmp_path, monkeypatch):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    config = _ui_peer_config(tmp_path)
+    calls: list[str] = []
+    waits: list[float] = []
+    handler, _ = model_peer("mode-only")
+
+    def record(frame):
+        calls.append(frame["method"])
+        return handler(frame)
+
+    peer = FramePeer(record)
+    script_local_peer(monkeypatch, (str(_PEER), "ui", "use-http"), lambda: peer)
+    original_wait = AcpSessionRuntime.wait_for_config_options
+
+    async def announce(runtime, predicate, timeout):
+        waits.append(timeout)
+        _, options = model_peer("empty-model" if len(waits) == 1 else "standard")
+        peer.incoming.put_nowait(options)
+        await original_wait(runtime, predicate, timeout)
+
+    monkeypatch.setattr(AcpSessionRuntime, "wait_for_config_options", announce)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        thread_id = (await app.create_thread()).thread_id
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Hello")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        assert len(waits) == 2 and waits[0] < waits[1]
+        assert (await app.get_thread(thread_id)).model_display.model_id == "fixture-model"
+        assert calls.count("session/new") == calls.count("session/prompt") == 1
 
 
 @pytest.mark.parametrize("mode", ["mode-only", "unselected"])
@@ -1051,7 +1141,7 @@ async def test_acp_prewarm_does_not_discard_an_explicit_choice_the_peer_rejects(
     async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
         catalog = await app.acp_agent_options("acp-fixture", None)
         thread = await app.create_thread(acp_options=_selection(catalog.scope, mode="plan"))
-        assert {option.id: option.value for option in await app.acp_options(thread.thread_id)}["mode"] == "chat"
+        assert {option.id: option.value for option in await app.acp_options(thread.thread_id)}["mode"] == "plan"
         prewarmed = AcpSessionState.model_validate_json(await app._store.threads.acp_state(thread.thread_id) or "{}")
         assert prewarmed.options["mode"] == "plan"
         assert "mode" not in prewarmed.option_labels
@@ -1075,6 +1165,17 @@ async def test_acp_preview_isolates_defaults_without_changing_public_scope(tmp_p
             "a",
         ]
         assert len(sessions._previews) == 2
+
+        for model, value, choices in (("a", "low", ["low"]), ("b", "removed", ["medium", "high"])):
+            saved = AcpSessionState(
+                digest="saved",
+                options={"model": model, "reasoning_effort": value},
+                option_labels={"reasoning_effort": "Last confirmed"},
+            )
+            options = await sessions.catalog_options(resource, str(tmp_path), saved)
+            effort = next(option for option in options if option.id == "reasoning_effort")
+            assert effort.value_known and effort.value == value and effort.value_label == "Last confirmed"
+            assert [choice.value for choice in effort.choices] == choices
     finally:
         await sessions.close()
 
@@ -1533,12 +1634,13 @@ async def test_acp_host_inputs_and_inbox_links(tmp_path: Path, flow: str, monkey
             assert [preview.splitlines()[0] for preview in converted if preview] == ["initial line", "steered line"]
         else:
             options = await app.acp_options(thread.thread_id)
-            assert [(item.id, item.value) for item in options] == [("mode", "chat")]
-            prewarmed = await app._store.threads.acp_state(thread.thread_id)
-            assert prewarmed is not None
+            assert [(item.id, item.value) for item in options] == [("mode", "")]
+            assert await app._store.threads.acp_state(thread.thread_id) is None
             assert (await app.get_thread(thread.thread_id)).continuation_id is None
             changed = await app.acp_options(thread.thread_id, AcpOptionChange(id="mode", value="plan"))
             assert changed[0].value == "plan"
+            prewarmed = await app._store.threads.acp_state(thread.thread_id)
+            assert prewarmed is not None
             post = app.inbox().post
             posted = asyncio.Queue()
 
@@ -1809,10 +1911,11 @@ async def test_acp_first_prompt_recovery_distinguishes_rejection_from_progress_o
             assert (await app.acp_options(thread_id))[-1].value == "b"
             stored = await app._store.threads.acp_state(thread_id)
             assert stored is not None
-            recovered = AcpSessionState.model_validate_json(stored)
-            assert (recovered.session_id == failed.session_id) is resumable
+            assert AcpSessionState.model_validate_json(stored) == failed
             receipt = await app.submit_thread(thread_id=thread_id, prompt="try again")
             assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            recovered = AcpSessionState.model_validate_json(await app._store.threads.acp_state(thread_id))
+            assert (recovered.session_id == failed.session_id) is resumable
 
 
 async def test_acp_shell_review_on_app_callbacks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2335,9 +2438,9 @@ async def test_acp_prewarm_and_model_switch_context_window_authority(
         thread = await app.create_thread()
         await app.acp_options(thread.thread_id)
         assert (await app.get_thread(thread.thread_id)).continuation_id is None
-        # Prewarmed ACP thread without continuation exposes live usage_update from open_session.
+        # Read-only discovery neither binds a Thread session nor publishes its usage.
         usage = await app.context_usage(thread.thread_id)
-        assert (usage.latest_request_tokens, usage.context_window) == (12, 1000)
+        assert (usage.latest_request_tokens, usage.context_window) == (None, None)
 
         await app.acp_options(thread.thread_id, AcpOptionChange(id="model", value="a"))
         expected = (5, 2000) if refresh_on_model_change else (None, None)
@@ -3503,15 +3606,33 @@ async def test_idle_acp_retains_selected_prewarm_and_reopens_recoverable_session
         pinned, first, newest = [(await app.create_thread()).thread_id for _ in range(3)]
         assert await app.acp_options(pinned)
         await app.acp_options(pinned, AcpOptionChange(id="mode", value="plan"))
-        assert await app.acp_options(first)
+        receipt = await app.submit_thread(thread_id=first, prompt="Begin")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
         original = AcpSessionState.model_validate_json(await app._store.threads.acp_state(first))
-        assert await app.acp_options(newest)
+        await app.acp_options(newest, AcpOptionChange(id="mode", value="plan"))
         assert not app._acp_sessions.matches(first, original.digest, original.session_id)
         assert app._acp_sessions.options(pinned)[0].value == "plan"
         assert await app.acp_options(first)
+        assert app._acp_sessions.live_options(first) is None
+        receipt = await app.submit_thread(thread_id=first, prompt="Continue")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
         reopened = AcpSessionState.model_validate_json(await app._store.threads.acp_state(first))
-        assert reopened.session_id != original.session_id
-        assert not reopened.prompted
+        assert reopened.session_id == original.session_id
+        assert reopened.prompted
+        monkeypatch.setattr(root_run, "IDLE_SESSION_LIMIT", 16)
+        entry = app._acp_sessions._threads[first]
+        entry.last_used -= acp_sessions._IDLE_SESSION_SECONDS + 1
+        read_idle = app._store.threads.idle_acp_state
+
+        async def touch_while_reading(thread_id):
+            state = await read_idle(thread_id)
+            assert await app.acp_options(thread_id)
+            return state
+
+        with monkeypatch.context() as patch:
+            patch.setattr(app._store.threads, "idle_acp_state", touch_while_reading)
+            await app._root_runs._prune_idle_acp()
+        assert app._acp_sessions.matches(first, reopened.digest, reopened.session_id)
         monkeypatch.setattr(acp_sessions, "_IDLE_SESSION_SECONDS", 0)
         async with app._root_runs.require_inactive(first, clear_interaction=False):
             await app._root_runs._prune_idle_acp()

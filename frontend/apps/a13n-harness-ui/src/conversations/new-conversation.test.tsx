@@ -2652,8 +2652,9 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
     model: "draft",
   });
   catalogIncomplete = false;
-  await user.click(trigger());
+  await act(() => queries.invalidateQueries({ queryKey: overrideKey }));
   await waitFor(() => expect(trigger().textContent).toContain("Draft model"));
+  await user.click(trigger());
   expect(getOptions).toHaveBeenCalledTimes(3);
   expect(postOptions).toHaveBeenCalledTimes(3);
 
@@ -2672,10 +2673,10 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
   );
 }, 15_000);
 
-it("blocks sending while ACP options load, authenticate, update, or fail on New Chat and isolates agent switches", async () => {
+it("blocks on loading, sign-in, or updates and sends manually after a catalog read fails", async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   let resolveOptions!: (response: Response) => void;
-  let optionsResponse: (() => Promise<Response>) | undefined;
+  let unavailableReads = 0;
   let optionPostResponse: (() => Promise<Response>) | undefined;
   const originalFetch = vi.mocked(globalThis.fetch).getMockImplementation()!;
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
@@ -2689,6 +2690,12 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
             name: "Antigravity",
             kind: "acp_agent",
             preset: "antigravity",
+          },
+          {
+            agent_id: "acp-ready",
+            name: "Ready ACP",
+            kind: "acp_agent",
+            preset: "codex",
           },
           {
             agent_id: "acp-other",
@@ -2727,39 +2734,42 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
         },
       });
     }
-    if (pathname === "/api/acp-agents/acp-agy/options") {
-      if (!(await request.clone().json()).selection)
-        return optionsResponse
-          ? optionsResponse()
-          : new Promise<Response>((resolve) => {
-              resolveOptions = resolve;
-            });
-      if (request.method === "POST")
-        return optionPostResponse
-          ? optionPostResponse()
-          : json({
-              scope: "s1",
-              options: [
-                {
-                  id: "model",
-                  name: "Model",
-                  category: "model",
-                  value: "m2",
-                  choices: [
-                    { name: "Model 1", value: "m1" },
-                    { name: "Model 2", value: "m2" },
-                  ],
-                },
-              ],
-              selections: { model: "m2" },
-            });
-    }
-    if (pathname === "/api/acp-agents/acp-other/options")
+    if (pathname === "/api/acp-agents/acp-agy/options")
+      return new Promise<Response>((resolve) => {
+        resolveOptions = resolve;
+      });
+    if (pathname === "/api/acp-agents/acp-ready/options") {
+      if ((await request.clone().json()).selection && optionPostResponse)
+        return optionPostResponse();
       return json({
-        scope: "s-other",
-        options: [{ id: "mode", name: "Mode", value: "default", choices: [] }],
+        scope: "s1",
+        options: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            value: "m1",
+            choices: [
+              { name: "Model 1", value: "m1" },
+              { name: "Model 2", value: "m2" },
+            ],
+          },
+        ],
         selections: {},
       });
+    }
+    if (pathname === "/api/acp-agents/acp-other/options") {
+      unavailableReads += 1;
+      return json(
+        {
+          error: {
+            code: "acp_catalog_unavailable",
+            message: "The Agent did not provide a catalog.",
+          },
+        },
+        409,
+      );
+    }
     return originalFetch(input, init);
   });
 
@@ -2792,12 +2802,6 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
   });
   expect(writes).toHaveLength(0);
 
-  // Auth required error surfaces auth link + Retry, and Retry transitions immediately to loading.
-  let resolveRetry!: (response: Response) => void;
-  optionsResponse = () =>
-    new Promise<Response>((resolve) => {
-      resolveRetry = resolve;
-    });
   await act(async () => {
     resolveOptions(
       json(
@@ -2817,71 +2821,24 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
   ).toBe("/settings/source?path=acp_agents%2Fagy.yaml");
   expect(send.disabled).toBe(true);
 
-  fireEvent.click(within(authNotice).getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(send.title).toBe("Loading Antigravity options…"));
-  expect(within(composerRegion).queryByRole("status")).toBeNull();
-  expect(within(composerRegion).queryByRole("alert")).toBeNull();
-  expect(trigger.querySelector("[data-acp-loading]")).toBeTruthy();
-
-  // A successful but mode-only catalog still cannot receive a prompt.
-  await act(async () => {
-    resolveRetry(
-      json({
-        scope: "s1",
-        options: [{ id: "mode", name: "Mode", value: "default", choices: [] }],
-        selections: {},
-      }),
-    );
-  });
-  await screen.findByText(
-    "No model is available for Antigravity. Retry loading options.",
-  );
-  expect(send.disabled).toBe(true);
-  fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), {
-    key: "Enter",
-  });
-  expect(writes).toHaveLength(0);
-  fireEvent.click(
-    within(composerRegion).getByRole("button", { name: "Retry" }),
-  );
-  await waitFor(() =>
-    expect(trigger.querySelector("[data-acp-loading]")).toBeTruthy(),
-  );
-
-  // A bound model unblocks Send and clears the spinner.
-  await act(async () => {
-    resolveRetry(
-      json({
-        scope: "s1",
-        options: [
-          {
-            id: "model",
-            name: "Model",
-            category: "model",
-            value: "m1",
-            choices: [
-              { name: "Model 1", value: "m1" },
-              { name: "Model 2", value: "m2" },
-            ],
-          },
-        ],
-        selections: { model: "m1" },
-      }),
-    );
-  });
+  expect(
+    within(authNotice).queryByRole("button", { name: "Retry" }),
+  ).toBeNull();
+  await user.click(trigger);
+  await user.click(screen.getByRole("button", { name: "Agent" }));
+  await user.click(await screen.findByRole("button", { name: /Ready ACP/ }));
   await waitFor(() => expect(send.disabled).toBe(false));
   expect(trigger.querySelector("[data-acp-loading]")).toBeNull();
 
-  // Option update failure shows Retry + Keep current; Keep current unblocks Send.
+  // Keep current dismisses the failed option update and unblocks Send.
   let resolveUpdate!: (response: Response) => void;
   optionPostResponse = () =>
     new Promise<Response>((resolve) => {
       resolveUpdate = resolve;
     });
-  await user.click(trigger);
   await user.click(await screen.findByRole("button", { name: "Model" }));
   await user.click(await screen.findByRole("button", { name: "Model 2" }));
-  await waitFor(() => expect(send.title).toBe("Updating Antigravity options…"));
+  await waitFor(() => expect(send.title).toBe("Updating Ready ACP options…"));
   expect(send.disabled).toBe(true);
   expect(within(composerRegion).queryByRole("status")).toBeNull();
   expect(trigger.querySelector("[data-acp-loading]")).toBeTruthy();
@@ -2890,30 +2847,28 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
   });
   const updateNotice = await within(composerRegion).findByRole("alert");
   expect(updateNotice.textContent).toContain(
-    "Could not update Antigravity options.",
+    "Could not update Ready ACP options.",
   );
   expect(within(updateNotice).getByText("Model quota exhausted")).toBeTruthy();
   expect(send.disabled).toBe(true);
 
-  // Switching to another ACP agent does not inherit the failed option update.
+  await user.click(screen.getByRole("button", { name: "Keep current" }));
+  await waitFor(() => expect(send.disabled).toBe(false));
+
+  await user.click(trigger);
   await user.click(screen.getByRole("button", { name: "Agent" }));
   await user.click(await screen.findByRole("button", { name: /Other ACP/ }));
-  await waitFor(() => expect(send.disabled).toBe(false));
   expect(
-    screen.queryByText("Could not update Antigravity options."),
-  ).toBeNull();
-
-  // Switch back, fail update again, then Keep current to unblock.
-  await user.click(screen.getByRole("button", { name: "Agent" }));
-  await user.click(await screen.findByRole("button", { name: /Antigravity/ }));
+    await screen.findByText(
+      "The ACP Agent did not provide a model catalog. Check the agent service or network.",
+    ),
+  ).toBeTruthy();
   await waitFor(() => expect(send.disabled).toBe(false));
-  optionPostResponse = async () =>
-    json({ error: { message: "Temporary failure" } }, 500);
-  await user.click(await screen.findByRole("button", { name: "Model" }));
-  await user.click(await screen.findByRole("button", { name: "Model 2" }));
-  await screen.findByText("Could not update Antigravity options.");
-  fireEvent.click(screen.getByRole("button", { name: "Keep current" }));
-  await waitFor(() => expect(send.disabled).toBe(false));
+  expect(trigger.querySelector("[data-acp-loading]")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.queryByText("Could not update Ready ACP options.")).toBeNull();
+  expect(unavailableReads).toBe(1);
+  await user.click(trigger);
 
   // Promotion stays committed when the first submission is rejected.
   await materialize();

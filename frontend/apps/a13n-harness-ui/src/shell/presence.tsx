@@ -185,16 +185,23 @@ export function useLiveWorkbench(
           });
           return;
         }
-        if (event?.kind === "acp_options") {
+        if (
+          event?.kind === "acp_options" ||
+          event?.kind === "acp_catalog_reset"
+        ) {
           refresh((query) => {
             const [kind, id, section] = query.queryKey;
+            const preview =
+              kind === "acp-agent-options" || kind === "new-acp-options";
+            if (event.kind === "acp_catalog_reset")
+              return (
+                preview || (kind === "thread" && section === "acp-options")
+              );
             return event.thread_id
               ? kind === "thread" &&
                   id === event.thread_id &&
                   (section === "acp-options" || section === "detail")
-              : (kind === "acp-agent-options" && id !== "settings") ||
-                  kind === "new-acp-options" ||
-                  (kind === "thread" && section === "acp-options");
+              : preview;
           });
           return;
         }
@@ -251,20 +258,28 @@ export function useLiveWorkbench(
             );
           } else {
             if (event.kind !== "child_execution") results?.invalidate();
-            refresh((query) =>
-              [
-                "bot",
-                "thread",
-                "threads",
-                "unsent-drafts",
-                "new-drafts",
-              ].includes(String(query.queryKey[0])),
+            refresh(
+              (query) =>
+                [
+                  "bot",
+                  "thread",
+                  "threads",
+                  "unsent-drafts",
+                  "new-drafts",
+                ].includes(String(query.queryKey[0])) &&
+                query.queryKey[2] !== "acp-options",
             );
           }
         } else {
           // Open/reset reconcile all observations. Configuration changes do not
           // invalidate native files, and routine execution never reaches here.
-          refresh((query) => !event || query.queryKey[0] !== "native");
+          refresh((query) =>
+            event
+              ? query.queryKey[0] !== "native"
+              : query.queryKey[2] !== "acp-options" &&
+                query.queryKey[0] !== "acp-agent-options" &&
+                query.queryKey[0] !== "new-acp-options",
+          );
         }
       };
       if (events) events.forEach(reconcileEvent);
