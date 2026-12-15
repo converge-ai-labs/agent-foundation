@@ -1,8 +1,10 @@
 import { PromptBreakdown } from "./context-breakdown";
 import type { Schema } from "../transport/client";
+import { useGuestAccess } from "../transport/context";
 import { HelpTip } from "../shell/help-tip";
 import { ModelIdentity } from "../shell/model-identity";
 import { Fragment, useState } from "react";
+import { Link, useInRouterContext } from "react-router";
 import { Button } from "a13n-ui";
 import { ArrowRight } from "@phosphor-icons/react";
 import { useTranslation } from "../i18n";
@@ -195,12 +197,20 @@ export function UsageDetails({ usage }: { usage?: ThreadUsage }) {
   const { t } = useTranslation();
   const count = useCount();
   const [scope, setScope] = useState<Scope>("combined");
+  const inRouter = useInRouterContext();
+  const guest = useGuestAccess();
   if (!usage?.first_observed_at)
     return (
       <p className={styles.scope}>
         {t("No usage recorded yet. Earlier usage may be missing.")}
       </p>
     );
+  const analyticsPath = `/usage?thread_id=${encodeURIComponent(usage.thread_id)}`;
+  const analyticsLabel = (
+    <>
+      {t("Open analytics")} <ArrowRight aria-hidden size={14} />
+    </>
+  );
   const totals = usage[scope];
   const tokens = tokenCounts(totals);
   const input = tokens.get("input_tokens") ?? 0;
@@ -461,12 +471,16 @@ export function UsageDetails({ usage }: { usage?: ThreadUsage }) {
           )}
         </p>
       </details>
-      <a
-        className={styles.analyticsLink}
-        href={`/usage?thread_id=${encodeURIComponent(usage.thread_id)}`}
-      >
-        {t("Open analytics")} <ArrowRight aria-hidden size={14} />
-      </a>
+      {!guest &&
+        (inRouter ? (
+          <Link className={styles.analyticsLink} to={analyticsPath}>
+            {analyticsLabel}
+          </Link>
+        ) : (
+          <a className={styles.analyticsLink} href={analyticsPath}>
+            {analyticsLabel}
+          </a>
+        ))}
     </div>
   );
 }

@@ -36,9 +36,11 @@ type MediaNode = {
 
 export function localFileLinks({
   currentPath,
+  project,
   basePath,
 }: {
   currentPath: string;
+  project?: string | null;
   basePath?: string;
 }) {
   return (tree: MediaNode) => {
@@ -49,8 +51,10 @@ export function localFileLinks({
         const value = node.properties[key];
         if (typeof value === "string") {
           const link =
-            localFileLink(value, currentPath) ??
-            (basePath ? relativeFileLink(value, currentPath, basePath) : null);
+            localFileLink(value, currentPath, project) ??
+            (basePath
+              ? relativeFileLink(value, currentPath, basePath, project)
+              : null);
           if (link) node.properties[key] = link;
         }
       }
