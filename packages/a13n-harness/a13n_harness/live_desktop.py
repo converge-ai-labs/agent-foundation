@@ -38,6 +38,7 @@ class LiveDesktopPreview:
     """One latest Host-facing preview frame; never model context or history."""
 
     target_id: str
+    share_epoch: int
     jpeg: bytes
     width: int
     height: int
@@ -379,6 +380,7 @@ class LiveDesktopController:
         self._pending = asyncio.Event()
         self._latest: tuple[bytes, int, int] | None = None
         self._closed = False
+        self._resolved_target_id: str | None = None
         self.latest_preview: LiveDesktopPreview | None = None
         self._preview_changed = asyncio.Event()
 
@@ -392,6 +394,16 @@ class LiveDesktopController:
     @property
     def config(self) -> LiveDesktopConfig:
         return self._binding.config
+
+    @property
+    def share_epoch(self) -> int:
+        """Identity of the current share within this session, including repeated targets."""
+        return self._binding.gate.epoch.share_epoch
+
+    @property
+    def target_id(self) -> str | None:
+        """Resolved display ID, or the requested display while capture is opening."""
+        return self._resolved_target_id or self.config.target_id
 
     def _start(self, context: AgentContext, session: RealtimeSession) -> None:
         self._session = session
@@ -411,6 +423,7 @@ class LiveDesktopController:
         task, self._pump = self._pump, None
         self._latest = None
         self._pending.clear()
+        self._resolved_target_id = None
         self.latest_preview = None
         self._preview_changed.set()
         if task is not None:
@@ -423,9 +436,7 @@ class LiveDesktopController:
 
     async def _set_overlay_target(self, mount: str | None, target_id: str | None) -> None:
         if self._binding.overlay is not None:
-            await self._binding.overlay.set_target(
-                OverlayTarget(mount, target_id, self._binding.gate.epoch.share_epoch)
-            )
+            await self._binding.overlay.set_target(OverlayTarget(mount, target_id, self.share_epoch))
 
     async def _run_pump(self, session: RealtimeSession, config: LiveDesktopConfig) -> None:
         try:
@@ -447,13 +458,15 @@ class LiveDesktopController:
                     diff_skip=self.media_policy.diff_skip,
                 ) as stream:
                     target = _LiveTarget(config.mount, stream.target_id, stream.execution_id, stream.generation)
+                    self._resolved_target_id = target.target_id
                     if self.media_policy.enabled:
                         self._binding.target = target
+                    share_epoch = self.share_epoch
                     await self._set_overlay_target(target.mount, target.target_id)
                     async for frame in stream:
                         if config.preview and target.target_id is not None:
                             self.latest_preview = LiveDesktopPreview(
-                                target.target_id, frame.jpeg, frame.width, frame.height
+                                target.target_id, share_epoch, frame.jpeg, frame.width, frame.height
                             )
                             self._preview_changed.set()
                         if self.media_policy.enabled:
@@ -468,6 +481,7 @@ class LiveDesktopController:
             # An explicit stop has already fenced the share with the Host's reason.
             if self._pump is asyncio.current_task():
                 self._binding.interrupt("stopped", new_share=True)
+                self._resolved_target_id = None
                 self.latest_preview = None
                 self._preview_changed.set()
                 await self._clear_overlay()
