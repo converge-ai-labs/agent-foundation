@@ -17,8 +17,6 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
-from a13n_harness.image_formats import raster_mime_for_extension
-from a13n_harness.media_types import audio_mime_for_extension, normalize_audio_media_type
 from anyio import CancelScope, Lock, to_thread
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,6 +33,9 @@ _SAFE_EXTENSION = re.compile(r"\.[a-z0-9]{1,10}\Z")
 
 def attachment_media_type(name: str, declared: str | None = None) -> str:
     """Infer a canonical type for attachments with no specific MIME declaration."""
+    from a13n_harness.image_formats import raster_mime_for_extension
+    from a13n_harness.media_types import audio_mime_for_extension, normalize_audio_media_type
+
     if declared is not None and declared.startswith("image/"):
         return declared
     extension = Path(name).suffix
@@ -48,6 +49,8 @@ def attachment_media_type(name: str, declared: str | None = None) -> str:
 
 
 def _storage_name(name: str, media_type: str) -> str:
+    from a13n_harness.media_types import normalize_audio_media_type
+
     if normalize_audio_media_type(media_type) == "audio/webm":
         return "content.weba"
     suffix = Path(name).suffix.lower()
