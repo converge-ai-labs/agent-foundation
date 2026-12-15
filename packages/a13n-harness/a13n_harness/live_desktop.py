@@ -498,14 +498,18 @@ class LiveDesktopController:
             return
         image = BinaryImage(data=jpeg, media_type="image/jpeg")
         delivery = self.config.frame_delivery
+        sent = False
         if delivery is None:
             await session.send(image, respond=False)
+            sent = True
         else:
             async with delivery() as allowed:
                 if not allowed:
                     return
                 await session.send(image, respond=False)
-        self._binding.delivered_frame(dimensions, share_epoch)
+                sent = True
+        if sent:
+            self._binding.delivered_frame(dimensions, share_epoch)
 
     def offer_frame(self, jpeg: bytes, *, width: int, height: int) -> bool:
         """Offer a Host guide frame; replace an older pending frame if the provider is busy."""
