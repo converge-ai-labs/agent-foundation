@@ -14,6 +14,7 @@ from .vendors import (
     parallel,
     perplexity,
     serpapi,
+    sofya,
     specstream,
     tavily,
     tinyfish,
@@ -50,6 +51,7 @@ def built_in_web_providers() -> tuple[WebProviderDefinition, ...]:
         ("jina", "Jina", "https://jina.ai/reader/", jina.search, jina.scrape),
         ("perplexity", "Perplexity", "https://www.perplexity.ai/settings/api", perplexity.search, None),
         ("serpapi", "SerpApi", "https://serpapi.com/manage-api-key", serpapi.search, None),
+        ("sofya", "Sofya", "https://sofya.co/dashboard", sofya.search, sofya.scrape),
         (
             "specstream",
             "SpecStream",
