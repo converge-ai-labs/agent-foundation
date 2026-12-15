@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -17,6 +19,23 @@ from a13n_service.tenancy.tables import OrganizationRow, PasswordRow, PrincipalR
 from click.testing import CliRunner
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
+
+
+def test_module_help_without_new_harness_modules():
+    # Load workspace Harness internals before simulating the older consumer-side API.
+    script = """
+import runpy
+import sys
+from a13n_harness import HarnessBuilder
+from a13n_harness.live import HarnessLiveStream
+
+for name in ('capabilities.overlay', 'live_desktop', 'providers.model.realtime'):
+    sys.modules[f'a13n_harness.{name}'] = None
+sys.argv.append('--help')
+runpy.run_module('a13n_service.cli', run_name='__main__', alter_sys=True)
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30, check=True)
+    assert "Usage:" in result.stdout and "Commands:" in result.stdout
 
 
 @pytest.mark.parametrize(

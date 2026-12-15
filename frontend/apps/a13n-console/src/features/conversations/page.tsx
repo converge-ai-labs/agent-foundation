@@ -40,6 +40,7 @@ import {
   CONSOLE_SESSION_LABELS,
   conversationQueries,
   invalidateConversation,
+  isActiveRun,
   runPath,
 } from "./api";
 import { Composer, RunOptions, useRunOptions } from "./composer";
@@ -420,6 +421,43 @@ export function SessionLayout() {
   const target =
     selectedThread.data ?? (first?.id === targetThread ? first : undefined);
   const selectedRun = runId ?? target?.current_run_id ?? target?.last_run_id;
+  const candidateRunId = threadId ? target?.current_run_id : undefined;
+  const { data: activeRun } = useQuery({
+    ...queries.run(candidateRunId ?? ""),
+    enabled: !!candidateRunId,
+  });
+  const realtimeRun =
+    activeRun?.trigger === "realtime" && isActiveRun(activeRun.status)
+      ? activeRun
+      : undefined;
+  const canOpenDesktop =
+    !!threadId &&
+    target?.session_id === sessionId &&
+    can("run") &&
+    isInteractive(target, session.data) &&
+    !target?.archived_at;
+  const desktopMounts = useQuery({
+    ...queries.environments(threadId ?? ""),
+    enabled: canOpenDesktop && !!realtimeRun,
+    refetchInterval: canOpenDesktop && realtimeRun ? 3000 : false,
+  });
+  const availableDesktop = realtimeRun?.environment_mounts.filter((frozen) =>
+    desktopMounts.data?.some(
+      (mount) =>
+        mount.desktop_enabled &&
+        mount.name === frozen.name &&
+        mount.environment_id === frozen.environment_id,
+    ),
+  );
+  const shareable = availableDesktop?.filter((mount) =>
+    mount.permission_ceiling?.operations?.includes(
+      "environment.computer.observe",
+    ),
+  );
+  const preferredDesktop =
+    shareable?.find((mount) => mount.name === "workspace") ??
+    shareable?.[0] ??
+    availableDesktop?.[0];
   const [browserPanel, setBrowserPanel] = useState({
     threadId: "",
     open: false,
@@ -441,18 +479,37 @@ export function SessionLayout() {
   };
   const [desktopThread, setDesktopThread] = useState<string>();
   const desktopTrigger = useRef<HTMLButtonElement>(null);
+  const handledDesktop = useRef(new Set<string>());
+  const desktopScope = `${workspace.id}:${threadId ?? ""}`;
   useEffect(() => {
     setDesktopThread(undefined);
     setFilesPanel(undefined);
   }, [workspace.id, sessionId, threadId]);
-  const desktopOpen =
-    desktopThread === threadId &&
-    !!threadId &&
-    can("run") &&
-    isInteractive(target, session.data) &&
-    !target?.archived_at;
+  const desktopOpen = canOpenDesktop && desktopThread === threadId;
   const browserOpen = browserPanel.threadId === threadId && browserPanel.open;
+  useEffect(() => {
+    if (
+      !canOpenDesktop ||
+      !realtimeRun ||
+      !preferredDesktop ||
+      browserOpen ||
+      filesOpen ||
+      handledDesktop.current.has(desktopScope)
+    )
+      return;
+    handledDesktop.current.add(desktopScope);
+    setDesktopThread(threadId);
+  }, [
+    canOpenDesktop,
+    realtimeRun,
+    preferredDesktop,
+    browserOpen,
+    filesOpen,
+    desktopScope,
+    threadId,
+  ]);
   const closeDesktop = () => {
+    handledDesktop.current.add(desktopScope);
     setDesktopThread(undefined);
     desktopTrigger.current?.focus();
   };
@@ -509,6 +566,7 @@ export function SessionLayout() {
               onToggleDesktop={() => {
                 setBrowserPanel((current) => ({ ...current, open: false }));
                 setFilesPanel(undefined);
+                handledDesktop.current.add(desktopScope);
                 setDesktopThread(desktopOpen ? undefined : threadId);
               }}
               filesOpen={filesOpen}
@@ -628,6 +686,8 @@ export function SessionLayout() {
                   <ThreadDesktopPanel
                     key={`${workspace.id}:${threadId}`}
                     threadId={threadId}
+                    realtimeRun={realtimeRun}
+                    preferredMount={preferredDesktop?.name}
                     onClose={closeDesktop}
                   />
                 </aside>

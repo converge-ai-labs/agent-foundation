@@ -203,14 +203,14 @@ class Host:
     webs: Mapping[str, WebBinding]
     browsers: tuple[HarnessBrowserBinding, ...]
     environment: EnvironmentRuntime
-    primary_source: Source | None
+    environment_sources: Mapping[str, Source]
 
     def capabilities(
-        self, agent: ResolvedAgent, *, retain_tools: bool = False
+        self, agent: ResolvedAgent, *, retain_tools: bool = False, desktop_freshness: Freshness | None = None
     ) -> list[AbstractCapability[AgentContext]]:
         """The agent's own host tools: its connections, platform tools, pinned skills and asset publishing."""
         features = list(self.sources(agent).values())
-        features.append(Freshness())
+        features.append(desktop_freshness if desktop_freshness is not None else Freshness())
         if retain_tools:
             # Only conversation roots retain calls; inline children and memory organizers stay inline.
             features.append(ToolExecutionCapability(self.plan.execution.tools))
@@ -224,6 +224,7 @@ class Host:
         skills = parts.skills
         sync = agent.config.skill_sync
         if parts.host_skills or skills or (isinstance(sync, SharedSkillSync) and sync.cleanup):
+            primary_source = self.environment_sources.get(PRIMARY)
             features.append(
                 skills_capability(
                     skills,
@@ -235,8 +236,8 @@ class Host:
                     workspace_id=self.lease.workspace_id,
                     prove_lease=partial(prove, self.runtime, self.lease),
                     defer_materialization=(
-                        self.primary_source.defer_skills
-                        if self.primary_source is not None and agent.definition_id == self.plan.root_definition_id
+                        primary_source.defer_skills
+                        if primary_source is not None and agent.definition_id == self.plan.root_definition_id
                         else None
                     ),
                 )
@@ -387,8 +388,6 @@ async def open_host(
             )
         if memory:
             tools[plan.root_definition_id]["memory"] = CombinedCapability(memory)
-        primary = environments.get(PRIMARY)
-        source = primary.source if primary is not None else None
         yield Host(
             runtime,
             lease,
@@ -406,7 +405,7 @@ async def open_host(
                 command_environment=plan.execution.environment,
                 extensions=run_extensions(runtime, app_activation, owner_app_id),
             ),
-            source if isinstance(source, Source) else None,
+            {name: mount.source for name, mount in environments.items() if isinstance(mount.source, Source)},
         )
 
 

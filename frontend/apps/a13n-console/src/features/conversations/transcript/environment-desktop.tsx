@@ -1,7 +1,18 @@
-import { Button, ChoiceField } from "a13n-ui";
+import {
+  Button,
+  ChoiceField,
+  DesktopOverlay,
+  type DesktopOverlaySnapshot,
+} from "a13n-ui";
 import { MonitorIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type RFB from "@novnc/novnc/lib/rfb";
 import { revalidateSession, useAuth, useClient } from "../../../auth/context";
@@ -13,16 +24,24 @@ import {
   type Schema,
 } from "../../../shared/api";
 import { ErrorNotice, Loading, Timestamp } from "../../../shared/feedback";
-import { conversationQueries } from "../api";
+import { isRecord, type SessionEvent } from "../../../service-client";
+import { conversationQueries, isActiveRun } from "../api";
+import { useSessionStream } from "../session-stream";
 import { useDesktopLeaseActivity } from "./use-desktop-lease-activity";
 import styles from "./environment-desktop.module.css";
+
+type LiveRun = Pick<Schema["RunView"], "id" | "environment_mounts">;
 
 /** The panel belongs to the Thread, independently of Run status. */
 export function ThreadDesktopPanel({
   threadId,
+  realtimeRun,
+  preferredMount,
   onClose,
 }: {
   threadId: string;
+  realtimeRun?: LiveRun;
+  preferredMount?: string;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -41,13 +60,25 @@ export function ThreadDesktopPanel({
         </Button>
       </div>
       <div className="a13n-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
-        <DesktopMounts threadId={threadId} />
+        <DesktopMounts
+          threadId={threadId}
+          realtimeRun={realtimeRun}
+          preferredMount={preferredMount}
+        />
       </div>
     </div>
   );
 }
 
-function DesktopMounts({ threadId }: { threadId: string }) {
+function DesktopMounts({
+  threadId,
+  realtimeRun,
+  preferredMount,
+}: {
+  threadId: string;
+  realtimeRun?: LiveRun;
+  preferredMount?: string;
+}) {
   const client = useClient(),
     { workspace } = useWorkspace(),
     { t } = useTranslation();
@@ -59,7 +90,17 @@ function DesktopMounts({ threadId }: { threadId: string }) {
   const [selected, setSelected] = useState<string>();
   const candidates = mounts.data?.filter((item) => item.desktop_enabled) ?? [];
   const mount =
-    candidates.find((item) => item.name === selected) ?? candidates[0];
+    candidates.find((item) => item.name === (selected ?? preferredMount)) ??
+    candidates[0];
+  const overlayRun =
+    mount &&
+    realtimeRun?.environment_mounts.some(
+      (frozen) =>
+        frozen.name === mount.name &&
+        frozen.environment_id === mount.environment_id,
+    )
+      ? realtimeRun.id
+      : undefined;
   return (
     <div className={styles.panel}>
       <ErrorNotice error={mounts.error} retry={() => void mounts.refetch()} />
@@ -82,8 +123,10 @@ function DesktopMounts({ threadId }: { threadId: string }) {
           />
           {actorId && !mounts.isError && (
             <EnvironmentDesktop
-              key={`${workspace.id}:${threadId}:${mount.environment_id}:${actorId}`}
+              key={`${workspace.id}:${threadId}:${mount.name}:${mount.environment_id}:${actorId}`}
               environmentId={mount.environment_id}
+              mountName={mount.name}
+              realtimeRunId={overlayRun}
               threadId={threadId}
               actorId={actorId}
             />
@@ -115,15 +158,149 @@ export function permitsViewer(
   );
 }
 
+function useDesktopOverlay(
+  threadId: string,
+  runId: string | undefined,
+  mountName: string | undefined,
+  control?: Control,
+) {
+  const stream = useSessionStream(),
+    subscribe = stream?.onEvent;
+  const scope =
+    runId && mountName && control?.control === "automation"
+      ? `${runId}:${mountName}:${control.generation}:${control.episode}`
+      : undefined;
+  const [overlay, setOverlay] = useState<{
+    scope: string;
+    snapshot: DesktopOverlaySnapshot;
+  }>();
+  useEffect(() => setOverlay(undefined), [scope]);
+  useEffect(() => {
+    if (!scope || !subscribe) return;
+    let expiration: ReturnType<typeof setTimeout> | undefined;
+    const clear = () => {
+      clearTimeout(expiration);
+      setOverlay(undefined);
+    };
+    const receive = (event: SessionEvent) => {
+      if (
+        event.type === "connection" ||
+        (event.type === "gap" && event.data.run_id === runId) ||
+        (event.type === "items" &&
+          event.data.run_id === runId &&
+          event.data.complete) ||
+        (event.type === "thread" &&
+          event.data.thread.id === threadId &&
+          (event.data.current_run?.id !== runId ||
+            !isActiveRun(event.data.current_run?.status)))
+      ) {
+        clear();
+        return;
+      }
+      if (
+        event.type !== "delta" ||
+        event.data.thread_id !== threadId ||
+        event.data.run_id !== runId
+      )
+        return;
+      const raw = event.data.event;
+      if (raw.type === "RUN_FINISHED" || raw.type === "RUN_ERROR") {
+        clear();
+        return;
+      }
+      if (
+        raw.type !== "CUSTOM" ||
+        raw.name !== "a13n.desktop.overlay" ||
+        !isRecord(raw.value)
+      )
+        return;
+      // Capability events include the source envelope; only its payload is overlay state.
+      const payload = isRecord(raw.value.event)
+        ? raw.value.event.payload
+        : undefined;
+      if (!isRecord(payload) || !Array.isArray(payload.items)) return;
+      if (!isRecord(payload.target) || payload.target.mount !== mountName)
+        return;
+      const snapshot = payload as DesktopOverlaySnapshot;
+      clear();
+      if (
+        (!snapshot.items.length && !snapshot.virtual_cursor) ||
+        snapshot.ttl_ms === 0
+      )
+        return;
+      setOverlay({
+        scope,
+        snapshot: {
+          items: snapshot.items,
+          virtual_cursor: snapshot.virtual_cursor,
+        },
+      });
+      if (snapshot.ttl_ms != null)
+        expiration = setTimeout(
+          clear,
+          Math.min(snapshot.ttl_ms, 2_147_483_647),
+        );
+    };
+    const unsubscribe = subscribe(receive);
+    return () => {
+      unsubscribe();
+      clearTimeout(expiration);
+    };
+  }, [subscribe, threadId, runId, mountName, scope]);
+  return stream?.state === "live" && overlay?.scope === scope
+    ? overlay?.snapshot
+    : undefined;
+}
+
+function useCanvasRect(
+  screen: RefObject<HTMLDivElement | null>,
+  connected: boolean,
+) {
+  const [rect, setRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }>();
+  useEffect(() => {
+    const host = screen.current,
+      canvas = host?.querySelector("canvas");
+    if (!connected || !host || !canvas) {
+      setRect(undefined);
+      return;
+    }
+    const measure = () => {
+      const outer = host.getBoundingClientRect(),
+        inner = canvas.getBoundingClientRect();
+      setRect({
+        left: inner.left - outer.left,
+        top: inner.top - outer.top,
+        width: inner.width,
+        height: inner.height,
+      });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(host);
+    observer.observe(canvas);
+    measure();
+    return () => observer.disconnect();
+  }, [screen, connected]);
+  return connected && rect?.width && rect.height ? rect : undefined;
+}
+
 /** Only control metadata is cached. Viewer credentials and connections die with this panel. */
 export function EnvironmentDesktop({
   environmentId,
   threadId,
   actorId,
+  mountName,
+  realtimeRunId,
 }: {
   environmentId: string;
   threadId: string;
   actorId: string;
+  mountName?: string;
+  realtimeRunId?: string;
 }) {
   const { t } = useTranslation(),
     client = useClient(),
@@ -162,6 +339,13 @@ export function EnvironmentDesktop({
     staleTime: 0,
   });
   const control = query.data?.value;
+  const overlay = useDesktopOverlay(
+    threadId,
+    realtimeRunId,
+    mountName,
+    !busy && !query.isError ? control : undefined,
+  );
+  const canvasRect = useCanvasRect(screen, connected && !!realtimeRunId);
   const authority = useRef(control);
   authority.current = query.isError ? undefined : control;
   const currentViewer = useRef(viewer);
@@ -571,12 +755,18 @@ export function EnvironmentDesktop({
           </p>
         </>
       )}
-      <div
-        ref={screen}
-        className={styles.screen}
-        hidden={!viewer}
-        aria-label={t("Live desktop")}
-      />
+      <div className={styles.screenFrame} hidden={!viewer}>
+        <div
+          ref={screen}
+          className={styles.screen}
+          aria-label={t("Live desktop")}
+        />
+        {overlay && canvasRect && (
+          <div className={styles.overlay} style={canvasRect} aria-hidden="true">
+            <DesktopOverlay snapshot={overlay} />
+          </div>
+        )}
+      </div>
       {viewer && (
         <span className={styles.hint}>
           {t(

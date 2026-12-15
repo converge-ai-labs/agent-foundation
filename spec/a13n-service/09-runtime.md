@@ -218,6 +218,12 @@ Stage files through `/api/v1/uploads` and create assets through `/api/v1/assets`
 
 The Worker uses the Run's principal and Workspace to read active image assets, bounded to 4 MiB each. OpenAI and Azure Realtime accept up to four PNG or JPEG images; Gemini Live accepts one JPEG frame per input. GPT-Live and Grok Voice do not accept Service image input. The control relay carries only the text and asset IDs; the Worker reads the image bytes directly from the asset store. The Session display and saved transcript group the input text and asset references in one user message. Raw images do not accumulate in the Service Live checkpoint. Invalid in-call assets receive `error` with `code: "invalid_argument"` and `recoverable: true`; the connection stays open and the input is not delivered. An invalid opening asset is rejected when requesting the ticket, or fails startup if the asset becomes unavailable after ticket issuance.
 
+Gemini Live resolves the native profile using the Run's thinking settings. Gemini 4 Live uses the base profile for `MINIMAL` and asynchronous tools without response scheduling for `LOW`, `MEDIUM`, and `HIGH`.
+
+A realtime root with Computer tools selects its first mount that permits observation, preferring `workspace`. The share uses Control only when both the mount and the Agent permit a Computer mutation; otherwise it uses Guide. Providers that support silent video receive desktop frames without starting a response or retaining raw frames in the checkpoint. For native targets, the Worker closes capture during human control, registers for handback, and restarts capture when automation resumes. [Computer control](06a-environment-management.md#computer-only-desktop-control) owns admission and post-handback evidence.
+
+Desktop annotations from the realtime root are full transient snapshots. The Worker emits `desktop_overlay` on `a13n.realtime.v1` and publishes `a13n.desktop.overlay` on the Session stream. Overlays are absent from persisted display items and history. The Console renders the active mount's snapshot over its desktop canvas while automation owns the desktop, and clears it on expiry, reset, or Run completion.
+
 Service checks both the HTTP endpoint and the derived WebSocket destination against its outbound EndpointPolicy. Realtime accepts no custom gateway, Provider headers, or session-affinity header. The upstream realtime WebSocket clients do not expose authorization of redirects before following them.
 
 #### Tool approvals

@@ -4,6 +4,8 @@ import asyncio
 import json
 from datetime import UTC, datetime
 from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness import HarnessBuilder, RunBindings
@@ -23,8 +25,9 @@ from PIL import Image
 from pydantic_ai import BinaryContent, ToolReturn
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
-from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import ModelRequest, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
 
 pytestmark = pytest.mark.anyio
@@ -87,6 +90,94 @@ def test_freshness_is_immutable_target_episode_and_instance_specific():
         check_input(sibling)
     with pytest.raises(EnvironmentError):
         check_input(Invocation("agent", (), Freshness()))
+
+
+async def test_realtime_freezes_visual_delivery_at_validation_including_across_revalidation_and_codeact():
+    capability = Freshness(realtime=True)
+    context = SimpleNamespace(deps=SimpleNamespace(instance=SimpleNamespace(agent_instance_id="agent")))
+
+    def tool(name, id):
+        call = ToolCallPart(name, {}, id)
+        definition = ToolDefinition(name=name)
+
+        async def validate():
+            return await capability.wrap_tool_validate(
+                context,
+                call=call,
+                tool_def=definition,
+                args={},
+                handler=AsyncMock(return_value={}),
+            )
+
+        async def execute(handler):
+            return await capability.wrap_tool_execute(
+                context,
+                call=call,
+                tool_def=definition,
+                args={},
+                handler=handler,
+            )
+
+        return validate, execute
+
+    observe_validate, observe_execute = tool("computer_observe", "observe")
+    _, nested_observe_execute = tool("computer_observe", "nested-observe")
+    script_validate, script_execute = tool("code_act", "script")
+    click_validate, click_execute = tool("computer_click", "parallel")
+    new_validate, new_execute = tool("computer_click", "later")
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def capture(_):
+        payload = captured(current.get())
+        started.set()
+        await finish.wait()
+        return payload
+
+    def reject(_):
+        with pytest.raises(EnvironmentError, match="Observe the desktop after handback"):
+            check_input(current.get())
+
+    async def script(_):
+        finish.set()
+        await nested_observe_execute(capture)
+        reject(None)
+
+    # A nested observation can mint geometry, but returning to the script does not reach the model.
+    await script_validate()
+    await script_execute(script)
+    assert not capability.returned
+    started.clear()
+    finish.clear()
+    await observe_validate()
+    async with asyncio.TaskGroup() as group:
+        completed = group.create_task(observe_execute(capture))
+        await started.wait()
+        await click_validate()
+        finish.set()
+    assert isinstance(completed.result(), ToolReturn)
+    assert capability.returned["agent"]["control"] == ("control", 1, 1)
+    # Revalidation after an approval cannot upgrade the original decision.
+    await click_validate()
+    await click_execute(AsyncMock(side_effect=reject))
+
+    async def new_click(_):
+        source = current.get()
+        old = observation(episode=0, reference="old")
+        source.observed(old, "old")
+        with pytest.raises(EnvironmentError):
+            check_input(source, reference=old.reference)
+        anchor = observation(reference="lazy-live")
+        source.observed(anchor, "lazy-live")
+        check_input(source, reference=anchor.reference)
+        with pytest.raises(EnvironmentError):
+            check_input(source, episode=2)
+
+    await new_validate()
+    await new_execute(new_click)
+    stream_validate, stream_execute = tool("computer_click", "streaming")
+    capability.frame_delivered(("control", 1, 2))
+    await stream_validate()
+    await stream_execute(AsyncMock(side_effect=lambda _: check_input(current.get(), episode=2)))
 
 
 @pytest.mark.parametrize("mode", ["same_response", "delivered", "runner_failed", "invalid_image"])

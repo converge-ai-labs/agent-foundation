@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from a13n_harness import (
     AgentContext,
@@ -94,6 +94,9 @@ from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tool_discovery import native_discovery
 from a13n_service.settings import Worker
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope
+
+if TYPE_CHECKING:
+    from a13n_harness.live_desktop import LiveDesktopConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,6 +263,7 @@ async def open_realtime(
     model_settings: RealtimeModelSettings | None = None,
     usage_limits: UsageLimits | None = None,
     webrtc: LiveWebRTC | None = None,
+    desktop: "LiveDesktopConfig | None" = None,
 ) -> AsyncIterator[HarnessLiveStream]:
     """Open the Agent's primary model for a caller that owns admission and continuation."""
     async with open_realtime_model(
@@ -268,8 +272,10 @@ async def open_realtime(
         keys=runtime.keys,
         policy=runtime.endpoint_policy.for_run(bindings.configuration),
         settings=runtime.settings.providers,
+        model_settings=model_settings,
     ) as model:
-        yield executable.live(
+        live = partial(
+            executable.live,
             model=model,
             model_settings=model_settings,
             bindings=bindings,
@@ -280,6 +286,7 @@ async def open_realtime(
             retain_images_max=0,
             webrtc=webrtc,
         )
+        yield live(desktop=desktop) if desktop is not None else live()
 
 
 def model_resolver(agent: ResolvedAgent, models: Mapping[str, Model]) -> RunModelResolver:

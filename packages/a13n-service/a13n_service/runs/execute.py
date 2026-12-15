@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 import anyio
@@ -63,6 +63,7 @@ from pydantic_ai.capabilities import HandleDeferredToolCalls
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
     BinaryContent,
+    CapabilityEvent,
     EnqueuedMessagesEvent,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -130,6 +131,8 @@ from a13n_service.runs.contents import Contents
 from a13n_service.runs.display import DisplayFold, Snapshot, Tail, open_tool_calls
 from a13n_service.runs.dynamic_subagents import DynamicModelChoice, SpawnCapability, dynamic_model_keys
 from a13n_service.runs.environments.clients.recovery import Recovery as ClientRecovery
+from a13n_service.runs.environments.desktop.freshness import Freshness
+from a13n_service.runs.environments.desktop.live import Capture, select_desktop
 from a13n_service.runs.environments.execution import EnvironmentUnavailable, Source, open_mounts, prepare
 from a13n_service.runs.environments.lifecycle import public_message
 from a13n_service.runs.environments.live import LiveMounts
@@ -144,6 +147,8 @@ from a13n_service.runs.realtime import (
     BUDGET_RESTRICTION,
     INBOX_METADATA,
     Channel,
+    ControlFrame,
+    DesktopOverlayFrame,
     Media,
     MessageInput,
     validate_realtime_image,
@@ -178,6 +183,9 @@ from a13n_service.runs.usage import DeltaReporter, UsageBuffer, ingest_late, pri
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope
 
 _IMAGE_PROMPT = "Look at the attached image(s)."
+
+if TYPE_CHECKING:
+    from a13n_harness.live_desktop import LiveDesktopConfig
 
 logger = get_logger(__name__)
 
@@ -256,6 +264,16 @@ async def execute(runtime: Runtime, lease: Lease, control: AttemptControl) -> No
                 run_id, status = row.id, row.status
                 code = Failure.model_validate(row.failure).code if row.failure is not None else None
             channel.finish(run_id, status, code)
+
+
+def _realtime_overlay(channel: Channel, event: object) -> None:
+    if not isinstance(event, CapabilityEvent) or event.kind != "a13n.desktop.overlay":
+        return
+    from a13n_harness.capabilities.overlay import DesktopOverlayEvent
+
+    if isinstance(event, DesktopOverlayEvent):
+        frame = DesktopOverlayFrame.model_validate({"snapshot": event.payload}, from_attributes=True)
+        channel.emit(frame.model_dump(mode="json"))
 
 
 def _realtime_activity(channel: Channel, event: object) -> None:
@@ -907,6 +925,19 @@ class _Attempt:
             resources(lease, self._open_resources(models, model_scope), mounts=self.plan.mounts) as host,
             AsyncExitStack() as stack,
         ):
+            desktop = capture = overlay = None
+            provenance = Freshness(realtime=True) if self.realtime_protocol is not None else None
+            if provenance is not None and (selected := select_desktop(root.config, self.plan.mounts)) is not None:
+                mount, mode = selected
+                try:
+                    from a13n_harness.capabilities.overlay import OverlayCapability
+                    from a13n_harness.live_desktop import LiveDesktopConfig
+                except ImportError:
+                    logger.warning("Live desktop requires an updated Harness runtime")
+                else:
+                    overlay = OverlayCapability()
+                    capture = Capture(host.environment_sources[mount.name], provenance)
+                    desktop = LiveDesktopConfig(mode=mode, mount=mount.name, frame_delivery=capture.frame_delivery)
             executable = agent.build(
                 root,
                 capabilities=lambda node: (
@@ -922,7 +953,8 @@ class _Attempt:
                             and not any(tool.name == "send_parent_message" for tool in node.config.client_tools)
                             else []
                         ),
-                        *host.capabilities(node, retain_tools=self.plan.retain_tools),
+                        *host.capabilities(node, retain_tools=self.plan.retain_tools, desktop_freshness=provenance),
+                        *([overlay] if overlay is not None else []),
                         *(
                             [
                                 SpawnCapability(
@@ -984,7 +1016,7 @@ class _Attempt:
                 environment=host.environment,
             )
             if self.realtime_protocol is not None:
-                return await self._realtime(executable, bindings, output), None, None
+                return await self._realtime(executable, bindings, output, desktop=desktop, capture=capture), None, None
             if self.lease.realtime:
                 raise ServiceError("conflict", "The Agent's primary model no longer uses a realtime API")
             start = partial(
@@ -1022,7 +1054,13 @@ class _Attempt:
         return stream.result, stream.post_run, stream.diagnostic_error
 
     async def _realtime(
-        self, executable: ExecutableAgent, bindings: RunBindings, output: Coalescer
+        self,
+        executable: ExecutableAgent,
+        bindings: RunBindings,
+        output: Coalescer,
+        *,
+        desktop: "LiveDesktopConfig | None",
+        capture: Capture | None,
     ) -> HarnessRunResult:
         channel = self.channel
         if (
@@ -1066,6 +1104,7 @@ class _Attempt:
                 previous_state=self.plan.state,
                 model_settings=settings,
                 webrtc=webrtc,
+                desktop=desktop,
             ) as stream,
             AsyncExitStack() as stack,
         ):
@@ -1076,11 +1115,14 @@ class _Attempt:
             )
             try:
                 async with asyncio.timeout(ATTACH_SECONDS):
+                    controller = stream.desktop if capture is not None else None
+                    if capture is not None and controller is not None:
+                        await capture.reconcile(controller)
                     await stack.enter_async_context(stream)
                     self.offers.requested = True
                     part_audio = webrtc is None and stream.relay_part_audio(channel.emit)
                     pcm = stream.stream_audio() if webrtc is None and not part_audio else None
-                    opening = await self._realtime_notices(stream, channel)
+                    opening = await self._realtime_notices(stream, channel, capture=capture)
                     opening_id = None
                     images = await self._realtime_images(channel.draft_asset_ids, field="draft_asset_ids")
                     if opening:
@@ -1112,7 +1154,7 @@ class _Attempt:
                 _watch_realtime_limits(channel, started, duration, self.runtime.settings.worker.realtime_idle_seconds)
             )
             profile = protocol.for_model(self.plan.agent.model.config.model_name)
-            ready: dict[str, str | int | bool] = {
+            ready: ControlFrame = {
                 "type": "ready",
                 "accepts_text": True,
                 "supports_interruption": stream.supports_interruption,
@@ -1136,12 +1178,15 @@ class _Attempt:
 
             receive = start_input() if opening_id is None and not channel.closed.is_set() else None
             stop = tasks.create_task(self._close_realtime(stream, channel, lambda: receive))
-            notices = tasks.create_task(self._receive_realtime_notices(stream, channel))
+            notices = tasks.create_task(self._receive_realtime_notices(stream, channel, capture=capture))
+            desktop_watch = tasks.create_task(capture.watch(controller)) if capture and controller else None
             interrupted_approvals: set[str] = set()
             try:
                 async for item in stream:
                     if isinstance(item, HarnessEvent) and item.run_id == stream.run_id:
                         _realtime_activity(channel, item.event)
+                        if not channel.closed.is_set():
+                            _realtime_overlay(channel, item.event)
                     await self._observe(item, output)
                     if isinstance(item, HarnessEvent) and item.run_id == stream.run_id:
                         if (
@@ -1191,6 +1236,8 @@ class _Attempt:
                 limits.cancel()
                 stop.cancel()
                 notices.cancel()
+                if desktop_watch is not None:
+                    desktop_watch.cancel()
                 if audio is not None and channel.closed.is_set():
                     audio.cancel()
                 # Overflow already marks the channel failed. Keep any cancellation or lease loss in flight.
@@ -1217,14 +1264,16 @@ class _Attempt:
         except (ServiceError, UsageLimitExceeded):
             channel.end_for_limit("usage_limit_exceeded")
 
-    async def _receive_realtime_notices(self, stream: HarnessLiveStream, channel: Channel) -> None:
+    async def _receive_realtime_notices(
+        self, stream: HarnessLiveStream, channel: Channel, *, capture: Capture | None
+    ) -> None:
         """Assign durable completion notices and consume them only after native delivery."""
         async with self.runtime.mailbox.listen(self.lease.thread_id, realtime=True) as ready:
             while not channel.closed.is_set():
                 await ready.wait()
                 ready.clear()
                 try:
-                    texts = await self._realtime_notices(stream, channel)
+                    texts = await self._realtime_notices(stream, channel, capture=capture)
                     if texts:
                         stream.enqueue_notice(texts)
                 except ServiceError as error:
@@ -1232,7 +1281,9 @@ class _Attempt:
                         raise
                     continue  # The next mailbox scan retries the still-pending rows.
 
-    async def _realtime_notices(self, stream: HarnessLiveStream, channel: Channel) -> list[TextContent]:
+    async def _realtime_notices(
+        self, stream: HarnessLiveStream, channel: Channel, *, capture: Capture | None
+    ) -> list[TextContent]:
         async with transaction(self.runtime.storage) as session:
             thread, run, _, current = await lock_thread_lease(session, self.lease)
             await authorize_execution(session, self.runtime.access, run)
@@ -1251,7 +1302,12 @@ class _Attempt:
         for entry in entries:
             content = await self._read(entry, stream.context.environment)
             if content and not channel.closed.is_set():
-                source = "tool_execution" if entry.kind == "tool_result" else "async_subagent"
+                if entry.kind == "desktop_handback":
+                    source = "desktop_handback"
+                    if capture is not None and stream.desktop is not None:
+                        await capture.reconcile(stream.desktop)
+                else:
+                    source = "tool_execution" if entry.kind == "tool_result" else "async_subagent"
                 texts.extend(
                     replace(
                         part,
