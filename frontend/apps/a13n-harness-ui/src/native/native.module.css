@@ -1821,12 +1821,25 @@
 }
 :global([data-titlebar-layout="integrated"]) .workToolbar {
   height: auto;
+}
+:global([data-titlebar-layout="integrated"]) .workToolbar,
+:global([data-titlebar-layout="integrated"]) .splitLayout > .workspaceTabs {
+  -webkit-app-region: drag;
   app-region: drag;
   user-select: none;
 }
 :global([data-titlebar-layout="integrated"])
   .workToolbar
-  :is(button, a, input, [role="button"]) {
+  :is(button, a, input, [role="button"]),
+:global([data-titlebar-layout="integrated"])
+  .splitLayout
+  > .workspaceTabs
+  > .panelTools,
+:global([data-titlebar-layout="integrated"])
+  .splitLayout
+  > .workspaceTabs
+  button {
+  -webkit-app-region: no-drag;
   app-region: no-drag;
 }
 :global(html[data-titlebar]) .workspaceHeading,

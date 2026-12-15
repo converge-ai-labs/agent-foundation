@@ -1,4 +1,9 @@
-import { subscribeTitlebarGeometry, titlebarLayout } from "../platform";
+import { useAppearance } from "../appearance/react";
+import {
+  isDesktop,
+  subscribeTitlebarGeometry,
+  titlebarLayout,
+} from "../platform";
 import { overlayDisplay } from "../page-lifecycle";
 import { DesktopNavigation } from "./desktop-navigation";
 import { useNotifications } from "./notifications";
@@ -25,7 +30,13 @@ import {
 } from "../schedules/pages";
 import { ModelsPage } from "../configuration/models";
 import { VoicePage, VoiceIndicator } from "../voice";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Link,
   Navigate,
@@ -390,6 +401,18 @@ function WorkbenchContent({
     titlebarLayout(overlay),
   );
   const topBar = titlebar === "standalone";
+  const { store } = useAppearance();
+  const chromeToken =
+    !isDesktop() && overlay && location.pathname !== "/live"
+      ? topBar
+        ? "--sidebar"
+        : "--background"
+      : null;
+  useLayoutEffect(() => {
+    if (!chromeToken) return;
+    store.setWindowChromeToken(chromeToken);
+    return () => store.setWindowChromeToken(null);
+  }, [store, chromeToken]);
   const inlineNavigation =
     titlebar === "integrated" && (sidebarCollapsed || mobileNavigation);
   const collapseControl = (
@@ -551,6 +574,11 @@ function WorkbenchContent({
             </Sheet>
             <div className={styles.workspace}>
               <main id="main-content" tabIndex={-1} className={styles.main}>
+                <div
+                  aria-hidden="true"
+                  className={styles.feedbackTitlebar}
+                  data-window-drag=""
+                />
                 <div className={styles.workbenchFeedback}>
                   <ConnectionNotice />
                   {status.access === "dangerous_bypass" && (
@@ -586,6 +614,7 @@ function WorkbenchContent({
                   />
                 </div>
                 <NativeWorkspace
+                  titlebarDrag={titlebar === "integrated"}
                   profile={
                     <>
                       <VoiceIndicator />

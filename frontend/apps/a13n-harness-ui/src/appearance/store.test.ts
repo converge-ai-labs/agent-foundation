@@ -14,6 +14,33 @@ afterEach(() => {
   delete document.documentElement.dataset.skin;
 });
 
+it("matches overlay controls to the active surface across paints and restores the theme color", () => {
+  const meta = document.createElement("meta");
+  meta.name = "theme-color";
+  document.head.append(meta);
+  try {
+    const style = document.documentElement.style;
+    const store = new AppearanceStore(window);
+    stop = store.start();
+    style.setProperty("--harness-theme-color", "#21222c");
+    store.setWindowChromeToken("--background");
+    expect(meta.content).toBe("#21222c");
+    style.setProperty("--background", "#282a36");
+    style.setProperty("--sidebar", "#21222c");
+    store.setSize("code", 18);
+    expect(meta.content).toBe("#282a36");
+    store.setWindowChromeToken("--sidebar");
+    expect(meta.content).toBe("#21222c");
+    style.setProperty("--sidebar", "#242424");
+    store.reset();
+    expect(meta.content).toBe("#242424");
+    store.setWindowChromeToken(null);
+    expect(meta.content).toBe("#21222c");
+  } finally {
+    meta.remove();
+  }
+});
+
 it("migrates the legacy theme once and resets only appearance", () => {
   const themeColor = document.createElement("meta");
   themeColor.name = "theme-color";

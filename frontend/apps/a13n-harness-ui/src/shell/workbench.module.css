@@ -20,9 +20,6 @@
   .shell[data-titlebar-layout="integrated"] {
     padding-top: var(--overlay-top, 0px);
   }
-  :global(html:not([data-desktop]) [data-slot="toast-viewport"]) {
-    margin-top: var(--overlay-bottom);
-  }
 }
 .shell[data-titlebar-layout="standalone"] {
   --work-header-height: 36px;
@@ -60,6 +57,7 @@
 }
 :global(html[data-titlebar]) {
   --desktop-titlebar-height: 44px;
+  --overlay-bottom: max(34px, var(--desktop-titlebar-height));
   --desktop-titlebar-inset-left: 0px;
   --desktop-titlebar-inset-right: 0px;
 }
@@ -67,8 +65,18 @@
   --desktop-titlebar-height: 38px;
   --desktop-titlebar-inset-left: 84px;
 }
-:global(html[data-titlebar] [data-slot="toast-viewport"]) {
-  margin-top: var(--desktop-titlebar-height);
+:global([data-slot="toast-viewport"]) {
+  margin-top: var(--overlay-bottom, 0px);
+}
+.titlebarStrip {
+  flex: none;
+  height: var(--overlay-bottom, 0px);
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+.access > .titlebarStrip {
+  position: fixed;
+  inset: 0 0 auto;
 }
 .navigationBody {
   display: flex;
@@ -111,17 +119,25 @@
     display: none;
   }
 }
+@container (width < 92px) {
+  .desktopTitlebar .desktopNavigation {
+    display: none;
+  }
+}
 .desktopTitlebar {
+  container-type: inline-size;
   flex: none;
   height: max(34px, var(--desktop-titlebar-height));
   padding-left: max(8px, calc(var(--desktop-titlebar-inset-left) - 8px));
   padding-right: 8px;
   margin-top: -8px;
   justify-content: space-between;
+  -webkit-app-region: drag;
   app-region: drag;
   user-select: none;
 }
 .desktopTitlebar button {
+  -webkit-app-region: no-drag;
   app-region: no-drag;
 }
 :global(html[data-titlebar]) .sidebarHeader,
@@ -510,6 +526,17 @@
   line-height: 1;
   white-space: nowrap;
 }
+.feedbackTitlebar {
+  display: none;
+}
+.shell[data-titlebar-layout="integrated"]
+  .feedbackTitlebar:has(+ .workbenchFeedback:not(:empty)) {
+  display: block;
+  flex: none;
+  height: max(34px, var(--desktop-titlebar-height));
+  -webkit-app-region: drag;
+  app-region: drag;
+}
 .workbenchFeedback {
   display: flex;
   flex-direction: column;
@@ -828,11 +855,16 @@
   display: none;
 }
 .mobileNavigation {
+  --mobile-nav-top: max(
+    24px,
+    env(safe-area-inset-top),
+    calc(var(--overlay-bottom, 0px) + 8px)
+  );
   padding: 24px 16px;
   gap: 16px;
   overflow: hidden;
   max-width: 300px;
-  padding-top: max(24px, env(safe-area-inset-top), var(--overlay-bottom, 0px));
+  padding-top: var(--mobile-nav-top);
   padding-bottom: max(24px, env(safe-area-inset-bottom));
   padding-left: max(16px, env(safe-area-inset-left));
   transition-property: opacity, translate;
@@ -857,10 +889,7 @@
 /* Center the 44px close button on the title row below the status bar. */
 .mobileNavigationClose {
   position: absolute;
-  top: max(
-    calc(max(24px, env(safe-area-inset-top)) - 12px),
-    var(--overlay-bottom, 0px)
-  );
+  top: max(calc(var(--mobile-nav-top) - 12px), var(--overlay-bottom, 0px));
   right: 8px;
 }
 .mobileNavigationHeader {

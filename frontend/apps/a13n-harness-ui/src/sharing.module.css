@@ -281,13 +281,6 @@
   color: var(--a13n-text);
   background: var(--a13n-canvas);
 }
-.guest::before {
-  content: "";
-  flex: none;
-  height: var(--overlay-bottom, 0px);
-  -webkit-app-region: drag;
-  app-region: drag;
-}
 .header {
   min-height: 56px;
   padding: 12px 24px;

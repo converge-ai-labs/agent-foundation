@@ -170,10 +170,12 @@ export function NativeWorkspace({
   onFocus,
   unauthorized,
   navigation,
+  titlebarDrag = false,
   profile,
 }: {
   children: ReactNode;
   navigation?: ReactNode;
+  titlebarDrag?: boolean;
   profile?: ReactNode;
   onFocus: (target: Schema<"PageTarget"> | null) => void;
   unauthorized: () => void;
@@ -1192,6 +1194,7 @@ export function NativeWorkspace({
               : matchPath("/projects/:projectId", location.pathname)
                 ? t("Project settings")
                 : t("Page not found"));
+  const dragRegion = titlebarDrag ? "" : undefined;
   const ToolbarTitle = isWorkspace || threadId ? "h1" : "span";
   const { activeSkin } = useAppSkin();
   useEffect(() => {
@@ -1768,14 +1771,17 @@ export function NativeWorkspace({
           >
             <header
               data-harness-region="header"
-              data-window-drag=""
+              data-window-drag={dragRegion}
               className={`${styles.workToolbar} ${!isWorkspace && !threadId ? styles.documentToolbar : ""}`}
             >
               {navigation}
               {thread.data?.thread.role === "coordinator" && (
                 <CoordinatorMark />
               )}
-              <div className={styles.workspaceHeading} data-window-drag="">
+              <div
+                className={styles.workspaceHeading}
+                data-window-drag={dragRegion}
+              >
                 {scheduled && scheduledRun ? (
                   <nav
                     className={scheduleStyles.breadcrumb}
@@ -1793,14 +1799,21 @@ export function NativeWorkspace({
                   resolvedProject && (
                     <span
                       className={styles.projectBreadcrumb}
+                      data-window-drag={dragRegion}
                       title={resolvedProject.name}
                     >
-                      <span>{resolvedProject.name}</span>
+                      <span data-window-drag={dragRegion}>
+                        {resolvedProject.name}
+                      </span>
                     </span>
                   )
                 )}
                 {!(scheduled && scheduledRun) && (
-                  <ToolbarTitle className={styles.workspaceTitle} title={title}>
+                  <ToolbarTitle
+                    data-window-drag={dragRegion}
+                    className={styles.workspaceTitle}
+                    title={title}
+                  >
                     {title}
                   </ToolbarTitle>
                 )}
@@ -1955,6 +1968,7 @@ export function NativeWorkspace({
             {isWorkspace && hasSupportingViews && (
               <nav
                 className={styles.workspaceTabs}
+                data-window-drag={splitLayout ? dragRegion : undefined}
                 aria-label={t("Workbench views")}
                 hidden={sidebarCollapsed}
               >

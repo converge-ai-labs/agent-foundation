@@ -670,6 +670,11 @@ function GuestShell({
   const targetPath = `/threads/${encodeURIComponent(targetId)}`;
   return (
     <main className={styles.guest}>
+      <div
+        aria-hidden="true"
+        data-window-drag=""
+        className={layout.titlebarStrip}
+      />
       <header className={styles.header}>
         <div className={styles.identity}>
           {showSidebar && (

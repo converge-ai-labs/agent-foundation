@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from "vitest";
-import { applyDesktopChrome, hasDesktopTitlebar } from "./index";
+import {
+  applyDesktopChrome,
+  hasDesktopTitlebar,
+  titlebarLayout,
+} from "./index";
 
 afterEach(() => {
   delete window.a13nDesktop;
@@ -14,6 +18,7 @@ it("keeps the standard layout in browsers and shells using a system titlebar", (
   applyDesktopChrome(root);
   expect(root.dataset.desktop).toBe("win32");
   expect(hasDesktopTitlebar()).toBe(false);
+  expect(titlebarLayout(true)).toBeUndefined();
   expect(root.hasAttribute("data-titlebar")).toBe(false);
 });
 
@@ -33,4 +38,21 @@ it("uses the platform defaults for an empty titlebar and accepts explicit zero i
     "0px",
     "138px",
   ]);
+});
+
+it.each([
+  ["darwin", { height: 38, insetLeft: 84 }, "integrated"],
+  ["win32", { height: 38, insetLeft: 0, insetRight: 138 }, "standalone"],
+  ["win32", {}, "standalone"],
+  ["linux", {}, "integrated"],
+  ["linux", { insetLeft: 76, insetRight: 0 }, "integrated"],
+  ["linux", { insetRight: 96 }, "standalone"],
+  ["linux", { insetLeft: 38, insetRight: 76 }, "standalone"],
+  ["win32", { layout: "integrated", insetRight: 138 }, "integrated"],
+  ["darwin", { layout: "standalone" }, "standalone"],
+  ["linux", { layout: "standalone" }, "standalone"],
+] as const)("resolves %s titlebar %j as %s", (platform, titlebar, layout) => {
+  window.a13nDesktop = { platform, titlebar };
+  expect(titlebarLayout(false)).toBe(layout);
+  expect(titlebarLayout(true)).toBe(layout);
 });

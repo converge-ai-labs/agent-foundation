@@ -8,13 +8,16 @@
  * never assumes a same-origin browser tab.
  */
 
+export type TitlebarLayout = "integrated" | "standalone";
+
 export interface DesktopBridge {
   /** Absolute origin of the Harness UI listener, such as `http://127.0.0.1:8765`. */
   apiOrigin?: string;
   /** Operating system reported by the desktop shell. */
   platform?: "darwin" | "win32" | "linux";
-  /** Opt into integrated navigation. Dimensions are CSS pixels from the window edges. */
+  /** Opt into a custom titlebar. Dimensions are CSS pixels from the window edges. */
   titlebar?: {
+    layout?: TitlebarLayout;
     height?: number;
     insetLeft?: number;
     insetRight?: number;
@@ -64,9 +67,16 @@ export function subscribeTitlebarGeometry(listener: () => void) {
 
 /** Native shells own their chrome even when the browser reports an overlay. */
 export function titlebarLayout(overlay: boolean) {
-  if (isDesktop()) {
-    if (!hasDesktopTitlebar()) return undefined;
-    return desktopPlatform() === "win32" ? "standalone" : "integrated";
+  const host = bridge();
+  if (host) {
+    const bar = host.titlebar;
+    if (!bar) return undefined;
+    return (
+      bar.layout ??
+      (host.platform === "win32" || (bar.insetRight ?? 0) > 0
+        ? "standalone"
+        : "integrated")
+    );
   }
   if (!overlay) return undefined;
   // Leave room for navigation, a short title and workspace actions in one row.

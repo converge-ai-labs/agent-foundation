@@ -1039,12 +1039,12 @@ it.each(["Win32", "MacIntel"])(
       expect(!!forward).toBe(matches);
       if (integrated) {
         expect(sidebar.contains(forward)).toBe(true);
-        for (const available of [160, 800]) {
+        for (const available of [239, 240]) {
           act(() => {
             width = available;
             controls.dispatchEvent(new Event("geometrychange"));
           });
-          expect(sidebar.contains(toggle())).toBe(available === 800);
+          expect(sidebar.contains(toggle())).toBe(available === 240);
         }
         fireEvent.click(toggle());
         const expand = screen.getByRole("button", {
