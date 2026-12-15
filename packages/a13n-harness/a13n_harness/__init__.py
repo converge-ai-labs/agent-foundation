@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         SubagentIdentityPolicy,
         derive_child_identity,
     )
+    from a13n_harness.capabilities.overlay import OverlayCapability, OverlayItem
     from a13n_harness.codeact.state import CodeActStateOwner
     from a13n_harness.configuration import RunConfiguration
     from a13n_harness.content import ContentItem, ContentMetadata
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
         RunPreparationContext,
         SemanticRunInput,
     )
+    from a13n_harness.live_desktop import LiveDesktopConfig, LiveDesktopController
     from a13n_harness.media_profile import MediaProfileOverride
     from a13n_harness.models import RunModelResolver, infer_model
     from a13n_harness.observation import (
@@ -106,6 +108,8 @@ if TYPE_CHECKING:
     )
 
 _EXPORTS = {
+    "a13n_harness.live_desktop": ("LiveDesktopConfig", "LiveDesktopController"),
+    "a13n_harness.capabilities.overlay": ("OverlayCapability", "OverlayItem"),
     "a13n_harness.codeact.state": ("CodeActStateOwner",),
     "a13n_harness.tool_execution": (
         "ExternalExecutionKind",

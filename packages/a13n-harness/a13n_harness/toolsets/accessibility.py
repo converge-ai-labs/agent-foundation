@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 from pydantic_ai.tools import Tool
@@ -38,13 +38,16 @@ from a13n_harness.environment.accessibility_mutations import (
     UIARequest,
 )
 from a13n_harness.environment.accessibility_operations import accessibility_mutation_requirements
-from a13n_harness.environment.computer import ComputerObservation, ComputerPoint
+from a13n_harness.environment.computer import ComputerDispatchCheck, ComputerObservation, ComputerPoint
 from a13n_harness.environment.models import ACCESSIBILITY_MUTATION_ACTIONS, EnvironmentAction, EnvironmentError
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY, HarnessToolMetadata, ToolOutputPolicy
 
 from ._accessibility_references import AccessibilityReferences
 from ._results import environment_failure
+
+if TYPE_CHECKING:
+    from a13n_harness.live_desktop import LiveDesktopBinding
 
 
 class _Describe(AccessibilityModel):
@@ -132,11 +135,13 @@ class AccessibilityToolset:
         self,
         environment: BoundEnvironment,
         *,
-        observation: Callable[[str], ComputerObservation] | None = None,
+        observation: Callable[..., Awaitable[ComputerObservation]] | None = None,
+        live: LiveDesktopBinding | None = None,
         image_point: Callable[[ComputerPoint, ComputerObservation], ComputerPoint] | None = None,
         observation_reference: Callable[[str], str] | None = None,
     ) -> None:
         self._environment = environment
+        self._live = live
         self._observation = observation
         self._image_point = image_point
         self._observation_reference = observation_reference
@@ -220,9 +225,9 @@ class AccessibilityToolset:
         }
         return tool
 
-    def _encode(self, value: Any) -> Any:
+    def _encode(self, value: Any, projection: tuple[str, str] | None = None) -> Any:
         result = self._references.encode(value)
-        self._capabilities(value, result)
+        self._capabilities(value, result, projection)
         return result
 
     def _response(
@@ -231,6 +236,7 @@ class AccessibilityToolset:
         *,
         alias: str | None = None,
         node: AccessibilityNodeReference | None = None,
+        projection: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         selected = self._aliases.get(node.execution_id) if node is not None else alias
         if node is None and selected is None:
@@ -243,10 +249,10 @@ class AccessibilityToolset:
             "alias": selected,
             "backend": backend,
             "reported_at": datetime.now(UTC).isoformat(),
-            **self._encode(value),
+            **self._encode(value, projection),
         }
 
-    def _capabilities(self, value: Any, result: Any) -> None:
+    def _capabilities(self, value: Any, result: Any, projection: tuple[str, str] | None) -> None:
         if isinstance(value, AccessibilityNode):
             alias = self._aliases.get(value.reference.execution_id)
             mount = next(
@@ -266,9 +272,11 @@ class AccessibilityToolset:
                     <= mount.permission_ceiling.operations
                 )
             if value.image_projection is not None:
-                self._capabilities(value.image_projection, result["image_projection"])
+                self._capabilities(value.image_projection, result["image_projection"], projection)
         elif isinstance(value, AccessibilityImageProjection):
-            if self._observation_reference is not None:
+            if projection is not None and projection[0] == value.source_observation_id:
+                result["source_observation_id"] = projection[1]
+            elif self._observation_reference is not None:
                 result["source_observation_id"] = self._observation_reference(value.source_observation_id)
         elif isinstance(
             value,
@@ -280,10 +288,10 @@ class AccessibilityToolset:
             return
         elif isinstance(value, BaseModel):
             for name in type(value).model_fields:
-                self._capabilities(getattr(value, name), result[name])
+                self._capabilities(getattr(value, name), result[name], projection)
         elif isinstance(value, tuple | list):
             for item, encoded in zip(value, result, strict=True):
-                self._capabilities(item, encoded)
+                self._capabilities(item, encoded, projection)
 
     async def _describe(self, args: _Describe) -> Any:
         """Describe the selected desktop's accessibility backend, readiness, methods and native frames."""
@@ -292,8 +300,10 @@ class AccessibilityToolset:
 
     async def _roots(self, args: _Roots) -> Any:
         """Acquire bounded accessibility roots on the selected mount without activating or focusing applications."""
+        projection = None
         if isinstance(args.scope, _ScreenshotPoint):
-            observation = self._get_observation(args.scope.observation_id)
+            observation = await self._get_observation(args.scope.observation_id, alias=args.alias)
+            projection = (observation.observation_id, args.scope.observation_id)
             if self._image_point is None:
                 raise EnvironmentError("Screenshot coordinates unavailable.", code="environment_unsupported")
             result = await self._environment.computer.accessibility.roots_at_point(
@@ -308,29 +318,37 @@ class AccessibilityToolset:
         if alias is not None:
             for node in result.nodes:
                 self._aliases[node.reference.execution_id] = alias
-        return self._response(result, alias=alias)
+        return self._response(result, alias=alias, projection=projection)
 
     async def _inspect(self, args: _Inspect) -> Any:
         """Inspect compact native nodes. Returned node/range/action/cursor references live only in this Run."""
+        reference = args.projection_observation_id
+        observation = await self._get_observation(reference) if reference is not None else None
         result = await self._environment.computer.accessibility.inspect(
             args.ref,
             limits=args.limits,
             view=args.view,
             cursor=args.continuation_ref,
-            projection=self._get_observation(args.projection_observation_id)
-            if args.projection_observation_id is not None
-            else None,
+            projection=observation,
         )
-        return self._response(result, node=args.ref)
+        projection = (
+            (observation.observation_id, reference) if observation is not None and reference is not None else None
+        )
+        return self._response(result, node=args.ref, projection=projection)
 
     def register_observation(self, observation: ComputerObservation, alias: str | None) -> None:
         if alias is not None:
             self._aliases[observation.execution_id] = alias
 
-    def _get_observation(self, reference: str) -> ComputerObservation:
+    async def _get_observation(self, reference: str, *, alias: str | None = None) -> ComputerObservation:
         if self._observation is None:
             raise EnvironmentError("Screenshot reference unavailable.", code="environment_not_found")
-        return self._observation(reference)
+        if reference == "live" and self._live is not None:
+            admission = self._live.admit(alias=alias)
+            observation = await self._observation(reference, admission=admission)
+            self.register_observation(observation, admission.target.mount)
+            return observation
+        return await self._observation(reference)
 
     async def _find(self, args: _Find) -> Any:
         """Find nodes by bounded conjunction. Does not realize, expand, scroll or focus virtual items."""
@@ -373,7 +391,34 @@ class AccessibilityToolset:
     async def _execute(
         self, node: AccessibilityNodeReference, request: AXRequest | UIARequest | AtspiRequest, readback: bool
     ) -> Any:
-        result = await self._environment.computer.accessibility.execute(node, request, readback=readback)
+        async def invoke(before_dispatch: ComputerDispatchCheck | None = None):
+            return await self._environment.computer.accessibility.execute(
+                node,
+                request,
+                readback=readback,
+                before_dispatch=before_dispatch,
+            )
+
+        live = self._live
+        if live is None:
+            result = await invoke()
+        else:
+            admission = live.admit(mutate=True)
+            if (node.execution_id, node.observed_generation) != (
+                admission.target.execution_id,
+                admission.target.generation,
+            ):
+                raise EnvironmentError(
+                    "Accessibility node belongs to another desktop mount.", code="environment_stale_mount"
+                )
+
+            async def prepare() -> None:
+                live.require_mount(self._environment, admission)
+
+            async def execute(_: None):
+                return await live.gate.dispatch(admission.epoch, invoke)
+
+            result = await live.gate.run(admission.epoch, prepare, execute)
         response = {
             "alias": self._aliases.get(node.execution_id),
             "backend": node.backend,

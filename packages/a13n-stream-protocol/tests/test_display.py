@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 from a13n_harness import HarnessEvent, HarnessExtensionEvent
-from a13n_stream_protocol import AguiObservationError, HarnessAguiObserver
+from a13n_stream_protocol import DESKTOP_OVERLAY_EVENT, AguiObservationError, HarnessAguiObserver
 from a13n_stream_protocol.display import (
     MAX_FIELD_CHARS,
     MAX_OBSERVATION_BYTES,
@@ -634,3 +634,60 @@ def test_terminal_items_and_byte_boundary_patches_match_every_cut(full_content, 
         assert calls["tool-failed"].state == "failed"
         assert next(item for item in held.values() if item.content.get("provider")).state == "interrupted"
         assert len(patch.changes) == 4  # Three open tools and the terminal observation.
+
+
+@pytest.mark.anyio
+async def test_desktop_overlay_is_live_only_across_observer_and_display():
+    from a13n_harness.capabilities.overlay import OverlayItem, OverlayTarget, _OverlayRunCapability
+    from pydantic import TypeAdapter
+
+    events = []
+
+    class Emitter:
+        async def emit(self, event):
+            events.append(
+                HarnessEvent(
+                    thread_id="thread",
+                    run_id="run",
+                    sequence=len(events) + 1,
+                    occurred_at=datetime.now(UTC),
+                    event=event,
+                )
+            )
+
+    class Context:
+        events = Emitter()
+
+    overlay = _OverlayRunCapability(Context())
+    point = TypeAdapter(OverlayItem).validate_python({"kind": "point", "id": "guide", "x": 250, "y": 500})
+    await overlay.set_target(OverlayTarget("desktop", "display-one", 2))
+    await overlay.overlay_set(upsert=[point], ttl_ms=4000)
+    await overlay.set_cursor(250, 500, "click")
+    await overlay.overlay_set(remove=["guide"])
+    await overlay.clear()
+
+    observer = HarnessAguiObserver()
+    fold = DisplayFold("run")
+    baseline = fold.export()
+    for index, item in enumerate(events, start=1):
+        (event,) = observer.observe(item)
+        assert event.name == DESKTOP_OVERLAY_EVENT
+        assert event.value["event"]["source"] == "a13n.overlay"
+        payload = event.value["event"]["payload"]
+        assert payload["revision"] == index
+        assert payload["target"] == {"mount": "desktop", "target_id": "display-one", "share_epoch": 2}
+        if index == 2:
+            assert payload["items"][0]["id"] == "guide"
+            assert payload["ttl_ms"] == 4000
+        if index == 3:
+            assert payload["virtual_cursor"] == {"x": 250, "y": 500, "action": "click"}
+        if index == 5:
+            assert payload["items"] == [] and payload["virtual_cursor"] is None
+        (observed,) = fold.fold(fold.events(item), item, sequence_progress=False)
+        assert observed.item is None
+        assert observed.event["name"] == DESKTOP_OVERLAY_EVENT
+    assert len(events) == 5
+    assert observer.event_count == 0 and observer.snapshot() == ()
+    assert fold.export().items == baseline.items
+    assert fold.capture_delta().items == []
+    assert "display-one" not in fold.export().model_dump_json()

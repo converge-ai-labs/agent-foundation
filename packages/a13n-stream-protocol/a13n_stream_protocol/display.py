@@ -31,7 +31,13 @@ from a13n_stream_protocol import AUTHORED_INPUT_EVENT_NAMES, HarnessAguiStreamOb
 from a13n_stream_protocol.citations import TEXT_CITATIONS_EVENT, project_citations
 from a13n_stream_protocol.fragments import CustomEventAssembler, FragmentState
 from a13n_stream_protocol.memory import MemorySource, memory_sources
-from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT, AguiEventProcessor, ObserverContinuation
+from a13n_stream_protocol.observer import (
+    DESKTOP_OVERLAY_EVENT,
+    TOOL_PROGRESS_EVENT,
+    TRANSIENT_EVENT_NAMES,
+    AguiEventProcessor,
+    ObserverContinuation,
+)
 from a13n_stream_protocol.realtime import REALTIME_TRANSCRIPT_EVENT
 
 type ItemKind = Literal["text_message", "reasoning_message", "tool_call", "observation"]
@@ -688,7 +694,7 @@ class DisplayFold:
         failed = _failed_tool_call(source) if source is not None else None
         last_index = len(events)
         for index, payload in enumerate(events, start=1):
-            if sequence_progress or payload.get("name") != TOOL_PROGRESS_EVENT:
+            if sequence_progress or payload.get("name") not in TRANSIENT_EVENT_NAMES:
                 self.sequence += 1
             patch = None if index == last_index and failed is not None else self._try_fast_append(payload)
             if patch is None:
@@ -832,6 +838,8 @@ class DisplayFold:
     def _observation(self, payload: dict[str, Any]) -> Item | None:
         if payload.get("name") == TOOL_PROGRESS_EVENT:
             return self._observe_progress(payload)
+        if payload.get("name") == DESKTOP_OVERLAY_EVENT:
+            return None
         if (streamed := fragment(payload)) is not None:
             return None if self.full_content else self._arguments(payload, *streamed)
         assembled = self.assembler.accept(payload)

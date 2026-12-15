@@ -121,7 +121,7 @@ async def test_canonical_computer_names_match_actual_tools_and_exact_selection()
     async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
         tools = ComputerToolset(env)
         assert ComputerToolset.available_names() == frozenset(tools.get_toolset().tools)
-        assert len(ComputerToolset.available_names()) == 21
+        assert "computer_batch" in ComputerToolset.available_names()
         for name in ComputerToolset.available_names():
             assert set(tools.get_toolset(allowed_names=frozenset({name})).tools) == {name}
         assert not tools.get_toolset(allowed_names=frozenset({"computer_a11y_roots"})).tools
@@ -315,13 +315,25 @@ async def test_empty_roots_still_identify_selected_mount(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordinate_space(monkeypatch):
-    from a13n_harness.environment.accessibility import AccessibilityImageProjection, AccessibilityRootScope
-    from a13n_harness.environment.computer import ComputerObservation, ComputerPoint
+@pytest.mark.parametrize("reference", ["obs-one", "live"])
+async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordinate_space(monkeypatch, reference):
+    from dataclasses import replace
 
-    first, one = _mount("one")
+    from a13n_harness.environment.accessibility import AccessibilityImageProjection, AccessibilityRootScope
+    from a13n_harness.environment.computer import ComputerObservation, ComputerPoint, ComputerScreenshot
+    from a13n_harness.live_desktop import LiveDesktopBinding, _LiveTarget
+
+    first, one = _mount("one", actions=ACCESSIBILITY_READ_ACTIONS | {EnvironmentAction.COMPUTER_OBSERVE})
     second, two = _mount("two")
     calls = []
+    observed = []
+
+    class CoordinateAnchor:
+        async def observe(self, *, target_id, max_dimension):
+            observed.append((target_id, max_dimension))
+            return ComputerScreenshot(observation, b"unused")
+
+    one.binding.bound.operations = replace(one.binding.bound.operations, computer=CoordinateAnchor())
 
     async def hit_test(observation, point, *, limits):
         calls.append((observation, point))
@@ -348,7 +360,6 @@ async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordi
     runtime = create_environment_runtime(mounts={"one": first, "two": second}, default_mount="two")
     async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
         await env.computer.accessibility.roots(AccessibilityRootScope(), limits=AccessibilityLimits(), alias="one")
-        computer = ComputerToolset(env, coordinate_space="normalized_1000")
         observation = ComputerObservation(
             execution_id=one.node().execution_id,
             observed_generation=one.node().observed_generation,
@@ -359,13 +370,22 @@ async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordi
             mime_type="image/png",
             captured_at=datetime.now(UTC),
         )
-        computer._observations["obs-one"] = observation
-        computer._accessibility.register_observation(observation, "one")
+        live = None
+        if reference == "live":
+            live = LiveDesktopBinding("guide")
+            live.target = _LiveTarget(
+                "one", observation.target_id, observation.execution_id, observation.observed_generation
+            )
+            live.dimensions = (800, 400)
+        computer = ComputerToolset(env, coordinate_space="normalized_1000", live=live)
+        if live is None:
+            computer._observations[reference] = observation
+            computer._accessibility.register_observation(observation, "one")
         tools = computer.get_toolset().tools
         roots = await tools["computer_accessibility_roots"].function(
             scope={
                 "kind": "screenshot_point",
-                "observation_id": "obs-one",
+                "observation_id": reference,
                 "point": {"x": 500, "y": 250},
             }
         )
@@ -373,15 +393,15 @@ async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordi
         assert calls == [(observation, ComputerPoint(x=400, y=100))]
         projected = await tools["computer_accessibility_inspect"].function(
             ref=roots["nodes"][0]["reference"],
-            projection_observation_id="obs-one",
+            projection_observation_id=reference,
         )
         assert projected["ok"], projected
-        assert projected["nodes"][0]["image_projection"]["source_observation_id"] == "obs-one"
+        assert projected["nodes"][0]["image_projection"]["source_observation_id"] == reference
         denied = await tools["computer_accessibility_roots"].function(
             alias="two",
             scope={
                 "kind": "screenshot_point",
-                "observation_id": "obs-one",
+                "observation_id": reference,
                 "point": {"x": 500, "y": 250},
             },
         )
@@ -396,6 +416,7 @@ async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordi
         assert not missing["ok"]
     assert two.calls == []
     assert len(calls) == 1
+    assert observed == ([("display-one", 1280)] if reference == "live" else [])
 
 
 @pytest.mark.anyio

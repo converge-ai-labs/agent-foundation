@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
@@ -21,6 +21,9 @@ from a13n_harness.toolsets.shell import ShellToolset
 
 from .configuration import DynamicEnvironmentConfiguration
 from .providers import BoundEnvironment
+
+if TYPE_CHECKING:
+    from a13n_harness.live_desktop import LiveDesktopBinding
 
 DYNAMIC_ENVIRONMENT_CAPABILITY_ID = "a13n.dynamic-environment"
 
@@ -49,6 +52,7 @@ class DynamicEnvironmentCapability(AbstractModelContextCapability):
             self.configuration,
             run_id=ctx.deps.run_id,
             environment=ctx.deps.environment,
+            live=ctx.deps._live_desktop,
         )
         ctx.deps._record_run_capability(DYNAMIC_ENVIRONMENT_CAPABILITY_ID, replacement)
         ctx.deps._register_run_cleanup(
@@ -68,12 +72,17 @@ class _DynamicEnvironmentRunCapability(DynamicEnvironmentCapability):
         *,
         run_id: str,
         environment: BoundEnvironment,
+        live: LiveDesktopBinding | None,
     ) -> None:
         super().__init__(configuration)
         self._run_id = run_id
         self._environment = environment
         self._shell_toolset = ShellToolset(environment)
-        self._computer_toolset = ComputerToolset(environment, coordinate_space=configuration.computer_coordinate_space)
+        self._computer_toolset = ComputerToolset(
+            environment,
+            coordinate_space="normalized_1000" if live is not None else configuration.computer_coordinate_space,
+            live=live,
+        )
         self._file_toolset = FileToolset(
             environment.files,
             file_scopes=environment,

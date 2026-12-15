@@ -29,10 +29,12 @@ from a13n_harness.environment.computer import (
     ComputerClipboard,
     ComputerClipboardWriteResult,
     ComputerDescription,
+    ComputerDispatchCheck,
     ComputerInput,
     ComputerObservation,
     ComputerRegion,
     ComputerScreenshot,
+    ComputerScreenStream,
     ComputerZoom,
 )
 from a13n_harness.environment.execution import EnvironmentExecution
@@ -93,13 +95,35 @@ class BoundComputerOperations(Protocol):
 
     async def read_clipboard(self, *, max_bytes: int = 16384, alias: str | None = None) -> ComputerClipboard: ...
 
-    async def write_clipboard(self, text: str, *, alias: str | None = None) -> ComputerClipboardWriteResult: ...
+    async def write_clipboard(
+        self,
+        text: str,
+        *,
+        alias: str | None = None,
+        expected_execution_id: str | None = None,
+        before_dispatch: ComputerDispatchCheck | None = None,
+    ) -> ComputerClipboardWriteResult: ...
 
     async def describe(self, *, alias: str | None = None) -> ComputerDescription: ...
 
     async def observe(
-        self, *, alias: str | None = None, target_id: str | None = None, max_dimension: int = 1280
+        self,
+        *,
+        alias: str | None = None,
+        target_id: str | None = None,
+        max_dimension: int = 1280,
+        expected_execution_id: str | None = None,
     ) -> ComputerScreenshot: ...
+
+    def open_screen_stream(
+        self,
+        *,
+        alias: str | None = None,
+        target_id: str | None = None,
+        max_dimension: int = 1280,
+        min_interval_ms: int = 1000,
+        diff_skip: bool = True,
+    ) -> AbstractAsyncContextManager[ComputerScreenStream]: ...
 
     async def zoom(
         self,
@@ -110,7 +134,14 @@ class BoundComputerOperations(Protocol):
         alias: str | None = None,
     ) -> ComputerZoom: ...
 
-    async def execute(self, request: ComputerInput, *, alias: str | None = None) -> ComputerActionResult: ...
+    async def execute(
+        self,
+        request: ComputerInput,
+        *,
+        alias: str | None = None,
+        expected_execution_id: str | None = None,
+        before_dispatch: ComputerDispatchCheck | None = None,
+    ) -> ComputerActionResult: ...
 
 
 class BoundShellOperations(Protocol):

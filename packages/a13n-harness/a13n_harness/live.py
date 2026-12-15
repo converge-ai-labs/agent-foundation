@@ -9,7 +9,7 @@ from contextlib import AsyncExitStack
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import anyio
 from a13n_logging import get_logger
@@ -54,6 +54,7 @@ from a13n_harness.context import AgentContext, RunBindings
 from a13n_harness.environment.sources import EnvironmentEntry
 from a13n_harness.errors import PluginError, RunError
 from a13n_harness.events import enqueued_input_events
+from a13n_harness.live_desktop import LiveDesktopConfig, LiveDesktopController
 from a13n_harness.model_context import (
     ModelContextHistory,
     ModelContextInputOrigin,
@@ -64,6 +65,7 @@ from a13n_harness.model_context import (
     _project_model_context,
 )
 from a13n_harness.plugins import PluginRunExchange
+from a13n_harness.providers.model.realtime import live_desktop_media_policy, prepare_live_desktop_settings
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.state import HarnessState
 from a13n_harness.tools._output import _render_tool_return
@@ -363,7 +365,8 @@ class HarnessLiveStream(HarnessRunStream[None]):
         bindings: RunBindings | None = None,
         previous_state: HarnessState | None = None,
         audio_retention: AudioRetention = "transcript_only",
-        retain_images_max: int | None = 100,
+        retain_images_max: int | Literal["auto"] | None = "auto",
+        desktop: LiveDesktopConfig | None = None,
         memory_context_bytes: int = 32768,
         webrtc: LiveWebRTC | None = None,
         usage: RunUsage | None = None,
@@ -389,9 +392,16 @@ class HarnessLiveStream(HarnessRunStream[None]):
             usage_limits=usage_limits,
         )
         self._live_model = model
-        self._live_model_settings = deepcopy(model_settings)
+        self.desktop = LiveDesktopController(desktop, live_desktop_media_policy(model)) if desktop is not None else None
+        self._live_model_settings = deepcopy(
+            prepare_live_desktop_settings(model, model_settings) if desktop is not None else model_settings
+        )
         self._audio_retention: AudioRetention = audio_retention
-        self._retain_images_max = retain_images_max
+        self._retain_images_max = (
+            (0 if self.desktop is not None and self.desktop.media_policy.enabled else 100)
+            if retain_images_max == "auto"
+            else retain_images_max
+        )
         self._playback_part: int | None = None
         self._muted_part: int | None = None
         self._part_audio: Callable[[bytes], None] | None = None
@@ -500,6 +510,8 @@ class HarnessLiveStream(HarnessRunStream[None]):
         await self._active_session().wait_for_reply()
 
     async def barge_in(self, *, played_bytes: int | None = None) -> bool:
+        if self.desktop is not None:
+            await self.desktop._barge_in()
         profile = self._live_model.profile
         self._muted_part = self._playback_part
         if self.supports_interruption:
@@ -521,6 +533,8 @@ class HarnessLiveStream(HarnessRunStream[None]):
 
     async def close(self) -> None:
         """End the native session normally; terminal delivery follows event consumption."""
+        if self.desktop is not None and self._session is not None:
+            await self.desktop._close()
         if self._session is not None:
             await self._session.close()
 
@@ -624,6 +638,8 @@ class HarnessLiveStream(HarnessRunStream[None]):
         self.context.usage_attribution.model_usage_coverage = "responses_only"
         self._latest_messages = await self.context._storage.resolve_messages(self._initial_history)
         bridge = self._bridge = _LiveCapability(self)
+        if self.desktop is not None:
+            object.__setattr__(self.context, "_live_desktop", self.desktop._binding)
         status = "completed"
         try:
             async with AsyncExitStack() as transport:
@@ -679,6 +695,9 @@ class HarnessLiveStream(HarnessRunStream[None]):
                     )
                 )
                 self._session = session
+                if self.desktop is not None:
+                    transport.push_async_callback(self.desktop._close)
+                    self.desktop._start(self.context, session)
                 for block in bridge.initial.blocks:
                     if block.memory_mount is not None:
                         await self._send_context(block.content)

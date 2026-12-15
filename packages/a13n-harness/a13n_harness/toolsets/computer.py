@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import secrets
 from collections import OrderedDict
+from collections.abc import Mapping
+from string import ascii_lowercase, digits
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
@@ -12,22 +14,30 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.computer import (
+    COMPUTER_INPUT_ACTIONS,
+    ComputerBatchStep,
     ComputerButton,
     ComputerClick,
+    ComputerClickStep,
+    ComputerDispatchCheck,
     ComputerDrag,
+    ComputerDragStep,
     ComputerInput,
     ComputerMove,
+    ComputerMoveStep,
     ComputerObservation,
     ComputerPoint,
     ComputerPressKeys,
     ComputerRegion,
     ComputerScroll,
+    ComputerScrollStep,
     ComputerTypeText,
 )
 from a13n_harness.environment.configuration import ComputerConfiguration, ComputerCoordinateSpace
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.guidance import GuidanceFragment
+from a13n_harness.live_desktop import LiveDesktopBinding, _Admission, _ControlInterrupted
 from a13n_harness.tools.metadata import HarnessTool, HarnessToolMetadata, ToolOutputPolicy
 
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
@@ -46,7 +56,10 @@ _ComputerAlias = Annotated[
 _ObservationReference = Annotated[
     str,
     Field(
-        description="obs- reference returned by computer_observe in this Run; selects its original mount and target."
+        description=(
+            "Use an obs- reference from computer_observe in this Run for its original mount and target, "
+            "or 'live' for a shared Environment desktop in normalized_1000 mode."
+        )
     ),
 ]
 
@@ -65,6 +78,15 @@ _COMPUTER_TOOLS = {
     "computer_write_clipboard": EnvironmentAction.COMPUTER_WRITE_CLIPBOARD,
 }
 
+
+_INPUT_ACTIONS = frozenset(COMPUTER_INPUT_ACTIONS.values())
+_KEY_NAMES = (
+    frozenset(ascii_lowercase + digits + "=-[]';\\,/.`")
+    | frozenset(
+        "meta control alt shift enter tab escape space backspace delete left right up down home end page_up page_down".split()
+    )
+    | frozenset(f"f{i}" for i in range(1, 13))
+)
 
 _COMPUTER_PAGE = "environment-computer"
 _POINTER_TOOLS = ("computer_click", "computer_move", "computer_drag", "computer_scroll")
@@ -86,13 +108,22 @@ _COMPUTER_GUIDANCE = (
 class ComputerToolset:
     """Run-local observation references; never acquire or reserve a desktop."""
 
-    def __init__(self, environment: BoundEnvironment, *, coordinate_space: ComputerCoordinateSpace = "pixels") -> None:
+    def __init__(
+        self,
+        environment: BoundEnvironment,
+        *,
+        coordinate_space: ComputerCoordinateSpace = "pixels",
+        live: LiveDesktopBinding | None = None,
+    ) -> None:
         self._coordinate_space = ComputerConfiguration(coordinate_space=coordinate_space).coordinate_space
         self._environment = environment
+        self._live = live
         self._observations: OrderedDict[str, ComputerObservation] = OrderedDict()
+        self._observation_aliases: dict[str, str | None] = {}
         self._accessibility = AccessibilityToolset(
             environment,
-            observation=self._observation,
+            observation=self._resolve_observation,
+            live=live,
             image_point=self._point,
             observation_reference=self._observation_reference,
         )
@@ -100,7 +131,7 @@ class ComputerToolset:
     @staticmethod
     def available_names() -> frozenset[str]:
         """Canonical selectors, including tools whose mounts are opened later in a Run."""
-        return frozenset(_COMPUTER_TOOLS) | AccessibilityToolset.available_names()
+        return frozenset(_COMPUTER_TOOLS) | {"computer_batch"} | AccessibilityToolset.available_names()
 
     def get_toolset(self, *, allowed_names: frozenset[str] | None = None) -> FunctionToolset[AgentContext]:
         actions = frozenset(
@@ -119,13 +150,38 @@ class ComputerToolset:
             for name, action in _COMPUTER_TOOLS.items()
             if action in actions and (allowed_names is None or name in allowed_names)
         ]
+        if actions & _INPUT_ACTIONS and (allowed_names is None or "computer_batch" in allowed_names):
+            tools.append(
+                HarnessTool(
+                    self.computer_batch,
+                    harness_metadata=HarnessToolMetadata(
+                        tool_id="environment.computer.batch",
+                        output_policy=ToolOutputPolicy(max_inline_bytes=65536, max_output_bytes=65536, overflow="fail"),
+                    ),
+                )
+            )
         tools.extend(self._accessibility.tools(allowed_names=allowed_names))
+        guidance = list(_COMPUTER_GUIDANCE)
+        if self._live is not None and self._coordinate_space == "normalized_1000":
+            guidance.append(
+                GuidanceFragment(
+                    text='Use observation_id="live" with normalized coordinates for the active shared display. '
+                    "Guide mode permits desktop reads and application overlays, not input. "
+                    "An explicit obs- reference always selects its original observation.",
+                    any_of=(
+                        "computer_zoom",
+                        "computer_batch",
+                        *_POINTER_TOOLS,
+                        *AccessibilityToolset.available_names(),
+                    ),
+                )
+            )
         return InstructionFunctionToolset(
             tools=tools,
             id="a13n-computer-tools",
             guidance=tool_guidance(
                 _COMPUTER_PAGE,
-                *_COMPUTER_GUIDANCE,
+                *guidance,
                 GuidanceFragment(
                     text=self._coordinate_instruction(),
                     any_of=("computer_observe", "computer_zoom", *_POINTER_TOOLS),
@@ -170,9 +226,11 @@ class ComputerToolset:
             )
             reference = f"obs-{secrets.token_hex(4)}"
             self._observations[reference] = screenshot.observation
+            self._observation_aliases[reference] = selected_alias
             self._accessibility.register_observation(screenshot.observation, selected_alias)
             while len(self._observations) > 16:
-                self._observations.popitem(last=False)
+                evicted, _ = self._observations.popitem(last=False)
+                self._observation_aliases.pop(evicted)
             metadata = {"a13n.computer.screenshot": True}
             if self._coordinate_space == "pixels":
                 metadata = {
@@ -215,7 +273,7 @@ class ComputerToolset:
         effective crop in source-image pixels. Zoom does not extend the source reference's lifetime.
         """
         try:
-            observation = self._observation(observation_id)
+            observation = await self._resolve_observation(observation_id)
             if self._coordinate_space == "normalized_1000":
                 region.validate_bounds(1000, 1000)
                 pixels = ComputerRegion(
@@ -251,23 +309,11 @@ class ComputerToolset:
         count: Annotated[int, Field(ge=1, le=2)] = 1,
     ) -> Any:
         """Click a position in the configured coordinate space on a previously observed target. Never replay an unknown outcome."""
-        try:
-            observation = self._observation(observation_id)
-            return await self._execute(
-                ComputerClick(
-                    observation=observation, point=self._point(point, observation), button=button, count=count
-                )
-            )
-        except EnvironmentError as error:
-            return environment_failure(error)
+        return await self._input(ComputerClickStep(point=point, button=button, count=count), observation_id)
 
     async def computer_move(self, observation_id: _ObservationReference, point: ComputerPoint) -> Any:
         """Move the pointer to a position in the configured coordinate space on the observed target."""
-        try:
-            observation = self._observation(observation_id)
-            return await self._execute(ComputerMove(observation=observation, point=self._point(point, observation)))
-        except EnvironmentError as error:
-            return environment_failure(error)
+        return await self._input(ComputerMoveStep(point=point), observation_id)
 
     async def computer_drag(
         self,
@@ -279,19 +325,10 @@ class ComputerToolset:
         duration_ms: Annotated[int, Field(ge=100, le=3000)] = 500,
     ) -> Any:
         """Perform one bounded drag with automatic button release, using the configured coordinate space."""
-        try:
-            observation = self._observation(observation_id)
-            return await self._execute(
-                ComputerDrag(
-                    observation=observation,
-                    start=self._point(start, observation),
-                    end=self._point(end, observation),
-                    button=button,
-                    duration_ms=duration_ms,
-                )
-            )
-        except EnvironmentError as error:
-            return environment_failure(error)
+        return await self._input(
+            ComputerDragStep(start=start, end=end, button=button, duration_ms=duration_ms),
+            observation_id,
+        )
 
     async def computer_scroll(
         self,
@@ -306,19 +343,9 @@ class ComputerToolset:
 
         X11 requires steps (at most 100 per axis); pixels remain the default (at most 10000 per axis).
         """
-        try:
-            observation = self._observation(observation_id)
-            return await self._execute(
-                ComputerScroll(
-                    observation=observation,
-                    point=self._point(point, observation),
-                    delta_x=delta_x,
-                    delta_y=delta_y,
-                    unit=unit,
-                )
-            )
-        except EnvironmentError as error:
-            return environment_failure(error)
+        return await self._input(
+            ComputerScrollStep(point=point, delta_x=delta_x, delta_y=delta_y, unit=unit), observation_id
+        )
 
     async def computer_type_text(
         self,
@@ -342,7 +369,7 @@ class ComputerToolset:
         Availability is mount-specific: Envd Linux X11 omits literal text entry; native E2B desktops support it.
         Key chords are not a literal-text substitute.
         """
-        return await self._execute(ComputerTypeText(text=text), alias=alias)
+        return await self._input(ComputerTypeText(text=text), alias=alias)
 
     async def computer_press_keys(
         self,
@@ -356,7 +383,7 @@ class ComputerToolset:
         tab, escape, space, backspace, delete, left, right, up, down, home, end, page_up, page_down,
         and f1 through f12.
         """
-        return await self._execute(ComputerPressKeys(keys=keys), alias=alias)
+        return await self._input(ComputerPressKeys(keys=keys), alias=alias)
 
     async def computer_read_clipboard(
         self,
@@ -383,7 +410,28 @@ class ComputerToolset:
         available, or until another writer replaces it. Do not automatically retry an uncertain write.
         """
         try:
-            result = await self._environment.computer.write_clipboard(text, alias=alias)
+            live = self._live
+            if live is None:
+                result = await self._environment.computer.write_clipboard(text, alias=alias)
+            else:
+                admission = live.admit(alias=alias, mutate=True)
+
+                async def prepare() -> None:
+                    live.require_mount(self._environment, admission)
+
+                async def execute(_: None):
+                    async def write(before_dispatch: ComputerDispatchCheck):
+                        live.require_mount(self._environment, admission)
+                        return await self._environment.computer.write_clipboard(
+                            text,
+                            alias=admission.target.mount,
+                            expected_execution_id=admission.target.execution_id,
+                            before_dispatch=before_dispatch,
+                        )
+
+                    return await live.gate.dispatch(admission.epoch, write)
+
+                result = await live.gate.run(admission.epoch, prepare, execute)
             return {
                 "ok": True,
                 "effect": result.effect,
@@ -440,15 +488,217 @@ class ComputerToolset:
             )
         return observation
 
+    async def _resolve_observation(
+        self,
+        reference: str,
+        *,
+        alias: str | None = None,
+        admission: _Admission | None = None,
+    ) -> ComputerObservation:
+        live = self._live
+        if reference == "live" and live is not None and self._coordinate_space == "normalized_1000":
+            return await live.resolve(self._environment, admission or live.admit(alias=alias))
+        observation = self._observation(reference)
+        if live is not None and admission is not None:
+            live.check_observation(admission, observation)
+        return observation
+
     def _observation_reference(self, native_id: str) -> str:
         for reference, observation in self._observations.items():
             if observation.observation_id == native_id:
                 return reference
         raise EnvironmentError("Source screenshot was evicted.", code="environment_not_found")
 
-    async def _execute(self, request: ComputerInput, *, alias: _ComputerAlias = None) -> Any:
+    def _project(self, step: ComputerBatchStep, observation: ComputerObservation | None) -> ComputerInput:
+        if isinstance(step, ComputerTypeText | ComputerPressKeys):
+            return step
+        assert observation is not None
+        if isinstance(step, ComputerClickStep):
+            return ComputerClick(
+                observation=observation,
+                point=self._point(step.point, observation),
+                button=step.button,
+                count=step.count,
+            )
+        if isinstance(step, ComputerMoveStep):
+            return ComputerMove(observation=observation, point=self._point(step.point, observation))
+        if isinstance(step, ComputerDragStep):
+            return ComputerDrag(
+                observation=observation,
+                start=self._point(step.start, observation),
+                end=self._point(step.end, observation),
+                button=step.button,
+                duration_ms=step.duration_ms,
+            )
+        return ComputerScroll(
+            observation=observation,
+            point=self._point(step.point, observation),
+            delta_x=step.delta_x,
+            delta_y=step.delta_y,
+            unit=step.unit,
+        )
+
+    async def _input(self, step: ComputerBatchStep, reference: str | None = None, *, alias: str | None = None) -> Any:
         try:
-            result = await self._environment.computer.execute(request, alias=alias)
+            live = self._live
+            if live is None:
+                observation = self._observation(reference) if reference is not None else None
+                return await self._execute(self._project(step, observation), alias=alias)
+            admission = live.admit(alias=alias, mutate=True)
+
+            async def prepare() -> ComputerInput:
+                live.require_mount(self._environment, admission)
+                observation = (
+                    await self._resolve_observation(reference, admission=admission) if reference is not None else None
+                )
+                return self._project(step, observation)
+
+            async def execute(request: ComputerInput) -> Mapping[str, Any]:
+                return await self._dispatch_live(live, admission, request, step)
+
+            return await live.gate.run(admission.epoch, prepare, execute)
+        except EnvironmentError as error:
+            return environment_failure(error)
+
+    async def _dispatch_live(
+        self,
+        live: LiveDesktopBinding,
+        admission: _Admission,
+        request: ComputerInput,
+        step: ComputerBatchStep,
+    ) -> Mapping[str, Any]:
+        async def execute(before_dispatch: ComputerDispatchCheck) -> Mapping[str, Any]:
+            live.require_mount(self._environment, admission)
+            return await self._execute(
+                request,
+                alias=admission.target.mount,
+                expected_execution_id=admission.target.execution_id,
+                before_dispatch=before_dispatch,
+            )
+
+        result = await live.gate.dispatch(admission.epoch, execute)
+        if result.get("effect") == "executed" and live.overlay is not None and live.gate.epoch == admission.epoch:
+            if isinstance(step, ComputerClickStep | ComputerMoveStep | ComputerScrollStep):
+                await live.overlay.set_cursor(step.point.x, step.point.y, step.kind)
+            elif isinstance(step, ComputerDragStep):
+                await live.overlay.set_cursor(step.end.x, step.end.y, step.kind)
+        return result
+
+    async def computer_batch(
+        self,
+        observation_id: _ObservationReference,
+        steps: Annotated[list[ComputerBatchStep], Field(min_length=1, max_length=8)],
+        alias: Annotated[
+            str | None, Field(description="Optional alias that must match the observation's mount.")
+        ] = None,
+    ) -> Any:
+        """Prevalidate and run up to eight ordered inputs on one reference. Never replay completed steps."""
+        try:
+            if not 1 <= len(steps) <= 8:
+                raise EnvironmentError("A batch requires one to eight steps.", code="environment_request_invalid")
+            live = self._live
+            admission = live.admit(alias=alias, mutate=True) if live is not None else None
+
+            async def prepare() -> tuple[tuple[ComputerInput, ...], str | None, str]:
+                observation = await self._resolve_observation(observation_id, alias=alias, admission=admission)
+                if admission is not None:
+                    selected = admission.target.mount
+                else:
+                    selected = self._observation_aliases.get(observation_id)
+                    if alias is not None and alias != selected:
+                        raise EnvironmentError("Observation belongs to another mount.", code="environment_stale_mount")
+                mount = next((m for m in self._environment.snapshot.mounts if m.name == selected), None)
+                if mount is None or mount.descriptor.generation != observation.observed_generation:
+                    raise EnvironmentError("Observation belongs to a stale mount.", code="environment_stale_mount")
+                requests = tuple(self._project(step, observation) for step in steps)
+                for index, request in enumerate(requests, start=1):
+                    action = COMPUTER_INPUT_ACTIONS[request.kind]
+                    if action not in mount.permission_ceiling.operations:
+                        raise EnvironmentError(
+                            "Batch step is denied on the selected mount.",
+                            code="environment_denied",
+                            details={"step": index, "action": action.value, "dispatch_stage": "pre_dispatch"},
+                        )
+                    self._validate_step(request, index)
+                return requests, selected, observation.execution_id
+
+            async def execute(prepared: tuple[tuple[ComputerInput, ...], str | None, str]) -> dict[str, Any]:
+                requests, selected, execution_id = prepared
+                completed = []
+                for index, (step, request) in enumerate(zip(steps, requests, strict=True), start=1):
+                    try:
+                        if live is not None and admission is not None:
+                            result = await self._dispatch_live(live, admission, request, step)
+                        else:
+                            result = await self._execute(request, alias=selected, expected_execution_id=execution_id)
+                    except _ControlInterrupted as error:
+                        if not completed:
+                            raise
+                        return {
+                            "ok": False,
+                            "completed_steps": len(completed),
+                            "results": completed,
+                            "stopped_before_step": index,
+                            "reason": error.details["reason"],
+                            "hint": f"Earlier steps took effect; batch interrupted before step {index}. Do not blindly replay completed steps.",
+                        }
+                    except EnvironmentError as error:
+                        result = environment_failure(error)
+                    if not result["ok"]:
+                        return {
+                            "ok": False,
+                            "completed_steps": len(completed),
+                            "results": completed,
+                            "failed_step": index,
+                            "failure": result,
+                            "hint": "Do not blindly replay completed steps.",
+                        }
+                    completed.append(result)
+                return {"ok": True, "completed_steps": len(completed), "results": completed}
+
+            if live is not None and admission is not None:
+                return await live.gate.run(admission.epoch, prepare, execute)
+            return await execute(await prepare())
+        except EnvironmentError as error:
+            return environment_failure(error)
+
+    @staticmethod
+    def _validate_step(request: ComputerInput, index: int) -> None:
+        invalid = False
+        if isinstance(request, ComputerTypeText):
+            try:
+                invalid = "\0" in request.text or not 1 <= len(request.text.encode("utf-8")) <= 16384
+            except UnicodeEncodeError:
+                invalid = True
+        elif isinstance(request, ComputerPressKeys):
+            invalid = any(key not in _KEY_NAMES for key in request.keys)
+        else:
+            points = (request.start, request.end) if isinstance(request, ComputerDrag) else (request.point,)
+            invalid = any(p.x >= request.observation.width or p.y >= request.observation.height for p in points)
+            if isinstance(request, ComputerScroll) and request.unit == "steps":
+                invalid |= max(abs(request.delta_x), abs(request.delta_y)) > 100
+        if invalid:
+            raise EnvironmentError(
+                "Invalid computer batch step.",
+                code="environment_request_invalid",
+                details={"step": index, "dispatch_stage": "pre_dispatch"},
+            )
+
+    async def _execute(
+        self,
+        request: ComputerInput,
+        *,
+        alias: str | None = None,
+        expected_execution_id: str | None = None,
+        before_dispatch: ComputerDispatchCheck | None = None,
+    ) -> Mapping[str, Any]:
+        try:
+            result = await self._environment.computer.execute(
+                request,
+                alias=alias,
+                expected_execution_id=expected_execution_id,
+                before_dispatch=before_dispatch,
+            )
             response: dict[str, Any] = {
                 "ok": result.effect == "executed" and result.input_cleanup_complete,
                 "effect": result.effect,
@@ -464,6 +714,8 @@ class ComputerToolset:
                 if not result.input_cleanup_complete:
                     response["hint"] += " Input cleanup failed; keys or mouse buttons may remain held."
             return response
+        except _ControlInterrupted:
+            raise
         except EnvironmentError as error:
             if isinstance(request, ComputerClick | ComputerMove | ComputerDrag | ComputerScroll) and error.code in {
                 "environment_stale_mount",
