@@ -91,6 +91,10 @@
   align-items: center;
   color: var(--a13n-secondary);
 }
+/* Keep the visible gap from the sidebar glyph to the title near 16px. */
+.shell:not([data-inline-navigation]) .expandNavigation {
+  margin-inline-end: 2px;
+}
 /* Balance the sidebar button's inner padding on the title side. */
 .shell[data-inline-navigation] .desktopNavigation {
   margin-right: 9px;

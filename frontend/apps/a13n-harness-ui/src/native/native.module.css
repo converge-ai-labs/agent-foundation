@@ -11,7 +11,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 8px;
+  padding: 1px 16px;
   min-height: var(--work-header-height);
   flex-shrink: 0;
   border-bottom: 0;
@@ -1821,7 +1821,6 @@
 }
 :global(html[data-titlebar]:not([data-desktop="win32"])) .workToolbar {
   height: auto;
-  padding-left: 14px;
   app-region: drag;
   user-select: none;
 }
