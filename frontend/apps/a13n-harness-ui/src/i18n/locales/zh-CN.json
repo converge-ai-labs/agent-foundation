@@ -4642,6 +4642,7 @@
   "Starting Live Computer…": "正在启动电脑协作…",
   "Stopping Live Computer…": "正在停止电脑协作…",
   "Live Computer is active in another tab.": "电脑协作正在另一个标签页运行。",
+  "Live Computer requires an updated a13n-harness runtime.": "电脑协作需要更新 a13n-harness 运行时。",
   "Enable Live Computer in Computer settings to start a session.": "在电脑设置中启用电脑协作即可开始会话。",
   "Choose a realtime model in Computer settings to start.": "请在电脑设置中选择一个实时模型。",
   "Desktop preview": "桌面预览",

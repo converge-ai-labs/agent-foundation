@@ -4694,6 +4694,7 @@
   "Starting Live Computer…": "Starting Live Computer…",
   "Stopping Live Computer…": "Stopping Live Computer…",
   "Live Computer is active in another tab.": "Live Computer is active in another tab.",
+  "Live Computer requires an updated a13n-harness runtime.": "Live Computer requires an updated a13n-harness runtime.",
   "Enable Live Computer in Computer settings to start a session.": "Enable Live Computer in Computer settings to start a session.",
   "Choose a realtime model in Computer settings to start.": "Choose a realtime model in Computer settings to start.",
   "Desktop preview": "Desktop preview",

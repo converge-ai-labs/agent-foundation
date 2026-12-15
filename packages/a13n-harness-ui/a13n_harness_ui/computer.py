@@ -77,6 +77,7 @@ class ComputerStatus(SurfaceModel):
     configuration: ComputerConfiguration
     models: tuple[ComputerModelChoice, ...] = ()
     google_key_source: str | None = None
+    harness_available: bool = True
     native_overlay_available: bool = False
 
 
@@ -110,6 +111,14 @@ def _computer_harness() -> tuple[type[LiveDesktopConfig], type[OverlayCapability
             "Live Computer requires an updated a13n-harness runtime.", code="computer_harness_unavailable"
         ) from error
     return LiveDesktopConfig, OverlayCapability
+
+
+def _computer_harness_available() -> bool:
+    try:
+        _computer_harness()
+    except HarnessUiError:
+        return False
+    return True
 
 
 def computer_capabilities(config: ComputerConfiguration, configuration_root: Path):
@@ -165,6 +174,7 @@ class ComputerService:
     async def status(self, *, local_owner: bool) -> ComputerStatus:
         source = await self._configuration()
         config = source.document.webui.computer if source is not None else ComputerConfiguration()
+        harness_available = _computer_harness_available()
         return ComputerStatus(
             has_thread=await self._store.threads.get(COMPUTER_THREAD_ID) is not None,
             active=self._active,
@@ -173,8 +183,14 @@ class ComputerService:
             if source
             else (),
             google_key_source=google_key_source(),
-            native_overlay_available=self._allows_native(local_owner, config),
+            harness_available=harness_available,
+            native_overlay_available=harness_available and self._allows_native(local_owner, config),
         )
+
+    @staticmethod
+    def validate_configuration(config: ComputerConfiguration) -> None:
+        if config.enabled:
+            _computer_harness()
 
     def _allows_native(self, local_owner: bool, config: ComputerConfiguration) -> bool:
         return (

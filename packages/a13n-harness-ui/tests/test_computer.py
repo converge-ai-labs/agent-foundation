@@ -177,6 +177,41 @@ async def receive_frame(socket, kind, *, predicate=lambda _: True):
                 return frame
 
 
+@pytest.mark.parametrize(("missing", "enabled"), [("live_desktop", False), ("capabilities.overlay", True)])
+async def test_missing_harness_reports_unavailable_and_only_allows_disabling_computer(
+    tmp_path, monkeypatch, missing, enabled
+):
+    path = tmp_path / "config.yaml"
+
+    def root(value: bool) -> str:
+        return 'schema_version: "1"\nwebui: {computer: {enabled: ' + str(value).lower() + "}}\n"
+
+    path.write_text(root(enabled))
+    async with listener_with_app(tmp_path, configuration_path=path) as (http, _, app):
+        monkeypatch.setitem(sys.modules, f"a13n_harness.{missing}", None)
+        assert (await app.computer.status(local_owner=True)).harness_available is False
+        async with httpx.AsyncClient(base_url=http, headers={"Authorization": "Bearer test-only-key"}) as client:
+            response = await client.get("/api/computer")
+            assert response.status_code == 200, response.text
+            assert response.json()["harness_available"] is False
+            assert response.json()["configuration"]["enabled"] is enabled
+            path_url = f"/api/configuration/sources/{path.name}"
+            for response in (
+                await client.post(
+                    "/api/configuration/validate", params={"path": path.name}, json={"content": root(True)}
+                ),
+                await client.put(path_url, json={"content": root(True)}),
+            ):
+                assert response.status_code == 400, response.text
+                assert response.json()["error"]["code"] == "computer_harness_unavailable"
+            assert path.read_text() == root(enabled)
+            response = await client.put(path_url, json={"content": root(False)})
+            assert response.status_code == 200, response.text
+            assert path.read_text() == root(False)
+            status = (await client.get("/api/computer")).raise_for_status().json()
+            assert status["harness_available"] is False and status["configuration"]["enabled"] is False
+
+
 async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
     key = "test-only-key"
     model = RealtimeFixture()

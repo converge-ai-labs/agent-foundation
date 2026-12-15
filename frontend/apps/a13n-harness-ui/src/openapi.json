@@ -18313,6 +18313,11 @@
             ],
             "title": "Google Key Source"
           },
+          "harness_available": {
+            "type": "boolean",
+            "title": "Harness Available",
+            "default": true
+          },
           "native_overlay_available": {
             "type": "boolean",
             "title": "Native Overlay Available",

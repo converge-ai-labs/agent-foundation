@@ -93,15 +93,18 @@ export function ComputerPage({
     (model) => model.id === configuration?.model,
   );
   const enabled = configuration?.enabled;
+  const runtimeUnavailable = status.data?.harness_available === false;
   const otherOwner = status.data?.active && !active && !busy;
   const canStart =
+    !runtimeUnavailable &&
     enabled &&
     selectedModel &&
     observe &&
     selection.target_id &&
     (selection.mode !== "control" || input) &&
     !otherOwner;
-  const showReadiness = !!enabled && (!observe || !targets.length || !input);
+  const showReadiness =
+    !runtimeUnavailable && !!enabled && (!observe || !targets.length || !input);
   const draft = useDraft(COMPUTER_THREAD_ID);
   useEffect(() => session.release, [session]);
   useEffect(() => {
@@ -357,18 +360,23 @@ export function ComputerPage({
             {t("Live Computer is active in another tab.")}
           </p>
         )}
-        {status.isSuccess && !enabled && (
+        {runtimeUnavailable && (
+          <p role="status" className={styles.note}>
+            {t("Live Computer requires an updated a13n-harness runtime.")}
+          </p>
+        )}
+        {!runtimeUnavailable && status.isSuccess && !enabled && (
           <p className={styles.note}>
             {t("Enable Live Computer in Computer settings to start a session.")}
           </p>
         )}
-        {enabled && !selectedModel && (
+        {!runtimeUnavailable && enabled && !selectedModel && (
           <p className={styles.note}>
             {t("Choose a realtime model in Computer settings to start.")}
           </p>
         )}
         {showReadiness && <DesktopRuntimeReadiness />}
-        {enabled && observe && (
+        {!runtimeUnavailable && enabled && observe && (
           <details className={styles.preview} open>
             <summary>{t("Desktop preview")}</summary>
             <div className={styles.stage}>
