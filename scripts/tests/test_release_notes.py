@@ -58,6 +58,17 @@ def _run_fake_gh(args: list[str], cwd: Path, env: dict[str, str], stdin_text: st
                         "data": {
                             "repository": {
                                 "pullRequest": {
+                                    "mergeCommit": {
+                                        "id": "squash-commit-id",
+                                        "authors": {
+                                            "totalCount": 3,
+                                            "nodes": [
+                                                {"user": {"login": "PR-Author"}},
+                                                {"user": {"login": "Coauthor"}},
+                                                {"user": {"login": "champion"}},
+                                            ],
+                                        },
+                                    },
                                     "commits": {
                                         "nodes": [
                                             {
@@ -70,7 +81,7 @@ def _run_fake_gh(args: list[str], cwd: Path, env: dict[str, str], stdin_text: st
                                                 }
                                             }
                                         ]
-                                    }
+                                    },
                                 }
                             }
                         }
@@ -84,7 +95,11 @@ def _run_fake_gh(args: list[str], cwd: Path, env: dict[str, str], stdin_text: st
         error = env.get("GH_REVIEW_ERROR")
         if error:
             return 1, "", error + "\n"
-        return 0, json.dumps([[{"user": {"login": "reviewer"}, "state": "APPROVED"}]]) + "\n", ""
+        reviews = [
+            {"user": {"login": "reviewer"}, "state": "APPROVED"},
+            {"user": {"login": "Champion"}, "state": "APPROVED"},
+        ]
+        return 0, json.dumps([reviews]) + "\n", ""
     if args[:2] == ["release", "create"]:
         error = env.get("GH_CREATE_ERROR")
         if error or published.exists():
@@ -128,9 +143,13 @@ def _run_create_release(
         os.environ.clear()
         os.environ.update(env)
         sys.argv = [str(CREATE_RELEASE), *args]
-        if fake_gh:
-            subprocess.run = intercepted_run  # type: ignore[assignment]
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        with (
+            pytest.MonkeyPatch.context() as patch,
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            if fake_gh:
+                patch.setattr(subprocess, "run", intercepted_run)
             module.main()
     except SystemExit as exc:
         if isinstance(exc.code, int):
@@ -141,7 +160,6 @@ def _run_create_release(
             stderr.write(f"{exc.code}\n")
             returncode = 1
     finally:
-        subprocess.run = real_run  # type: ignore[assignment]
         sys.argv = previous_argv
         os.environ.clear()
         os.environ.update(previous_env)
@@ -386,7 +404,8 @@ def _cli_scopes_process(request: pytest.FixtureRequest, tmp_path_factory: pytest
     """Start the real create-github-release CLI subprocess immediately so it overlaps with earlier tests."""
     module_path = Path(__file__).resolve()
     needed = any(
-        Path(item.path).resolve() == module_path
+        isinstance(item, pytest.Function)
+        and Path(item.path).resolve() == module_path
         and item.originalname == "test_cli_scopes_generated_notes_to_previous_channel_tag"
         for item in request.session.items
     )
@@ -947,7 +966,7 @@ def test_labels_override_title_classification():
     assert "### Features" not in notes
 
 
-def test_metadata_queries_are_only_for_relevant_pr_numbers_and_are_reused(monkeypatch):
+def test_metadata_without_a_merge_commit_queries_only_relevant_prs_and_reuses_results(monkeypatch):
     calls = []
     responses = iter(
         [
@@ -977,7 +996,8 @@ def test_metadata_queries_are_only_for_relevant_pr_numbers_and_are_reused(monkey
                                             }
                                         },
                                     ]
-                                }
+                                },
+                                "mergeCommit": None,
                             }
                         }
                     }
@@ -1008,6 +1028,7 @@ def test_metadata_queries_are_only_for_relevant_pr_numbers_and_are_reused(monkey
     assert len(calls) == 3
     assert calls[0] == ["gh", "pr", "view", "42", "--repo", "owner/repo", "--json", "labels,title,author"]
     assert calls[1][:5] == ["gh", "api", "graphql", "--paginate", "--slurp"]
+    assert "mergeCommit { id authors(first: 100) { totalCount nodes { user { login } } } }" in calls[1][6]
     assert calls[2] == ["gh", "api", "--paginate", "--slurp", "repos/owner/repo/pulls/42/reviews"]
     assert enriched[0].labels == enriched[1].labels == ("bug", "help wanted")
     assert enriched[0].title == enriched[1].title == "fix(api): retain errors"
@@ -1049,6 +1070,10 @@ def test_release_notes_format_pr_titles_and_deduplicate_only_listed_contributors
 
 
 def test_metadata_paginates_commits_coauthors_and_reviewers(monkeypatch):
+    merge_commit = {
+        "id": "squash-commit-id",
+        "authors": {"totalCount": 2, "nodes": [{"user": {"login": "first"}}]},
+    }
     calls = []
     responses = iter(
         [
@@ -1067,7 +1092,8 @@ def test_metadata_paginates_commits_coauthors_and_reviewers(monkeypatch):
                                             }
                                         },
                                     ]
-                                }
+                                },
+                                "mergeCommit": merge_commit,
                             }
                         }
                     }
@@ -1088,7 +1114,8 @@ def test_metadata_paginates_commits_coauthors_and_reviewers(monkeypatch):
                                             }
                                         },
                                     ]
-                                }
+                                },
+                                "mergeCommit": merge_commit,
                             }
                         }
                     }
@@ -1097,6 +1124,10 @@ def test_metadata_paginates_commits_coauthors_and_reviewers(monkeypatch):
             [
                 {"data": {"node": {"authors": {"nodes": [{"user": {"login": "first"}}]}}}},
                 {"data": {"node": {"authors": {"nodes": [{"user": {"login": "late-coauthor"}}]}}}},
+            ],
+            [
+                {"data": {"node": {"authors": {"nodes": [{"user": {"login": "first"}}]}}}},
+                {"data": {"node": {"authors": {"nodes": [{"user": {"login": "late-champion"}}]}}}},
             ],
             [
                 [{"user": {"login": "reviewer"}, "state": "APPROVED"}],
@@ -1111,13 +1142,16 @@ def test_metadata_paginates_commits_coauthors_and_reviewers(monkeypatch):
 
     monkeypatch.setattr("release_notes.subprocess.run", run)
     change = load_pull_request_metadata([ReleaseChange("a" * 40, "feat: feature (#42)")], "owner/repo")[0]
-    assert change.authors == ("first", "late-author", "late-coauthor")
+    assert change.authors == ("first", "late-author", "late-champion", "late-coauthor")
     assert change.reviewers == ("late-reviewer", "reviewer")
     assert "--paginate" in calls[1] and "--slurp" in calls[1]
     assert "after: $endCursor" in calls[1][6]
     assert calls[2][-2:] == ["-F", "id=many-authors"]
     assert "--paginate" in calls[2] and "after: $endCursor" in calls[2][6]
-    assert "--paginate" in calls[3] and "--slurp" in calls[3]
+    assert calls[3][-2:] == ["-F", "id=squash-commit-id"]
+    assert "--paginate" in calls[3] and "after: $endCursor" in calls[3][6]
+    assert "--paginate" in calls[4] and "--slurp" in calls[4]
+    assert len(calls) == 5
 
 
 @pytest.mark.parametrize("failed_query", [0, 1, 2])
@@ -1220,8 +1254,10 @@ def test_release_cli_reads_metadata_before_rendering_and_dry_run_never_publishes
     assert "### Bug fixes" in notes
     assert "### Features" not in notes
     assert "#99" not in notes
-    assert "**api**: retain release behavior — by @coauthor, @pr-author; reviewed by @reviewer" in notes
-    assert "## Contributors\n\n@coauthor @pr-author @reviewer" in notes
+    assert (
+        "**api**: retain release behavior — by @champion, @coauthor, @pr-author; reviewed by @reviewer ([#42]" in notes
+    )
+    assert notes.endswith("## Contributors\n\n@champion @coauthor @pr-author @reviewer\n")
     if not dry_run:
         assert calls[-1][:3] == ["release", "create", "release/a13n-logging-v0.1.1"]
         assert calls[-1][-2:] == ["--notes-file", "-"]
@@ -1291,7 +1327,7 @@ def test_release_cli_retry_preserves_existing_release_and_dry_run_still_previews
     notes = (root / "published-notes").read_text()
     assert "### Bug fixes" in notes
     assert notes.startswith("Release initiated by @tag-pusher.\n\n")
-    assert notes.endswith("## Contributors\n\n@coauthor @pr-author @reviewer @tag-pusher\n")
+    assert notes.endswith("## Contributors\n\n@champion @coauthor @pr-author @reviewer @tag-pusher\n")
 
     environment["GITHUB_TRIGGERING_ACTOR"] = "rerun-initiator"
     asset.unlink()
