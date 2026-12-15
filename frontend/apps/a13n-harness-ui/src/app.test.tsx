@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -996,33 +996,70 @@ it("distinguishes an unavailable listener from rejected credentials and automati
   }
 });
 
-it("moves navigation into the overlay without remounting the workbench", async () => {
-  await i18n.changeLanguage("en");
-  localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
-  const overlay = Object.assign(new EventTarget(), { matches: false });
-  const match = window.matchMedia;
-  vi.stubGlobal("matchMedia", (query: string) =>
-    query === "(display-mode: window-controls-overlay)"
-      ? overlay
-      : match(query),
-  );
-  render(<BrowserApp />);
-  const sidebar = await screen.findByRole("complementary", {
-    name: "Workbench navigation",
-  });
-  const toggle = () =>
-    screen.getByRole("button", { name: "Collapse navigation" });
-  expect(sidebar.contains(toggle())).toBe(true);
-  for (const matches of [true, false]) {
-    act(() => {
-      overlay.matches = matches;
-      overlay.dispatchEvent(new Event("change"));
+it.each(["Win32", "MacIntel"])(
+  "switches overlay navigation on %s without remounting the workbench",
+  async (platform) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    let width = 800;
+    const controls = Object.assign(new EventTarget(), {
+      getTitlebarAreaRect: () => ({ width }),
     });
-    expect(sidebar.isConnected).toBe(true);
-    expect(sidebar.contains(toggle())).toBe(!matches);
-    expect(!!screen.queryByRole("button", { name: "Forward" })).toBe(matches);
-  }
-});
+    Object.defineProperty(navigator, "windowControlsOverlay", {
+      configurable: true,
+      value: controls,
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(navigator, "windowControlsOverlay");
+    });
+    await i18n.changeLanguage("en");
+    localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
+    const overlay = Object.assign(new EventTarget(), { matches: false });
+    const match = window.matchMedia;
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === "(display-mode: window-controls-overlay)"
+        ? overlay
+        : match(query),
+    );
+    render(<BrowserApp />);
+    const sidebar = await screen.findByRole("complementary", {
+      name: "Workbench navigation",
+    });
+    const toggle = () =>
+      screen.getByRole("button", { name: "Collapse navigation" });
+    expect(sidebar.contains(toggle())).toBe(true);
+    for (const matches of [true, false]) {
+      act(() => {
+        overlay.matches = matches;
+        overlay.dispatchEvent(new Event("change"));
+      });
+      expect(sidebar.isConnected).toBe(true);
+      const integrated = matches && platform === "MacIntel";
+      expect(sidebar.contains(toggle())).toBe(!matches || integrated);
+      const forward = screen.queryByRole("button", { name: "Forward" });
+      expect(!!forward).toBe(matches);
+      if (integrated) {
+        expect(sidebar.contains(forward)).toBe(true);
+        for (const available of [160, 800]) {
+          act(() => {
+            width = available;
+            controls.dispatchEvent(new Event("geometrychange"));
+          });
+          expect(sidebar.contains(toggle())).toBe(available === 800);
+        }
+        fireEvent.click(toggle());
+        const expand = screen.getByRole("button", {
+          name: "Expand navigation",
+        });
+        expect(
+          expand
+            .closest("header")
+            ?.contains(screen.getByRole("button", { name: "Forward" })),
+        ).toBe(true);
+        fireEvent.click(expand);
+      }
+    }
+  },
+);
 
 it("consumes the fragment before all network requests and retains only an accepted key", async () => {
   window.history.replaceState(null, "", "/#api_key=generated%2Bkey&keep=yes");

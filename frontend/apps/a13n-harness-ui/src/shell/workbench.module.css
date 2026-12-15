@@ -17,18 +17,21 @@
     --overlay-top: env(titlebar-area-y, 0px);
     --overlay-bottom: calc(var(--overlay-top) + var(--desktop-titlebar-height));
   }
+  .shell[data-titlebar-layout="integrated"] {
+    padding-top: var(--overlay-top, 0px);
+  }
   :global(html:not([data-desktop]) [data-slot="toast-viewport"]) {
     margin-top: var(--overlay-bottom);
   }
 }
-.shell[data-top-titlebar] {
+.shell[data-titlebar-layout="standalone"] {
   --work-header-height: 36px;
   flex-direction: column;
 }
 .shellBody {
   display: contents;
 }
-.shell[data-top-titlebar] .shellBody {
+.shell[data-titlebar-layout="standalone"] .shellBody {
   display: flex;
   flex: 1;
   min-height: 0;
@@ -121,14 +124,16 @@
 .desktopTitlebar button {
   app-region: no-drag;
 }
-:global(html[data-titlebar]) .sidebarHeader {
+:global(html[data-titlebar]) .sidebarHeader,
+.shell[data-titlebar-layout="integrated"] .sidebarHeader {
   padding-top: 10px;
   margin-bottom: 8px;
 }
-.shell[data-top-titlebar] .sidebarHeader {
+.shell[data-titlebar-layout="standalone"] .sidebarHeader {
   padding-top: 2px;
 }
-:global(html[data-titlebar]) .brand {
+:global(html[data-titlebar]) .brand,
+.shell[data-titlebar-layout="integrated"] .brand {
   font-size: 16px;
   font-weight: 600;
 }

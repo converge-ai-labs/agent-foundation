@@ -48,6 +48,34 @@ export function hasDesktopTitlebar(): boolean {
   return bridge()?.titlebar != null;
 }
 
+function windowOverlay() {
+  return (
+    navigator as Navigator & {
+      windowControlsOverlay?: EventTarget & { getTitlebarAreaRect(): DOMRect };
+    }
+  ).windowControlsOverlay;
+}
+
+export function subscribeTitlebarGeometry(listener: () => void) {
+  const overlay = windowOverlay();
+  overlay?.addEventListener("geometrychange", listener);
+  return () => overlay?.removeEventListener("geometrychange", listener);
+}
+
+/** Native shells own their chrome even when the browser reports an overlay. */
+export function titlebarLayout(overlay: boolean) {
+  if (isDesktop()) {
+    if (!hasDesktopTitlebar()) return undefined;
+    return desktopPlatform() === "win32" ? "standalone" : "integrated";
+  }
+  if (!overlay) return undefined;
+  // Leave room for navigation, a short title and workspace actions in one row.
+  const width = windowOverlay()?.getTitlebarAreaRect().width ?? 0;
+  return navigator.platform.startsWith("Mac") && width >= 240
+    ? "integrated"
+    : "standalone";
+}
+
 /** Apply host geometry before the first render, leaving omitted values to CSS. */
 export function applyDesktopChrome(root: HTMLElement): void {
   const host = bridge();

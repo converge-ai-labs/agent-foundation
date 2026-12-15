@@ -1,4 +1,4 @@
-import { desktopPlatform, hasDesktopTitlebar, isDesktop } from "../platform";
+import { subscribeTitlebarGeometry, titlebarLayout } from "../platform";
 import { overlayDisplay } from "../page-lifecycle";
 import { DesktopNavigation } from "./desktop-navigation";
 import { useNotifications } from "./notifications";
@@ -25,7 +25,7 @@ import {
 } from "../schedules/pages";
 import { ModelsPage } from "../configuration/models";
 import { VoicePage, VoiceIndicator } from "../voice";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Link,
   Navigate,
@@ -386,12 +386,12 @@ function WorkbenchContent({
       : undefined;
   const brandName = activeSkin?.title ?? "Harness";
   const overlay = useMediaQuery(overlayDisplay);
-  const topBar = isDesktop()
-    ? hasDesktopTitlebar() && desktopPlatform() === "win32"
-    : overlay;
-  const desktop = topBar || hasDesktopTitlebar();
+  const titlebar = useSyncExternalStore(subscribeTitlebarGeometry, () =>
+    titlebarLayout(overlay),
+  );
+  const topBar = titlebar === "standalone";
   const inlineNavigation =
-    desktop && !topBar && (sidebarCollapsed || mobileNavigation);
+    titlebar === "integrated" && (sidebarCollapsed || mobileNavigation);
   const collapseControl = (
     <Button
       ref={collapseButton}
@@ -466,7 +466,7 @@ function WorkbenchContent({
           className={styles.shell}
           data-harness-region="shell"
           data-inline-navigation={inlineNavigation || undefined}
-          data-top-titlebar={topBar || undefined}
+          data-titlebar-layout={titlebar}
         >
           <SharedPointers
             socket={live.socket}
@@ -488,7 +488,7 @@ function WorkbenchContent({
           )}
           <div className={styles.shellBody}>
             <WorkbenchSidebar collapsed={sidebarCollapsed}>
-              {desktop && !topBar && !inlineNavigation && (
+              {titlebar === "integrated" && !inlineNavigation && (
                 <div className={styles.desktopTitlebar} data-window-drag="">
                   {collapseControl}
                   <DesktopNavigation />
@@ -513,7 +513,7 @@ function WorkbenchContent({
                   )}
                   <span>{brandName}</span>
                 </Link>
-                {!desktop && (
+                {!titlebar && (
                   <div className={styles.headerActions}>{collapseControl}</div>
                 )}
               </header>
