@@ -4074,6 +4074,8 @@
   "Bot messages, Inbox items, task results and requests for your input on this browser.": "इस ब्राउज़र पर Bot संदेश, Inbox आइटम, कार्य परिणाम और आपके इनपुट के अनुरोध।",
   "Coordinate agents by default": "डिफ़ॉल्ट रूप से Agents को कोऑर्डिनेट करें",
   "Suggest summarizing before a new task": "नए काम से पहले सारांश का सुझाव दें",
+  "New-task summary threshold (%)": "नए काम के सारांश की सीमा (%)",
+  "Suggest a summary when the last observed token count reaches this share of the model's context window. Default: 50%.": "जब पिछली बार दर्ज की गई टोकन संख्या मॉडल की संदर्भ विंडो के इस प्रतिशत तक पहुँचे, तब सारांश का सुझाव दें। डिफ़ॉल्ट: 50%।",
   "When a new run starts with a long history, let the agent decide whether to summarize it before working on the message.": "अगर नया रन लंबे इतिहास के साथ शुरू होता है, तो एजेंट को तय करने दें कि संदेश पर काम करने से पहले उसका सारांश बनाना है या नहीं।",
   "Preselect Coordinate agents for new project chats. You can turn it off before sending the first message.": "नई प्रोजेक्ट चैट में Agents को कोऑर्डिनेट करने का विकल्प पहले से चालू रखें। पहला संदेश भेजने से पहले इसे बंद कर सकते हैं।",
   "Choose worker agents": "वर्कर एजेंट चुनें",

@@ -552,7 +552,9 @@ Listing and search cover the server's accepted root Threads with bounded retaine
 
 ### New-task summary reminders
 
-The WebUI exposes **Suggest summarizing before a new task** in **Settings → Chats → Context**. With the switch enabled, native root Runs mark a human submission or a cross-Thread task that starts a new Run. Linked subagent resume marks the child's new task. Each destination applies the [Harness reminder rule](../a13n-harness/09-context-and-memory.md#new-task-summary-reminder) using its own selected history and model. Active steering and automatic recovery or completion delivery omit the new-task marker.
+**Settings → Chats → Context & follow-ups** exposes **Suggest summarizing before a new task** and **New-task summary threshold (%)**. With the switch enabled, native root Runs mark a human submission or cross-Thread task that starts a new Run. Linked subagent resume marks the child's new task. Active steering and automatic recovery or completion delivery omit the new-task marker. ACP and App Agents without a native base Agent capture the reminder as disabled.
+
+Each destination applies the [Harness reminder rule](../a13n-harness/09-context-and-memory.md#new-task-summary-reminder) using its own selected history and Model. Child compositions inherit the parent's instance setting. An explicit Agent Handoff threshold, including `null`, takes precedence over the captured instance threshold.
 
 ### Thread Link Tools
 
