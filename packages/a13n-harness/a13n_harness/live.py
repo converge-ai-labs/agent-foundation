@@ -738,7 +738,7 @@ class HarnessLiveStream(HarnessRunStream[None]):
                 self._session = session
                 if self.desktop is not None:
                     transport.push_async_callback(self.desktop._close)
-                    self.desktop._start(self.context, session)
+                    await self.desktop._start(self.context, session)
                 for block in bridge.initial.blocks:
                     if block.memory_mount is not None:
                         await self._send_context(block.content)

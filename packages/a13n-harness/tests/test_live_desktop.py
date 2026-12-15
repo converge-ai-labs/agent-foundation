@@ -729,11 +729,55 @@ async def test_overlay_emits_replacement_state_and_pointer_cursor():
         and item.event.kind == "a13n.desktop.overlay"
     ]
     assert [snapshot.revision for snapshot in snapshots] == list(range(1, len(snapshots) + 1))
-    assert [[item.id for item in snap.items] for snap in snapshots] == [[], ["a"], ["b"], ["b"], [], ["a"], [], []]
-    cursor = snapshots[3].virtual_cursor
+    assert [[item.id for item in snap.items] for snap in snapshots] == [[], [], ["a"], ["b"], ["b"], [], ["a"], [], []]
+    cursor = snapshots[4].virtual_cursor
     assert (cursor.x, cursor.y, cursor.action) == (500, 200, "move")
-    assert snapshots[3].target.target_id == "display-one"
+    assert snapshots[4].target.target_id == "display-one"
     assert snapshots[-1].virtual_cursor is None
+
+
+async def test_overlay_without_capture_binds_share_and_rejects_updates_until_resume():
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=False)
+    stream = _executable(overlay=True).live(
+        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig(mount="desktop")
+    )
+    async with stream, asyncio.timeout(5):
+        collect = asyncio.create_task(_collect(stream))
+        desktop = stream.desktop
+        assert desktop is not None and not desktop.media_policy.enabled
+        before = desktop.share_epoch
+
+        async def draw(item_id):
+            args = json.dumps({"upsert": [{"id": item_id, "kind": "point", "x": 100, "y": 200}]})
+            return json.loads((await _call(model, "overlay_set", args, call_id=item_id)).output)
+
+        assert (await draw("before"))["ok"]
+        await desktop.pause()
+        assert not (await draw("paused"))["ok"]
+        await desktop.resume()
+        after = desktop.share_epoch
+        assert after > before
+        assert (await draw("resumed"))["ok"]
+        await stream.close()
+        events = await collect
+
+    assert not computer.open_targets
+    snapshots = [
+        item.event.payload
+        for item in events
+        if isinstance(item, HarnessEvent)
+        and isinstance(item.event, CapabilityEvent)
+        and item.event.kind == "a13n.desktop.overlay"
+    ]
+    assert [(snap.target.mount, snap.target.share_epoch, [item.id for item in snap.items]) for snap in snapshots] == [
+        ("desktop", before, []),
+        ("desktop", before, ["before"]),
+        ("desktop", before, []),
+        ("desktop", after, []),
+        ("desktop", after, ["resumed"]),
+        ("desktop", after, []),
+    ]
 
 
 async def test_native_tool_call_dispatches_batch_with_typed_steps():

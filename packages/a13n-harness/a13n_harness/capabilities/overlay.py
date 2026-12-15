@@ -120,6 +120,7 @@ class OverlayCapability(AbstractCapability[AgentContext]):
 class _OverlayRunCapability(OverlayCapability):
     def __init__(self, context: AgentContext) -> None:
         self._context = context
+        self.updates_paused = False
         self._items: dict[str, OverlayItem] = {}
         self._target: OverlayTarget | None = None
         self._cursor: _Cursor | None = None
@@ -160,6 +161,8 @@ class _OverlayRunCapability(OverlayCapability):
         ttl_ms: Annotated[int | None, Field(ge=0)] = 3000,
     ) -> dict[str, int | bool | str]:
         """Draw, replace or remove application-rendered desktop annotations in normalized 0-1000 coordinates."""
+        if self.updates_paused:
+            return {"ok": False, "message": "Desktop annotations are paused."}
         self._expire()
         items = {} if clear else self._items.copy()
         for item_id in remove or ():
@@ -179,6 +182,8 @@ class _OverlayRunCapability(OverlayCapability):
             await self.clear()
 
     async def set_cursor(self, x: int, y: int, action: str) -> None:
+        if self.updates_paused:
+            return
         self._expire()
         self._cursor = _Cursor(x, y, action)
         await self._publish(3000)
