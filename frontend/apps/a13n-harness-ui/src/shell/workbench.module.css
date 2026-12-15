@@ -1,4 +1,6 @@
 .shell {
+  /* Center the workspace controls on the sidebar brand and toggle at 24px. */
+  --work-header-height: 48px;
   display: flex;
   height: 100dvh;
   overflow: hidden;
@@ -20,6 +22,7 @@
   }
 }
 .shell[data-top-titlebar] {
+  --work-header-height: 36px;
   flex-direction: column;
 }
 .shellBody {

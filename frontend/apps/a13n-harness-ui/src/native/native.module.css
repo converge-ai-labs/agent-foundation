@@ -1,5 +1,4 @@
 .workarea {
-  --work-header-height: 36px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -57,8 +56,8 @@
     visibility: hidden;
   }
   .documentToolbar {
-    height: 40px;
-    min-height: 40px;
+    height: max(40px, var(--work-header-height));
+    min-height: max(40px, var(--work-header-height));
   }
 }
 .projectBreadcrumb {
@@ -264,7 +263,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: var(--work-header-height);
+  min-height: 36px;
   padding-inline: 4px;
   background: var(--a13n-surface);
 }
@@ -1816,8 +1815,11 @@
 :global(html[data-titlebar]:not([data-desktop="win32"])) .workarea {
   --work-header-height: max(34px, var(--desktop-titlebar-height));
 }
+:global(html[data-titlebar]:not([data-desktop="win32"])) .workspaceTabs,
 :global(html[data-titlebar]:not([data-desktop="win32"])) .workToolbar {
   min-height: var(--work-header-height);
+}
+:global(html[data-titlebar]:not([data-desktop="win32"])) .workToolbar {
   height: auto;
   padding-left: 14px;
   app-region: drag;
