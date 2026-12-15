@@ -27,7 +27,13 @@ from pydantic_ai.messages import (
 )
 
 from a13n_harness_ui.acp_saved_selection import saved_acp_selection_matches
-from a13n_harness_ui.acp_sessions import AcpOption, AcpSessions, AcpSessionState, acp_options_scope
+from a13n_harness_ui.acp_sessions import (
+    AcpOption,
+    AcpSessions,
+    AcpSessionState,
+    acp_model_needs_discovery,
+    acp_options_scope,
+)
 from a13n_harness_ui.composition import CompositionAcceptanceService
 from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunComposition
 from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
@@ -501,7 +507,7 @@ class ThreadProjectionService:
         scope = acp_options_scope(resource, cwd)
         options = self._acp_sessions.live_options(thread.thread_id, scope=scope)
         model_name = model_id = thinking_summary = None
-        if options is not None:
+        if options is not None and not acp_model_needs_discovery(options, resource.preset):
             model_name, model_id, thinking_summary = _acp_option_display(options)
         elif (raw := await self._store.threads.acp_state(thread.thread_id)) is not None:
             saved = AcpSessionState.model_validate_json(raw)

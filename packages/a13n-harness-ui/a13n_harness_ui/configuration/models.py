@@ -435,13 +435,26 @@ class WebUiSchedulesConfiguration(ConfigurationModel):
     retention_limit: int = Field(default=20, strict=True, ge=1, le=500)
 
 
+class NewRunSummaryReminderConfiguration(ConfigurationModel):
+    enabled: bool = False
+    threshold: float = Field(default=0.50, gt=0.0, le=1.0, exclude_if=lambda value: value == 0.50)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _boolean_switch(cls, value: object) -> object:
+        return {"enabled": value} if isinstance(value, bool) else value
+
+
 class WebUiConfiguration(ConfigurationModel):
     send_shortcut: ComposerSendShortcut = Field(default="enter", exclude_if=lambda value: value == "enter")
     shortcuts: WebUiShortcutsConfiguration = Field(
         default_factory=WebUiShortcutsConfiguration, exclude_if=lambda value: value == WebUiShortcutsConfiguration()
     )
     coordinator_by_default: bool = Field(default=False, exclude_if=lambda value: not value)
-    new_run_summary_reminder: bool = Field(default=False, exclude_if=lambda value: not value)
+    new_run_summary_reminder: NewRunSummaryReminderConfiguration = Field(
+        default_factory=NewRunSummaryReminderConfiguration,
+        exclude_if=lambda value: value == NewRunSummaryReminderConfiguration(),
+    )
     allowed_origins: tuple[str, ...] = ()
     bot: BotConfiguration = Field(default_factory=BotConfiguration)
     schedules: WebUiSchedulesConfiguration = Field(

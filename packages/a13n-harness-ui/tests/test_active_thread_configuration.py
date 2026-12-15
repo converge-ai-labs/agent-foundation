@@ -149,7 +149,7 @@ async def test_active_native_update_to_acp_does_not_start_a_peer_until_admission
             assert opened.is_set()
 
 
-async def test_cancelled_pre_lease_acp_edit_retires_preview_resident_before_next_run(tmp_path, monkeypatch):
+async def test_cancelled_pre_lease_acp_edit_retires_thread_resident_before_next_run(tmp_path, monkeypatch):
     journal = tmp_path / "wire.jsonl"
     _ui_peer_config(tmp_path, f"steer-journal={journal}")
     config = coordinator_configuration(tmp_path)
@@ -165,6 +165,9 @@ async def test_cancelled_pre_lease_acp_edit_retires_preview_resident_before_next
             )
             thread_id = thread.thread_id
             assert await app.acp_options(thread_id)
+            assert app._acp_sessions.live_options(thread_id) is None
+            await app.acp_options(thread_id, AcpOptionChange(id="mode", value="plan"))
+            assert app._acp_sessions.live_options(thread_id)
             executor = app._root_runs._executor
             execute = executor.execute
 
@@ -189,7 +192,7 @@ async def test_cancelled_pre_lease_acp_edit_retires_preview_resident_before_next
             assert await app.acp_options(thread_id) == ()
             assert (await app.cancel_root_operation(first_receipt.receipt_id)).accepted
             assert (await app.wait_root_operation(first_receipt.receipt_id)).status == RootOperationStatus.cancelled
-            assert not app._acp_sessions.options(thread_id)
+            assert app._acp_sessions.live_options(thread_id) is None
             successor = await app.submit_thread(thread_id=thread_id, prompt="Run following the cancelled receipt")
             assert (await app.wait_root_operation(successor.receipt_id)).status == RootOperationStatus.completed
             assert (await app.inspect_operation_configuration(successor.receipt_id)).project_roots == (str(second),)

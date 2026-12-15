@@ -151,7 +151,6 @@ export function threadRefresh(
       "operation",
       "status",
       "acp-commands",
-      "acp-options",
       "usage",
       "context-usage",
       "mcp-inputs",
@@ -177,6 +176,7 @@ export function threadRefresh(
       const [kind, id, section, root] = query.queryKey;
       // Collection changes are coalesced into scoped activity lookups by summary.
       if (kind === "threads") return false;
+      if (reason === "reconcile" && section === "acp-options") return false;
       if (kind === "child-saved-output")
         return (
           root === threadId &&

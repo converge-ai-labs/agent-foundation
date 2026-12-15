@@ -86,7 +86,7 @@ Configure local budgets and media capabilities under `model_characteristics`:
 | Field                                    | Default    | Meaning                                                                                                           |
 | ---------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------- |
 | `context_window_tokens`                  | `null`     | Local working context budget                                                                                      |
-| `proactive_context_management_threshold` | `0.65`     | Fraction at which context reminders trigger                                                                       |
+| `proactive_context_management_threshold` | `0.65`     | Context fraction for reminders after tool results; `null` disables those reminders                                |
 | `compact_threshold`                      | `0.90`     | Fraction at which compaction triggers                                                                             |
 | `capabilities`                           | `[]`       | Binary input types: `image_understanding`, `audio_understanding`, `video_understanding`, `document_understanding` |
 | `image_input`                            | defaults   | Image limits (`max_images`, `image_retention_ratio`, `max_image_bytes`, `support_gif`); `null` disables           |

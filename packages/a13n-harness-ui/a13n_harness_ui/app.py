@@ -2467,7 +2467,7 @@ class HarnessUiApp:
                 self._acp_usage_cache.invalidate()
                 with CancelScope(shield=True):
                     await self._acp_sessions.clear_previews()
-                    await self._summary_hub.publish(kind="acp_options")
+                    await self._summary_hub.publish(kind="acp_catalog_reset")
 
     async def acp_auth_inputs(self, agent_id: str) -> tuple[McpInputRequestView, ...]:
         return await self._acp_input_requests(auth_input_scope(agent_id))
@@ -5647,7 +5647,7 @@ class HarnessUiApp:
         await self._acp_sessions.clear_previews()
         if previous is None or previous.acp_agents != source.acp_agents:
             self._acp_usage_cache.invalidate()
-            await self._summary_hub.publish(kind="acp_options")
+            await self._summary_hub.publish(kind="acp_catalog_reset")
         self._memory_organizer.configuration_changed(source)
         await self._refresh_mcp_configuration(source)
         await self._notify_project_roots_changed(previous, source)

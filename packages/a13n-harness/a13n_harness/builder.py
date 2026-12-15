@@ -390,7 +390,7 @@ def _resolve_model_characteristics_capabilities(
                 proactive_threshold = model_characteristics.proactive_context_management_threshold
                 if proactive_threshold is None:
                     configuration = configuration.model_copy(
-                        update={"include_summary_reminder": False},
+                        update={"summary_reminder_tokens": None},
                         deep=True,
                     )
                     resolved.append(HandoffCapability(configuration))

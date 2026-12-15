@@ -4307,6 +4307,13 @@ export interface components {
             /** Value */
             value: string | boolean;
             /**
+             * Value Known
+             * @default true
+             */
+            value_known?: boolean;
+            /** Value Label */
+            value_label?: string | null;
+            /**
              * Choices
              * @default []
              */
@@ -12987,7 +12994,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "tool_execution" | "thread_work" | "thread_links" | "acp_commands" | "acp_options" | "connector_offers" | "draft" | "inbox" | "schedule";
+            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "tool_execution" | "thread_work" | "thread_links" | "acp_commands" | "acp_options" | "acp_catalog_reset" | "connector_offers" | "draft" | "inbox" | "schedule";
             /**
              * Schedule Id
              * @default null

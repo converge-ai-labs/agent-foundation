@@ -25,6 +25,11 @@
   outline: none;
 }
 
+.thresholdControl:has(> input:disabled) {
+  background: var(--a13n-surface);
+  color: var(--a13n-tertiary);
+}
+
 .thresholdControl > input::placeholder {
   color: var(--a13n-tertiary);
 }
@@ -76,6 +81,12 @@
   z-index: 1;
   outline: 2px solid var(--ring);
   outline-offset: -2px;
+}
+
+@media (max-width: 600px) {
+  .thresholdRow:has(.thresholdControl[data-slot="input-control"]) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
 }
 
 @media (pointer: coarse) {

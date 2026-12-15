@@ -59,13 +59,14 @@ function thresholdPercent(value: number | null | undefined) {
     : "";
 }
 
-function ThresholdField({
+export function ThresholdField({
   label,
   description,
   defaultPercent,
   placeholder = String(defaultPercent),
   min,
   value,
+  disabled = false,
   onChange,
 }: {
   label: string;
@@ -74,6 +75,7 @@ function ThresholdField({
   placeholder?: string;
   min: number;
   value: number | null | undefined;
+  disabled?: boolean;
   onChange: (ratio: number | undefined) => void;
 }) {
   const { t } = useTranslation();
@@ -89,8 +91,8 @@ function ThresholdField({
   const current = text === "" ? defaultPercent : Number(text);
   // Stepping uses a whole-percent floor; typing still allows fractions below it.
   const floor = Math.ceil(min);
-  const canIncrease = current < 100;
-  const canDecrease = current > floor;
+  const canIncrease = !disabled && current < 100;
+  const canDecrease = !disabled && current > floor;
 
   const commit = (next: string) => {
     const parsed = Number(next);
@@ -106,7 +108,12 @@ function ThresholdField({
   };
 
   return (
-    <SettingsRow label={label} description={description} controlId={id}>
+    <SettingsRow
+      className={modelEditor.thresholdRow}
+      label={label}
+      description={description}
+      controlId={id}
+    >
       <div className={modelEditor.thresholdControl} data-slot="input-control">
         <input
           id={id}
@@ -119,6 +126,7 @@ function ThresholdField({
           placeholder={placeholder}
           aria-describedby={`${id}-description`}
           value={text}
+          disabled={disabled}
           onChange={(event) => {
             const input = event.currentTarget;
             if (!input.validity.badInput) commit(input.value);
