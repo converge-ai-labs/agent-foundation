@@ -450,9 +450,15 @@ impl Runtime {
             config.egress,
             &state.path,
         )?);
+        command.env_clear();
+        #[cfg(feature = "desktop")]
+        if config.computer_use
+            && let Some(tag) = std::env::var_os(crate::config::MACOS_EVENT_USER_DATA_ENV)
+        {
+            command.env(crate::config::MACOS_EVENT_USER_DATA_ENV, tag);
+        }
         let mut child = command
             .arg("--internal-session-worker")
-            .env_clear()
             .stdin(Stdio::from(OwnedFd::from(input)))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())

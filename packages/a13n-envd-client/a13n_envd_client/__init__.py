@@ -17,6 +17,7 @@ from .file_transfer import EIPComputerObservationReader, EIPFileReader, EIPFileW
 from .http import HttpTransport, normalize_http_endpoint
 from .output import EIPOutputPage, EIPOutputReader
 from .requester import RequestCoordinator, SessionRequester
+from .screen_stream import EIPScreenStream, ScreenFrame
 from .session import EIPDeviceConnection, EIPSession
 from .stdio import StdioTransport
 from .transport import ControlFrame, EIPTransport, EIPTransportFrame
@@ -41,6 +42,7 @@ __all__ = [
     "EIPOutputReader",
     "EIPProtocolError",
     "EIPRequestTimeoutError",
+    "EIPScreenStream",
     "EIPSession",
     "EIPSessionStateError",
     "EIPTransferError",
@@ -50,6 +52,7 @@ __all__ = [
     "EIPTransportFrame",
     "HttpTransport",
     "RequestCoordinator",
+    "ScreenFrame",
     "SessionRequester",
     "StdioTransport",
     "WebSocketConnection",

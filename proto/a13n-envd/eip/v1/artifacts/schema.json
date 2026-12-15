@@ -5750,6 +5750,37 @@
       "title": "ComputerClipboardStatus",
       "type": "string"
     },
+    "ComputerCloseScreenStreamParams": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/EIPCallContext"
+        },
+        "reader": {
+          "$ref": "#/$defs/FileReaderHandle"
+        }
+      },
+      "required": [
+        "context",
+        "reader"
+      ],
+      "title": "ComputerCloseScreenStreamParams",
+      "type": "object"
+    },
+    "ComputerCloseScreenStreamResult": {
+      "additionalProperties": false,
+      "properties": {
+        "closed": {
+          "title": "Closed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "title": "ComputerCloseScreenStreamResult",
+      "type": "object"
+    },
     "ComputerDescribeParams": {
       "additionalProperties": false,
       "properties": {
@@ -5976,6 +6007,89 @@
         "expires_at"
       ],
       "title": "ComputerObserveResult",
+      "type": "object"
+    },
+    "ComputerOpenScreenStreamParams": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/EIPCallContext"
+        },
+        "diff_skip": {
+          "default": true,
+          "title": "Diff Skip",
+          "type": "boolean"
+        },
+        "max_dimension": {
+          "default": 1280,
+          "maximum": 2048,
+          "minimum": 256,
+          "title": "Max Dimension",
+          "type": "integer"
+        },
+        "min_interval_ms": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 100,
+          "title": "Min Interval Ms",
+          "type": "integer"
+        },
+        "target_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Id"
+        }
+      },
+      "required": [
+        "context"
+      ],
+      "title": "ComputerOpenScreenStreamParams",
+      "type": "object"
+    },
+    "ComputerOpenScreenStreamResult": {
+      "additionalProperties": false,
+      "properties": {
+        "display_height": {
+          "maximum": 4294967295,
+          "minimum": 1,
+          "title": "Display Height",
+          "type": "integer"
+        },
+        "display_width": {
+          "maximum": 4294967295,
+          "minimum": 1,
+          "title": "Display Width",
+          "type": "integer"
+        },
+        "mime_type": {
+          "title": "Mime Type",
+          "type": "string"
+        },
+        "reader": {
+          "$ref": "#/$defs/FileReaderHandle"
+        },
+        "target_id": {
+          "minLength": 1,
+          "title": "Target Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reader",
+        "target_id",
+        "display_width",
+        "display_height",
+        "mime_type"
+      ],
+      "title": "ComputerOpenScreenStreamResult",
       "type": "object"
     },
     "ComputerPoint": {

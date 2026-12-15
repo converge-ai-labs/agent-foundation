@@ -181,7 +181,7 @@ mod tests {
     fn generated_registry_has_complete_v1_surface() {
         assert_eq!(EIP_PROTOCOL_VERSION, "0.5");
         assert_eq!(EIP_PROTO_PACKAGE, "a13n.agent_envd.eip.v1");
-        assert_eq!(METHODS.len(), 146);
+        assert_eq!(METHODS.len(), 148);
         assert!(
             METHODS
                 .iter()
@@ -193,7 +193,7 @@ mod tests {
                 .iter()
                 .filter(|method| method.replay_class == "active_only")
                 .count(),
-            33
+            35
         );
         assert_eq!(
             METHODS
@@ -225,14 +225,20 @@ mod tests {
             .iter()
             .filter(|method| method.transfer_action.is_some())
             .collect::<Vec<_>>();
-        assert_eq!(transfer_methods.len(), 8);
-        let zoom = METHODS
-            .iter()
-            .find(|method| method.name == "computer.zoom")
-            .expect("computer.zoom is registered");
-        assert_eq!(zoom.replay_class, "active_only");
-        assert_eq!(zoom.transfer_action, Some("open"));
-        assert_eq!(zoom.transfer_direction, Some("server_to_client"));
+        assert_eq!(transfer_methods.len(), 10);
+        for (name, action) in [
+            ("computer.zoom", "open"),
+            ("computer.open_screen_stream", "open"),
+            ("computer.close_screen_stream", "close"),
+        ] {
+            let method = METHODS
+                .iter()
+                .find(|method| method.name == name)
+                .unwrap_or_else(|| panic!("{name} is registered"));
+            assert_eq!(method.replay_class, "active_only");
+            assert_eq!(method.transfer_action, Some(action));
+            assert_eq!(method.transfer_direction, Some("server_to_client"));
+        }
         assert!(
             transfer_methods
                 .iter()
