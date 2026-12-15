@@ -175,6 +175,39 @@ async def test_1200_silent_frames_preserve_all_observation_slots_and_compact_sta
     assert computer.close_count == 1
 
 
+async def test_wait_for_preview_coalesces_frames_without_sending_model_images():
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=False)
+    stream = _executable().live(
+        model=model,
+        environments={"desktop": computer.mount()},
+        desktop=LiveDesktopConfig(mount="desktop", preview=True),
+    )
+    async with stream, asyncio.timeout(5):
+        desktop = stream.desktop
+        assert desktop is not None
+        computer.frames.put_nowait((b"first", (640, 480)))
+        first = await desktop.wait_for_preview(None)
+        assert first is not None
+        assert (first.target_id, first.jpeg, first.width, first.height) == ("display-one", b"first", 640, 480)
+        computer.frames.put_nowait((b"skipped", (640, 480)))
+        computer.frames.put_nowait((b"latest", (800, 600)))
+        latest = await desktop.wait_for_preview(first)
+        assert latest is not None and latest is not first
+        assert (latest.jpeg, latest.width, latest.height) == (b"latest", 800, 600)
+        assert computer.observations == 0
+        assert not (await stream.export_state()).message_history
+        sent = model.connection.sent
+        assert not any(isinstance(sent.get_nowait(), BinaryImage) for _ in range(sent.qsize()))
+
+        await desktop.pause()
+        assert await desktop.wait_for_preview(latest) is None
+        closed = asyncio.create_task(desktop.wait_for_preview(None))
+        await _finish(stream)
+        assert await closed is None
+    assert computer.close_count == 1
+
+
 async def test_live_observation_anchor_rotates_only_on_demand(monkeypatch):
     now = 1.0
     monkeypatch.setattr("a13n_harness.live_desktop.monotonic", lambda: now)

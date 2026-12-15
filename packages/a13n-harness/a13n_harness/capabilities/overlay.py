@@ -94,7 +94,7 @@ class _Snapshot:
 
 
 @dataclass(kw_only=True)
-class _DesktopOverlayEvent(CapabilityEvent, namespace="a13n.desktop", name="overlay"):
+class DesktopOverlayEvent(CapabilityEvent, namespace="a13n.desktop", name="overlay"):
     source: Literal["a13n.overlay"] = OVERLAY_CAPABILITY_ID
     payload: _Snapshot
 
@@ -144,7 +144,7 @@ class _OverlayRunCapability(OverlayCapability):
         self._revision += 1
         self._expires_at = None if ttl_ms is None else monotonic() + ttl_ms / 1000
         snapshot = _Snapshot(self._revision, self._target, tuple(self._items.values()), self._cursor, ttl_ms)
-        await self._context.events.emit(_DesktopOverlayEvent(capability_id=self.id, payload=snapshot))
+        await self._context.events.emit(DesktopOverlayEvent(capability_id=self.id, payload=snapshot))
         return snapshot
 
     def _expire(self) -> None:
