@@ -5058,6 +5058,18 @@ export interface components {
             /** Next At */
             next_at: string | null;
         };
+        /**
+         * AudioInputPolicy
+         * @description Base64-after byte budget for one audio file and all inline audio in a request.
+         */
+        AudioInputPolicy: {
+            /**
+             * Max Audio Bytes
+             * @description Maximum Base64-encoded bytes per audio file and in aggregate per model request.
+             * @default 10485760
+             */
+            max_audio_bytes?: number;
+        };
         /** Authentication */
         Authentication: {
             /** @default required */
@@ -7695,6 +7707,7 @@ export interface components {
             image_input?: components["schemas"]["ImageInputPolicy"] | null;
             url_input?: components["schemas"]["UrlInputSupport"];
             video_input?: components["schemas"]["VideoInputPolicy"];
+            audio_input?: components["schemas"]["AudioInputPolicy"];
             /** Context Window Tokens */
             context_window_tokens?: number | null;
             /**

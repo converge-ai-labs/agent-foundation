@@ -15,6 +15,7 @@ from pydantic_ai import RunContext, ToolReturn
 from pydantic_ai.toolsets import FunctionToolset
 
 from a13n_harness._json import redact_bearer_lines, redact_json
+from a13n_harness.audio_input import AUDIO_OVERSIZE_GUIDANCE
 from a13n_harness.context import AgentContext, ToolMetadataKey
 from a13n_harness.environment._mount_path import normalize_operation_path, operation_path_parent
 from a13n_harness.environment._streams import closing_stream
@@ -31,6 +32,7 @@ from a13n_harness.environment.providers import BoundEnvironment, FileScopeProvid
 from a13n_harness.events import FileChangeProjection, FilesystemChangedValue, emit_tool_event
 from a13n_harness.filters.cold_start import COLD_START_RETENTION_METADATA_KEY
 from a13n_harness.image_formats import raster_mime_for_extension
+from a13n_harness.media_types import audio_mime_for_extension
 from a13n_harness.tools.metadata import (
     HarnessTool,
     HarnessToolMetadata,
@@ -38,7 +40,7 @@ from a13n_harness.tools.metadata import (
 )
 
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
-from ._media import dispatch_media
+from ._media import audio_source_byte_limit, dispatch_media
 from ._results import ToolError, ToolFailure, environment_failure, environment_precheck_failure, tool_failure
 from ._scoped_files import ScopedFileAccess
 from .events import FileEditAppliedEvent
@@ -153,15 +155,10 @@ class _FileEditOutcome:
         return self.before != self.after
 
 
-_AUDIO_VIDEO_MEDIA_TYPES = {
+_VIDEO_MEDIA_TYPES = {
     ".mp4": "video/mp4",
     ".webm": "video/webm",
     ".mov": "video/quicktime",
-    ".mp3": "audio/mpeg",
-    ".wav": "audio/wav",
-    ".ogg": "audio/ogg",
-    ".flac": "audio/flac",
-    ".m4a": "audio/mp4",
 }
 
 
@@ -396,10 +393,14 @@ class FileToolset:
             )
         profile = _file_view_profile(ctx.deps, file_path)
         retention_metadata = {COLD_START_RETENTION_METADATA_KEY: "preserve"} if profile.preserve_on_cold_start else None
-        media_type = raster_mime_for_extension(extension) or _AUDIO_VIDEO_MEDIA_TYPES.get(extension)
+        media_type = (
+            raster_mime_for_extension(extension)
+            or audio_mime_for_extension(extension)
+            or _VIDEO_MEDIA_TYPES.get(extension)
+        )
         if media_type is not None:
             kind = cast(NativeInputMediaKind, media_type.split("/", maxsplit=1)[0])
-            maximum = media_source_byte_limit(kind)
+            maximum = audio_source_byte_limit(ctx, media_type) if kind == "audio" else media_source_byte_limit(kind)
             try:
                 async with self._file_access.scope(file_path) as files:
                     self._guard_execution()
@@ -427,6 +428,12 @@ class FileToolset:
                     data = bytes(content)
                     source = self._file_access.resolved_path(file_path)
             except EnvironmentError as exc:
+                if kind == "audio" and exc.code == "environment_too_large":
+                    return tool_failure(
+                        exc.code,
+                        f"Audio exceeds the view limit of {maximum:,} source bytes. {AUDIO_OVERSIZE_GUIDANCE}",
+                        retry_hint="request_change",
+                    )
                 return _environment_error_result(exc)
 
             return await dispatch_media(

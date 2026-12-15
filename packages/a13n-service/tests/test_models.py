@@ -931,3 +931,20 @@ async def test_model_pricing_rejects_the_storage_field_on_public_writes(model_ht
         assert "context_window_tokens" not in stored.pricing
     read = await model_http.client.get(path)
     assert read.status_code == 200 and read.json()["pricing"]["context_window_tokens"] == 200_000
+
+
+async def test_models_round_trip_audio_input_policy_without_emitting_default(model_http):
+    account = await provider(model_http)
+    body = manual(account["id"], "audio-policy", characteristics={"audio_input": {"max_audio_bytes": 4096}})
+    created = await post(model_http, "/models", body)
+    assert created["config"]["characteristics"]["audio_input"] == {"max_audio_bytes": 4096}
+    url = f"{model_http.api}/models/audio-policy"
+    read = await model_http.client.get(url)
+    assert read.json()["config"]["characteristics"] == created["config"]["characteristics"]
+    patched = await model_http.client.patch(
+        url,
+        headers={"If-Match": read.headers["ETag"]},
+        json={"config": {**created["config"], "characteristics": {"audio_input": {}}}},
+    )
+    assert patched.status_code == 200, patched.text
+    assert "audio_input" not in patched.json()["config"]["characteristics"]

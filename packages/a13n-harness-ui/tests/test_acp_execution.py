@@ -3682,3 +3682,104 @@ async def test_peer_child_and_notice_in_live_reconnect_saved_and_guest_projectio
         assert not any(
             value in visible for value in ("Child message", "Owner notice", "peer-child", "private-argument")
         )
+
+
+@pytest.mark.parametrize("route", ["native", "no-capability", "oversize"])
+async def test_acp_retained_audio_is_negotiated_without_duplicate_blocks(tmp_path, monkeypatch, route):
+    from base64 import b64decode
+
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.surfaces import RootOperationStatus
+    from a13n_harness_ui.thread_files import AttachmentUpload
+
+    monkeypatch.setattr("a13n_harness_ui.acp_execution._RETAINED_AUDIO_PROMPT_BYTES", 4 if route == "oversize" else 16)
+    flags = () if route == "no-capability" else ("prompt-audio",)
+    config = _ui_peer_config(tmp_path, *flags)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread = await app.create_thread()
+        raw = b"audio"
+        clip = await app.stage_thread_attachment(
+            thread_id=thread.thread_id,
+            upload=AttachmentUpload("voice.weba", raw),
+        )
+        receipt = await app.submit_thread(
+            thread_id=thread.thread_id,
+            prompt="echo-prompt",
+            attachment_ids=(clip.attachment_id,),
+        )
+        outcome = await app.wait_root_operation(receipt.receipt_id)
+        assert outcome.status is RootOperationStatus.completed, outcome.failure
+        blocks = json.loads(await _latest_reply_text(app, thread.thread_id) or "[]")
+        audio = [block for block in blocks if block["type"] == "audio"]
+        if route == "native":
+            assert len(audio) == 1 and b64decode(audio[0]["data"]) == raw and audio[0]["mimeType"] == "audio/webm"
+        else:
+            assert not audio
+        assert any(block["type"] == "text" and "content.weba" in block["text"] for block in blocks)
+        assert not any(block["type"] in {"resource", "resource_link"} for block in blocks)
+
+
+def test_merged_acp_prompt_drops_only_over_budget_retained_audio(monkeypatch):
+    from a13n_harness_ui.acp_execution import _bound_merged_audio, _RetainedAudioBlock
+    from acp import schema
+
+    monkeypatch.setattr("a13n_harness_ui.acp_execution._RETAINED_AUDIO_PROMPT_BYTES", 12)
+    raw = schema.AudioContentBlock(data="AAAA", mime_type="audio/ogg")
+    retained = _RetainedAudioBlock(data="AAAAAAAA", mime_type="audio/wav")
+    header = schema.TextContentBlock(text="Attachment path: content.wav")
+    assert _bound_merged_audio([header, retained, header, retained, raw]) == [header, retained, header, raw]
+
+
+def test_text_only_acp_prompt_keeps_retained_audio_path_without_reading(monkeypatch, tmp_path):
+    from a13n_harness_ui.acp_execution import AcpTurn
+    from a13n_harness_ui.thread_files import ThreadAttachment
+    from acp import schema
+    from pydantic_ai import TextContent
+
+    def no_read(*args, **kwargs):
+        pytest.fail("text-only steering must not open retained audio")
+
+    turn = AcpTurn(sessions=None, resource=None, digest="test", setup=None, thread_files=tmp_path)
+    file = ThreadAttachment(
+        attachment_id="clip", name="clip.wav", media_type="audio/wav", size=3, storage_name="content.wav"
+    )
+    prompt = [
+        TextContent(
+            "Attachment",
+            metadata={
+                "harness_ui": {
+                    "mount": "thread-files",
+                    "path": file.relative_path,
+                    "attachment": file.model_dump(),
+                }
+            },
+        )
+    ]
+    monkeypatch.setattr("a13n_harness_ui.acp_execution.read_retained_attachment", no_read)
+    [path], _ = turn.build_prompt_blocks(
+        prompt, prompt_capabilities=schema.PromptCapabilities(audio=True), text_only=True
+    )
+    assert isinstance(path, schema.TextContentBlock) and file.relative_path in path.text
+
+
+async def test_acp_does_not_accept_a_steer_when_the_turn_ends_during_projection(monkeypatch):
+    from types import SimpleNamespace
+
+    from a13n_harness_ui.acp_execution import AcpTurn
+    from acp import schema
+
+    runtime = SimpleNamespace(
+        capabilities=SimpleNamespace(prompt_capabilities=schema.PromptCapabilities(audio=True)), supports_steering=False
+    )
+    turn = AcpTurn(sessions=None, resource=None, digest="test", setup=None, runtime=runtime, _accepting_steer=True)
+
+    async def project_then_stop(project):
+        result = project()
+        turn.request_stop()
+        return result
+
+    monkeypatch.setattr("a13n_harness_ui.acp_execution.to_thread", SimpleNamespace(run_sync=project_then_stop))
+    assert await turn.steer("late") == "not_delivered"
+    assert not turn._pending_steers

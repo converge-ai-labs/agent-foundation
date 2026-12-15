@@ -40,6 +40,12 @@ def _connection_probe(provider: ModelConnection[ProviderConfiguration, ApiKeyCre
     )
 
 
+def _model_profile(model_name: str) -> ModelProfile | None:
+    from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+    return OpenRouterProvider.model_profile(model_name)
+
+
 DEFINITION = ModelProviderDefinition(
     type="openrouter",
     catalog_providers=("openrouter",),
@@ -49,9 +55,11 @@ DEFINITION = ModelProviderDefinition(
     credential_model=ApiKeyCredential,
     supported_model_apis=("openrouter.chat_completions",),
     build_provider=_build_provider,
+    model_profile=_model_profile,
     endpoint="https://openrouter.ai/api/v1",
     connection_probe=_connection_probe,
 )
 
 if TYPE_CHECKING:
+    from pydantic_ai.profiles import ModelProfile
     from pydantic_ai.providers.openrouter import OpenRouterProvider

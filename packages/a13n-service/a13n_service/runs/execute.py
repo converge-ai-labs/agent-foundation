@@ -711,6 +711,7 @@ class _Attempt:
         self.recipient = Recipient.for_model(
             plan.agent.model,
             primary=any(mount.name == PRIMARY for mount in plan.mounts),
+            registry=runtime.registry,
             policy=plan.agent.config.file_understanding,
             readers=plan.agent.media,
         )

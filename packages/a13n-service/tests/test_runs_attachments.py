@@ -719,6 +719,8 @@ def test_video_reader_respects_serving_model_byte_budget():
         primary=False,
         prepares_images=False,
         max_video_raw_bytes=6,
+        max_audio_raw_bytes=6,
+        serving_profile={},
         readers={"video": ({"supports_video_input": True}, False)},
     )
     assert recipient.receives("video/mp4", 6, field="asset") == "native"
@@ -738,3 +740,108 @@ async def test_document_reader_binding_requires_document_understanding(service, 
     )
     assert response.status_code == 400, response.text
     assert "document_understanding" in response.text
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "native",
+        "oversized",
+        "unsupported",
+        "reader",
+        "openrouter-reader",
+        "same-model",
+        "incompatible-reader",
+        "no-opt-in",
+    ],
+)
+async def test_audio_attachment_admission_uses_static_profiles_and_budget(case):
+    from types import SimpleNamespace
+    from typing import cast
+
+    from a13n_harness import FileUnderstandingPolicy
+    from a13n_service.providers.registry import Registry
+    from a13n_service.resources.models.schemas import ModelConfig
+    from a13n_service.resources.models.service import ResolvedModel
+    from a13n_service.runs.attachments import Attached, attach
+    from pydantic_ai import BinaryContent
+
+    def model(name, api, *, provider="openai", policy=None):
+        return cast(
+            ResolvedModel,
+            SimpleNamespace(
+                provider=SimpleNamespace(id=provider, type=provider),
+                config=ModelConfig(
+                    model_name=name,
+                    model_api=f"{provider}.{api}",
+                    characteristics={
+                        "capabilities": ["audio_understanding"],
+                        "audio_input": {"max_audio_bytes": 4},
+                        "media_profile": policy,
+                    },
+                ),
+            ),
+        )
+
+    config = {"supports_audio_file_input": True}
+    serving = (
+        model("gpt-audio", "chat_completions")
+        if case in {"native", "oversized"}
+        else model("gpt-5", "responses", policy=config)
+    )
+    if case == "openrouter-reader":
+        serving = model("openai/gpt-5", "chat_completions", provider="openrouter")
+    if case == "same-model":
+        reader = serving
+    elif case == "incompatible-reader":
+        reader = model("gpt-audio", "chat_completions", policy={"supported_audio_media_types": ["audio/mpeg"]})
+    elif case in {"reader", "openrouter-reader", "no-opt-in", "oversized"}:
+        reader = model("gpt-audio", "chat_completions")
+    else:
+        reader = None
+    kwargs = dict(
+        registry=Registry.of(OSS.providers),
+        policy=FileUnderstandingPolicy(enabled=case != "no-opt-in"),
+        readers={} if reader is None else {"audio": reader},
+    )
+    recipient = Recipient.for_model(serving, primary=False, **kwargs)
+    audio_type = "Audio/X-WAV; rate=16000"
+    data = b"yes" if case == "native" else b"too big for inline"
+    if case in {"native", "reader", "openrouter-reader"}:
+
+        async def read():
+            return data
+
+        attached = await attach(recipient, None, Attached("clip.wav", audio_type, len(data), "asset", "source", read))
+        assert isinstance(attached, BinaryContent) and attached.data == data and attached.media_type == "audio/wav"
+        boundary = 3 if case == "native" else 16 * 1024 * 1024
+        assert recipient.receives(audio_type, boundary, field="asset") == "native"
+        with pytest.raises(ServiceError):
+            recipient.receives(audio_type, boundary + 1, field="asset")
+    else:
+        with pytest.raises(ServiceError) as exc:
+            recipient.receives(audio_type, len(data), field="asset")
+        assert exc.value.details["fields"][0]["reason"] == "environment_required"
+        assert (
+            Recipient.for_model(serving, primary=True, **kwargs).receives(audio_type, len(data), field="asset")
+            == "file"
+        )
+
+
+def test_realtime_audio_receives_the_original_native_mime_set():
+    from a13n_harness import ModelCapability
+
+    recipient = Recipient(
+        capabilities=frozenset({ModelCapability.AUDIO_UNDERSTANDING}),
+        primary=False,
+        prepares_images=False,
+        max_video_raw_bytes=3,
+        max_audio_raw_bytes=3,
+        serving_profile=None,
+        readers={},
+    )
+    assert recipient.receives("audio/wav", 1000, field="asset") == "native"
+    for mime in ("audio/webm", "audio/mp4", "Audio/X-WAV; rate=16000"):
+        with pytest.raises(ServiceError) as exc:
+            recipient.receives(mime, 1, field="asset")
+        assert exc.value.details["fields"][0]["reason"] == "environment_required"

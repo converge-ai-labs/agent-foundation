@@ -24,6 +24,7 @@ from .types import ModelConnection, ProviderConfiguration, ValidatedProviderConf
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
+    from pydantic_ai.profiles import ModelProfile
     from pydantic_ai.providers import Provider
     from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTCredentialSource
 
@@ -92,6 +93,7 @@ class ModelProviderDefinition[C: ProviderConfiguration, K: BaseModel](ProviderDe
     build_provider: NativeProviderBuilder[C, K] | None = None
     oauth: ModelOAuth | GoogleAIPlanModelOAuth | None = None
     build_model: NativeModelBuilder | None = None
+    model_profile: Callable[[str], ModelProfile | None] | None = None
     endpoint: str | EndpointResolver | None = None
     connection_probe: Callable[[ModelConnection[C, K]], ConnectionProbeRequest] | None = None
     model_discovery: ModelDiscovery[C, K] | None = None

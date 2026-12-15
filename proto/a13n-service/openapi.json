@@ -2962,6 +2962,21 @@
         "title": "Attempts",
         "type": "object"
       },
+      "AudioInputPolicy": {
+        "additionalProperties": false,
+        "description": "Base64-after byte budget for one audio file and all inline audio in a request.",
+        "properties": {
+          "max_audio_bytes": {
+            "default": 10485760,
+            "description": "Maximum Base64-encoded bytes per audio file and in aggregate per model request.",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Audio Bytes",
+            "type": "integer"
+          }
+        },
+        "title": "AudioInputPolicy",
+        "type": "object"
+      },
       "AuditEvent": {
         "properties": {
           "action": {
@@ -13501,6 +13516,9 @@
         "additionalProperties": false,
         "description": "Resolved Harness characteristics of the active Agent model.",
         "properties": {
+          "audio_input": {
+            "$ref": "#/components/schemas/AudioInputPolicy"
+          },
           "capabilities": {
             "items": {
               "$ref": "#/components/schemas/ModelCapability"
@@ -13578,6 +13596,9 @@
         "additionalProperties": false,
         "description": "Resolved Harness characteristics of the active Agent model.",
         "properties": {
+          "audio_input": {
+            "$ref": "#/components/schemas/AudioInputPolicy"
+          },
           "capabilities": {
             "items": {
               "type": "string"

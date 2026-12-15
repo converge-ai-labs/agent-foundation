@@ -91,6 +91,7 @@ Configure local budgets and media capabilities under `model_characteristics`:
 | `capabilities`                           | `[]`       | Binary input types: `image_understanding`, `audio_understanding`, `video_understanding`, `document_understanding` |
 | `image_input`                            | defaults   | Image limits (`max_images`, `image_retention_ratio`, `max_image_bytes`, `support_gif`); `null` disables           |
 | `video_input.max_video_bytes`            | `10485760` | Base64-encoded video budget per video and per request                                                             |
+| `audio_input.max_audio_bytes`            | `10485760` | Base64-encoded audio budget per file and per request                                                              |
 
 ## Native request settings and connection wiring
 

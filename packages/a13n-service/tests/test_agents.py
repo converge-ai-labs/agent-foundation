@@ -1600,3 +1600,18 @@ async def test_deployment_skill_count_limit_on_revision_and_run_admission(settin
             error = response.json()["error"]
             assert error["code"] == "invalid_skill_policy"
             assert error["details"] == {"field": "skills", "limit": 1, "count": 2}
+
+
+def test_build_uses_the_model_audio_policy_with_the_agent_context_policy():
+    from a13n_harness import AudioInputPolicy
+
+    agent = resolved(
+        new_object_id("ap"), new_object_id("apr"), config(model_characteristics={"context_window_tokens": 1000})
+    )
+    traits = agent.model.config.characteristics.model_copy(update={"audio_input": AudioInputPolicy(max_audio_bytes=12)})
+    agent = replace(
+        agent, model=replace(agent.model, config=agent.model.config.model_copy(update={"characteristics": traits}))
+    )
+    executable = build(agent, capabilities=lambda _: [], plugins=PLUGINS, instrumentation=None)
+    assert executable.definition.agent.model_characteristics.audio_input.max_audio_bytes == 12
+    assert executable.definition.agent.model_characteristics.context_window_tokens == 1000

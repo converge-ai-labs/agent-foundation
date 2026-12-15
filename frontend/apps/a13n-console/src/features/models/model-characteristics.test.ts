@@ -6,9 +6,10 @@ import {
 
 it("preserves binary, native URL and byte-budget declarations when editing", () => {
   const value = {
-    capabilities: ["video_understanding"] as const,
+    capabilities: ["video_understanding", "audio_understanding"] as const,
     url_input: { video: ["youtube"] as const },
     video_input: { max_video_bytes: 10485760 },
+    audio_input: { max_audio_bytes: 4194304 },
   };
   expect(
     characteristicsInput({

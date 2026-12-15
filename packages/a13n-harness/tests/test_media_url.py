@@ -26,17 +26,21 @@ from a13n_harness.toolsets.file_media import (
     AgentMediaUnderstandingProvider,
     MediaUnderstandingError,
     MediaUnderstandingResult,
+    media_model_identity,
+    media_source_byte_limit,
 )
 from a13n_harness.toolsets.media_url import MediaUrlToolset
 from a13n_harness.usage import ModelUsageRecord
 from pydantic_ai import ToolReturn
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.usage import RequestUsage
 
 pytestmark = pytest.mark.anyio
 KINDS = [("image", "image/png"), ("video", "video/mp4"), ("audio", "audio/wav")]
 URL = "https://cdn.example.com/resource"
+_ASYNC_CLIENT = httpx2.AsyncClient
 
 
 class Understanding:
@@ -55,13 +59,15 @@ class Understanding:
         return MediaUnderstandingResult(text="focused analysis")
 
 
-def context(*, native=None, provider=None, limit=8):
+def context(*, native=None, provider=None, limit=8, profile=None):
     return SimpleNamespace(
+        model=FunctionModel(lambda *_: ModelResponse(parts=[TextPart("unused")]), profile=profile),
         deps=SimpleNamespace(
             model_characteristics=HarnessModelCharacteristics(
                 capabilities={ModelCapability(f"{native}_understanding")} if native else set(),
                 image_input=None,
                 video_input={"max_video_bytes": limit},
+                audio_input={"max_audio_bytes": limit},
             ),
             configuration=RunConfiguration(),
             file_media_understanding=provider,
@@ -73,15 +79,15 @@ def context(*, native=None, provider=None, limit=8):
 
 def mock_download(monkeypatch, mime, *, content=b"media bytes", headers=None):
     calls = []
-    factory = httpx2.AsyncClient
 
     def handler(request):
         calls.append(str(request.url))
-        return httpx2.Response(200, content=content, headers=headers if headers is not None else {"content-type": mime})
+        kwargs = {"stream": content} if isinstance(content, httpx2.AsyncByteStream) else {"content": content}
+        return httpx2.Response(200, headers=headers if headers is not None else {"content-type": mime}, **kwargs)
 
     monkeypatch.setattr(
         "a13n_harness._media_urls.httpx2.AsyncClient",
-        lambda **kwargs: factory(transport=httpx2.MockTransport(handler), **kwargs),
+        lambda **kwargs: _ASYNC_CLIENT(transport=httpx2.MockTransport(handler), **kwargs),
     )
     return calls
 
@@ -150,6 +156,7 @@ async def test_source_budget_and_actual_receiver_video_budget_are_separate(monke
 async def test_fallback_source_limits_are_enforced_before_inference(monkeypatch, kind, mime):
     mock_download(monkeypatch, mime, content=b"1234567")
     monkeypatch.setattr("a13n_harness.toolsets.media_url.media_source_byte_limit", lambda kind: 6)
+    monkeypatch.setattr("a13n_harness.toolsets._media.media_source_byte_limit", lambda kind: 6)
     provider = Understanding()
     result = await MediaUrlToolset().read_media_url(context(provider=provider), URL)
     assert result["error"]["code"] == "media_input_too_large"
@@ -327,3 +334,75 @@ async def test_configured_invalid_settings_fail_lazily_as_tool_error(monkeypatch
     assert MediaUrlToolset().get_toolset(ctx) is not None
     result = await MediaUrlToolset().read_media_url(ctx, URL)
     assert result["error"]["code"] == "media_understanding_configuration_invalid"
+
+
+class UnreadBody(httpx2.AsyncByteStream):
+    async def __aiter__(self):
+        pytest.fail("response body must not be read for a refused audio source")
+        yield b""  # pragma: no cover
+
+
+async def test_native_wav_oversize_is_rejected_at_content_length_preflight(monkeypatch):
+    mock_download(
+        monkeypatch,
+        "audio/wav",
+        content=UnreadBody(),
+        headers={
+            "content-type": "audio/wav",
+            "content-length": "7",
+        },
+    )
+    result = await MediaUrlToolset().read_media_url(context(native="audio", limit=8), URL)
+    assert result["error"]["code"] == "media_input_too_large"
+    assert "6 source bytes" in result["error"]["message"]
+
+
+async def test_profile_rejected_flac_uses_reader_source_budget_and_serving_identity(monkeypatch):
+    profile = ModelProfile(supported_audio_media_types=frozenset({"audio/wav"}))
+    provider = Understanding(kinds=("audio",))
+    ctx = context(native="audio", provider=provider, profile=profile, limit=8)
+    maximum = media_source_byte_limit("audio")
+    payload = b"\x00" * maximum
+    mock_download(monkeypatch, "audio/flac", content=payload)
+    result = await MediaUrlToolset().read_media_url(ctx, URL)
+    assert isinstance(result, ToolReturn) and result.return_value == "focused analysis"
+    [request] = provider.requests
+    assert request.media_type == "audio/flac" and request.source_bytes == payload
+    assert request.serving_model == media_model_identity(ctx.model)
+    mock_download(
+        monkeypatch,
+        "audio/flac",
+        content=UnreadBody(),
+        headers={
+            "content-type": "audio/flac",
+            "content-length": str(maximum + 1),
+        },
+    )
+    oversized = await MediaUrlToolset().read_media_url(ctx, URL)
+    assert oversized["error"]["code"] == "media_input_too_large"
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "mime,explicit,path,expected",
+    [
+        ("audio/x-wav; rate=16000", None, URL, "audio/wav"),
+        ("application/octet-stream", "Audio/X-WAV; rate=16000", URL, "audio/wav"),
+        ("application/octet-stream", None, URL + ".weba?version=1", "audio/webm"),
+    ],
+)
+async def test_audio_download_normalizes_authoritative_mime_or_infers_audio_extension(
+    monkeypatch, mime, explicit, path, expected
+):
+    mock_download(monkeypatch, mime)
+    result = await MediaUrlToolset().read_media_url(context(native="audio", limit=1024), path, media_type=explicit)
+    assert isinstance(result, ToolReturn) and result.content[0].media_type == expected
+
+
+@pytest.mark.parametrize("provider", [None, Understanding(kinds=("image",))])
+async def test_profile_rejected_audio_without_reader_never_reads_body(monkeypatch, provider):
+    monkeypatch.setattr(AgentMediaUnderstandingProvider, "from_environment", lambda **_: None)
+    mock_download(monkeypatch, "audio/flac", content=UnreadBody())
+    profile = ModelProfile(supported_audio_media_types=frozenset({"audio/wav"}))
+    result = await MediaUrlToolset().read_media_url(context(native="audio", provider=provider, profile=profile), URL)
+    assert result["error"]["code"] == "media_understanding_unavailable"

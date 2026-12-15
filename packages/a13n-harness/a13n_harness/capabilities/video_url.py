@@ -1,4 +1,4 @@
-"""Default bounded media URL acquisition and request video filtering."""
+"""Default bounded media URL acquisition and request audio and video filtering."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pydantic_ai.toolsets import AbstractToolset, DynamicToolset
 
 from a13n_harness.capabilities.context import is_compaction_summary
 from a13n_harness.context import AgentContext
-from a13n_harness.filters.video_url import project_video_urls
+from a13n_harness.filters.video_url import project_media_input
 from a13n_harness.media_profile import model_profile
 from a13n_harness.model_context import ModelContextCoordinatorCapability
 from a13n_harness.spec import HarnessModelCharacteristics
@@ -23,7 +23,7 @@ VIDEO_URL_CAPABILITY_ID = "a13n.video_url"
 
 @dataclass(init=False)
 class VideoUrlCapability(AbstractCapability[AgentContext]):
-    """Builder-owned video input support gated by captured model characteristics."""
+    """Builder-owned audio and video input support gated by captured model characteristics."""
 
     id = VIDEO_URL_CAPABILITY_ID
 
@@ -60,7 +60,7 @@ class VideoUrlCapability(AbstractCapability[AgentContext]):
         *,
         allow_file_understanding: bool = False,
     ) -> list[ModelMessage]:
-        projected = project_video_urls(
+        projected = project_media_input(
             messages, characteristics, profile=model_profile(model), allow_file_understanding=allow_file_understanding
         )
         return messages if projected is None else projected
