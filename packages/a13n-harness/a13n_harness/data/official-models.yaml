@@ -526,6 +526,7 @@ models:
   openai:gpt-6.3-astra:
     characteristics:
       capabilities:
+      - audio_understanding
       - image_understanding
       context_window_tokens: 1050000
     source_url: https://developers.openai.com/api/docs/models/gpt-6.3-astra

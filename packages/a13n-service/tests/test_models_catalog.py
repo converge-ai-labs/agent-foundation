@@ -13,6 +13,8 @@ import pytest
 from a13n_harness import ModelCapability, RunConfiguration
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.model.builtins import BUILT_IN_MODEL_PROVIDERS
+from a13n_harness.providers.model.openrouter import supports_catalog_audio
+from a13n_harness.spec import HarnessModelCharacteristics
 from a13n_service.resources.models import catalog as catalog_module
 from a13n_service.resources.models.catalog import (
     MAX_BYTES,
@@ -29,6 +31,8 @@ from a13n_service.resources.models.models_dev import (
 )
 from a13n_service.resources.models.schemas import CatalogModel, CatalogRef, ModelCatalog
 from fastapi import FastAPI, Response
+from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.providers.openai import OpenAIProvider
 
 CHANNELS = frozenset({"openai", "anthropic", "amazon-bedrock", "google-vertex", "openrouter"})
 LOOPBACK = EndpointPolicy()
@@ -798,11 +802,10 @@ async def test_alibaba_live_catalog_preserves_official_audio_budget_without_repl
     "channel,name,expected_media",
     [
         ("openai", "gpt-audio-1.5", {"audio_understanding"}),
-        ("openai", "gpt-6.3-astra", set()),
+        ("openai", "gpt-6.2-sol", set()),
         ("minimax", "MiniMax-M3.1-Flash", set()),
         ("openrouter", "meta/muse-ember", {"audio_understanding", "video_understanding"}),
         ("openrouter", "openrouter/auto", {"video_understanding"}),
-        ("openrouter", "openai/gpt-6.3-astra", set()),
         ("openrouter", "malformed", set()),
         ("amazon-bedrock", "us.moonshotai.kimi-k3", set()),
         ("amazon-bedrock", "qwen.qwen3-vl-235b-a22b", set()),
@@ -842,10 +845,64 @@ async def test_catalog_authoring_media_defaults_follow_available_calling_apis(
     }
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("channel,simulate_audio", [("openai", False), ("openrouter", False), ("openai", True)])
+async def test_astra_catalog_and_discovery_audio_defaults_follow_sdk(catalog_api, monkeypatch, channel, simulate_audio):
+    app, http = catalog_api
+    name = "gpt-6.3-astra" if channel == "openai" else "openai/gpt-6.3-astra"
+    [entry] = parse_catalog(
+        document(
+            {channel: {"models": {name: model(modalities={"input": ["text", "audio", "image"], "output": ["text"]})}}}
+        ),
+        frozenset({channel}),
+    )
+    if channel == "openai":
+        # Exercise the official facts when the live entry omits capabilities.
+        entry = entry.model_copy(update={"characteristics": HarnessModelCharacteristics()})
+    catalog = ModelsDevCatalog(frozenset({channel}), LOOPBACK)
+    catalog.catalog = ModelCatalog(items=[entry], status="ready")
+    catalog.refresh_after = float("inf")
+    app.state.model_catalog = catalog
+
+    if simulate_audio:
+        model_profile = OpenAIProvider.model_profile
+
+        def with_responses_audio(model_id):
+            profile = model_profile(model_id)
+            if model_id == name:
+                return {**(profile or {}), "openai_responses_supports_audio_input": True}
+            return profile
+
+        monkeypatch.setattr(OpenAIProvider, "model_profile", staticmethod(with_responses_audio))
+        monkeypatch.setattr(
+            OpenAIResponsesModel, "_unsupported_file_inputs", OpenAIResponsesModel._unsupported_file_inputs - {"audio"}
+        )
+        audio = True
+    elif channel == "openai":
+        profile = OpenAIResponsesModel(name, provider=OpenAIProvider(api_key="offline-test")).profile
+        audio = (
+            profile.get("supports_audio_file_input") is True
+            and profile.get("supported_audio_media_types") != frozenset()
+        )
+    else:
+        audio = supports_catalog_audio(name)
+    expected = {ModelCapability.IMAGE_UNDERSTANDING}
+    if audio:
+        expected.add(ModelCapability.AUDIO_UNDERSTANDING)
+
+    response = await http.get("/api/v1/model-catalog", params={"provider": channel, "model": name})
+    assert response.status_code == 200, response.text
+    [item] = response.json()["items"]
+    assert set(item["characteristics"]["capabilities"]) == expected
+
+    definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == channel)
+    discovered = (await catalog.characteristics(definition, (name,)))[name]
+    assert discovered is not None and discovered.capabilities == expected
+
+
 def test_authoring_provider_rejection_does_not_hide_other_applicable_apis():
     from dataclasses import replace
 
-    from a13n_harness.spec import HarnessModelCharacteristics
     from pydantic_ai.exceptions import UserError
 
     def rejects(_model):

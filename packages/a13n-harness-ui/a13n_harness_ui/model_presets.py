@@ -179,6 +179,33 @@ def known_context_window(provider: str, model_id: str, base_url: str) -> int | N
     return entry.context_window if entry is not None else None
 
 
+def _supports_openai_audio(provider: str, model_id: str) -> bool:
+    from a13n_harness.providers.model import openai, openai_chatgpt
+    from a13n_harness.providers.model.apis import MODEL_APIS
+
+    api = "openai.responses"
+    match provider:
+        case "openai-chat" | "openai" | "openai-responses":
+            if provider == "openai-chat":
+                api = "openai.chat_completions"
+            model_profile = openai.DEFINITION.model_profile
+        case "openai-chatgpt":
+            model_profile = openai_chatgpt.DEFINITION.model_profile
+        case "openai-codex":
+            from pydantic_ai.providers.openai_codex import OpenAICodexProvider
+
+            model_profile = OpenAICodexProvider.model_profile
+        case _:
+            return False
+
+    profile = MODEL_APIS[api].transport_media_profile(
+        {}, provider_profile=model_profile(model_id) if model_profile is not None else None
+    )
+    return (
+        profile.get("supports_audio_file_input") is True and profile.get("supported_audio_media_types") != frozenset()
+    )
+
+
 def known_model_capabilities(route: str) -> frozenset[ModelCapability] | None:
     characteristics = known_model_characteristics(route)
     return characteristics.capabilities if characteristics is not None else None
@@ -226,7 +253,12 @@ def known_model_characteristics(route: str, *, identity: str | None = None) -> H
     supported = {ModelCapability.IMAGE_UNDERSTANDING}
     if provider in _GOOGLE_MEDIA_TRANSPORTS:
         supported.update({ModelCapability.AUDIO_UNDERSTANDING, ModelCapability.VIDEO_UNDERSTANDING})
-    elif provider == "openai-chat" and catalog_key == f"openai:{actual_id}":
+    elif (
+        known is not None
+        and ModelCapability.AUDIO_UNDERSTANDING in known.capabilities
+        and catalog_key == f"openai:{actual_id}"
+        and _supports_openai_audio(provider, actual_id)
+    ):
         supported.add(ModelCapability.AUDIO_UNDERSTANDING)
     capabilities = known.capabilities & supported if known is not None else frozenset()
     if provider == "openrouter":

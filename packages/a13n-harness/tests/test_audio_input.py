@@ -155,7 +155,7 @@ async def test_builder_gates_responses_and_keeps_google_compatible_binary_audio(
 
     history = [input_request([_audio(b"wav")])]
     traits = HarnessModelCharacteristics(capabilities={AUDIO})
-    responses = OpenAIResponsesModel("gpt-6.3-astra", provider=OpenAIProvider(api_key="offline-test"))
+    responses = OpenAIResponsesModel("gpt-6.2-sol", provider=OpenAIProvider(api_key="offline-test"))
     google = GoogleModel("gemini-2.5-pro", provider=GoogleProvider(api_key="offline-test"))
     rejected = VideoUrlCapability().project_for_model(history, responses, traits)
     assert "audio_input_unsupported" in repr(rejected)
