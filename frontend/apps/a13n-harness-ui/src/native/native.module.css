@@ -1831,11 +1831,15 @@
 :global(html[data-titlebar]) .workspaceHeading {
   visibility: visible;
 }
+/* Center the macOS system font optically against the navigation glyphs. */
+:global(html[data-titlebar][data-desktop="darwin"]) .workspaceHeading {
+  transform: translateY(-0.5px);
+}
 :global(html[data-titlebar] [data-inline-navigation]) .workToolbar {
-  padding-left: max(8px, var(--desktop-titlebar-inset-left));
+  padding-left: max(16px, var(--desktop-titlebar-inset-left));
 }
 /* In split mode the supporting tabs occupy the right end of the first row. */
 :global(html[data-titlebar]) .layout:not(.splitLayout) > .workToolbar,
 :global(html[data-titlebar]) .splitLayout > .workspaceTabs {
-  padding-right: max(8px, var(--desktop-titlebar-inset-right));
+  padding-right: max(16px, var(--desktop-titlebar-inset-right));
 }

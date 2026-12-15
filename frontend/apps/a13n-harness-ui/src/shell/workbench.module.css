@@ -40,10 +40,15 @@
   align-items: center;
   color: var(--a13n-secondary);
 }
+/* Balance the sidebar button's inner padding on the title side. */
+.shell[data-inline-navigation] .desktopNavigation {
+  margin-right: 9px;
+}
 .desktopTitlebar {
   flex: none;
   height: max(34px, var(--desktop-titlebar-height));
-  padding-left: max(0px, calc(var(--desktop-titlebar-inset-left) - 8px));
+  padding-left: max(8px, calc(var(--desktop-titlebar-inset-left) - 8px));
+  padding-right: 8px;
   margin-top: -8px;
   justify-content: space-between;
   app-region: drag;
