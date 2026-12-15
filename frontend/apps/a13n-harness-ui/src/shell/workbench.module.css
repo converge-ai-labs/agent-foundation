@@ -849,7 +849,7 @@
   padding: 12px;
 }
 .skipLink:focus {
-  top: 10px;
+  top: calc(var(--overlay-bottom, 0px) + 10px);
 }
 .mobileMenu {
   display: none;

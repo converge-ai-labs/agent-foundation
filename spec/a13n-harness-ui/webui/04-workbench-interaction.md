@@ -32,7 +32,7 @@ A native shell opts into a custom titlebar by setting `window.a13nDesktop.titleb
 
 Without an explicit layout, Windows (`platform: "win32"`) and shells with a positive `insetRight` use `standalone`. Other shells use `integrated`. [Installed browser windows](03-distribution.md#browser-installation) select the layout from the active display mode and available space. Back and Forward follow route history independently of workspace tab selection.
 
-The optional `height`, `insetLeft` and `insetRight` fields use CSS pixels and refer to the titlebar height and distances from the physical window edges. An empty object defaults to 44px with no reserved space, or 38px with 84px on the left on macOS. Explicit zero insets clear the corresponding reservation. The row retains at least 34px for controls. The outermost controls respect the insets, including the supporting tabs in split mode.
+The optional `height`, `insetLeft` and `insetRight` fields use CSS pixels and refer to the titlebar height and distances from the physical window edges. An empty object defaults to 44px with no reserved space, or 38px with 84px on the left on macOS. Explicit zero insets clear the corresponding reservation. The row retains at least 34px for controls. The outermost controls respect the insets, including the side conversation and supporting tabs in split mode.
 
 Hosts can update `--desktop-titlebar-height`, `--desktop-titlebar-inset-left` and `--desktop-titlebar-inset-right` on the document root as window geometry changes. These updates adjust spacing without changing the selected layout.
 

@@ -1853,9 +1853,9 @@
 :global([data-inline-navigation]) .workToolbar {
   padding-left: max(16px, var(--desktop-titlebar-inset-left));
 }
-/* In split mode the supporting tabs occupy the right end of the first row. */
+/* In split or side-chat mode the right pane occupies the end of the first row. */
 :global([data-titlebar-layout="integrated"])
-  .layout:not(.splitLayout)
+  .layout:not(.splitLayout):not(.sideLayout)
   > .workToolbar,
 :global([data-titlebar-layout="integrated"]) .splitLayout > .workspaceTabs {
   padding-right: max(16px, var(--desktop-titlebar-inset-right));

@@ -284,6 +284,11 @@ function AccessUnavailable({ missingKey }: { missingKey: boolean }) {
   const { t } = useTranslation();
   return (
     <main className={styles.unavailable}>
+      <div
+        aria-hidden="true"
+        data-window-drag=""
+        className={`${layout.titlebarStrip} ${styles.unavailableStrip}`}
+      />
       <div>
         <LinkBreak size={32} />
         <h1>
@@ -339,6 +344,11 @@ function GuestSession({
   if (!access.data || bootstrapError != null)
     return (
       <main className={styles.unavailable}>
+        <div
+          aria-hidden="true"
+          data-window-drag=""
+          className={`${layout.titlebarStrip} ${styles.unavailableStrip}`}
+        />
         <div>
           <ChatCircle size={32} />
           <ConnectionNotice />

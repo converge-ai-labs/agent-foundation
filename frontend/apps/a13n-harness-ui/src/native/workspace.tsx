@@ -2135,6 +2135,7 @@ export function NativeWorkspace({
                 startFresh={() => sideChat.open(conversationId, "", true)}
                 conflict={sideChat.conflict}
                 narrow={narrow}
+                titlebarDrag={titlebarDrag}
                 focus={sideChat.focus === sideChat.side.side_id}
                 clearFocus={() => sideChat.setFocus(undefined)}
                 remember={sideChat.remember}
