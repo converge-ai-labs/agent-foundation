@@ -2,6 +2,7 @@ import "./styles/blog.css";
 import { $$ } from "./dom";
 import { mountMarks } from "./mark";
 import { mountStars } from "./stars";
+import { mountAttentionStages } from "./attention";
 import { mountBenchmarkInspectors } from "./benchmark";
 import { mountContents } from "./contents";
 import { mountBlogLocale } from "./blog-locale";
@@ -15,6 +16,7 @@ mountBlogLocale(window);
 mountMarks();
 mountStars();
 mountBenchmarkInspectors();
+mountAttentionStages();
 mountContents();
 
 /** Copies a value and confirms on success. */
