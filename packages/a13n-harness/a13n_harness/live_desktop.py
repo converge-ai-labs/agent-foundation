@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from time import monotonic
@@ -52,6 +52,7 @@ class LiveDesktopConfig:
     mount: str | None = None
     target_id: str | None = None
     preview: bool = False
+    frame_delivery: Callable[[], AbstractAsyncContextManager[bool]] | None = None
 
     def __post_init__(self) -> None:
         if self.mode not in {"guide", "control"}:
@@ -387,8 +388,12 @@ class LiveDesktopController:
     async def wait_for_preview(self, previous: LiveDesktopPreview | None) -> LiveDesktopPreview | None:
         """Observe a newer preview (or a cleared preview) without buffering frames."""
         while self.latest_preview is previous and not self._closed:
+            if self.error is not None:
+                raise self.error
             self._preview_changed.clear()
             await self._preview_changed.wait()
+        if self.error is not None:
+            raise self.error
         return self.latest_preview
 
     @property
@@ -489,9 +494,18 @@ class LiveDesktopController:
     async def _send_frame(self, session: RealtimeSession, jpeg: bytes, width: int, height: int) -> None:
         dimensions = (width, height)
         share_epoch = self._binding.gate.epoch.share_epoch
-        if self._binding.begin_frame(dimensions):
-            await session.send(BinaryImage(data=jpeg, media_type="image/jpeg"), respond=False)
-            self._binding.delivered_frame(dimensions, share_epoch)
+        if not self._binding.begin_frame(dimensions):
+            return
+        image = BinaryImage(data=jpeg, media_type="image/jpeg")
+        delivery = self.config.frame_delivery
+        if delivery is None:
+            await session.send(image, respond=False)
+        else:
+            async with delivery() as allowed:
+                if not allowed:
+                    return
+                await session.send(image, respond=False)
+        self._binding.delivered_frame(dimensions, share_epoch)
 
     def offer_frame(self, jpeg: bytes, *, width: int, height: int) -> bool:
         """Offer a Host guide frame; replace an older pending frame if the provider is busy."""
@@ -508,10 +522,11 @@ class LiveDesktopController:
         async with self._change:
             if self._closed:
                 raise RunError("Live desktop is closed.", code="live_desktop_closed")
-            if (self.config.mount, self.config.target_id, self.config.preview) == (
+            if (self.config.mount, self.config.target_id, self.config.preview, self.config.frame_delivery) == (
                 config.mount,
                 config.target_id,
                 config.preview,
+                config.frame_delivery,
             ):
                 if config.mode != self.config.mode:
                     self._binding.interrupt("yield" if config.mode == "guide" else "target_changed")

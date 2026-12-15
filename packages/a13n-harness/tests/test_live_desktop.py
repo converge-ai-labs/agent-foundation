@@ -222,6 +222,112 @@ async def test_wait_for_preview_coalesces_frames_without_sending_model_images():
     assert computer.close_count == 2
 
 
+async def test_wait_for_preview_raises_capture_error_before_first_frame(monkeypatch):
+    computer = _ScreenComputer("desktop")
+    original_open = computer.open_screen_stream
+    opening = asyncio.Event()
+    fail = asyncio.Event()
+    error = EnvironmentError("Cannot capture desktop", code="capture_failed")
+
+    @asynccontextmanager
+    async def open_screen_stream(**kwargs):
+        if not fail.is_set():
+            opening.set()
+            await fail.wait()
+            raise error
+        async with original_open(**kwargs) as capture:
+            yield capture
+
+    monkeypatch.setattr(computer, "open_screen_stream", open_screen_stream)
+    stream = _executable().live(
+        model=_Model(),
+        environments={"desktop": computer.mount()},
+        desktop=LiveDesktopConfig(mount="desktop", preview=True),
+    )
+    async with stream, asyncio.timeout(3):
+        desktop = stream.desktop
+        assert desktop is not None
+        await opening.wait()
+        waiting = asyncio.Event()
+
+        async def preview():
+            waiting.set()
+            return await desktop.wait_for_preview(None)
+
+        pending = asyncio.create_task(preview())
+        await waiting.wait()
+        assert not pending.done()
+        fail.set()
+        with pytest.raises(EnvironmentError) as failed:
+            await pending
+        assert failed.value is error
+        with pytest.raises(EnvironmentError) as failed:
+            await desktop.wait_for_preview(None)
+        assert failed.value is error
+
+        await desktop.pause()
+        await desktop.resume()
+        computer.frames.put_nowait((b"recovered", (640, 480)))
+        recovered = await desktop.wait_for_preview(None)
+        assert recovered is not None and recovered.jpeg == b"recovered"
+        await _finish(stream)
+
+
+async def test_frame_delivery_scope_distinguishes_skipped_sent_and_failed_frames(monkeypatch):
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=True)
+    original_send = model.connection.send
+    entered = asyncio.Queue()
+    completed = asyncio.Queue()
+    sending = asyncio.Queue()
+    release = asyncio.Event()
+    allowed = iter([False, True, True])
+
+    @asynccontextmanager
+    async def frame_delivery():
+        admitted = next(allowed)
+        entered.put_nowait(admitted)
+        yield admitted
+        if admitted:
+            completed.put_nowait(True)
+
+    async def send(content):
+        if isinstance(content, BinaryImage):
+            sending.put_nowait(content.data)
+            if content.data == b"failed":
+                raise EnvironmentError("Send failed", code="send_failed")
+            await release.wait()
+        return await original_send(content)
+
+    monkeypatch.setattr(model.connection, "send", send)
+    stream = _executable().live(
+        model=model,
+        environments={"desktop": computer.mount()},
+        desktop=LiveDesktopConfig(mount="desktop", preview=True, frame_delivery=frame_delivery),
+    )
+    async with stream, asyncio.timeout(3):
+        desktop = stream.desktop
+        assert desktop is not None
+        computer.frames.put_nowait((b"skipped", (640, 480)))
+        assert await entered.get() is False
+        assert sending.empty() and completed.empty()
+        computer.frames.put_nowait((b"sent", (640, 480)))
+        assert await entered.get() is True
+        assert await sending.get() == b"sent"
+        assert completed.empty()
+        release.set()
+        assert await completed.get() is True
+        assert (await _image(model)).data == b"sent"
+        latest = desktop.latest_preview
+        computer.frames.put_nowait((b"failed", (640, 480)))
+        assert await entered.get() is True
+        assert await sending.get() == b"failed"
+        with pytest.raises(EnvironmentError, match="Send failed"):
+            await desktop.wait_for_preview(latest)
+        assert completed.empty()
+        await _finish(stream)
+
+
 async def test_live_observation_anchor_rotates_only_on_demand(monkeypatch):
     now = 1.0
     monkeypatch.setattr("a13n_harness.live_desktop.monotonic", lambda: now)
