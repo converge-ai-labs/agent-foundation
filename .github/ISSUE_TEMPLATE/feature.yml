@@ -14,6 +14,7 @@ body:
       label: Component
       options:
         - a13n-harness
+        - a13n-harness-ui
         - a13n-service
         - logging and observability
         - a13n-envd and sandbox
@@ -54,6 +55,14 @@ body:
     attributes:
       label: Constraints and alternatives
       description: Include compatibility, security, operational, or migration constraints and alternatives considered.
+
+  - type: textarea
+    id: champion
+    attributes:
+      label: Championing and validation
+      description: >-
+        Maintainers prioritize proposals backed by a [champion](https://github.com/converge-ai-labs/agent-foundation/blob/main/CONTRIBUTING.md#champions) with a real use case.
+        Describe your workload and how you can help shape the design or validate the result. Writing the code is optional.
 
   - type: textarea
     id: references
