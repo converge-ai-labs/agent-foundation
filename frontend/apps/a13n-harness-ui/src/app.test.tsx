@@ -290,7 +290,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", async () => {
+it("recovers an ACP catalog read after peer invalidation without replaying stale option reads", async () => {
   await i18n.changeLanguage("en");
   localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
   vi.spyOn(ThreadDraft.prototype, "connect").mockImplementation(function (
@@ -302,6 +302,8 @@ it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", 
   });
   const threadPath = "/api/threads/external";
   const optionsPath = `${threadPath}/acp-options`;
+  const catalogError =
+    "The ACP Agent did not provide a model catalog. Check the agent service or network.";
   window.history.replaceState(null, "", "/threads/external");
   const configuration = {
     agent_source: { kind: "acp_agent", id: "external" },
@@ -378,7 +380,13 @@ it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", 
       return json({ tasks: { completed: 0, total: 0 }, notes: { total: 0 } });
     if (path === optionsPath) {
       if (request.method === "GET") {
-        const options = ++reads === 1 ? [mode] : [mode, model];
+        if (++reads === 1)
+          return json(
+            {
+              error: { code: "acp_catalog_unavailable", message: catalogError },
+            },
+            409,
+          );
         if (reads === 3) {
           await backgroundReadReady;
           request.signal.throwIfAborted();
@@ -389,7 +397,7 @@ it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", 
           await staleReadReady;
           return json([mode, { ...model, value: "model-b" }]);
         }
-        return json(options);
+        return json([mode, model]);
       }
       writes.push(await request.json());
       await writeReady;
@@ -408,26 +416,12 @@ it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", 
     );
     await waitFor(() => expect(reads).toBe(1));
     expect(panel.textContent).not.toContain("Fixture Model A");
-    await screen.findByText(
-      "No model is available for Fixture Agent. Retry loading options.",
-    );
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     await user.click(panel);
-    const row = await screen.findByRole("button", { name: "Model" });
-    expect(within(row).getByText("Not selected")).toBeTruthy();
-    expect(panel.textContent).toContain("No model selected");
-    expect(reads).toBe(2);
-    await user.keyboard("{Escape}");
-    // A complete catalog stays fresh past both the workbench polling interval
-    // and the normal query stale time.
-    now += 60_000;
-    await user.click(panel);
-    expect(
-      within(await screen.findByRole("button", { name: "Model" })).getByText(
-        "Not selected",
-      ),
-    ).toBeTruthy();
-    expect(reads).toBe(2);
+    expect(await screen.findByText(catalogError)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(panel.querySelector("[data-acp-loading]")).toBeNull();
+    expect(reads).toBe(1);
     const summary = vi
       .mocked(Realtime.prototype.subscribe)
       .mock.calls.find(([stream]) => stream.stream === "summary")?.[0];
@@ -444,6 +438,22 @@ it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", 
           },
         }),
       );
+    invalidateOptions(1);
+    const row = await screen.findByRole("button", { name: "Model" });
+    expect(within(row).getByText("Not selected")).toBeTruthy();
+    expect(panel.textContent).toContain("Fixture Agent");
+    expect(reads).toBe(2);
+    await user.keyboard("{Escape}");
+    // A complete catalog stays fresh past both the workbench polling interval
+    // and the normal query stale time.
+    now += 60_000;
+    await user.click(panel);
+    expect(
+      within(await screen.findByRole("button", { name: "Model" })).getByText(
+        "Not selected",
+      ),
+    ).toBeTruthy();
+    expect(reads).toBe(2);
     await user.keyboard("{Escape}");
     const composer = screen.getByRole("region", {
       name: "Message composer",
