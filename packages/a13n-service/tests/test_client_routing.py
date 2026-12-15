@@ -90,23 +90,33 @@ async def test_redis_envelopes_have_room_for_control_metadata_at_the_message_cei
         assert error.value.details == {"dispatch_stage": "pre_dispatch"}
 
 
-async def test_lost_reply_has_unknown_outcome_without_replaying(redis_url):
+async def test_lost_reply_has_unknown_outcome_without_replaying(redis_url, monkeypatch):
     worker = Routing(RedisSettings(url=SecretStr(redis_url)), ClientEnvironments())
+    call = request(seconds=10)
+    channel = request_channel(call.environment_id)
+    publish = worker.redis.publish
     try:
-        async with worker.redis.pubsub() as sink:
-            await asyncio.wait_for(subscribe(sink, request_channel("env_client")), 3)
-            # Start the request budget after the observer is ready, using a short test deadline.
-            call = request(seconds=0.1)
-            with pytest.raises(EnvironmentError) as failed:
+        async with worker.redis.pubsub() as sink, worker.replies(call.environment_id) as replies:
+            await asyncio.wait_for(subscribe(sink, channel), 3)
+
+            async def publish_without_reply(channel, payload):
+                subscribers = await publish(channel, payload)
+                # Simulate reply timeout only after Redis has accepted the actual publication.
+                _, reply = replies.pending[call.id]
+                reply.set_exception(TimeoutError())
+                return subscribers
+
+            monkeypatch.setattr(worker.redis, "publish", publish_without_reply)
+            with pytest.raises(EnvironmentError, match="operation outcome is unknown") as failed:
                 await worker.call(call)
             assert failed.value.details.get("dispatch_stage") != "pre_dispatch"
-            seen = await sink.get_message(ignore_subscribe_messages=True, timeout=1)
-            assert Request.model_validate_json(seen["data"]).id == call.id
+            seen = await sink.get_message(ignore_subscribe_messages=True, timeout=3)
+            assert seen is not None and Request.model_validate_json(seen["data"]).id == call.id
             # The caller has settled. A same-channel sentinel follows every publication it made.
             sentinel = "publication-barrier"
-            await worker.redis.publish(request_channel(call.environment_id), sentinel)
+            await publish(channel, sentinel)
             following = await sink.get_message(ignore_subscribe_messages=True, timeout=3)
-            assert following["data"] == sentinel
+            assert following is not None and following["data"] == sentinel
     finally:
         await worker.close()
 
