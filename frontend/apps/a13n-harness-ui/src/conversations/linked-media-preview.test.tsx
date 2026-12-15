@@ -7,6 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { MessageText } from "./message-text";
 import { OpenHostFile } from "./tool-call";
 import { TransportContext } from "../transport/context";
@@ -79,11 +80,13 @@ function fixture(
   } as unknown as Transport;
   const open = vi.fn();
   const tree = (text = `[Original](${link(path)})`) => (
-    <TransportContext value={transport}>
-      <OpenHostFile value={open}>
-        <MessageText text={text} />
-      </OpenHostFile>
-    </TransportContext>
+    <MemoryRouter initialEntries={["/threads/current"]}>
+      <TransportContext value={transport}>
+        <OpenHostFile value={open}>
+          <MessageText text={text} />
+        </OpenHostFile>
+      </TransportContext>
+    </MemoryRouter>
   );
   return { tree, file, get, post, fetch, create, revoke, open };
 }
