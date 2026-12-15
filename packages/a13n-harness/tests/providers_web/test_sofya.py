@@ -155,6 +155,22 @@ async def test_search_accepts_empty_results_and_leaves_long_domain_lists_to_the_
 
 
 @pytest.mark.anyio
+async def test_search_checks_query_length_before_dispatch(providers) -> None:
+    query = "界" * 2048
+    dispatched: list[str] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        dispatched.append(json.loads(request.content)["query"])
+        return httpx2.Response(200, json={"results": []})
+
+    async with providers["sofya"].open({}, {"api_key": KEY}, transport=transport(handle)) as web:
+        assert (await web.search(WebSearchRequest(query=query, limit=1))).results == ()
+        with pytest.raises(WebProviderError, match=r"^web_search_request_invalid$"):
+            await web.search(WebSearchRequest(query=query + "界", limit=1))
+    assert dispatched == [query]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "payload",
     [
@@ -162,7 +178,19 @@ async def test_search_accepts_empty_results_and_leaves_long_domain_lists_to_the_
         {},
         {"results": {}},
         {"results": ["https://example.com/"]},
+        {"results": [{"title": "missing url"}]},
+        {"results": [{"url": 123}]},
+        {"results": [{"url": False}]},
+        {"results": [{"url": []}, {"url": None}]},
+        {"results": [{"url": None}] * 101},
+        {"results": [{"url": "https://example.com/", "title": 0}]},
+        {"results": [{"url": "https://example.com/", "title": False}]},
         {"results": [{"url": "https://example.com/", "title": 1, "content": "ok"}]},
+        {"results": [{"url": "https://example.com/", "description": 0}]},
+        {"results": [{"url": "https://example.com/", "description": {}}]},
+        {"results": [{"url": "https://example.com/", "content": 0}]},
+        {"results": [{"url": "https://example.com/", "content": []}]},
+        {"results": [{"url": "https://example.com/", "description": "ok", "content": 123}]},
         {"results": [{"url": "https://example.com/", "title": "ok", "description": 1}]},
         {"results": [{"url": "https://example.com/", "title": "ok", "content": ["ok"]}]},
     ],
@@ -185,10 +213,9 @@ async def test_scrape_maps_markdown_truncates_utf8_and_allows_a_slow_read(provid
         assert str(request.url) == sofya.SCRAPE_URL
         assert request.headers["authorization"] == f"Bearer {KEY}"
         assert json.loads(request.content) == {"urls": ["https://example.com/article"]}
-        assert set(request.extensions["timeout"].values()) == {sofya.SCRAPE_TIMEOUT_SECONDS}
+        assert request.extensions["timeout"] == {"connect": 5.0, "read": 60.0, "write": 5.0, "pool": 5.0}
         return httpx2.Response(200, json=fetch_payload(content="界界"))
 
-    assert sofya.SCRAPE_TIMEOUT_SECONDS >= 60
     async with providers["sofya"].open(
         {},
         {"api_key": KEY},
@@ -202,6 +229,22 @@ async def test_scrape_maps_markdown_truncates_utf8_and_allows_a_slow_read(provid
     assert result.title == "Article"
     assert result.truncated
     assert result.usage == ()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("read", "expected_read"), [(20.0, 60.0), (90.0, 90.0), (None, None)])
+async def test_scrape_preserves_custom_client_timeouts(providers, policy, read, expected_read) -> None:
+    timeout = httpx2.Timeout(20.0, connect=3.0, read=read, write=7.0, pool=2.0)
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        assert request.extensions["timeout"] == {"connect": 3.0, "read": expected_read, "write": 7.0, "pool": 2.0}
+        return httpx2.Response(200, json=fetch_payload())
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle), timeout=timeout) as client:
+        web_transport = WebProviderTransport(client=client, endpoint_policy=SofyaEndpointPolicy())
+        async with providers["sofya"].open({}, {"api_key": KEY}, transport=web_transport) as web:
+            assert (await web.scrape(scrape_request(), policy=policy)).content == "# Article"
+        assert client.timeout.read == read
 
 
 @pytest.mark.anyio
@@ -256,6 +299,8 @@ async def test_scrape_rejects_malformed_responses(providers, policy) -> None:
         fetch_payload(content=None),
         fetch_payload(title=1),
         fetch_payload(url=1),
+        fetch_payload(url=0),
+        fetch_payload(url=False),
     ):
         with pytest.raises(WebProviderError, match=r"^web_scrape_response_invalid$"):
             async with providers["sofya"].open(
