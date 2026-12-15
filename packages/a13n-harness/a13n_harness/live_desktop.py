@@ -410,19 +410,26 @@ class LiveDesktopController:
         """Resolved display ID, or the requested display while capture is opening."""
         return self._resolved_target_id or self.config.target_id
 
-    def _start(self, context: AgentContext, session: RealtimeSession) -> None:
+    async def _start(self, context: AgentContext, session: RealtimeSession) -> None:
         self._session = session
         self._environment = context.environment
         overlay = context._run_capability(OVERLAY_CAPABILITY_ID)
         if isinstance(overlay, _OverlayRunCapability):
             self._binding.overlay = overlay
-        self._restart_pump()
+        await self._restart_pump()
 
-    def _restart_pump(self) -> None:
+    async def _restart_pump(self) -> None:
         self.error = None
-        capture = self.media_policy.enabled or (self.config.preview and self.config.mount is not None)
-        if self._session is not None and capture and not self._binding.paused and not self._closed:
+        if self._session is None or self._binding.paused or self._closed:
+            return
+        await self._set_overlay_target(self.config.mount, self.config.target_id)
+        self._pause_overlay_updates(False)
+        if self.media_policy.enabled or (self.config.preview and self.config.mount is not None):
             self._pump = asyncio.create_task(self._run_pump(self._session, self.config))
+
+    def _pause_overlay_updates(self, paused: bool) -> None:
+        if self._binding.overlay is not None:
+            self._binding.overlay.updates_paused = paused
 
     async def _stop_pump(self) -> None:
         task, self._pump = self._pump, None
@@ -446,7 +453,6 @@ class LiveDesktopController:
     async def _run_pump(self, session: RealtimeSession, config: LiveDesktopConfig) -> None:
         try:
             if config.mount is None:
-                await self._set_overlay_target(None, None)
                 while True:
                     await self._pending.wait()
                     frame, self._latest = self._latest, None
@@ -537,16 +543,18 @@ class LiveDesktopController:
                     self._binding.config = config
                     await self._clear_overlay()
                 return
+            self._pause_overlay_updates(True)
             self._binding.interrupt("target_changed", new_share=True)
             self._binding.config = config
             await self._stop_pump()
             await self._clear_overlay()
-            self._restart_pump()
+            await self._restart_pump()
 
     async def pause(self) -> None:
         async with self._change:
             if not self._binding.paused and not self._closed:
                 self._binding.paused = True
+                self._pause_overlay_updates(True)
                 self._binding.interrupt("yield", new_share=True)
                 await self._stop_pump()
                 await self._clear_overlay()
@@ -555,7 +563,7 @@ class LiveDesktopController:
         async with self._change:
             if self._binding.paused and not self._closed:
                 self._binding.paused = False
-                self._restart_pump()
+                await self._restart_pump()
 
     async def yield_control(self) -> None:
         """Return control to the human while continuing to share the desktop in guide mode."""
@@ -573,6 +581,7 @@ class LiveDesktopController:
             if not self._closed:
                 self._closed = True
                 self._binding.paused = True
+                self._pause_overlay_updates(True)
                 self._binding.interrupt("stopped", new_share=True)
                 await self._stop_pump()
                 await self._binding.gate.drain()
