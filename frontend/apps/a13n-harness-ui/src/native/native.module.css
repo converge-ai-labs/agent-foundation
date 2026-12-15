@@ -1836,7 +1836,9 @@
 :global(html[data-titlebar][data-desktop="darwin"]) .workspaceHeading {
   transform: translateY(-0.5px);
 }
-:global(html[data-titlebar]:not([data-desktop="win32"]) [data-inline-navigation])
+:global(
+    html[data-titlebar]:not([data-desktop="win32"]) [data-inline-navigation]
+  )
   .workToolbar {
   padding-left: max(16px, var(--desktop-titlebar-inset-left));
 }

@@ -494,380 +494,386 @@ function WorkbenchContent({
                   <DesktopNavigation />
                 </div>
               )}
-            <header className={styles.sidebarHeader}>
-              <Link
-                to="/"
-                className={styles.brand}
-                aria-label={t("Harness UI home")}
-              >
-                {customLogo ? (
-                  <img
-                    src={customLogo}
-                    alt=""
-                    width={20}
-                    height={20}
-                    onError={() => setFailedLogoUrl(customLogo)}
-                  />
-                ) : (
-                  <Logo alt="" width={20} height={20} />
+              <header className={styles.sidebarHeader}>
+                <Link
+                  to="/"
+                  className={styles.brand}
+                  aria-label={t("Harness UI home")}
+                >
+                  {customLogo ? (
+                    <img
+                      src={customLogo}
+                      alt=""
+                      width={20}
+                      height={20}
+                      onError={() => setFailedLogoUrl(customLogo)}
+                    />
+                  ) : (
+                    <Logo alt="" width={20} height={20} />
+                  )}
+                  <span>{brandName}</span>
+                </Link>
+                {!desktop && (
+                  <div className={styles.headerActions}>{collapseControl}</div>
                 )}
-                <span>{brandName}</span>
-              </Link>
-              {!desktop && (
-                <div className={styles.headerActions}>{collapseControl}</div>
-              )}
-            </header>
-            {navigation(!mobileNavigation && !sidebarCollapsed)}
-          </WorkbenchSidebar>
-          <Sheet open={menu} onOpenChange={setMenu}>
-            <SheetPopup
-              id="workbench-navigation"
-              ref={swipeMenuClosed}
-              finalFocus={() => {
-                if (
-                  location.key !== menuLocation.current &&
-                  new URLSearchParams(location.search).get("compose") === "1"
-                )
-                  return (
-                    document.querySelector<HTMLElement>(
-                      "[data-composer-editor]",
-                    ) ?? mobileMenuButton.current
-                  );
-                return mobileMenuButton.current;
-              }}
-              side="left"
-              className={styles.mobileNavigation}
-              closeProps={{
-                "aria-label": t("Close navigation"),
-                ...shortcutAttributes(t("Close navigation"), sidebarShortcut),
-                className: styles.mobileNavigationClose,
-              }}
-            >
-              <header className={styles.mobileNavigationHeader}>
-                <SheetTitle>{activeSkin?.title ?? "Harness UI"}</SheetTitle>
               </header>
-              {navigation(mobileNavigation && menu)}
-            </SheetPopup>
-          </Sheet>
-          <div className={styles.workspace}>
-            <main id="main-content" tabIndex={-1} className={styles.main}>
-              <div className={styles.workbenchFeedback}>
-                <ConnectionNotice />
-                {status.access === "dangerous_bypass" && (
-                  <div className={styles.notice}>
-                    {t(
-                      "Server login is disabled. Anyone who can reach this server can use it.",
-                    )}
-                  </div>
-                )}
-                {status.app?.candidate_error_message && (
-                  <div role="alert" className={styles.notice}>
-                    <details>
-                      <summary>
-                        {t(
-                          "Settings couldn't be updated. Previous settings are still active.",
-                        )}
-                      </summary>
-                      <p>{status.app.candidate_error_message}</p>
-                    </details>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      render={<Link to="/settings/diagnostics" />}
-                    >
-                      {t("Settings")}
-                    </Button>
-                  </div>
-                )}
-                <ErrorNotice
-                  inline
-                  error={statusQuery.error}
-                  retry={() => void statusQuery.refetch()}
-                />
-              </div>
-              <NativeWorkspace
-                profile={
-                  <>
-                    <VoiceIndicator />
-                    <AppHeaderActions />
-                    <AppAttentionLink />
-                    {status.features?.page_presence && (
-                      <WorkspacePeopleMenu
-                        presence={live.presence}
-                        presenceState={live.presenceState}
-                        sources={sources.data?.sources}
-                      />
-                    )}
-                    {debug.enabled && (
-                      <button
-                        type="button"
-                        className={styles.debugIndicator}
-                        onClick={() => debug.setEnabled(false)}
-                        title={t("Turn off Debug mode")}
-                      >
-                        <Bug size={14} />
-                        {t("Debug")}
-                      </button>
-                    )}
-                  </>
-                }
-                navigation={
-                  topBar ? undefined : (
-                    <>
-                      {sidebarCollapsed && expandControl}
-                      {mobileControl}
-                      {inlineNavigation && <DesktopNavigation />}
-                    </>
+              {navigation(!mobileNavigation && !sidebarCollapsed)}
+            </WorkbenchSidebar>
+            <Sheet open={menu} onOpenChange={setMenu}>
+              <SheetPopup
+                id="workbench-navigation"
+                ref={swipeMenuClosed}
+                finalFocus={() => {
+                  if (
+                    location.key !== menuLocation.current &&
+                    new URLSearchParams(location.search).get("compose") === "1"
                   )
-                }
-                onFocus={setNativeFocus}
-                unauthorized={unauthorized}
+                    return (
+                      document.querySelector<HTMLElement>(
+                        "[data-composer-editor]",
+                      ) ?? mobileMenuButton.current
+                    );
+                  return mobileMenuButton.current;
+                }}
+                side="left"
+                className={styles.mobileNavigation}
+                closeProps={{
+                  "aria-label": t("Close navigation"),
+                  ...shortcutAttributes(t("Close navigation"), sidebarShortcut),
+                  className: styles.mobileNavigationClose,
+                }}
               >
-                <Routes>
-                  <Route
-                    path="/bot"
-                    element={
-                      <BotPage profile={profile} unauthorized={unauthorized} />
-                    }
+                <header className={styles.mobileNavigationHeader}>
+                  <SheetTitle>{activeSkin?.title ?? "Harness UI"}</SheetTitle>
+                </header>
+                {navigation(mobileNavigation && menu)}
+              </SheetPopup>
+            </Sheet>
+            <div className={styles.workspace}>
+              <main id="main-content" tabIndex={-1} className={styles.main}>
+                <div className={styles.workbenchFeedback}>
+                  <ConnectionNotice />
+                  {status.access === "dangerous_bypass" && (
+                    <div className={styles.notice}>
+                      {t(
+                        "Server login is disabled. Anyone who can reach this server can use it.",
+                      )}
+                    </div>
+                  )}
+                  {status.app?.candidate_error_message && (
+                    <div role="alert" className={styles.notice}>
+                      <details>
+                        <summary>
+                          {t(
+                            "Settings couldn't be updated. Previous settings are still active.",
+                          )}
+                        </summary>
+                        <p>{status.app.candidate_error_message}</p>
+                      </details>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        render={<Link to="/settings/diagnostics" />}
+                      >
+                        {t("Settings")}
+                      </Button>
+                    </div>
+                  )}
+                  <ErrorNotice
+                    inline
+                    error={statusQuery.error}
+                    retry={() => void statusQuery.refetch()}
                   />
-                  <Route
-                    path="/memory"
-                    element={
-                      <MemoryPage
-                        profile={profile}
-                        unauthorized={unauthorized}
-                      />
-                    }
-                  />
-                  <Route path="/" element={newEntry} />
-                  <Route path="/new" element={newEntry} />
-                  <Route path="/drafts/:draftId" element={newEntry} />
-                  <Route path="/drafts" element={<DraftsPage />} />
-                  <Route
-                    path="/threads/:threadId"
-                    element={
-                      <ConversationPage
-                        profile={profile}
-                        unauthorized={unauthorized}
-                      />
-                    }
-                  />
-                  <Route path="/apps/:appId/:pageId/*" element={<AppRoute />} />
-                  <Route path="/inbox" element={<InboxPage />} />
-                  <Route path="/schedules" element={<SchedulesPage />} />
-                  <Route
-                    path="/schedules/:scheduleId"
-                    element={<SchedulePage />}
-                  />
-                  <Route
-                    path="/schedules/:scheduleId/runs/:occurrenceId"
-                    element={
-                      <ScheduledRunPage
-                        profile={profile}
-                        unauthorized={unauthorized}
-                      />
-                    }
-                  />
-                  <Route path="/usage" element={<UsagePage />} />
-                  <Route path="/archived" element={<ArchivedPage />} />
-                  <Route element={<SettingsLayout />}>
-                    <Route path="/setup" element={<SetupPage />} />
-                    <Route path="/projects" element={<ProjectsPage />} />
+                </div>
+                <NativeWorkspace
+                  profile={
+                    <>
+                      <VoiceIndicator />
+                      <AppHeaderActions />
+                      <AppAttentionLink />
+                      {status.features?.page_presence && (
+                        <WorkspacePeopleMenu
+                          presence={live.presence}
+                          presenceState={live.presenceState}
+                          sources={sources.data?.sources}
+                        />
+                      )}
+                      {debug.enabled && (
+                        <button
+                          type="button"
+                          className={styles.debugIndicator}
+                          onClick={() => debug.setEnabled(false)}
+                          title={t("Turn off Debug mode")}
+                        >
+                          <Bug size={14} />
+                          {t("Debug")}
+                        </button>
+                      )}
+                    </>
+                  }
+                  navigation={
+                    topBar ? undefined : (
+                      <>
+                        {sidebarCollapsed && expandControl}
+                        {mobileControl}
+                        {inlineNavigation && <DesktopNavigation />}
+                      </>
+                    )
+                  }
+                  onFocus={setNativeFocus}
+                  unauthorized={unauthorized}
+                >
+                  <Routes>
                     <Route
-                      path="/projects/:projectId"
-                      element={<ProjectPage />}
+                      path="/bot"
+                      element={
+                        <BotPage
+                          profile={profile}
+                          unauthorized={unauthorized}
+                        />
+                      }
                     />
                     <Route
-                      path="/settings"
+                      path="/memory"
                       element={
-                        location.hash === "#browser" ? (
-                          <Navigate
-                            to="/settings/environments?tab=browser"
-                            replace
-                          />
-                        ) : location.hash === "#bot" ? (
-                          <Navigate to="/settings/bot" replace />
-                        ) : location.hash === "#live" ? (
-                          <Navigate to="/settings/voice" replace />
-                        ) : location.hash === "#notifications" ? (
-                          <Navigate to="/settings/notifications" replace />
-                        ) : (
+                        <MemoryPage
+                          profile={profile}
+                          unauthorized={unauthorized}
+                        />
+                      }
+                    />
+                    <Route path="/" element={newEntry} />
+                    <Route path="/new" element={newEntry} />
+                    <Route path="/drafts/:draftId" element={newEntry} />
+                    <Route path="/drafts" element={<DraftsPage />} />
+                    <Route
+                      path="/threads/:threadId"
+                      element={
+                        <ConversationPage
+                          profile={profile}
+                          unauthorized={unauthorized}
+                        />
+                      }
+                    />
+                    <Route
+                      path="/apps/:appId/:pageId/*"
+                      element={<AppRoute />}
+                    />
+                    <Route path="/inbox" element={<InboxPage />} />
+                    <Route path="/schedules" element={<SchedulesPage />} />
+                    <Route
+                      path="/schedules/:scheduleId"
+                      element={<SchedulePage />}
+                    />
+                    <Route
+                      path="/schedules/:scheduleId/runs/:occurrenceId"
+                      element={
+                        <ScheduledRunPage
+                          profile={profile}
+                          unauthorized={unauthorized}
+                        />
+                      }
+                    />
+                    <Route path="/usage" element={<UsagePage />} />
+                    <Route path="/archived" element={<ArchivedPage />} />
+                    <Route element={<SettingsLayout />}>
+                      <Route path="/setup" element={<SetupPage />} />
+                      <Route path="/projects" element={<ProjectsPage />} />
+                      <Route
+                        path="/projects/:projectId"
+                        element={<ProjectPage />}
+                      />
+                      <Route
+                        path="/settings"
+                        element={
+                          location.hash === "#browser" ? (
+                            <Navigate
+                              to="/settings/environments?tab=browser"
+                              replace
+                            />
+                          ) : location.hash === "#bot" ? (
+                            <Navigate to="/settings/bot" replace />
+                          ) : location.hash === "#live" ? (
+                            <Navigate to="/settings/voice" replace />
+                          ) : location.hash === "#notifications" ? (
+                            <Navigate to="/settings/notifications" replace />
+                          ) : (
+                            <PreferencesPage
+                              profile={profile}
+                              onUpdateProfile={updateProfile}
+                              presenceState={live.presenceState}
+                            />
+                          )
+                        }
+                      />
+                      <Route
+                        path="/settings/appearance"
+                        element={
                           <PreferencesPage
                             profile={profile}
                             onUpdateProfile={updateProfile}
                             presenceState={live.presenceState}
                           />
-                        )
-                      }
-                    />
-                    <Route
-                      path="/settings/appearance"
-                      element={
-                        <PreferencesPage
-                          profile={profile}
-                          onUpdateProfile={updateProfile}
-                          presenceState={live.presenceState}
-                        />
-                      }
-                    />
-                    <Route
-                      path="/settings/notifications"
-                      element={
-                        <PreferencesPage
-                          profile={profile}
-                          onUpdateProfile={updateProfile}
-                          presenceState={live.presenceState}
-                        />
-                      }
-                    />
-                    <Route
-                      path="/settings/people"
-                      element={<Navigate to="/settings#profile" replace />}
-                    />
-                    <Route
-                      path="/settings/defaults"
-                      element={<DefaultsPage />}
-                    />
-                    <Route
-                      path="/settings/chats"
-                      element={
-                        location.hash === "#live" ? (
-                          <Navigate to="/settings/voice" replace />
-                        ) : (
-                          <ChatsPage />
-                        )
-                      }
-                    />
-                    <Route path="/settings/voice" element={<ChatsPage />} />
-                    <Route
-                      path="/settings/bot"
-                      element={<WorkspaceSettingsPage group="bot" />}
-                    />
-                    <Route
-                      path="/settings/apps"
-                      element={<AppPluginsSettings />}
-                    />
-                    <Route
-                      path="/settings/apps/:appId/:sectionId"
-                      element={<AppRoute section />}
-                    />
-                    <Route
-                      path="/settings/memory"
-                      element={<MemorySettings />}
-                    />
-                    <Route
-                      path="/settings/diagnostics"
-                      element={
-                        <DiagnosticsPage
-                          notices={notices}
-                          installedVersion={status.version}
-                          disconnected={disconnected}
-                          instance={
-                            <>
-                              <p>
-                                {t(
-                                  status.features?.host_files
-                                    ? "Computer sharing is on for this server."
-                                    : "Computer sharing is off. Restart the server without --no-share-computer to turn it on.",
-                                )}
-                              </p>
-                              {status.features?.host_files &&
-                                !status.features?.host_git && (
-                                  <p>
-                                    {t(
-                                      "Git is unavailable on this server. Files remains available.",
-                                    )}
-                                  </p>
-                                )}
-                              {status.features?.host_files &&
-                                !status.features?.host_terminal && (
-                                  <p>
-                                    {t(
-                                      "Terminals aren't supported on this server. POSIX support is required.",
-                                    )}
-                                  </p>
-                                )}
-                            </>
-                          }
-                        />
-                      }
-                    />
-                    <Route path="/settings/models" element={<ModelsPage />} />
-                    <Route path="/settings/agents" element={<AgentsPage />} />
-                    <Route
-                      path="/settings/capabilities"
-                      element={<Navigate to="/settings/agents" replace />}
-                    />
-                    <Route
-                      path="/settings/environments"
-                      element={<EnvironmentsPage />}
-                    />
-                    <Route
-                      path="/settings/runtime"
-                      element={
-                        <Navigate
-                          to="/settings/environments?tab=runtime"
-                          replace
-                        />
-                      }
-                    />
-                    <Route
-                      path="/settings/envd"
-                      element={
-                        <Navigate
-                          to="/settings/environments?tab=runtime"
-                          replace
-                        />
-                      }
-                    />
-                    <Route
-                      path="/settings/connections"
-                      element={<ConnectionsPage />}
-                    />
-                    <Route
-                      path="/settings/resources"
-                      element={
-                        location.hash === "#browser" ? (
+                        }
+                      />
+                      <Route
+                        path="/settings/notifications"
+                        element={
+                          <PreferencesPage
+                            profile={profile}
+                            onUpdateProfile={updateProfile}
+                            presenceState={live.presenceState}
+                          />
+                        }
+                      />
+                      <Route
+                        path="/settings/people"
+                        element={<Navigate to="/settings#profile" replace />}
+                      />
+                      <Route
+                        path="/settings/defaults"
+                        element={<DefaultsPage />}
+                      />
+                      <Route
+                        path="/settings/chats"
+                        element={
+                          location.hash === "#live" ? (
+                            <Navigate to="/settings/voice" replace />
+                          ) : (
+                            <ChatsPage />
+                          )
+                        }
+                      />
+                      <Route path="/settings/voice" element={<ChatsPage />} />
+                      <Route
+                        path="/settings/bot"
+                        element={<WorkspaceSettingsPage group="bot" />}
+                      />
+                      <Route
+                        path="/settings/apps"
+                        element={<AppPluginsSettings />}
+                      />
+                      <Route
+                        path="/settings/apps/:appId/:sectionId"
+                        element={<AppRoute section />}
+                      />
+                      <Route
+                        path="/settings/memory"
+                        element={<MemorySettings />}
+                      />
+                      <Route
+                        path="/settings/diagnostics"
+                        element={
+                          <DiagnosticsPage
+                            notices={notices}
+                            installedVersion={status.version}
+                            disconnected={disconnected}
+                            instance={
+                              <>
+                                <p>
+                                  {t(
+                                    status.features?.host_files
+                                      ? "Computer sharing is on for this server."
+                                      : "Computer sharing is off. Restart the server without --no-share-computer to turn it on.",
+                                  )}
+                                </p>
+                                {status.features?.host_files &&
+                                  !status.features?.host_git && (
+                                    <p>
+                                      {t(
+                                        "Git is unavailable on this server. Files remains available.",
+                                      )}
+                                    </p>
+                                  )}
+                                {status.features?.host_files &&
+                                  !status.features?.host_terminal && (
+                                    <p>
+                                      {t(
+                                        "Terminals aren't supported on this server. POSIX support is required.",
+                                      )}
+                                    </p>
+                                  )}
+                              </>
+                            }
+                          />
+                        }
+                      />
+                      <Route path="/settings/models" element={<ModelsPage />} />
+                      <Route path="/settings/agents" element={<AgentsPage />} />
+                      <Route
+                        path="/settings/capabilities"
+                        element={<Navigate to="/settings/agents" replace />}
+                      />
+                      <Route
+                        path="/settings/environments"
+                        element={<EnvironmentsPage />}
+                      />
+                      <Route
+                        path="/settings/runtime"
+                        element={
                           <Navigate
-                            to="/settings/environments?tab=browser"
+                            to="/settings/environments?tab=runtime"
                             replace
                           />
-                        ) : (
-                          <SourcesPage />
-                        )
+                        }
+                      />
+                      <Route
+                        path="/settings/envd"
+                        element={
+                          <Navigate
+                            to="/settings/environments?tab=runtime"
+                            replace
+                          />
+                        }
+                      />
+                      <Route
+                        path="/settings/connections"
+                        element={<ConnectionsPage />}
+                      />
+                      <Route
+                        path="/settings/resources"
+                        element={
+                          location.hash === "#browser" ? (
+                            <Navigate
+                              to="/settings/environments?tab=browser"
+                              replace
+                            />
+                          ) : (
+                            <SourcesPage />
+                          )
+                        }
+                      />
+                      <Route path="/settings/source" element={<SourcePage />} />
+                      <Route
+                        path="/settings/accounts"
+                        element={<AccountsPage />}
+                      />
+                      <Route
+                        path="/settings/catalog"
+                        element={<Navigate to="/settings/agents" replace />}
+                      />
+                    </Route>
+                    <Route
+                      path="*"
+                      element={
+                        <div className={styles.notFound}>
+                          <Compass size={32} aria-hidden="true" />
+                          <h2>{t("Page not found")}</h2>
+                          <p>
+                            {t(
+                              "This address doesn't match a page in Harness UI.",
+                            )}
+                          </p>
+                          <Button variant="outline" render={<Link to="/" />}>
+                            {t("Go to home")}
+                          </Button>
+                        </div>
                       }
                     />
-                    <Route path="/settings/source" element={<SourcePage />} />
-                    <Route
-                      path="/settings/accounts"
-                      element={<AccountsPage />}
-                    />
-                    <Route
-                      path="/settings/catalog"
-                      element={<Navigate to="/settings/agents" replace />}
-                    />
-                  </Route>
-                  <Route
-                    path="*"
-                    element={
-                      <div className={styles.notFound}>
-                        <Compass size={32} aria-hidden="true" />
-                        <h2>{t("Page not found")}</h2>
-                        <p>
-                          {t(
-                            "This address doesn't match a page in Harness UI.",
-                          )}
-                        </p>
-                        <Button variant="outline" render={<Link to="/" />}>
-                          {t("Go to home")}
-                        </Button>
-                      </div>
-                    }
-                  />
-                </Routes>
-              </NativeWorkspace>
-            </main>
-          </div>
+                  </Routes>
+                </NativeWorkspace>
+              </main>
+            </div>
           </div>
         </div>
       )}
