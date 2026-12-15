@@ -25,6 +25,8 @@ Guests, read-only viewers, and archived chats never receive these controls or qu
 
 ## App Window
 
+In a desktop shell, the sidebar places the navigation toggle and browser Back and Forward controls above the brand. With the sidebar collapsed or in drawer mode, the controls move to the beginning of the workspace header. On macOS the leading controls leave space for the native window buttons. Back and Forward follow route history, independently of workspace tab selection.
+
 Settings → Preferences → App window shows **Confirm before closing or reloading** in the standalone app window. This browser-local preference is on by default and takes effect immediately in the authenticated owner workbench. It requests the browser's native confirmation for document exits, including reloads. The browser controls whether it shows a dialog and may require prior interaction; the browser and operating system determine which Quit actions reach the page. The WebUI's programmatic logout reload skips this preference. File and composer data-loss protections apply independently.
 
 ## Appearance

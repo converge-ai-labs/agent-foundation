@@ -4,6 +4,16 @@
   overflow: hidden;
   background: var(--a13n-canvas);
 }
+:global(html[data-desktop]) {
+  --desktop-titlebar-height: 44px;
+}
+:global(html[data-desktop="darwin"]) {
+  --desktop-titlebar-height: 38px;
+  --window-controls-width: 84px;
+}
+:global(html[data-desktop] [data-slot="toast-viewport"]) {
+  margin-top: var(--desktop-titlebar-height);
+}
 .navigationBody {
   display: flex;
   flex-direction: column;
@@ -22,14 +32,33 @@
   padding: 0 4px 8px 8px;
   margin-bottom: 4px;
 }
-/* Desktop shells draw their own titlebar: keep the header draggable and
-   leave room for macOS window controls. */
-:global(html[data-desktop]) .sidebarHeader {
-  padding-top: 32px;
-  app-region: drag;
+.desktopTitlebar,
+.desktopNavigation {
+  display: flex;
+  align-items: center;
+  color: var(--a13n-secondary);
 }
-:global(html[data-desktop]) .sidebarHeader :is(a, button) {
+.desktopTitlebar {
+  flex: none;
+  height: var(--desktop-titlebar-height);
+  margin-top: -8px;
+  justify-content: space-between;
+  app-region: drag;
+  user-select: none;
+}
+.desktopTitlebar button {
   app-region: no-drag;
+}
+:global(html[data-desktop="darwin"]) .desktopTitlebar {
+  padding-left: calc(var(--window-controls-width) - 8px);
+}
+:global(html[data-desktop]) .sidebarHeader {
+  padding-top: 10px;
+  margin-bottom: 8px;
+}
+:global(html[data-desktop]) .brand {
+  font-size: 16px;
+  font-weight: 600;
 }
 .headerActions {
   display: flex;

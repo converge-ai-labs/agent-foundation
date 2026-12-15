@@ -1768,13 +1768,14 @@ export function NativeWorkspace({
           >
             <header
               data-harness-region="header"
+              data-window-drag=""
               className={`${styles.workToolbar} ${!isWorkspace && !threadId ? styles.documentToolbar : ""}`}
             >
               {navigation}
               {thread.data?.thread.role === "coordinator" && (
                 <CoordinatorMark />
               )}
-              <div className={styles.workspaceHeading}>
+              <div className={styles.workspaceHeading} data-window-drag="">
                 {scheduled && scheduledRun ? (
                   <nav
                     className={scheduleStyles.breadcrumb}

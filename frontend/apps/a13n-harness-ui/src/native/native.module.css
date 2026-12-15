@@ -1812,3 +1812,25 @@
 .sideError button {
   flex: none;
 }
+
+:global(html[data-desktop]) .workarea {
+  --work-header-height: var(--desktop-titlebar-height);
+}
+:global(html[data-desktop]) .workToolbar {
+  min-height: var(--work-header-height);
+  height: auto;
+  padding-inline: 14px 8px;
+  app-region: drag;
+  user-select: none;
+}
+:global(html[data-desktop])
+  .workToolbar
+  :is(button, a, input, [role="button"]) {
+  app-region: no-drag;
+}
+:global(html[data-desktop]) .workspaceHeading {
+  visibility: visible;
+}
+:global(html[data-desktop="darwin"] [data-inline-navigation]) .workToolbar {
+  padding-left: var(--window-controls-width);
+}

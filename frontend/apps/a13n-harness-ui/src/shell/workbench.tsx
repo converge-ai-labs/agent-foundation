@@ -1,3 +1,5 @@
+import { isDesktop } from "../platform";
+import { DesktopNavigation } from "./desktop-navigation";
 import { useNotifications } from "./notifications";
 import {
   AppAttentionLink,
@@ -382,6 +384,20 @@ function WorkbenchContent({
       ? activeSkin.logoUrl
       : undefined;
   const brandName = activeSkin?.title ?? "Harness";
+  const desktop = isDesktop();
+  const inlineNavigation = desktop && (sidebarCollapsed || mobileNavigation);
+  const collapseControl = (
+    <Button
+      ref={collapseButton}
+      variant="ghost"
+      size="icon-sm"
+      aria-label={t("Collapse navigation")}
+      {...shortcutAttributes(t("Collapse navigation"), sidebarShortcut)}
+      onClick={() => changeSidebar(true)}
+    >
+      <SidebarSimple />
+    </Button>
+  );
   const content = (
     <WorkbenchAppScope
       activeThread={selectedThread.data?.thread}
@@ -399,7 +415,11 @@ function WorkbenchContent({
       {location.pathname === "/live" ? (
         <VoicePage />
       ) : (
-        <div className={styles.shell} data-harness-region="shell">
+        <div
+          className={styles.shell}
+          data-harness-region="shell"
+          data-inline-navigation={inlineNavigation || undefined}
+        >
           <SharedPointers
             socket={live.socket}
             presence={live.presence}
@@ -409,6 +429,12 @@ function WorkbenchContent({
             {t("Skip to content")}
           </a>
           <WorkbenchSidebar collapsed={sidebarCollapsed}>
+            {desktop && !inlineNavigation && (
+              <div className={styles.desktopTitlebar} data-window-drag="">
+                {collapseControl}
+                <DesktopNavigation />
+              </div>
+            )}
             <header className={styles.sidebarHeader}>
               <Link
                 to="/"
@@ -428,21 +454,9 @@ function WorkbenchContent({
                 )}
                 <span>{brandName}</span>
               </Link>
-              <div className={styles.headerActions}>
-                <Button
-                  ref={collapseButton}
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("Collapse navigation")}
-                  {...shortcutAttributes(
-                    t("Collapse navigation"),
-                    sidebarShortcut,
-                  )}
-                  onClick={() => changeSidebar(true)}
-                >
-                  <SidebarSimple />
-                </Button>
-              </div>
+              {!desktop && (
+                <div className={styles.headerActions}>{collapseControl}</div>
+              )}
             </header>
             {navigation(!mobileNavigation && !sidebarCollapsed)}
           </WorkbenchSidebar>
@@ -577,6 +591,7 @@ function WorkbenchContent({
                       <List />
                       <UpdateNoticeIndicator indicator={notices.indicator} />
                     </Button>
+                    {inlineNavigation && <DesktopNavigation />}
                   </>
                 }
                 onFocus={setNativeFocus}
