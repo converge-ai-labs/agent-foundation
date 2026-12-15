@@ -280,21 +280,28 @@ async def test_frame_delivery_scope_distinguishes_skipped_sent_and_failed_frames
     entered = asyncio.Queue()
     completed = asyncio.Queue()
     sending = asyncio.Queue()
+    suppressed = asyncio.Event()
     release = asyncio.Event()
-    allowed = iter([False, True, True])
+    attempts = iter([(False, False), (True, True), (True, False), (True, False)])
 
     @asynccontextmanager
     async def frame_delivery():
-        admitted = next(allowed)
+        admitted, suppress_failure = next(attempts)
         entered.put_nowait(admitted)
-        yield admitted
-        if admitted:
-            completed.put_nowait(True)
+        try:
+            yield admitted
+        except EnvironmentError:
+            if not suppress_failure:
+                raise
+            suppressed.set()
+        else:
+            if admitted:
+                completed.put_nowait(True)
 
     async def send(content):
         if isinstance(content, BinaryImage):
             sending.put_nowait(content.data)
-            if content.data == b"failed":
+            if content.data in (b"suppressed", b"failed"):
                 raise EnvironmentError("Send failed", code="send_failed")
             await release.wait()
         return await original_send(content)
@@ -311,6 +318,14 @@ async def test_frame_delivery_scope_distinguishes_skipped_sent_and_failed_frames
         computer.frames.put_nowait((b"skipped", (640, 480)))
         assert await entered.get() is False
         assert sending.empty() and completed.empty()
+        assert desktop._binding.dimensions is None
+        computer.frames.put_nowait((b"suppressed", (640, 480)))
+        assert await entered.get() is True
+        assert await sending.get() == b"suppressed"
+        await suppressed.wait()
+        assert desktop.error is None
+        assert desktop._binding.dimensions is None
+        assert completed.empty()
         computer.frames.put_nowait((b"sent", (640, 480)))
         assert await entered.get() is True
         assert await sending.get() == b"sent"
@@ -318,6 +333,7 @@ async def test_frame_delivery_scope_distinguishes_skipped_sent_and_failed_frames
         release.set()
         assert await completed.get() is True
         assert (await _image(model)).data == b"sent"
+        assert desktop._binding.dimensions == (640, 480)
         latest = desktop.latest_preview
         computer.frames.put_nowait((b"failed", (640, 480)))
         assert await entered.get() is True
