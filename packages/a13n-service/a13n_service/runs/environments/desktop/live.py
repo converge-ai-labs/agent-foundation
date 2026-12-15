@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import anyio
 from a13n_harness.environment.models import ACCESSIBILITY_MUTATION_ACTIONS, COMPUTER_ACTIONS, EnvironmentAction
+from a13n_harness.tools.identity import ToolIdentity
 from sqlalchemy import select
 
 from a13n_service.infra.db import short_session
+from a13n_service.resources.agents import definition
 from a13n_service.resources.agents.schemas import AgentConfig
-from a13n_service.resources.agents.toolsets import enabled_tools, permission_rules
+from a13n_service.resources.agents.toolsets import enabled_tools
 from a13n_service.runs.environments.desktop import admission, freshness, identity
 from a13n_service.runs.environments.desktop.tables import DesktopControlRow
 from a13n_service.runs.environments.mounts import PRIMARY
@@ -27,9 +29,13 @@ if TYPE_CHECKING:
 
 
 def select_desktop(
-    config: AgentConfig, mounts: Sequence[EnvironmentMount]
+    config: AgentConfig, mounts: Sequence[EnvironmentMount], *, connection_types: Mapping[str, str]
 ) -> tuple[EnvironmentMount, LiveDesktopMode] | None:
-    if not enabled_tools(config.toolsets, "computer"):
+    enabled = enabled_tools(config.toolsets, "computer")
+    if "observe" not in enabled:
+        return None
+    permissions = definition.tool_permissions(config, connection_types)
+    if permissions.resolve(ToolIdentity(EnvironmentAction.COMPUTER_OBSERVE.value)) != "allow":
         return None
     observable = [
         mount for mount in mounts if EnvironmentAction.COMPUTER_OBSERVE in mount.permission_ceiling.operations
@@ -37,9 +43,12 @@ def select_desktop(
     if not observable:
         return None
     mount = next((mount for mount in observable if mount.name == PRIMARY), observable[0])
-    permitted_tools = {name for name, permission in permission_rules(config.toolsets).items() if permission != "deny"}
     mutable = (mount.permission_ceiling.operations & COMPUTER_ACTIONS) - freshness.READ_ACTIONS
-    return mount, "control" if any(_tool_id(action) in permitted_tools for action in mutable) else "guide"
+    permitted_input = any(
+        tool_id.rsplit(".", 1)[-1] in enabled and permissions.resolve(ToolIdentity(tool_id)) != "deny"
+        for tool_id in map(_tool_id, mutable)
+    )
+    return mount, "control" if permitted_input else "guide"
 
 
 def _tool_id(action: EnvironmentAction) -> str:

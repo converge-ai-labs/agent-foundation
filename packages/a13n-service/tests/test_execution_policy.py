@@ -188,8 +188,8 @@ async def test_independent_modes_reach_worker(skill_service, scripted_model, run
     # A local committed message must preempt without waiting for a database scan.
     monkeypatch.setattr(Mailbox, "_pending", no_remote_input)
 
-    def capabilities(self, agent, *, retain_tools=False):
-        features = original(self, agent, retain_tools=retain_tools)
+    def capabilities(self, agent, *, retain_tools=False, **kwargs):
+        features = original(self, agent, retain_tools=retain_tools, **kwargs)
         if retain_tools:
             captured.append(self.plan.execution.model_dump())
             assert any(isinstance(feature, ToolExecutionCapability) for feature in features)

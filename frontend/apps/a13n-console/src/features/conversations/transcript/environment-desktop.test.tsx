@@ -243,7 +243,7 @@ it("opens read-only automatically and unmounting only disconnects locally", asyn
   expect(post).toHaveBeenCalledTimes(1);
 });
 
-it("aligns transient overlays to the noVNC canvas and clears them at stream and control cuts", async () => {
+async function observeOverlays() {
   const listeners = new Set<(event: SessionEvent) => void>();
   subscribe.mockImplementation((listen: (event: SessionEvent) => void) => {
     listeners.add(listen);
@@ -262,19 +262,22 @@ it("aligns transient overlays to the noVNC canvas and clears them at stream and 
     act(() => {
       for (const listen of listeners) listen(event as SessionEvent);
     });
-  const overlay = (
+  let nextRevision = 0;
+  const overlay = ({
     mount = "workspace",
-    items = [
-      {
-        id: "review",
-        kind: "label",
-        x: 220,
-        y: 420,
-        text: "Review here",
-      },
-    ],
-    ttl_ms: number | null = null,
-  ) =>
+    epoch = 1,
+    revision = ++nextRevision,
+    targetId = "display",
+    label = "Review here",
+    ttl = null,
+  }: {
+    mount?: string;
+    epoch?: number;
+    revision?: number;
+    targetId?: string | null;
+    label?: string | null;
+    ttl?: number | null;
+  } = {}) =>
     dispatch({
       type: "delta",
       data: {
@@ -287,18 +290,34 @@ it("aligns transient overlays to the noVNC canvas and clears them at stream and 
           value: {
             event: {
               payload: {
-                revision: 1,
-                target: { mount, target_id: "display", share_epoch: 1 },
-                items,
-                ttl_ms,
+                revision,
+                target: { mount, target_id: targetId, share_epoch: epoch },
+                items:
+                  label === null
+                    ? []
+                    : [
+                        {
+                          id: "review",
+                          kind: "label",
+                          x: 220,
+                          y: 420,
+                          text: label,
+                        },
+                      ],
+                ttl_ms: ttl,
               },
             },
           },
         },
       },
     });
+  return { cache, container, dispatch, overlay };
+}
+
+it("aligns transient overlays to the noVNC canvas and clears them at stream and control cuts", async () => {
+  const { cache, container, dispatch, overlay } = await observeOverlays();
   const annotation = () => screen.queryByText("Review here");
-  overlay("other");
+  overlay({ mount: "other" });
   expect(annotation()).toBeNull();
   overlay();
   expect(annotation()?.textContent).toBe("Review here");
@@ -307,13 +326,13 @@ it("aligns transient overlays to the noVNC canvas and clears them at stream and 
   expect(placement?.style.cssText).toBe(
     "left: 24px; top: 18px; width: 640px; height: 400px;",
   );
-  overlay("workspace", []);
+  overlay({ label: null });
   expect(annotation()).toBeNull();
   overlay();
   dispatch({ type: "gap", data: { run_id: "run" } });
   expect(annotation()).toBeNull();
   vi.useFakeTimers();
-  overlay("workspace", undefined, 80);
+  overlay({ ttl: 80 });
   expect(annotation()).not.toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(80));
   expect(annotation()).toBeNull();
@@ -324,6 +343,27 @@ it("aligns transient overlays to the noVNC canvas and clears them at stream and 
     cache.setQueryData(key, { value: human, etag: '"control:3"' });
   });
   await waitFor(() => expect(annotation()).toBeNull());
+});
+
+it("fences delayed overlays and clears after a share advances", async () => {
+  const { overlay } = await observeOverlays();
+  overlay({ epoch: 1, revision: 1, label: "Old share" });
+  expect(screen.queryByText("Old share")).not.toBeNull();
+  overlay({ epoch: 2, revision: 2, targetId: null, label: null });
+  overlay({ epoch: 1, revision: 100, label: "Stale snapshot" });
+  expect(screen.queryByText("Old share")).toBeNull();
+  expect(screen.queryByText("Stale snapshot")).toBeNull();
+
+  overlay({ epoch: 2, revision: 3, label: "New share" });
+  overlay({ epoch: 1, revision: 101, label: null });
+  overlay({ epoch: 2, revision: 4, targetId: "wrong-display", label: null });
+  overlay({ epoch: 2, revision: 2, label: null });
+  expect(screen.queryByText("New share")).not.toBeNull();
+
+  overlay({ epoch: 2, revision: 4, label: null });
+  overlay({ epoch: 2, revision: 3, label: "Stale snapshot" });
+  expect(screen.queryByText("New share")).toBeNull();
+  expect(screen.queryByText("Stale snapshot")).toBeNull();
 });
 
 it("opens a viewer after StrictMode replays setup with cached authority", async () => {

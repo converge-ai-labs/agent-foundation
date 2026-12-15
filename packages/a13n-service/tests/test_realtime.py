@@ -350,8 +350,12 @@ class ScriptedRealtimeProvider:
         yield self.connection
 
 
+@pytest.mark.parametrize(
+    ("api", "adapter", "media_enabled"),
+    [("google.realtime", GoogleRealtimeModel, True), ("openai.realtime", OpenAIRealtimeModel, False)],
+)
 async def test_live_desktop_over_split_worker_routes_frames_and_transient_overlay(
-    settings, serve, service_app, runs_kit, monkeypatch
+    settings, serve, service_app, runs_kit, monkeypatch, api, adapter, media_enabled
 ):
     from a13n_harness.environment._facades import _ComputerFacade
     from a13n_harness.environment.computer import ComputerScreenFrame, ComputerScreenStream
@@ -367,7 +371,7 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
     worker_policy = settings.worker.model_copy(update={"authority_seconds": 1})
     settings = settings.model_copy(update={"worker": worker_policy})
     provider = ScriptedRealtimeProvider()
-    monkeypatch.setattr(GoogleRealtimeModel, "connect", provider.connect)
+    monkeypatch.setattr(adapter, "connect", provider.connect)
     fake_desktop_guest(monkeypatch)
     screen_starts: asyncio.Queue[int] = asyncio.Queue()
     screen_stops: asyncio.Queue[int] = asyncio.Queue()
@@ -397,7 +401,7 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
         worker = service_app(role="worker", settings=settings)
         await stack.enter_async_context(worker.router.lifespan_context(worker))
         environment = await create_native_environment(service)
-        voice = await create_voice_agent(service, runs_kit, "google.realtime", toolsets={"computer": {"enabled": True}})
+        voice = await create_voice_agent(service, runs_kit, api, toolsets={"computer": {"enabled": True}})
         headers = await runs_kit.bearer(service)
         reply = await service.client.post(
             f"{service.api}/realtime/sessions",
@@ -430,26 +434,34 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                     while True:
                         frame = json.loads(await socket.recv())
                         validators[frame["type"]].validate(frame)
+                        if frame["type"] == "desktop_overlay":
+                            assert all(item["id"] != "paused" for item in frame["snapshot"]["items"])
                         if frame["type"] == kind and (not nonempty or frame["snapshot"]["items"]):
                             return frame
 
-            await receive("ready")
-            assert await screen_starts.get() == 1
-            assert "overlay_set" in provider.tools
-            screenshots.put_nowait(b"initial JPEG")
-            assert (await provider.connection.outgoing.get()).data == b"initial JPEG"
-            async with runs_kit.frames(f"{url}{service.api}/sessions/{ticket['session_id']}/stream", headers) as stream:
+            async def draw(marker):
                 await provider.connection.incoming.put(
                     ToolCall(
-                        "call_overlay",
+                        f"call_{marker}",
                         tool_name="overlay_set",
-                        args='{"upsert":[{"id":"marker","kind":"point","x":350,"y":250}]}',
+                        args=json.dumps({"upsert": [{"id": marker, "kind": "point", "x": 350, "y": 250}]}),
                         response_usage_follows=True,
                     )
                 )
                 await provider.connection.incoming.put(ResponseDone())
+
+            await receive("ready")
+            assert "overlay_set" in provider.tools
+            if media_enabled:
+                assert await screen_starts.get() == 1
+                screenshots.put_nowait(b"initial JPEG")
+                assert (await provider.connection.outgoing.get()).data == b"initial JPEG"
+            async with runs_kit.frames(f"{url}{service.api}/sessions/{ticket['session_id']}/stream", headers) as stream:
+                await draw("marker")
                 overlay = (await receive("desktop_overlay", nonempty=True))["snapshot"]
                 assert overlay["target"]["mount"] == "workspace"
+                epoch = overlay["target"]["share_epoch"]
+                assert isinstance(epoch, int) and epoch >= 0
                 assert overlay["items"][0]["id"] == "marker"
                 events = await runs_kit.until(
                     stream,
@@ -478,9 +490,17 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                 DesktopTakeover(thread_id=ticket["thread_id"]),
                 if_match=etag(automatic.id, automatic.version),
             )
-            assert await screen_stops.get() == 1
-            assert not (await receive("desktop_overlay"))["snapshot"]["items"]
+            if media_enabled:
+                assert await screen_stops.get() == 1
+            while (cleared := (await receive("desktop_overlay"))["snapshot"])["items"]:
+                pass
+            assert cleared["target"]["share_epoch"] == epoch
             assert screen_starts.empty() and provider.connection.outgoing.empty()
+            await draw("paused")
+            denied = await provider.connection.outgoing.get()
+            assert isinstance(denied, ToolResult) and denied.tool_call_id == "call_paused"
+            assert json.loads(denied.output)["ok"] is False
+            await provider.connection.incoming.put(ResponseDone())
 
             async def registered(episode):
                 async with asyncio.timeout(4):
@@ -498,7 +518,8 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
 
             await registered(human.episode)
             await control.handback(runtime, actor, workspace, environment, if_match=etag(human.id, human.version))
-            assert await screen_starts.get() == 2
+            if media_enabled:
+                assert await screen_starts.get() == 2
             async with asyncio.timeout(10):
                 while True:
                     sent = await provider.connection.outgoing.get()
@@ -508,11 +529,20 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                         and 'takeover you registered for ended for desktop on mount "workspace"' in text
                     ):
                         break
-            screenshots.put_nowait(b"new JPEG")
-            async with asyncio.timeout(10):
-                while not isinstance(image := await provider.connection.outgoing.get(), BinaryImage):
-                    pass
-            assert image.data == b"new JPEG"
+            if media_enabled:
+                screenshots.put_nowait(b"new JPEG")
+                async with asyncio.timeout(10):
+                    while not isinstance(image := await provider.connection.outgoing.get(), BinaryImage):
+                        pass
+                assert image.data == b"new JPEG"
+            else:
+                assert opens == 0
+            resumed = (await receive("desktop_overlay"))["snapshot"]
+            assert not resumed["items"] and resumed["target"]["share_epoch"] > epoch
+            await draw("resumed")
+            resumed = (await receive("desktop_overlay", nonempty=True))["snapshot"]
+            assert resumed["items"][0]["id"] == "resumed" and resumed["target"]["share_epoch"] > epoch
+            assert isinstance(await provider.connection.outgoing.get(), ToolResult)
             await provider.connection.incoming.put(ResponseDone())
             automatic = await control.get(runtime, actor, workspace, environment)
             human = await control.takeover(
@@ -523,7 +553,8 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                 DesktopTakeover(thread_id=ticket["thread_id"]),
                 if_match=etag(automatic.id, automatic.version),
             )
-            assert await screen_stops.get() == 2
+            if media_enabled:
+                assert await screen_stops.get() == 2
             await registered(human.episode)
             await socket.send('{"type":"stop"}')
             assert (await receive("sealed"))["status"] == "completed"

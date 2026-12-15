@@ -926,8 +926,28 @@ class _Attempt:
             AsyncExitStack() as stack,
         ):
             desktop = capture = overlay = None
-            provenance = Freshness(realtime=True) if self.realtime_protocol is not None else None
-            if provenance is not None and (selected := select_desktop(root.config, self.plan.mounts)) is not None:
+            protocol = self.realtime_protocol
+            provenance = (
+                Freshness(
+                    realtime=True,
+                    supports_images=bool(
+                        protocol.model_profile(root.model.config.model_name).get("supports_image_input")
+                    ),
+                )
+                if protocol is not None
+                else None
+            )
+            if (
+                provenance is not None
+                and (
+                    selected := select_desktop(
+                        root.config,
+                        self.plan.mounts,
+                        connection_types={id: item.type for id, item in root.connections.items()},
+                    )
+                )
+                is not None
+            ):
                 mount, mode = selected
                 try:
                     from a13n_harness.capabilities.overlay import OverlayCapability

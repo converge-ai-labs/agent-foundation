@@ -1,6 +1,5 @@
 """Per-Agent observation provenance pinned to the model request that produced a call."""
 
-from collections.abc import Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -8,7 +7,7 @@ from typing import Any
 from a13n_harness import AgentContext
 from a13n_harness.environment.computer import ComputerCall, ComputerObservation
 from a13n_harness.environment.models import ACCESSIBILITY_READ_ACTIONS, EnvironmentAction, EnvironmentError
-from pydantic_ai import BinaryContent, RunContext, ToolReturn
+from pydantic_ai import BinaryContent, RunContext
 from pydantic_ai.capabilities import (
     AbstractCapability,
     CapabilityOrdering,
@@ -80,7 +79,7 @@ class Invocation:
 
     def observed(self, observation: Observation, image_identifier: str) -> None:
         # An internal lazy anchor and an explicit screenshot both register geometry here.
-        # Only the model request, explicit tool completion, or stream can establish visual delivery.
+        # Only model-visible history or a delivered stream frame establishes visual delivery.
         self.owner.observations.setdefault(self.agent_instance_id, {})[image_identifier] = observation
 
 
@@ -95,30 +94,20 @@ class Freshness(AbstractCapability[AgentContext]):
     observations: dict[str, dict[str, Observation]] = field(default_factory=dict)
     calls: dict[tuple[str, str], Invocation] = field(default_factory=dict)
     realtime: bool = False
+    supports_images: bool = True
     streamed: dict[str, Stamp] = field(default_factory=dict)
-    returned: dict[str, dict[str, Stamp]] = field(default_factory=dict)
 
     def frame_delivered(self, stamp: Stamp) -> None:
         self.streamed[stamp[0]] = stamp
-
-    def _observe_result(self, instance: str, result: Any) -> None:
-        if not isinstance(result, ToolReturn) or not isinstance(result.content, Sequence):
-            return
-        candidates = self.observations.get(instance, {})
-        for image in result.content:
-            if (
-                isinstance(image, BinaryContent)
-                and image.is_image
-                and (observation := candidates.get(image.identifier))
-            ):
-                self.returned.setdefault(instance, {})[observation.control_id] = observation.stamp
 
     def get_ordering(self) -> CapabilityOrdering:
         # Owned execution tasks must capture provenance before their admission creates a task.
         return CapabilityOrdering(position="outermost")
 
     def invocation(self, instance: str, messages: list[ModelMessage]) -> Invocation:
-        candidates = self.observations.get(instance, {})
+        candidates = self.observations.get(instance)
+        if not candidates:
+            return Invocation(instance, (), self)
         visible: dict[str, Observation] = {}
         for message in messages:
             if not isinstance(message, ModelRequest):
@@ -157,9 +146,12 @@ class Freshness(AbstractCapability[AgentContext]):
         if self.realtime:
             instance = ctx.deps.instance.agent_instance_id
             outer = current.get()
-            if outer is None or outer.agent_instance_id != instance:
-                delivered = frozenset((*self.streamed.values(), *self.returned.get(instance, {}).values()))
-                self.calls.setdefault((instance, call.tool_call_id), Invocation(instance, (), self, delivered))
+            key = (instance, call.tool_call_id)
+            if key not in self.calls and (outer is None or outer.agent_instance_id != instance):
+                # Native realtime history records the result only after the provider send succeeds.
+                visible = self.invocation(instance, ctx.messages).observations if self.supports_images else ()
+                delivered = frozenset((*self.streamed.values(), *(item.stamp for item in visible)))
+                self.calls[key] = Invocation(instance, (), self, delivered)
         return await handler(args)
 
     async def wrap_tool_execute(
@@ -173,15 +165,11 @@ class Freshness(AbstractCapability[AgentContext]):
     ) -> Any:
         instance = ctx.deps.instance.agent_instance_id
         source = current.get()
-        root_call = source is None or source.agent_instance_id != instance
-        if root_call:
+        if source is None or source.agent_instance_id != instance:
             # A recovered/deferred call without its original request never inherits the latest permission.
             source = self.calls.get((instance, call.tool_call_id), Invocation(instance, (), self))
         token = current.set(source)
         try:
-            result = await handler(args)
-            if self.realtime and root_call and tool_def.name == "computer_observe":
-                self._observe_result(instance, result)
-            return result
+            return await handler(args)
         finally:
             current.reset(token)

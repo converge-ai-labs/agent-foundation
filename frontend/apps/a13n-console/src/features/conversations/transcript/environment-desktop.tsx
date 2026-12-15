@@ -174,6 +174,13 @@ function useDesktopOverlay(
     scope: string;
     snapshot: DesktopOverlaySnapshot;
   }>();
+  const highWater = useRef(
+    new Map<
+      string,
+      { epoch: number; revision: number; targetId: string | null }
+    >(),
+  );
+  useEffect(() => highWater.current.clear(), [runId]);
   useEffect(() => setOverlay(undefined), [scope]);
   useEffect(() => {
     if (!scope || !subscribe) return;
@@ -221,6 +228,26 @@ function useDesktopOverlay(
       if (!isRecord(payload) || !Array.isArray(payload.items)) return;
       if (!isRecord(payload.target) || payload.target.mount !== mountName)
         return;
+      const { share_epoch: epoch, target_id: targetId } = payload.target;
+      const { revision } = payload;
+      if (
+        typeof epoch !== "number" ||
+        !Number.isSafeInteger(epoch) ||
+        typeof revision !== "number" ||
+        !Number.isSafeInteger(revision) ||
+        (typeof targetId !== "string" && targetId !== null)
+      )
+        return;
+      const previous = highWater.current.get(scope);
+      if (
+        previous &&
+        (epoch < previous.epoch ||
+          (epoch === previous.epoch &&
+            (revision <= previous.revision ||
+              (previous.targetId !== null && targetId !== previous.targetId))))
+      )
+        return;
+      highWater.current.set(scope, { epoch, revision, targetId });
       const snapshot = payload as DesktopOverlaySnapshot;
       clear();
       if (

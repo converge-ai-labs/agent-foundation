@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from io import BytesIO
 from types import SimpleNamespace
@@ -11,15 +12,27 @@ import pytest
 from a13n_harness import HarnessBuilder, RunBindings
 from a13n_harness.capabilities import CodeActCapability
 from a13n_harness.capabilities.tool_execution import ToolExecutionCapability
-from a13n_harness.environment.computer import ComputerCall, ComputerObservation
+from a13n_harness.environment import EnvironmentMount
+from a13n_harness.environment.computer import (
+    ComputerActionResult,
+    ComputerCall,
+    ComputerObservation,
+    ComputerScreenshot,
+)
+from a13n_harness.environment.dynamic import DynamicEnvironmentCapability, DynamicEnvironmentConfiguration
 from a13n_harness.environment.models import (
     ACCESSIBILITY_MUTATION_ACTIONS,
     ACCESSIBILITY_READ_ACTIONS,
     EnvironmentAction,
+    EnvironmentAvailability,
     EnvironmentError,
+    EnvironmentOperationReceipt,
+    EnvironmentPermissionSet,
 )
+from a13n_harness.environment.operations import EnvironmentOperations
 from a13n_harness.tool_execution import ToolExecutionConfig, ToolExecutionRuntime
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
+from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.runs.environments.desktop.freshness import Freshness, Invocation, Observation, current
 from PIL import Image
 from pydantic_ai import BinaryContent, ToolReturn
@@ -27,8 +40,16 @@ from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import ModelRequest, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from pydantic_ai.providers.google import GoogleProvider
+from pydantic_ai.providers.xai import XaiProvider
+from pydantic_ai.realtime.codec import ResponseDone, ToolCall, ToolResult
+from pydantic_ai.realtime.google import GoogleRealtimeModel
+from pydantic_ai.realtime.xai import XaiRealtimeModel
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
+
+from . import environments_support as support
+from .test_realtime import ScriptedRealtimeProvider
 
 pytestmark = pytest.mark.anyio
 
@@ -51,10 +72,14 @@ def observation(episode=1, reference="frame"):
     )
 
 
-def captured(source):
+def png():
     image = BytesIO()
     Image.new("RGB", (100, 100)).save(image, format="PNG")
-    native = BinaryContent(image.getvalue(), media_type="image/png", identifier="fresh-frame")
+    return image.getvalue()
+
+
+def captured(source):
+    native = BinaryContent(png(), media_type="image/png", identifier="fresh-frame")
     source.observed(observation(), native.identifier)
     return ToolReturn(return_value="new screenshot", content=[native])
 
@@ -94,7 +119,7 @@ def test_freshness_is_immutable_target_episode_and_instance_specific():
 
 async def test_realtime_freezes_visual_delivery_at_validation_including_across_revalidation_and_codeact():
     capability = Freshness(realtime=True)
-    context = SimpleNamespace(deps=SimpleNamespace(instance=SimpleNamespace(agent_instance_id="agent")))
+    context = SimpleNamespace(deps=SimpleNamespace(instance=SimpleNamespace(agent_instance_id="agent")), messages=[])
 
     def tool(name, id):
         call = ToolCallPart(name, {}, id)
@@ -145,7 +170,7 @@ async def test_realtime_freezes_visual_delivery_at_validation_including_across_r
     # A nested observation can mint geometry, but returning to the script does not reach the model.
     await script_validate()
     await script_execute(script)
-    assert not capability.returned
+    assert not context.messages
     started.clear()
     finish.clear()
     await observe_validate()
@@ -154,8 +179,11 @@ async def test_realtime_freezes_visual_delivery_at_validation_including_across_r
         await started.wait()
         await click_validate()
         finish.set()
-    assert isinstance(completed.result(), ToolReturn)
-    assert capability.returned["agent"]["control"] == ("control", 1, 1)
+    payload = completed.result()
+    assert isinstance(payload, ToolReturn)
+    context.messages.append(
+        ModelRequest(parts=[ToolReturnPart("computer_observe", [payload.return_value, *payload.content])])
+    )
     # Revalidation after an approval cannot upgrade the original decision.
     await click_validate()
     await click_execute(AsyncMock(side_effect=reject))
@@ -178,6 +206,146 @@ async def test_realtime_freezes_visual_delivery_at_validation_including_across_r
     capability.frame_delivered(("control", 1, 2))
     await stream_validate()
     await stream_execute(AsyncMock(side_effect=lambda _: check_input(current.get(), episode=2)))
+
+
+@pytest.mark.parametrize("mode", ["delivered", "pending", "failed", "no_images"])
+async def test_realtime_observation_requires_successful_visual_send(monkeypatch, mode):
+    permissions = EnvironmentPermissionSet(operations={"environment.computer.observe", "environment.computer.click"})
+    monkeypatch.setattr(
+        support,
+        "DESCRIPTOR",
+        support.DESCRIPTOR.model_copy(update={"operation_families": {"computer"}, "permissions": permissions}),
+    )
+
+    class ReadyDesktop(support.FakeConnector):
+        async def ensure_ready(self):
+            return self
+
+    connector = ReadyDesktop("desktop", None)
+    execution = support.FakeExecution(connector)
+    monkeypatch.setattr(connector, "open", AsyncMock(return_value=execution))
+    shot = ComputerScreenshot(
+        observation().reference.model_copy(
+            update={"execution_id": execution.execution_id, "observed_generation": execution.descriptor.generation}
+        ),
+        png(),
+    )
+    provider_input = AsyncMock(
+        return_value=ComputerActionResult(
+            receipt=EnvironmentOperationReceipt(
+                execution_id=execution.execution_id,
+                observed_generation=execution.descriptor.generation,
+                operation_id="op-click",
+                stage="completed",
+                outcome="succeeded",
+            ),
+            effect="executed",
+            input_cleanup_complete=True,
+        )
+    )
+    computer = SimpleNamespace(observe=AsyncMock(return_value=shot), execute=provider_input)
+    monkeypatch.setattr(
+        support.FakeExecution, "operations", property(lambda _: EnvironmentOperations(computer=computer))
+    )
+    monkeypatch.setattr(
+        support.FakeExecution,
+        "availability",
+        property(lambda _: EnvironmentAvailability(status="available", ready_families={"computer"})),
+    )
+    checked = asyncio.Event()
+    input_checks = []
+
+    @asynccontextmanager
+    async def guard(call):
+        source = current.get()
+        assert source is not None
+        if call.action == EnvironmentAction.COMPUTER_CLICK:
+            try:
+                source.require("control", 1, 1, call)
+            except EnvironmentError as exc:
+                input_checks.append(exc.details["reason"])
+                raise
+            else:
+                input_checks.append("allowed")
+            finally:
+                checked.set()
+        yield
+        if isinstance(call.result, ComputerScreenshot):
+            source.observed(Observation("control", 1, 1, call.result.observation), call.result.image_identifier)
+
+    if mode == "no_images":
+        model_name, api = "grok-voice-latest", "xai.realtime"
+        model = XaiRealtimeModel(model_name, provider=XaiProvider(api_key="test-key"))
+    else:
+        model_name, api = "gemini-3.1-flash-live-preview", "google.realtime"
+        model = GoogleRealtimeModel(model_name, provider=GoogleProvider(api_key="test-key"))
+    capability = Freshness(
+        realtime=True, supports_images=bool(PROTOCOLS[api].model_profile(model_name).get("supports_image_input"))
+    )
+    provider = ScriptedRealtimeProvider()
+    monkeypatch.setattr(type(model), "connect", provider.connect)
+    connection = provider.connection
+    send = connection.send
+    attempts = asyncio.Queue()
+    failed = asyncio.Event()
+    release = asyncio.Event()
+
+    async def send_result(content):
+        if isinstance(content, ToolResult) and content.tool_call_id == "observe" and mode in {"pending", "failed"}:
+            if content.failed:
+                # The visual send already failed. Keep the fallback response open while a later call validates.
+                failed.set()
+                await checked.wait()
+            else:
+                attempts.put_nowait(content)
+                await release.wait()
+                if mode == "failed":
+                    raise OSError("visual tool result send failed")
+        return await send(content)
+
+    monkeypatch.setattr(connection, "send", send_result)
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        capabilities=(capability, DynamicEnvironmentCapability(DynamicEnvironmentConfiguration())),
+    )
+    mount = EnvironmentMount(connector, permissions, computer_guard=guard)
+    stream = executable.live(model=model, environments={"desktop": mount}, retain_images_max=0)
+
+    async def call(name, id, args):
+        await connection.incoming.put(ToolCall(id, tool_name=name, args=json.dumps(args), response_usage_follows=True))
+        await connection.incoming.put(ResponseDone())
+
+    async with asyncio.timeout(5), stream:
+        assert {"computer_observe", "computer_click"} <= provider.tools
+        await call("computer_observe", "observe", {})
+        if mode in {"pending", "failed"}:
+            observed = await attempts.get()
+        else:
+            observed = await connection.outgoing.get()
+        assert isinstance(observed, ToolResult) and observed.tool_call_id == "observe"
+        assert observed.content and any(isinstance(item, BinaryContent) for item in observed.content)
+        observation_id = json.loads(observed.output)[0]["observation_id"]
+        assert observation_id.startswith("obs-")
+        if mode == "failed":
+            release.set()
+            await failed.wait()
+        await call("computer_click", "click", {"observation_id": observation_id, "point": {"x": 5, "y": 5}})
+        await checked.wait()
+        if mode == "pending":
+            release.set()
+            await connection.outgoing.get()  # Observe finishes after click admission has frozen.
+        if mode != "failed":
+            clicked = await connection.outgoing.get()
+            assert isinstance(clicked, ToolResult) and clicked.tool_call_id == "click"
+            if mode == "delivered":
+                assert json.loads(clicked.output)["ok"] is True
+            else:
+                assert "desktop_observation_required" in clicked.output
+        await stream.close()
+
+    assert input_checks == ["allowed" if mode == "delivered" else "desktop_observation_required"]
+    assert provider_input.await_count == (1 if mode == "delivered" else 0)
 
 
 @pytest.mark.parametrize("mode", ["same_response", "delivered", "runner_failed", "invalid_image"])
