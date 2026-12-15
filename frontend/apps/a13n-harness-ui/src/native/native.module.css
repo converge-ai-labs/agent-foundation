@@ -1813,17 +1813,17 @@
   flex: none;
 }
 
-:global(html[data-titlebar]) .workarea {
+:global(html[data-titlebar]:not([data-desktop="win32"])) .workarea {
   --work-header-height: max(34px, var(--desktop-titlebar-height));
 }
-:global(html[data-titlebar]) .workToolbar {
+:global(html[data-titlebar]:not([data-desktop="win32"])) .workToolbar {
   min-height: var(--work-header-height);
   height: auto;
   padding-left: 14px;
   app-region: drag;
   user-select: none;
 }
-:global(html[data-titlebar])
+:global(html[data-titlebar]:not([data-desktop="win32"]))
   .workToolbar
   :is(button, a, input, [role="button"]) {
   app-region: no-drag;
@@ -1835,11 +1835,16 @@
 :global(html[data-titlebar][data-desktop="darwin"]) .workspaceHeading {
   transform: translateY(-0.5px);
 }
-:global(html[data-titlebar] [data-inline-navigation]) .workToolbar {
+:global(html[data-titlebar]:not([data-desktop="win32"]) [data-inline-navigation])
+  .workToolbar {
   padding-left: max(16px, var(--desktop-titlebar-inset-left));
 }
 /* In split mode the supporting tabs occupy the right end of the first row. */
-:global(html[data-titlebar]) .layout:not(.splitLayout) > .workToolbar,
-:global(html[data-titlebar]) .splitLayout > .workspaceTabs {
+:global(html[data-titlebar]:not([data-desktop="win32"]))
+  .layout:not(.splitLayout)
+  > .workToolbar,
+:global(html[data-titlebar]:not([data-desktop="win32"]))
+  .splitLayout
+  > .workspaceTabs {
   padding-right: max(16px, var(--desktop-titlebar-inset-right));
 }

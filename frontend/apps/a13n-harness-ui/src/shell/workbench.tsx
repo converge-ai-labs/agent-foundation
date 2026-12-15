@@ -1,4 +1,4 @@
-import { hasDesktopTitlebar } from "../platform";
+import { desktopPlatform, hasDesktopTitlebar } from "../platform";
 import { DesktopNavigation } from "./desktop-navigation";
 import { useNotifications } from "./notifications";
 import {
@@ -385,7 +385,9 @@ function WorkbenchContent({
       : undefined;
   const brandName = activeSkin?.title ?? "Harness";
   const desktop = hasDesktopTitlebar();
-  const inlineNavigation = desktop && (sidebarCollapsed || mobileNavigation);
+  const topBar = desktop && desktopPlatform() === "win32";
+  const inlineNavigation =
+    desktop && !topBar && (sidebarCollapsed || mobileNavigation);
   const collapseControl = (
     <Button
       ref={collapseButton}
@@ -396,6 +398,47 @@ function WorkbenchContent({
       onClick={() => changeSidebar(true)}
     >
       <SidebarSimple />
+    </Button>
+  );
+  const expandControl = (
+    <Button
+      ref={expandButton}
+      variant="ghost"
+      size={topBar ? "icon-sm" : "icon"}
+      className={
+        topBar
+          ? noticeStyles.indicatorButton
+          : `${styles.expandNavigation} ${noticeStyles.indicatorButton}`
+      }
+      aria-label={t("Expand navigation")}
+      aria-description={notices.indicator?.description}
+      {...shortcutAttributes(t("Expand navigation"), sidebarShortcut)}
+      onClick={() => changeSidebar(false)}
+    >
+      <SidebarSimple />
+      <UpdateNoticeIndicator indicator={notices.indicator} />
+    </Button>
+  );
+  const mobileControl = (
+    <Button
+      ref={mobileMenuButton}
+      variant="ghost"
+      size={topBar ? "icon-sm" : "icon"}
+      className={
+        topBar
+          ? noticeStyles.indicatorButton
+          : `${styles.mobileMenu} ${noticeStyles.indicatorButton}`
+      }
+      aria-label={t("Open navigation")}
+      aria-description={notices.indicator?.description}
+      {...shortcutAttributes(t("Open navigation"), sidebarShortcut)}
+      aria-haspopup="dialog"
+      aria-expanded={menu}
+      aria-controls={menu ? "workbench-navigation" : undefined}
+      onClick={openNavigation}
+    >
+      {topBar ? <SidebarSimple /> : <List />}
+      <UpdateNoticeIndicator indicator={notices.indicator} />
     </Button>
   );
   const content = (
@@ -419,6 +462,7 @@ function WorkbenchContent({
           className={styles.shell}
           data-harness-region="shell"
           data-inline-navigation={inlineNavigation || undefined}
+          data-top-titlebar={topBar || undefined}
         >
           <SharedPointers
             socket={live.socket}
@@ -428,13 +472,24 @@ function WorkbenchContent({
           <a className={styles.skipLink} href="#main-content">
             {t("Skip to content")}
           </a>
-          <WorkbenchSidebar collapsed={sidebarCollapsed}>
-            {desktop && !inlineNavigation && (
-              <div className={styles.desktopTitlebar} data-window-drag="">
-                {collapseControl}
-                <DesktopNavigation />
-              </div>
-            )}
+          {topBar && (
+            <div className={styles.windowTitlebar} data-window-drag="">
+              {mobileNavigation
+                ? mobileControl
+                : sidebarCollapsed
+                  ? expandControl
+                  : collapseControl}
+              <DesktopNavigation />
+            </div>
+          )}
+          <div className={styles.shellBody}>
+            <WorkbenchSidebar collapsed={sidebarCollapsed}>
+              {desktop && !topBar && !inlineNavigation && (
+                <div className={styles.desktopTitlebar} data-window-drag="">
+                  {collapseControl}
+                  <DesktopNavigation />
+                </div>
+              )}
             <header className={styles.sidebarHeader}>
               <Link
                 to="/"
@@ -553,46 +608,13 @@ function WorkbenchContent({
                   </>
                 }
                 navigation={
-                  <>
-                    {sidebarCollapsed && (
-                      <Button
-                        ref={expandButton}
-                        variant="ghost"
-                        size="icon"
-                        className={`${styles.expandNavigation} ${noticeStyles.indicatorButton}`}
-                        aria-label={t("Expand navigation")}
-                        aria-description={notices.indicator?.description}
-                        {...shortcutAttributes(
-                          t("Expand navigation"),
-                          sidebarShortcut,
-                        )}
-                        onClick={() => changeSidebar(false)}
-                      >
-                        <SidebarSimple />
-                        <UpdateNoticeIndicator indicator={notices.indicator} />
-                      </Button>
-                    )}
-                    <Button
-                      ref={mobileMenuButton}
-                      variant="ghost"
-                      size="icon"
-                      className={`${styles.mobileMenu} ${noticeStyles.indicatorButton}`}
-                      aria-label={t("Open navigation")}
-                      aria-description={notices.indicator?.description}
-                      {...shortcutAttributes(
-                        t("Open navigation"),
-                        sidebarShortcut,
-                      )}
-                      aria-haspopup="dialog"
-                      aria-expanded={menu}
-                      aria-controls={menu ? "workbench-navigation" : undefined}
-                      onClick={openNavigation}
-                    >
-                      <List />
-                      <UpdateNoticeIndicator indicator={notices.indicator} />
-                    </Button>
-                    {inlineNavigation && <DesktopNavigation />}
-                  </>
+                  topBar ? undefined : (
+                    <>
+                      {sidebarCollapsed && expandControl}
+                      {mobileControl}
+                      {inlineNavigation && <DesktopNavigation />}
+                    </>
+                  )
                 }
                 onFocus={setNativeFocus}
                 unauthorized={unauthorized}
@@ -841,6 +863,7 @@ function WorkbenchContent({
                 </Routes>
               </NativeWorkspace>
             </main>
+          </div>
           </div>
         </div>
       )}

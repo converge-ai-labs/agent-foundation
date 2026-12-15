@@ -4,6 +4,37 @@
   overflow: hidden;
   background: var(--a13n-canvas);
 }
+.shell[data-top-titlebar] {
+  flex-direction: column;
+}
+.shellBody {
+  display: contents;
+}
+.shell[data-top-titlebar] .shellBody {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.windowTitlebar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: max(34px, var(--desktop-titlebar-height));
+  padding-left: max(8px, var(--desktop-titlebar-inset-left));
+  padding-right: max(8px, var(--desktop-titlebar-inset-right));
+  background: var(--sidebar);
+  color: var(--a13n-secondary);
+  app-region: drag;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.windowTitlebar button {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
 :global(html[data-titlebar]) {
   --desktop-titlebar-height: 44px;
   --desktop-titlebar-inset-left: 0px;
@@ -44,6 +75,9 @@
 .shell[data-inline-navigation] .desktopNavigation {
   margin-right: 9px;
 }
+.windowTitlebar .desktopNavigation {
+  gap: 2px;
+}
 .desktopTitlebar {
   flex: none;
   height: max(34px, var(--desktop-titlebar-height));
@@ -60,6 +94,9 @@
 :global(html[data-titlebar]) .sidebarHeader {
   padding-top: 10px;
   margin-bottom: 8px;
+}
+.shell[data-top-titlebar] .sidebarHeader {
+  padding-top: 2px;
 }
 :global(html[data-titlebar]) .brand {
   font-size: 16px;
