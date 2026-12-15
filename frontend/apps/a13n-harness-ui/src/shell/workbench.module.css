@@ -4,6 +4,21 @@
   overflow: hidden;
   background: var(--a13n-canvas);
 }
+/* Chromium updates titlebar-area-* as window controls move or resize. */
+@media (display-mode: window-controls-overlay) {
+  :global(html:not([data-desktop])) {
+    --desktop-titlebar-height: max(34px, env(titlebar-area-height, 34px));
+    --desktop-titlebar-inset-left: env(titlebar-area-x, 0px);
+    --desktop-titlebar-inset-right: calc(
+      100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)
+    );
+    --overlay-top: env(titlebar-area-y, 0px);
+    --overlay-bottom: calc(var(--overlay-top) + var(--desktop-titlebar-height));
+  }
+  :global(html:not([data-desktop]) [data-slot="toast-viewport"]) {
+    margin-top: var(--overlay-bottom);
+  }
+}
 .shell[data-top-titlebar] {
   flex-direction: column;
 }
@@ -22,6 +37,8 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  container-type: inline-size;
+  margin-top: var(--overlay-top, 0px);
   height: max(34px, var(--desktop-titlebar-height));
   padding-left: max(8px, var(--desktop-titlebar-inset-left));
   padding-right: max(8px, var(--desktop-titlebar-inset-right));
@@ -77,6 +94,12 @@
 }
 .windowTitlebar .desktopNavigation {
   gap: 2px;
+}
+/* Retain the sidebar toggle when caption controls leave little room. */
+@container (width < 100px) {
+  .windowTitlebar .desktopNavigation {
+    display: none;
+  }
 }
 .desktopTitlebar {
   flex: none;
@@ -752,7 +775,7 @@
   min-height: 100dvh;
   display: grid;
   place-items: center;
-  padding: max(24px, env(safe-area-inset-top))
+  padding: max(24px, env(safe-area-inset-top), var(--overlay-bottom, 0px))
     max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom))
     max(24px, env(safe-area-inset-left));
   background: var(--a13n-canvas);
@@ -797,7 +820,7 @@
   gap: 16px;
   overflow: hidden;
   max-width: 300px;
-  padding-top: max(24px, env(safe-area-inset-top));
+  padding-top: max(24px, env(safe-area-inset-top), var(--overlay-bottom, 0px));
   padding-bottom: max(24px, env(safe-area-inset-bottom));
   padding-left: max(16px, env(safe-area-inset-left));
   transition-property: opacity, translate;
@@ -822,7 +845,10 @@
 /* Center the 44px close button on the title row below the status bar. */
 .mobileNavigationClose {
   position: absolute;
-  top: calc(max(24px, env(safe-area-inset-top)) - 12px);
+  top: max(
+    calc(max(24px, env(safe-area-inset-top)) - 12px),
+    var(--overlay-bottom, 0px)
+  );
   right: 8px;
 }
 .mobileNavigationHeader {

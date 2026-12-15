@@ -1,4 +1,5 @@
-import { desktopPlatform, hasDesktopTitlebar } from "../platform";
+import { desktopPlatform, hasDesktopTitlebar, isDesktop } from "../platform";
+import { overlayDisplay } from "../page-lifecycle";
 import { DesktopNavigation } from "./desktop-navigation";
 import { useNotifications } from "./notifications";
 import {
@@ -384,8 +385,11 @@ function WorkbenchContent({
       ? activeSkin.logoUrl
       : undefined;
   const brandName = activeSkin?.title ?? "Harness";
-  const desktop = hasDesktopTitlebar();
-  const topBar = desktop && desktopPlatform() === "win32";
+  const overlay = useMediaQuery(overlayDisplay);
+  const topBar = isDesktop()
+    ? hasDesktopTitlebar() && desktopPlatform() === "win32"
+    : overlay;
+  const desktop = topBar || hasDesktopTitlebar();
   const inlineNavigation =
     desktop && !topBar && (sidebarCollapsed || mobileNavigation);
   const collapseControl = (

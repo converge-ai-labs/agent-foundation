@@ -996,6 +996,34 @@ it("distinguishes an unavailable listener from rejected credentials and automati
   }
 });
 
+it("moves navigation into the overlay without remounting the workbench", async () => {
+  await i18n.changeLanguage("en");
+  localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
+  const overlay = Object.assign(new EventTarget(), { matches: false });
+  const match = window.matchMedia;
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query === "(display-mode: window-controls-overlay)"
+      ? overlay
+      : match(query),
+  );
+  render(<BrowserApp />);
+  const sidebar = await screen.findByRole("complementary", {
+    name: "Workbench navigation",
+  });
+  const toggle = () =>
+    screen.getByRole("button", { name: "Collapse navigation" });
+  expect(sidebar.contains(toggle())).toBe(true);
+  for (const matches of [true, false]) {
+    act(() => {
+      overlay.matches = matches;
+      overlay.dispatchEvent(new Event("change"));
+    });
+    expect(sidebar.isConnected).toBe(true);
+    expect(sidebar.contains(toggle())).toBe(!matches);
+    expect(!!screen.queryByRole("button", { name: "Forward" })).toBe(matches);
+  }
+});
+
 it("consumes the fragment before all network requests and retains only an accepted key", async () => {
   window.history.replaceState(null, "", "/#api_key=generated%2Bkey&keep=yes");
   const fetcher = vi.fn((request: Request) => {

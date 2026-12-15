@@ -5,6 +5,13 @@
   display: flex;
   flex-direction: column;
 }
+.page::before {
+  content: "";
+  flex: none;
+  height: var(--overlay-bottom, 0px);
+  -webkit-app-region: drag;
+  app-region: drag;
+}
 .header {
   /* Equal side tracks keep the title on the true page center whatever the
      widths of the back link and the settings link. */

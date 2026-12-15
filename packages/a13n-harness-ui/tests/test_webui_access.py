@@ -115,6 +115,7 @@ async def test_install_assets_are_public_allowlisted_and_keep_deep_links(tmp_pat
             "display": "standalone",
             "name": "Harness UI",
         }
+        assert manifest["display_override"] == ["window-controls-overlay"]
         assert {(icon["sizes"], icon["purpose"]) for icon in manifest["icons"]} >= {
             ("192x192", "any"),
             ("512x512", "any"),

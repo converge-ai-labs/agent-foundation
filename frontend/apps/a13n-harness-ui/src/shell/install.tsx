@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Button } from "a13n-ui";
 import { useTranslation } from "../i18n";
+import { useStandalone } from "../page-lifecycle";
 import { Panel } from "./ui";
 import styles from "./workbench.module.css";
 
@@ -28,17 +29,11 @@ const InstallContext = createContext<Installation | null>(null);
 export function InstallProvider({ children }: { children: ReactNode }) {
   const prompt = useRef<InstallPrompt | null>(null);
   const [available, setAvailable] = useState(false);
-  const [standalone, setStandalone] = useState(false);
+  const standalone = useStandalone();
   const [installed, setInstalled] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    const display = window.matchMedia("(display-mode: standalone)");
-    const refresh = () =>
-      setStandalone(
-        display.matches ||
-          ("standalone" in navigator && navigator.standalone === true),
-      );
     const offer = (event: Event) => {
       if (!("prompt" in event) || typeof event.prompt !== "function") return;
       event.preventDefault();
@@ -52,12 +47,9 @@ export function InstallProvider({ children }: { children: ReactNode }) {
       setInstalled(true);
       setError("");
     };
-    refresh();
-    display.addEventListener("change", refresh);
     window.addEventListener("beforeinstallprompt", offer);
     window.addEventListener("appinstalled", installed);
     return () => {
-      display.removeEventListener("change", refresh);
       window.removeEventListener("beforeinstallprompt", offer);
       window.removeEventListener("appinstalled", installed);
     };
