@@ -128,6 +128,32 @@ async def test_envd_configuration_is_captured_on_app_start_without_launch(tmp_pa
         assert not (tmp_path / "data" / "runtimes" / "host").exists()
 
 
+async def test_envd_runtime_accepts_published_constructor_without_event_tag(tmp_path, monkeypatch):
+    from a13n_harness_ui import envd_runtime
+    from a13n_harness_ui.configuration.models import EnvdConfiguration
+
+    current_runtime = envd_runtime.LocalEnvdProviderRuntime
+
+    def published_runtime(*, executable, allocate_private_runtime, configuration):
+        return current_runtime(
+            executable=executable, allocate_private_runtime=allocate_private_runtime, configuration=configuration
+        )
+
+    monkeypatch.setattr(envd_runtime, "LocalEnvdProviderRuntime", published_runtime)
+    manager = envd_runtime.EnvdRuntimeManager(
+        settings=EnvdRuntimeSettings(),
+        runtime_parent=tmp_path / "runtimes",
+        configuration=EnvdConfiguration(computer_use=True),
+    )
+    monkeypatch.setattr(manager, "synthetic_event_tag", 123)
+    monkeypatch.setattr(manager, "resolve_executable", AsyncMock(return_value=tmp_path / "a13n-envd"))
+    try:
+        assert not (await manager.runtime(profile=_profile("environment-envd"))).configuration.computer_use
+        assert (await manager.runtime(profile=_profile("environment-desktop"))).configuration.computer_use
+    finally:
+        await manager.close()
+
+
 async def test_explicit_start_keeps_app_owned_runtime_and_stop_clears_it(tmp_path, monkeypatch):
     from a13n_harness_ui import envd_runtime
 

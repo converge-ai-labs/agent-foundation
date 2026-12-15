@@ -7,6 +7,7 @@ import sys
 from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from functools import partial
+from inspect import signature
 from pathlib import Path
 from typing import Literal
 
@@ -195,11 +196,16 @@ class EnvdRuntimeManager:
                 executable = await self.resolve_executable()
                 if self._parent is not None:
                     await to_thread.run_sync(partial(self._parent.mkdir, parents=True, exist_ok=True))
-                self._runtimes[key] = LocalEnvdProviderRuntime(
+                create = partial(
+                    LocalEnvdProviderRuntime,
                     executable=executable,
                     allocate_private_runtime=TemporaryLocalEnvdRuntimeAllocator(parent=self._parent),
                     configuration=launch,
-                    macos_event_user_data=self.synthetic_event_tag if launch.computer_use else None,
+                )
+                self._runtimes[key] = (
+                    create(macos_event_user_data=self.synthetic_event_tag)
+                    if launch.computer_use and "macos_event_user_data" in signature(LocalEnvdProviderRuntime).parameters
+                    else create()
                 )
             if monitored:
                 self._monitored_builtins.add(key)
