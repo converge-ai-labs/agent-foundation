@@ -8,6 +8,7 @@
 @import "./foot.css";
 @import "./plate.css";
 @import "./prose.css";
+@import "./attention.css";
 
 :root {
   --text: "Helvetica Neue", Helvetica, Arial, sans-serif;
