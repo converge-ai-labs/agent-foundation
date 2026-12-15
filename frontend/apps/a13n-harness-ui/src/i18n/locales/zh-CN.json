@@ -4648,7 +4648,7 @@
   "Live desktop frame": "实时桌面画面",
   "Waiting for the desktop frame…": "正在等待桌面画面…",
   "Start a session to preview your desktop.": "启动会话后即可预览桌面。",
-  "Start Live Computer to send instructions.": "启动电脑协作后即可发送指令。",
+  "Live Computer is not ready to send instructions.": "电脑协作尚未就绪，暂时无法发送指令。",
   "Interrupt": "打断",
   "Quick add Gemini Live (gemini-4-live)": "快速添加 Gemini Live（gemini-4-live）",
   "Live Computer": "电脑协作",

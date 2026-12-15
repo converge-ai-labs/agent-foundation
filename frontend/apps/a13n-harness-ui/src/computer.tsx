@@ -129,13 +129,27 @@ export function ComputerPage({
     if (canStart) session.start(selection);
   };
   const apply = (change: Partial<Selection>) => {
-    if (active) session.switch({ ...selection, ...change });
+    if (active) session.switch(change);
     if (change.target_id !== undefined) setSelectedTarget(change.target_id);
     if (change.mode !== undefined) setMode(change.mode);
     if (change.native_overlay !== undefined) setNative(change.native_overlay);
   };
   const submit = () => {
+    if (!active && (busy || !canStart)) return;
     const capture = draft.captureLocal();
+    let opening = false;
+    const complete = (sent: boolean) => {
+      try {
+        if (sent) {
+          draft.clear(capture, true);
+          setComposeError("");
+        }
+      } finally {
+        capture.doc.destroy();
+        capture.optionsDoc.destroy();
+      }
+    };
+    let sent = false;
     try {
       const text = capture.input.prompt.trim();
       if (!text) return;
@@ -145,16 +159,16 @@ export function ComputerPage({
         );
         return;
       }
-      if (!session.text(text)) return;
-      draft.clear(capture, true);
-      setComposeError("");
+      if (active) sent = session.text(text);
+      else opening = session.start(selection, { text, complete });
     } finally {
-      capture.doc.destroy();
-      capture.optionsDoc.destroy();
+      if (!opening) complete(sent);
     }
   };
-  const frame =
-    live.frame?.target_id === selection.target_id ? live.frame : null;
+  const { frame, overlay } = live;
+  const nativeStatus =
+    active && live.state?.native_requested ? live.state.native_overlay : null;
+  const composerReady = active || (!busy && !!canStart);
   return (
     <section className={styles.page}>
       <div className={styles.controlsArea}>
@@ -272,18 +286,31 @@ export function ComputerPage({
                 {t("Speaker")}
               </Button>
             </div>
-            {status.data?.native_overlay_available && (
-              <Button
-                size="sm"
-                variant={selection.native_overlay ? "secondary" : "ghost"}
-                aria-pressed={selection.native_overlay}
-                disabled={busy}
-                onClick={() =>
-                  apply({ native_overlay: !selection.native_overlay })
-                }
-              >
-                {t("Native overlay")}
-              </Button>
+            {(status.data?.native_overlay_available ||
+              live.state?.native_requested) && (
+              <div className={styles.cluster}>
+                <Button
+                  size="sm"
+                  variant={selection.native_overlay ? "secondary" : "ghost"}
+                  aria-pressed={selection.native_overlay}
+                  aria-describedby={
+                    nativeStatus !== null ? `${id}-native` : undefined
+                  }
+                  disabled={busy}
+                  onClick={() =>
+                    apply({ native_overlay: !selection.native_overlay })
+                  }
+                >
+                  {t("Native overlay")}
+                </Button>
+                {nativeStatus !== null && (
+                  <span id={`${id}-native`}>
+                    <StatusPill variant={nativeStatus ? "success" : "warning"}>
+                      {nativeStatus ? t("Active") : t("Unavailable")}
+                    </StatusPill>
+                  </span>
+                )}
+              </div>
             )}
             <div className={styles.actions}>
               {active && selection.mode === "control" && (
@@ -356,14 +383,7 @@ export function ComputerPage({
                     width={frame.width}
                     height={frame.height}
                   />
-                  <DesktopOverlay
-                    snapshot={
-                      !live.overlay?.target_id ||
-                      live.overlay.target_id === frame.target_id
-                        ? live.overlay
-                        : null
-                    }
-                  />
+                  <DesktopOverlay snapshot={overlay} />
                 </div>
               ) : (
                 <div className={styles.noFrame}>
@@ -403,14 +423,16 @@ export function ComputerPage({
                 textOnly
                 activity={{ state: "inactive" }}
                 runBlock={
-                  active
+                  composerReady || busy
                     ? null
                     : {
                         kind: "action_required",
-                        message: t("Start Live Computer to send instructions."),
+                        message: t(
+                          "Live Computer is not ready to send instructions.",
+                        ),
                       }
                 }
-                queuedInput={{ pending: false, locked: false, submit }}
+                queuedInput={{ pending: busy, locked: !composerReady, submit }}
                 profile={profile}
                 unauthorized={unauthorized}
                 reconcile={() => void status.refetch()}

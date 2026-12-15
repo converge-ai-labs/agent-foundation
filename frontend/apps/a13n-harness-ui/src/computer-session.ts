@@ -9,9 +9,9 @@ export type Selection = {
   mode: Mode;
   native_overlay: boolean;
 };
-type SessionState = {
+type Share = { target_id: string | null; share_epoch: number };
+type SessionState = Share & {
   mode: Mode;
-  target_id: string | null;
   yielded: boolean;
   native_overlay: boolean;
   native_requested: boolean;
@@ -19,8 +19,15 @@ type SessionState = {
   output_rate: number;
   audio_output: boolean;
 };
-type Frame = { jpeg: string; width: number; height: number; target_id: string };
-type Overlay = DesktopOverlaySnapshot & { target_id?: string | null };
+type Frame = Share & { jpeg: string; width: number; height: number };
+type Overlay = DesktopOverlaySnapshot & { target: Share | null };
+type Opening = { text: string; complete: (sent: boolean) => void };
+
+function sameShare(a: Share | null | undefined, b: Share | null): boolean {
+  return (
+    !!a && !!b && a.target_id === b.target_id && a.share_epoch === b.share_epoch
+  );
+}
 type Snapshot = {
   phase: "idle" | "starting" | "active" | "stopping";
   state: SessionState | null;
@@ -46,6 +53,7 @@ export class ComputerSession {
   private snapshot = initial;
   private listeners = new Set<() => void>();
   private socket?: WebSocket;
+  private opening?: Opening;
   private timer?: ReturnType<typeof setTimeout>;
   private display = new FocusDisplay();
   private mic?: AbortController;
@@ -72,14 +80,15 @@ export class ComputerSession {
     this.socket.send(JSON.stringify(value));
     return true;
   }
-  start(selection: Selection) {
-    if (this.socket) return;
-    this.display.reset();
-    this.update({ ...initial, phase: "starting" });
+  start(selection: Selection, opening?: Opening) {
+    if (this.socket) return false;
     const url = new URL("/api/computer/ws", window.location.origin);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url);
     this.socket = socket;
+    this.opening = opening;
+    this.display.reset();
+    this.update({ ...initial, phase: "starting" });
     socket.binaryType = "arraybuffer";
     socket.onopen = () => {
       if (this.socket !== socket) return;
@@ -97,9 +106,10 @@ export class ComputerSession {
         case "state": {
           const state = message as typeof message & SessionState;
           const previous = this.snapshot.state;
-          const changed = previous?.target_id !== state.target_id;
+          const changed = !sameShare(previous, state);
           const modeChanged = previous?.mode !== state.mode;
-          if (this.snapshot.phase === "starting") this.refresh();
+          const starting = this.snapshot.phase === "starting";
+          if (starting) this.refresh();
           clearTimeout(this.timer);
           if (this.snapshot.phase !== "stopping") {
             this.update({
@@ -108,17 +118,36 @@ export class ComputerSession {
               ...(changed ? { frame: null } : {}),
               ...(changed || modeChanged ? { overlay: null } : {}),
             });
+            if (starting && this.opening) {
+              const opening = this.opening;
+              this.opening = undefined;
+              let sent = false;
+              try {
+                sent = this.text(opening.text);
+              } finally {
+                opening.complete(sent);
+              }
+            }
           }
           break;
         }
-        case "preview":
-          this.update({ frame: (message as { frame?: Frame }).frame ?? null });
+        case "preview": {
+          const preview = message as typeof message &
+            Share & { frame: Frame | null };
+          const state = this.snapshot.state;
+          if (
+            sameShare(preview, state) &&
+            (preview.frame === null || sameShare(preview.frame, state))
+          )
+            this.update({ frame: preview.frame });
           break;
-        case "overlay":
-          this.update({
-            overlay: (message as { snapshot?: Overlay }).snapshot ?? null,
-          });
+        }
+        case "overlay": {
+          const overlay = (message as { snapshot?: Overlay }).snapshot;
+          if (overlay && sameShare(overlay.target, this.snapshot.state))
+            this.update({ overlay });
           break;
+        }
         case "interrupted":
           this.clearPlayback();
           break;
@@ -171,8 +200,9 @@ export class ComputerSession {
       });
       this.release();
     }, 60_000);
+    return true;
   }
-  switch(selection: Selection) {
+  switch(selection: Partial<Selection>) {
     this.send({ type: "switch", ...selection });
   }
   text(text: string) {
@@ -198,6 +228,9 @@ export class ComputerSession {
   release = () => {
     const socket = this.socket;
     this.socket = undefined;
+    const opening = this.opening;
+    this.opening = undefined;
+    opening?.complete(false);
     socket?.close();
     clearTimeout(this.timer);
     this.stopMic();

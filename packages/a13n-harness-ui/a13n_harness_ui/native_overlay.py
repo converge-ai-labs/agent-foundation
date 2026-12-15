@@ -8,7 +8,7 @@ import struct
 import sys
 from collections.abc import Mapping
 from contextlib import suppress
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Literal
 
 MAX_MESSAGE = 128 * 1024
 _HEADER = struct.Struct("!I")
@@ -49,15 +49,33 @@ async def _read_async(stream: asyncio.StreamReader) -> dict[str, Any]:
     return _decode(await stream.readexactly(length), length)
 
 
+NativeOverlayEvent = Literal["yield", "stop", "unavailable"]
+
+
 class NativeOverlay:
-    def __init__(self, process: asyncio.subprocess.Process) -> None:
+    def __init__(
+        self, process: asyncio.subprocess.Process, events: asyncio.Queue[tuple[NativeOverlay, NativeOverlayEvent]]
+    ) -> None:
         self._process = process
+        self._events = events
         self._reader: asyncio.Task[None] | None = None
+        self._unavailable: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
         self._closed = False
 
+    @property
+    def available(self) -> bool:
+        return not self._closed and self._unavailable is None
+
+    def report_unavailable(self) -> None:
+        if self.available:
+            # A render can hold the session's selection lock. Queue delivery must not wait for it.
+            self._unavailable = asyncio.create_task(self._events.put((self, "unavailable")))
+
     @classmethod
-    async def start(cls, synthetic_event_tag: int, events: asyncio.Queue[str]) -> NativeOverlay | None:
+    async def start(
+        cls, synthetic_event_tag: int, events: asyncio.Queue[tuple[NativeOverlay, NativeOverlayEvent]]
+    ) -> NativeOverlay | None:
         try:
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
@@ -69,14 +87,14 @@ class NativeOverlay:
             )
         except OSError:
             return None
-        overlay = cls(process)
+        overlay = cls(process, events)
         try:
             assert process.stdout is not None
             async with asyncio.timeout(3):
                 await overlay._write({"type": "start", "synthetic_event_tag": synthetic_event_tag})
                 ready = await _read_async(process.stdout)
             if ready.get("type") == "ready":
-                overlay._reader = asyncio.create_task(overlay._listen(events))
+                overlay._reader = asyncio.create_task(overlay._listen())
                 return overlay
         except (TimeoutError, EOFError, asyncio.IncompleteReadError, OSError, ValueError):
             pass
@@ -95,7 +113,7 @@ class NativeOverlay:
     async def update(
         self, *, mode: str, yielded: bool, target_id: str | None, overlay: Mapping[str, Any] | None
     ) -> bool:
-        if self._closed or self._process.returncode is not None:
+        if not self.available or self._process.returncode is not None:
             return False
         try:
             async with asyncio.timeout(1):
@@ -106,24 +124,27 @@ class NativeOverlay:
             return False
         return True
 
-    async def _listen(self, events: asyncio.Queue[str]) -> None:
+    async def _listen(self) -> None:
         assert self._process.stdout is not None
         try:
-            while not self._closed:
+            while self.available:
                 message = await _read_async(self._process.stdout)
-                if (kind := message.get("type")) in ("yield", "stop") and isinstance(kind, str):
-                    await events.put(kind)
+                kind = message.get("type")
+                if kind == "yield":
+                    await self._events.put((self, "yield"))
+                elif kind == "stop":
+                    await self._events.put((self, "stop"))
         except (EOFError, asyncio.IncompleteReadError, OSError, ValueError):
-            if not self._closed:
-                await events.put("unavailable")
+            self.report_unavailable()
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        if self._reader is not None:
-            self._reader.cancel()
-            await asyncio.gather(self._reader, return_exceptions=True)
+        tasks = tuple(task for task in (self._reader, self._unavailable) if task is not None)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if self._process.stdin is not None:
             self._process.stdin.close()
         if self._process.returncode is None:

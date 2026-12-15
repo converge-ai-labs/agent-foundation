@@ -4700,7 +4700,7 @@
   "Live desktop frame": "लाइव डेस्कटॉप फ़्रेम",
   "Waiting for the desktop frame…": "डेस्कटॉप फ़्रेम की प्रतीक्षा है…",
   "Start a session to preview your desktop.": "डेस्कटॉप देखने के लिए सत्र शुरू करें।",
-  "Start Live Computer to send instructions.": "निर्देश भेजने के लिए लाइव कंप्यूटर शुरू करें।",
+  "Live Computer is not ready to send instructions.": "लाइव कंप्यूटर अभी निर्देश भेजने के लिए तैयार नहीं है।",
   "Interrupt": "बीच में रोकें",
   "Quick add Gemini Live (gemini-4-live)": "Gemini Live (gemini-4-live) तुरंत जोड़ें",
   "Live Computer": "लाइव कंप्यूटर",

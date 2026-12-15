@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from typing import Annotated, Literal
@@ -15,14 +16,10 @@ from pydantic_ai.exceptions import AgentRunError, UserError
 from pydantic_ai.realtime import RealtimeError
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from a13n_harness_ui.computer import ComputerRun, ComputerSelection, ComputerService, ComputerStart
+from a13n_harness_ui.computer import ComputerRun, ComputerService, ComputerStart, ComputerSwitch
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.interactive_transport import InteractiveOutput, authenticate_interactive, receive_text
 from a13n_harness_ui.surfaces import SurfaceModel
-
-
-class Switch(ComputerSelection):
-    type: Literal["switch"]
 
 
 class Text(SurfaceModel):
@@ -39,10 +36,15 @@ class Control(SurfaceModel):
     type: Literal["yield", "stop"]
 
 
-_COMMAND = TypeAdapter(Annotated[Switch | Text | Interrupt | Control, Field(discriminator="type")])
+_COMMAND = TypeAdapter(Annotated[ComputerSwitch | Text | Interrupt | Control, Field(discriminator="type")])
 
 
-async def _run_commands(run: ComputerRun, messages: AsyncIterator[str | bytes], output: InteractiveOutput) -> None:
+async def _run_commands(
+    run: ComputerRun,
+    messages: AsyncIterator[str | bytes],
+    output: InteractiveOutput,
+    pending_audio: asyncio.Queue[bytes],
+) -> None:
     async for message in messages:
         if isinstance(message, bytes):
             if len(message) % 2 or len(message) > 64 * 1024:
@@ -54,18 +56,20 @@ async def _run_commands(run: ComputerRun, messages: AsyncIterator[str | bytes], 
             continue
         try:
             command = _COMMAND.validate_json(message)
-            if isinstance(command, Switch):
+            if isinstance(command, ComputerSwitch):
                 await run.configure(command)
-                await output.send_json(run.state())
+                await run.publish_state(output.send_json)
             elif isinstance(command, Text):
                 if command.text.strip():
                     await run.send_text(command.text)
             elif isinstance(command, Interrupt):
                 await run.stream.barge_in(played_bytes=command.played_bytes)
+                while not pending_audio.empty():
+                    pending_audio.get_nowait()
                 await output.send_json({"type": "interrupted"})
             elif command.type == "yield":
                 await run.yield_control()
-                await output.send_json(run.state())
+                await run.publish_state(output.send_json)
             else:
                 await run.stream.close()
                 return
@@ -78,25 +82,33 @@ async def _run_commands(run: ComputerRun, messages: AsyncIterator[str | bytes], 
 
 
 async def _run(session: ComputerRun, messages: AsyncIterator[str | bytes], output: InteractiveOutput) -> None:
+    pending_audio: asyncio.Queue[bytes] = asyncio.Queue(maxsize=16)
+
+    def emit_audio(frame: bytes) -> None:
+        with suppress(asyncio.QueueFull):
+            pending_audio.put_nowait(frame)
+
+    part_audio = session.audio_output and session.stream.relay_part_audio(emit_audio)
+
     async def audio() -> None:
-        async for frame in session.stream.stream_audio():
-            await output.send_binary(frame)
+        if part_audio:
+            while True:
+                await output.send_binary(await pending_audio.get())
+        else:
+            async for frame in session.stream.stream_audio():
+                await output.send_binary(frame)
 
     async def native() -> None:
         while True:
-            event = await session.native_events.get()
-            if event == "stop":
-                await session.stream.close()
-                return
-            if event == "unavailable":
-                await session.native_unavailable()
-            elif event == "yield":
-                await session.yield_control()
-            await output.send_json(session.state())
+            overlay, event = await session.native_events.get()
+            if await session.handle_native_event(overlay, event):
+                if event == "stop":
+                    return
+                await session.publish_state(output.send_json)
 
     async with create_task_group() as group:
-        await output.send_json(session.state())
-        group.start_soon(_run_commands, session, messages, output)
+        await session.publish_state(output.send_json)
+        group.start_soon(_run_commands, session, messages, output, pending_audio)
         group.start_soon(session.preview, output.send_json)
         group.start_soon(native)
         if session.audio_output:

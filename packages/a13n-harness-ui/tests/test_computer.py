@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import struct
+import sys
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
@@ -30,7 +31,10 @@ from a13n_harness.environment.models import (
 from a13n_harness.environment.operations import EnvironmentOperations
 from a13n_harness_ui import computer
 from a13n_harness_ui._native_overlay import InputGate
-from a13n_harness_ui.native_overlay import MAX_MESSAGE, pack_message, read_message
+from a13n_harness_ui.computer_models import realtime_model
+from a13n_harness_ui.configuration.models import ApiKeyAuthentication, ComputerConfiguration, ModelResource
+from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
+from a13n_harness_ui.native_overlay import MAX_MESSAGE, NativeOverlay, pack_message, read_message
 from a13n_harness_ui.setup import EnvironmentReadiness
 from pydantic_ai import BinaryAudio
 from pydantic_ai.realtime import RealtimeModel
@@ -51,6 +55,7 @@ from .protocol_test_support import listener_with_app
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 DISPLAY = ComputerTarget(target_id="display-one", name="Main display", width=640, height=480)
+SECOND_DISPLAY = DISPLAY.model_copy(update={"target_id": "display-two", "name": "Second display"})
 
 
 class DesktopFixture(EnvironmentConnector, EnvironmentExecution):
@@ -87,7 +92,7 @@ class DesktopFixture(EnvironmentConnector, EnvironmentExecution):
         pass
 
     async def describe(self):
-        return ComputerDescription(targets=(DISPLAY,), observe_ready=True, input_ready=True)
+        return ComputerDescription(targets=(DISPLAY, SECOND_DISPLAY), observe_ready=True, input_ready=True)
 
     async def observe(self, **_):
         raise AssertionError("Unexpected screenshot")
@@ -198,7 +203,7 @@ async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
             code="ready",
             message="Ready.",
         )
-        monkeypatch.setattr(app._envd, "desktop_readiness", lambda: (readiness, (DISPLAY,)))
+        monkeypatch.setattr(app._envd, "desktop_readiness", lambda: (readiness, (DISPLAY, SECOND_DISPLAY)))
         async with httpx.AsyncClient(base_url=http, headers={"Authorization": f"Bearer {key}"}) as client:
             response = await client.post("/api/computer/quick-model", json={})
             assert response.status_code == 200, response.text
@@ -217,7 +222,8 @@ async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
                 state = await receive_frame(socket, "state")
                 assert state["mode"] == "control" and not state["native_overlay"]
                 preview = await receive_frame(socket, "preview")
-                assert preview["frame"]["target_id"] == DISPLAY.target_id
+                assert preview["target_id"] == preview["frame"]["target_id"] == state["target_id"] == DISPLAY.target_id
+                assert preview["share_epoch"] == preview["frame"]["share_epoch"] == state["share_epoch"]
                 assert {"computer_batch", "computer_zoom", "overlay_set", "memory_file_view"} <= model.tools
                 assert all(
                     name.startswith(("computer_", "accessibility_", "overlay_", "memory_file_")) for name in model.tools
@@ -235,14 +241,29 @@ async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
                     socket, "overlay", predicate=lambda frame: bool(frame["snapshot"]["items"])
                 )
                 assert overlay["snapshot"]["items"][0]["id"] == "chart"
+                assert overlay["snapshot"]["target"] == {
+                    "mount": "environment-desktop",
+                    "target_id": state["target_id"],
+                    "share_epoch": state["share_epoch"],
+                }
                 await socket.send('{"type":"yield"}')
                 state = await receive_frame(socket, "state")
                 assert state["mode"] == "guide" and state["yielded"]
-                await model.connection.events.put(AudioDelta(b"\x02\x00" * 240))
+                await model.connection.events.put(AudioDelta(b"\x02\x00" * 240, item_id="interrupted"))
                 assert await receive_frame(socket, "binary") == b"\x02\x00" * 240
-                await model.connection.events.put(OutputTranscript("The chart is highlighted."))
-                await model.connection.events.put(ResponseDone())
-                await receive_frame(socket, "checkpoint")
+                await socket.send('{"type":"interrupt"}')
+                await receive_frame(socket, "interrupted")
+                model.connection.events.put_nowait(AudioDelta(b"\x03\x00" * 240, item_id="interrupted"))
+                model.connection.events.put_nowait(OutputTranscript("The chart is highlighted."))
+                model.connection.events.put_nowait(ResponseDone())
+                model.connection.events.put_nowait(AudioDelta(b"\x04\x00" * 240, item_id="next"))
+                async with asyncio.timeout(5):
+                    while True:
+                        frame = await socket.recv()
+                        if isinstance(frame, bytes):
+                            assert frame == b"\x04\x00" * 240
+                            break
+                        assert json.loads(frame)["type"] not in {"error", "failed"}
                 await socket.send('{"type":"stop"}')
                 await receive_frame(socket, "stopped")
                 assert any("Point out the chart." in str(text) for text in model.connection.texts)
@@ -283,6 +304,177 @@ async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
                     failure = json.loads(await socket.recv())
                 assert failure["type"] == "failed" and failure["code"] == "computer_revoked"
                 assert not pending.tools
+
+
+@pytest.mark.parametrize("failure", ["write", "eof"])
+async def test_native_loss_yields_and_inflight_switches_preserve_physical_takeover(tmp_path, monkeypatch, failure):
+    model = RealtimeFixture()
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(computer, "realtime_model", AsyncMock(return_value=(model, {})))
+    desktop = DesktopFixture()
+    monkeypatch.setattr(
+        computer,
+        "computer_workspace_mount",
+        AsyncMock(return_value=EnvironmentMount(desktop, desktop.descriptor.permissions)),
+    )
+    monkeypatch.setattr(computer.ComputerService, "_allows_native", lambda *_: True)
+    processes = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def spawn_helper(program, *args, **kwargs):
+        if args != ("-m", "a13n_harness_ui._native_overlay"):
+            return await spawn(program, *args, **kwargs)
+        process = await spawn(
+            sys.executable,
+            "-c",
+            'import sys; sys.stdout.buffer.write(b\'\\x00\\x00\\x00\\x10{\\"type\\":\\"ready\\"}\'); '
+            "sys.stdout.buffer.flush(); sys.stdin.buffer.read()",
+            **kwargs,
+        )
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn_helper)
+    first_overlay = asyncio.Future()
+    session = asyncio.Future()
+    arrived = asyncio.Event()
+    release = asyncio.Event()
+    configure = computer.ComputerRun.configure
+    publish_overlay = computer.ComputerRun._publish_overlay
+    update = NativeOverlay.update
+    native_snapshots = []
+    fail_update = False
+
+    async def intercept_configure(run, change):
+        if not session.done():
+            session.set_result(run)
+        if isinstance(change, computer.ComputerSwitch) and change.target_id == SECOND_DISPLAY.target_id:
+            arrived.set()
+            await release.wait()
+        await configure(run, change)
+
+    async def capture_overlay(run, source, send):
+        if source.payload.items and not first_overlay.done():
+            first_overlay.set_result(source)
+        await publish_overlay(run, source, send)
+
+    async def update_helper(helper, **kwargs):
+        native_snapshots.append(kwargs["overlay"])
+        return False if fail_update else await update(helper, **kwargs)
+
+    monkeypatch.setattr(computer.ComputerRun, "configure", intercept_configure)
+    monkeypatch.setattr(computer.ComputerRun, "_publish_overlay", capture_overlay)
+    monkeypatch.setattr(NativeOverlay, "update", update_helper)
+    path = tmp_path / "config.yaml"
+    root = 'schema_version: "1"\nenvd: {computer_use: true}\nwebui: {computer: {enabled: true}}\n'
+    path.write_text(root)
+    async with listener_with_app(tmp_path, configuration_path=path) as (http, ws, app):
+        readiness = EnvironmentReadiness(
+            profile_id="environment-desktop",
+            ready=True,
+            observe_ready=True,
+            input_ready=True,
+            code="ready",
+            message="Ready.",
+        )
+        monkeypatch.setattr(app._envd, "desktop_readiness", lambda: (readiness, (DISPLAY, SECOND_DISPLAY)))
+        monkeypatch.setattr(app._envd, "synthetic_event_tag", 91)
+        async with httpx.AsyncClient(base_url=http, headers={"Authorization": "Bearer test-only-key"}) as client:
+            (await client.post("/api/computer/quick-model", json={})).raise_for_status()
+            (
+                await client.put(
+                    "/api/configuration/sources/config.yaml",
+                    json={"content": root.replace("enabled: true", "enabled: true, model: model-gemini-4-live")},
+                )
+            ).raise_for_status()
+        async with connect(f"{ws}/api/computer/ws", origin=http) as socket, asyncio.timeout(15):
+            await socket.send('{"api_key":"test-only-key"}')
+            await socket.send('{"type":"start","mode":"control","target_id":"display-one"}')
+            first_state = await receive_frame(socket, "state")
+            assert first_state["mode"] == "control" and first_state["native_overlay"]
+            run = await session
+            helper = run._overlay
+            assert helper is not None
+            model.connection.events.put_nowait(
+                ToolCall(
+                    "call-first",
+                    tool_name="overlay_set",
+                    args='{"upsert":[{"kind":"point","id":"first","x":300,"y":450}]}',
+                )
+            )
+            await receive_frame(socket, "overlay", predicate=lambda frame: bool(frame["snapshot"]["items"]))
+            stale = await first_overlay
+            await socket.send('{"type":"switch","target_id":"display-two"}')
+            await arrived.wait()
+            await run.native_events.put((helper, "yield"))
+            assert (await receive_frame(socket, "state"))["yielded"]
+            release.set()
+            switched = await receive_frame(socket, "state", predicate=lambda frame: frame["target_id"] == "display-two")
+            assert switched["mode"] == "guide" and switched["yielded"]
+            await socket.send('{"type":"switch","native_overlay":false}')
+            retired = await receive_frame(socket, "state", predicate=lambda frame: not frame["native_requested"])
+            assert retired["mode"] == "guide" and retired["yielded"] and not retired["native_overlay"]
+            await socket.send('{"type":"switch","target_id":"display-one","native_overlay":true}')
+            reselected = await receive_frame(
+                socket, "state", predicate=lambda frame: frame["target_id"] == "display-one"
+            )
+            assert reselected["mode"] == "guide" and reselected["yielded"]
+            preview = await receive_frame(socket, "preview", predicate=lambda frame: frame["frame"] is not None)
+            assert (
+                preview["share_epoch"]
+                == reselected["share_epoch"]
+                > switched["share_epoch"]
+                > first_state["share_epoch"]
+            )
+            assert preview["target_id"] == "display-one"
+            native_snapshots.clear()
+            await run.stream.context.events.emit(stale)
+            model.connection.events.put_nowait(
+                ToolCall(
+                    "call-current",
+                    tool_name="overlay_set",
+                    args='{"upsert":[{"kind":"point","id":"current","x":300,"y":450}]}',
+                )
+            )
+            overlay = await receive_frame(socket, "overlay", predicate=lambda frame: bool(frame["snapshot"]["items"]))
+            assert overlay["snapshot"]["items"][0]["id"] == "current"
+            assert any(snapshot and snapshot["items"] for snapshot in native_snapshots)
+            assert all(
+                snapshot["target"]["share_epoch"] == reselected["share_epoch"]
+                for snapshot in native_snapshots
+                if snapshot
+            )
+            await run.native_events.put((helper, "unavailable"))  # A notification from the retired helper is stale.
+            await socket.send('{"type":"switch","mode":"control"}')
+            armed = await receive_frame(socket, "state")
+            assert armed["mode"] == "control" and not armed["yielded"] and armed["native_overlay"]
+            if failure == "write":
+                fail_update = True
+                await socket.send('{"type":"switch","native_overlay":true}')
+            else:
+                assert processes[-1].stdin is not None
+                processes[-1].stdin.close()
+            lost = await receive_frame(socket, "state", predicate=lambda frame: frame["mode"] == "guide")
+            assert lost["yielded"] and lost["native_requested"] and not lost["native_overlay"]
+            assert len(processes) == 2 and all(process.returncode is not None for process in processes)
+            await socket.send('{"type":"stop"}')
+            await receive_frame(socket, "stopped")
+
+
+async def test_realtime_model_uses_openai_voice_setting(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_OPENAI_KEY", "test-openai-key")
+    resource = ModelResource(
+        schema_version="1",
+        kind="model",
+        id="model-realtime",
+        name="Realtime",
+        route="openai:gpt-realtime",
+        authentication=ApiKeyAuthentication(kind="api_key", env="TEST_OPENAI_KEY"),
+    )
+    _, settings = await realtime_model(
+        resource, ComputerConfiguration(voice="marin"), ApiKeyStore(tmp_path / "auth.json")
+    )
+    assert settings == {"openai_voice": "marin"}
 
 
 def test_overlay_ipc_is_bounded_and_framed():

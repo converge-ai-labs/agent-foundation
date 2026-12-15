@@ -30,8 +30,18 @@ vi.mock("./conversations/composer", () => ({
     queuedInput,
   }: {
     runBlock: { message: string } | null;
-    queuedInput: { submit: () => void };
-  }) => runBlock?.message ?? <button onClick={queuedInput.submit}>Send</button>,
+    queuedInput: { pending: boolean; locked: boolean; submit: () => void };
+  }) => (
+    <>
+      {runBlock?.message}
+      <button
+        disabled={queuedInput.pending || queuedInput.locked}
+        onClick={queuedInput.submit}
+      >
+        Send
+      </button>
+    </>
+  ),
   useDraft: () => draft,
 }));
 
@@ -46,6 +56,23 @@ const target = {
   name: "Main display",
   width: 100,
   height: 100,
+};
+const secondTarget = {
+  ...target,
+  target_id: "display-2",
+  name: "Second display",
+};
+const state = {
+  type: "state",
+  mode: "guide",
+  target_id: target.target_id,
+  share_epoch: 0,
+  yielded: false,
+  native_overlay: false,
+  native_requested: false,
+  input_rate: 16000,
+  output_rate: 24000,
+  audio_output: true,
 };
 const calls = vi.fn();
 let inputReady: boolean;
@@ -104,7 +131,7 @@ beforeEach(() => {
                   macos_settings: true,
                   installed: true,
                   phase: "idle",
-                  desktop_targets: [target],
+                  desktop_targets: [target, secondTarget],
                   readiness: [
                     {
                       profile_id: "environment-desktop",
@@ -170,10 +197,13 @@ it("unlocks Guide without input permission and starts text-first with a live ove
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
-  expect(
-    screen.getByText("Start Live Computer to send instructions."),
-  ).toBeTruthy();
-  fireEvent.click(start);
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  const prompt = draft.doc.getText("text");
+  prompt.insert(0, "Point out the chart.");
+  expect(send.disabled).toBe(false);
+  fireEvent.click(send);
+  expect(send.disabled).toBe(true);
+  expect(prompt.toString()).toBe("Point out the chart.");
   const socket = Socket.current!;
   act(() => socket.onopen?.());
   expect(socket.send.mock.calls.map(([json]) => JSON.parse(json))).toEqual([
@@ -186,20 +216,19 @@ it("unlocks Guide without input permission and starts text-first with a live ove
     },
   ]);
   act(() => {
+    prompt.insert(prompt.length, " Unsaved edit.");
+    socket.receive({ ...state, yielded: true, native_requested: true });
+    socket.receive({ ...state, yielded: true, native_requested: true });
     socket.receive({
-      type: "state",
-      target_id: "display-1",
-      mode: "guide",
-      yielded: true,
-      input_rate: 16000,
-      output_rate: 24000,
-      audio_output: true,
+      type: "preview",
+      target_id: target.target_id,
+      share_epoch: 0,
+      frame: { ...target, share_epoch: 0, jpeg: "AAAA" },
     });
-    socket.receive({ type: "preview", frame: { ...target, jpeg: "AAAA" } });
     socket.receive({
       type: "overlay",
       snapshot: {
-        target_id: "display-1",
+        target: { target_id: target.target_id, share_epoch: 0 },
         items: [
           {
             id: "hint",
@@ -213,20 +242,130 @@ it("unlocks Guide without input permission and starts text-first with a live ove
     });
   });
   expect(screen.getByText("Yielded")).toBeTruthy();
-  const prompt = draft.doc.getText("text");
-  prompt.insert(0, "Point out the chart.");
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  expect(socket.send).toHaveBeenLastCalledWith(
-    '{"type":"text","text":"Point out the chart."}',
-  );
-  expect(prompt.toString()).toBe("");
+  const textFrames = socket.send.mock.calls
+    .map(([json]) => JSON.parse(json))
+    .filter((message) => message.type === "text");
+  expect(textFrames).toEqual([{ type: "text", text: "Point out the chart." }]);
+  expect(prompt.toString()).toBe(" Unsaved edit.");
   expect(screen.getByAltText("Live desktop frame")).toBeTruthy();
   expect(screen.getByText("Select this panel")).toBeTruthy();
   expect(
     screen.getByRole("button", { name: "Mic" }).getAttribute("aria-pressed"),
   ).toBe("false");
+  expect(screen.getByText("Unavailable")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Native overlay" }));
+  expect(socket.send).toHaveBeenLastCalledWith(
+    '{"type":"switch","native_overlay":false}',
+  );
+  fireEvent.change(screen.getByLabelText("Display"), {
+    target: { value: secondTarget.target_id },
+  });
+  expect(socket.send).toHaveBeenLastCalledWith(
+    '{"type":"switch","target_id":"display-2"}',
+  );
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   expect(socket.send).toHaveBeenLastCalledWith('{"type":"stop"}');
+});
+
+it("keeps the draft after a failed start and does not replay it after a manual restart", async () => {
+  mount(
+    "/computer",
+    <ComputerPage
+      profile={{ display_name: "Tester", color: "" }}
+      unauthorized={vi.fn()}
+    />,
+  );
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  expect(send.disabled).toBe(true);
+  const prompt = draft.doc.getText("text");
+  prompt.insert(0, "Keep this draft.");
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  const failed = Socket.current!;
+  act(() => {
+    failed.onopen?.();
+    failed.receive({ type: "failed", message: "Could not start." });
+  });
+  expect(prompt.toString()).toBe("Keep this draft.");
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  const retry = Socket.current!;
+  expect(retry).not.toBe(failed);
+  act(() => {
+    retry.onopen?.();
+    retry.receive(state);
+  });
+  expect(retry.send.mock.calls).toHaveLength(2);
+  expect(prompt.toString()).toBe("Keep this draft.");
+  fireEvent.click(send);
+  expect(retry.send).toHaveBeenLastCalledWith(
+    '{"type":"text","text":"Keep this draft."}',
+  );
+  expect(prompt.toString()).toBe("");
+});
+
+it("drops preview and nested overlay frames from earlier shares of the same display", async () => {
+  mount(
+    "/computer",
+    <ComputerPage
+      profile={{ display_name: "Tester", color: "" }}
+      unauthorized={vi.fn()}
+    />,
+  );
+  const start = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "Start",
+  });
+  await waitFor(() => expect(start.disabled).toBe(false));
+  fireEvent.click(start);
+  const socket = Socket.current!;
+  const preview = (epoch: number, jpeg: string) => ({
+    type: "preview",
+    target_id: target.target_id,
+    share_epoch: epoch,
+    frame: { ...target, share_epoch: epoch, jpeg },
+  });
+  const overlay = (
+    epoch: number,
+    text: string,
+    target_id = target.target_id,
+  ) => ({
+    type: "overlay",
+    snapshot: {
+      target: { target_id, share_epoch: epoch },
+      items: [{ id: "mark", kind: "label", x: 100, y: 200, text }],
+    },
+  });
+  act(() => {
+    socket.onopen?.();
+    socket.receive(state);
+    socket.receive(preview(0, "AAAA"));
+    socket.receive(overlay(0, "First share"));
+  });
+  expect(screen.getByText("First share")).toBeTruthy();
+  act(() => {
+    socket.receive({
+      ...state,
+      target_id: secondTarget.target_id,
+      share_epoch: 1,
+    });
+    socket.receive({ ...state, share_epoch: 2 });
+    socket.receive(preview(2, "BBBB"));
+    socket.receive(overlay(2, "Current share"));
+    socket.receive(preview(0, "AAAA"));
+    socket.receive({ ...preview(2, "AAAA"), frame: preview(0, "AAAA").frame });
+    socket.receive(overlay(0, "Stale overlay"));
+    socket.receive(overlay(2, "Wrong display", secondTarget.target_id));
+    socket.receive({
+      type: "preview",
+      ...{ target_id: target.target_id, share_epoch: 0 },
+      frame: null,
+    });
+  });
+  expect(screen.getByAltText("Live desktop frame").getAttribute("src")).toBe(
+    "data:image/jpeg;base64,BBBB",
+  );
+  expect(screen.getByText("Current share")).toBeTruthy();
+  expect(screen.queryByText("Stale overlay")).toBeNull();
+  expect(screen.queryByText("Wrong display")).toBeNull();
 });
 
 it("updates a single root draft and selects the quick-added Model in Computer settings", async () => {

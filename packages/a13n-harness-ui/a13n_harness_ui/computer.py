@@ -50,7 +50,7 @@ from a13n_harness_ui.environment_runtime import computer_workspace_mount
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.memory import MemoryScope
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
-from a13n_harness_ui.native_overlay import NativeOverlay
+from a13n_harness_ui.native_overlay import NativeOverlay, NativeOverlayEvent
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import publish_continuation, remove_continuation
 from a13n_harness_ui.storage.contracts import COMPUTER_THREAD_ID, Continuation, Thread
@@ -86,6 +86,13 @@ class ComputerSelection(SurfaceModel):
 
 class ComputerStart(ComputerSelection):
     type: Literal["start"]
+
+
+class ComputerSwitch(SurfaceModel):
+    type: Literal["switch"]
+    target_id: str | None = Field(default=None, min_length=1, max_length=256)
+    mode: LiveDesktopMode | None = None
+    native_overlay: bool | None = None
 
 
 def computer_capabilities(config: ComputerConfiguration, configuration_root: Path):
@@ -300,7 +307,7 @@ class ComputerService:
                 async with asyncio.timeout(30):
                     await stream.__aenter__()
                 try:
-                    await run.configure(selection, initial=True)
+                    await run.configure(selection)
                     yield run
                 finally:
                     with CancelScope(shield=True):
@@ -342,6 +349,8 @@ class ComputerRun:
         self._synthetic_event_tag = synthetic_event_tag
         self._first_head = thread.continuation
         self._selection_lock = asyncio.Lock()
+        self._publication_lock = asyncio.Lock()
+        self._published_share: tuple[JsonValue, JsonValue] | None = None
         self._overlay: NativeOverlay | None = None
         self._native_wanted = False
         self._snapshot: dict[str, JsonValue] | None = None
@@ -351,28 +360,40 @@ class ComputerRun:
         self.output_rate = output_rate
         self.audio_output = audio_output
         self.yielded = False
-        self.native_events: asyncio.Queue[str] = asyncio.Queue(maxsize=4)
+        self.native_events: asyncio.Queue[tuple[NativeOverlay, NativeOverlayEvent]] = asyncio.Queue(maxsize=4)
 
     def state(self) -> dict[str, JsonValue]:
         assert self.stream.desktop is not None
-        config = self.stream.desktop.config
+        desktop = self.stream.desktop
         return {
             "type": "state",
-            "mode": config.mode,
-            "target_id": config.target_id,
+            "mode": desktop.config.mode,
+            "target_id": desktop.target_id,
+            "share_epoch": desktop.share_epoch,
             "yielded": self.yielded,
-            "native_overlay": self._overlay is not None,
+            "native_overlay": self._overlay is not None and self._overlay.available,
             "native_requested": self._native_wanted,
             "input_rate": self.input_rate,
             "output_rate": self.output_rate,
             "audio_output": self.audio_output,
         }
 
-    async def configure(self, selection: ComputerSelection, *, initial: bool = False) -> None:
+    async def configure(self, change: ComputerSelection | ComputerSwitch) -> None:
         async with self._selection_lock:
-            self._check_target(selection)
             assert self.stream.desktop is not None
-            prior = self.stream.desktop.config
+            desktop = self.stream.desktop
+            prior = desktop.config
+            if isinstance(change, ComputerSwitch):
+                selection = ComputerSelection(
+                    target_id=change.target_id if "target_id" in change.model_fields_set else prior.target_id,
+                    mode=change.mode or prior.mode,
+                    native_overlay=self._native_wanted if change.native_overlay is None else change.native_overlay,
+                )
+                initial = False
+            else:
+                selection = change
+                initial = True
+            self._check_target(selection)
             description = await self.stream.context.environment.computer.describe(alias=DESKTOP_MOUNT)
             if not description.observe_ready or (selection.mode == "control" and not description.input_ready):
                 raise HarnessUiError(
@@ -383,18 +404,28 @@ class ComputerRun:
             ):
                 raise HarnessUiError("The selected display is no longer available.", code="computer_target_missing")
             if not initial:
-                await self.stream.desktop.switch(selection.desktop())
+                await desktop.switch(selection.desktop())
             if initial or selection.target_id != prior.target_id or selection.mode != prior.mode:
                 self._snapshot = None
-            if selection.mode == "control":
+            if change.mode == "control":
                 self.yielded = False
             self._native_wanted = selection.native_overlay
-            if selection.native_overlay and self._allows_native() and self._synthetic_event_tag is not None:
-                if self._overlay is None:
-                    self._overlay = await NativeOverlay.start(self._synthetic_event_tag, self.native_events)
-            else:
-                await self.close_overlay()
-            await self.render_overlay()
+            overlay = self._overlay
+            if overlay is not None:
+                if selection.native_overlay and not self._allows_native():
+                    overlay.report_unavailable()
+                elif not selection.native_overlay and overlay.available:
+                    await self.close_overlay()
+            elif (
+                selection.native_overlay
+                and self._synthetic_event_tag is not None
+                and (initial or change.native_overlay is True or change.mode == "control")
+                and self._allows_native()
+            ):
+                self._overlay = await NativeOverlay.start(self._synthetic_event_tag, self.native_events)
+                if self._overlay is None and desktop.config.mode == "control":
+                    await self._yield_control()
+            await self._render_overlay()
 
     async def send_text(self, text: str) -> None:
         await self.stream.context.events.emit(
@@ -402,32 +433,96 @@ class ComputerRun:
         )
         await self.stream.send(text, respond=True)
 
+    async def _yield_control(self) -> None:
+        assert self.stream.desktop is not None
+        await self.stream.desktop.yield_control()
+        self.yielded = True
+        self._snapshot = None
+
     async def yield_control(self) -> None:
         async with self._selection_lock:
-            assert self.stream.desktop is not None
-            await self.stream.desktop.yield_control()
-            self.yielded = True
-            self._snapshot = None
-            await self.render_overlay()
+            await self._yield_control()
+            await self._render_overlay()
 
-    async def native_unavailable(self) -> None:
-        await self.close_overlay()
-        if self.state()["mode"] == "control":
-            await self.yield_control()
+    async def handle_native_event(self, overlay: NativeOverlay, event: NativeOverlayEvent) -> bool:
+        async with self._selection_lock:
+            if overlay is not self._overlay:
+                return False
+            if event == "stop":
+                await self.stream.close()
+            elif event == "yield":
+                await self._yield_control()
+                await self._render_overlay()
+            else:
+                assert self.stream.desktop is not None
+                if self.stream.desktop.config.mode == "control":
+                    await self._yield_control()
+                self._overlay = None
+        if event == "unavailable":
+            with CancelScope(shield=True):
+                await overlay.close()
+        return True
 
     async def close_overlay(self) -> None:
         overlay, self._overlay = self._overlay, None
         if overlay is not None:
             await overlay.close()
 
-    async def render_overlay(self) -> None:
-        if self._overlay is not None:
+    def _matches_share(self, snapshot: dict[str, JsonValue]) -> bool:
+        assert self.stream.desktop is not None
+        target = snapshot.get("target")
+        return (
+            isinstance(target, dict)
+            and target.get("mount") == DESKTOP_MOUNT
+            and target.get("target_id") == self.stream.desktop.target_id
+            and target.get("share_epoch") == self.stream.desktop.share_epoch
+        )
+
+    async def _render_overlay(self) -> None:
+        overlay = self._overlay
+        if overlay is not None and overlay.available:
             assert self.stream.desktop is not None
-            config = self.stream.desktop.config
-            if not await self._overlay.update(
-                mode=config.mode, yielded=self.yielded, target_id=config.target_id, overlay=self._snapshot
+            desktop = self.stream.desktop
+            snapshot = self._snapshot
+            if not await overlay.update(
+                mode=desktop.config.mode,
+                yielded=self.yielded,
+                target_id=desktop.target_id,
+                overlay=snapshot if snapshot is not None and self._matches_share(snapshot) else None,
             ):
-                await self.close_overlay()
+                overlay.report_unavailable()
+
+    async def _send_state(
+        self,
+        send: Callable[[dict[str, JsonValue]], Awaitable[None]],
+        state: dict[str, JsonValue],
+        *,
+        force: bool = False,
+    ) -> None:
+        share = (state["target_id"], state["share_epoch"])
+        if force or share != self._published_share:
+            await send(state)
+            self._published_share = share
+
+    async def publish_state(self, send: Callable[[dict[str, JsonValue]], Awaitable[None]]) -> None:
+        async with self._publication_lock:
+            await self._send_state(send, self.state(), force=True)
+
+    async def _publish_overlay(
+        self, source: DesktopOverlayEvent, send: Callable[[dict[str, JsonValue]], Awaitable[None]]
+    ) -> None:
+        snapshot = asdict(source.payload)
+        snapshot["items"] = [item.model_dump(mode="json") for item in source.payload.items]
+        snapshot = cast(dict[str, JsonValue], snapshot)
+        async with self._publication_lock:
+            # Switching can itself emit a Harness overlay event. Do not make its consumer wait for the selection lock.
+            if not self._matches_share(snapshot):
+                return
+            self._snapshot = snapshot
+            await self._render_overlay()
+            if self._snapshot is snapshot and self._matches_share(snapshot):
+                await self._send_state(send, self.state())
+                await send({"type": "overlay", "snapshot": snapshot})
 
     async def observe(self, send: Callable[[dict[str, JsonValue]], Awaitable[None]]) -> None:
         async for event in self.stream:
@@ -436,11 +531,7 @@ class ComputerRun:
             if isinstance(event, HarnessEvent):
                 source = event.event
                 if isinstance(source, DesktopOverlayEvent):
-                    snapshot = asdict(source.payload)
-                    snapshot["items"] = [item.model_dump(mode="json") for item in source.payload.items]
-                    self._snapshot = cast(dict[str, JsonValue], snapshot)
-                    await send({"type": "overlay", "snapshot": self._snapshot})
-                    await self.render_overlay()
+                    await self._publish_overlay(source, send)
                 if isinstance(source, RealtimeTurnCompleteEvent):
                     await self.checkpoint(completed=True)
                     await send({"type": "checkpoint"})
@@ -455,25 +546,37 @@ class ComputerRun:
 
     async def preview(self, send: Callable[[dict[str, JsonValue]], Awaitable[None]]) -> None:
         assert self.stream.desktop is not None
+        desktop = self.stream.desktop
         previous = None
         while True:
-            frame = await self.stream.desktop.wait_for_preview(previous)
-            if frame is previous:
+            if await desktop.wait_for_preview(previous) is previous:
                 return
-            previous = frame
-            await send(
-                {
-                    "type": "preview",
-                    "frame": None
-                    if frame is None
-                    else {
-                        "target_id": frame.target_id,
-                        "width": frame.width,
-                        "height": frame.height,
-                        "jpeg": base64.b64encode(frame.jpeg).decode("ascii"),
-                    },
-                }
-            )
+            async with self._publication_lock:
+                frame = desktop.latest_preview
+                state = self.state()
+                if frame is previous:
+                    continue
+                previous = frame
+                target_id, share_epoch = state["target_id"], state["share_epoch"]
+                if frame is not None and (frame.target_id != target_id or frame.share_epoch != share_epoch):
+                    continue
+                await self._send_state(send, state)
+                await send(
+                    {
+                        "type": "preview",
+                        "target_id": target_id,
+                        "share_epoch": share_epoch,
+                        "frame": None
+                        if frame is None
+                        else {
+                            "target_id": frame.target_id,
+                            "share_epoch": frame.share_epoch,
+                            "width": frame.width,
+                            "height": frame.height,
+                            "jpeg": base64.b64encode(frame.jpeg).decode("ascii"),
+                        },
+                    }
+                )
 
     async def checkpoint(self, *, completed: bool) -> None:
         if not self._display_dirty:

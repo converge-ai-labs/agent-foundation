@@ -5692,7 +5692,7 @@ export interface components {
              * Source Kind
              * @enum {string}
              */
-            source_kind: "agent" | "markdown" | "memory" | "live" | "bot" | "dynamic" | "acp_agent" | "app";
+            source_kind: "agent" | "markdown" | "memory" | "live" | "computer" | "bot" | "dynamic" | "acp_agent" | "app";
             /** Source Id */
             source_id: string;
             /** Base Agent Id */

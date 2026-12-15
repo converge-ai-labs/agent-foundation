@@ -4700,7 +4700,7 @@
   "Live desktop frame": "Live desktop frame",
   "Waiting for the desktop frame…": "Waiting for the desktop frame…",
   "Start a session to preview your desktop.": "Start a session to preview your desktop.",
-  "Start Live Computer to send instructions.": "Start Live Computer to send instructions.",
+  "Live Computer is not ready to send instructions.": "Live Computer is not ready to send instructions.",
   "Interrupt": "Interrupt",
   "Quick add Gemini Live (gemini-4-live)": "Quick add Gemini Live (gemini-4-live)",
   "Live Computer": "Live Computer",

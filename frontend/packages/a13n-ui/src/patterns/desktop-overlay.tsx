@@ -33,7 +33,11 @@ function Label({
   y,
   text,
   color,
-}: Position & { text: string; color: string }) {
+  cursor = false,
+}: Position & { text: string; color: string; cursor?: boolean }) {
+  const horizontal = x > 750 ? "calc(-100% - 8px)" : cursor ? "14px" : "0px";
+  // Near the top, leave the cursor badge's row free when both marks share an anchor.
+  const vertical = cursor ? "16px" : y < 70 ? "42px" : "calc(-100% - 8px)";
   return (
     <span
       className="absolute max-w-[70%] truncate rounded-md px-1.5 py-0.5 text-xs font-medium leading-4 shadow-sm"
@@ -42,7 +46,7 @@ function Label({
         color: "var(--a13n-text)",
         background: "var(--a13n-elevated)",
         boxShadow: `0 0 0 1px ${color}`,
-        transform: `translate(${x > 750 ? "calc(-100% - 8px)" : "8px"}, ${y > 880 ? "calc(-100% - 8px)" : "8px"})`,
+        transform: `translate(${horizontal}, ${vertical})`,
       }}
     >
       {text}
@@ -163,7 +167,7 @@ export function DesktopOverlay({
               strokeWidth="1.25"
             />
           </svg>
-          <Label {...cursor} text={cursor.action} color={tones.accent} />
+          <Label {...cursor} text={cursor.action} color={tones.accent} cursor />
         </>
       )}
     </div>

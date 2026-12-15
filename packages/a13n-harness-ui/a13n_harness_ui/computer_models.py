@@ -5,13 +5,8 @@ from __future__ import annotations
 import os
 from typing import Literal, cast
 
-from a13n_harness.providers.model.realtime import google_live_profile
 from pydantic import Field, SecretStr
-from pydantic_ai.providers.google import GoogleProvider
-from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.realtime import RealtimeModel, RealtimeModelSettings
-from pydantic_ai.realtime.google import GoogleRealtimeModel
-from pydantic_ai.realtime.openai import OpenAIRealtimeModel
 
 from a13n_harness_ui.configuration.models import ApiKeyAuthentication, ComputerConfiguration, ModelResource, ResourceId
 from a13n_harness_ui.errors import HarnessUiError
@@ -79,6 +74,10 @@ async def realtime_model(
     if base_url is not None and not isinstance(base_url, str):
         raise HarnessUiError("Invalid Model base URL.", code="model_reconstruction_failed")
     if choice.provider == "google":
+        from a13n_harness.providers.model.realtime import google_live_profile
+        from pydantic_ai.providers.google import GoogleProvider
+        from pydantic_ai.realtime.google import GoogleRealtimeModel
+
         level = config.thinking.upper()
         thinking = cast(RealtimeModelSettings, {"google_thinking_config": {"thinking_level": level}})
         profile = google_live_profile(name, thinking)
@@ -88,7 +87,8 @@ async def realtime_model(
         return GoogleRealtimeModel(
             name, provider=GoogleProvider(api_key=key, base_url=base_url), profile=profile
         ), settings
-    settings = {"voice": config.voice} if config.voice else {}
-    return OpenAIRealtimeModel(name, provider=OpenAIProvider(api_key=key, base_url=base_url)), cast(
-        RealtimeModelSettings, settings
-    )
+    from pydantic_ai.providers.openai import OpenAIProvider
+    from pydantic_ai.realtime.openai import OpenAIRealtimeModel, OpenAIRealtimeModelSettings
+
+    openai_settings: OpenAIRealtimeModelSettings = {"openai_voice": config.voice} if config.voice else {}
+    return OpenAIRealtimeModel(name, provider=OpenAIProvider(api_key=key, base_url=base_url)), openai_settings
