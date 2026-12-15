@@ -280,21 +280,28 @@ async def test_frame_delivery_scope_distinguishes_skipped_sent_and_failed_frames
     entered = asyncio.Queue()
     completed = asyncio.Queue()
     sending = asyncio.Queue()
+    suppressed = asyncio.Event()
     release = asyncio.Event()
-    allowed = iter([False, True, True])
+    attempts = iter([(False, False), (True, True), (True, False), (True, False)])
 
     @asynccontextmanager
     async def frame_delivery():
-        admitted = next(allowed)
+        admitted, suppress_failure = next(attempts)
         entered.put_nowait(admitted)
-        yield admitted
-        if admitted:
-            completed.put_nowait(True)
+        try:
+            yield admitted
+        except EnvironmentError:
+            if not suppress_failure:
+                raise
+            suppressed.set()
+        else:
+            if admitted:
+                completed.put_nowait(True)
 
     async def send(content):
         if isinstance(content, BinaryImage):
             sending.put_nowait(content.data)
-            if content.data == b"failed":
+            if content.data in (b"suppressed", b"failed"):
                 raise EnvironmentError("Send failed", code="send_failed")
             await release.wait()
         return await original_send(content)
@@ -311,6 +318,14 @@ async def test_frame_delivery_scope_distinguishes_skipped_sent_and_failed_frames
         computer.frames.put_nowait((b"skipped", (640, 480)))
         assert await entered.get() is False
         assert sending.empty() and completed.empty()
+        assert desktop._binding.dimensions is None
+        computer.frames.put_nowait((b"suppressed", (640, 480)))
+        assert await entered.get() is True
+        assert await sending.get() == b"suppressed"
+        await suppressed.wait()
+        assert desktop.error is None
+        assert desktop._binding.dimensions is None
+        assert completed.empty()
         computer.frames.put_nowait((b"sent", (640, 480)))
         assert await entered.get() is True
         assert await sending.get() == b"sent"
@@ -318,6 +333,7 @@ async def test_frame_delivery_scope_distinguishes_skipped_sent_and_failed_frames
         release.set()
         assert await completed.get() is True
         assert (await _image(model)).data == b"sent"
+        assert desktop._binding.dimensions == (640, 480)
         latest = desktop.latest_preview
         computer.frames.put_nowait((b"failed", (640, 480)))
         assert await entered.get() is True
@@ -713,11 +729,55 @@ async def test_overlay_emits_replacement_state_and_pointer_cursor():
         and item.event.kind == "a13n.desktop.overlay"
     ]
     assert [snapshot.revision for snapshot in snapshots] == list(range(1, len(snapshots) + 1))
-    assert [[item.id for item in snap.items] for snap in snapshots] == [[], ["a"], ["b"], ["b"], [], ["a"], [], []]
-    cursor = snapshots[3].virtual_cursor
+    assert [[item.id for item in snap.items] for snap in snapshots] == [[], [], ["a"], ["b"], ["b"], [], ["a"], [], []]
+    cursor = snapshots[4].virtual_cursor
     assert (cursor.x, cursor.y, cursor.action) == (500, 200, "move")
-    assert snapshots[3].target.target_id == "display-one"
+    assert snapshots[4].target.target_id == "display-one"
     assert snapshots[-1].virtual_cursor is None
+
+
+async def test_overlay_without_capture_binds_share_and_rejects_updates_until_resume():
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=False)
+    stream = _executable(overlay=True).live(
+        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig(mount="desktop")
+    )
+    async with stream, asyncio.timeout(5):
+        collect = asyncio.create_task(_collect(stream))
+        desktop = stream.desktop
+        assert desktop is not None and not desktop.media_policy.enabled
+        before = desktop.share_epoch
+
+        async def draw(item_id):
+            args = json.dumps({"upsert": [{"id": item_id, "kind": "point", "x": 100, "y": 200}]})
+            return json.loads((await _call(model, "overlay_set", args, call_id=item_id)).output)
+
+        assert (await draw("before"))["ok"]
+        await desktop.pause()
+        assert not (await draw("paused"))["ok"]
+        await desktop.resume()
+        after = desktop.share_epoch
+        assert after > before
+        assert (await draw("resumed"))["ok"]
+        await stream.close()
+        events = await collect
+
+    assert not computer.open_targets
+    snapshots = [
+        item.event.payload
+        for item in events
+        if isinstance(item, HarnessEvent)
+        and isinstance(item.event, CapabilityEvent)
+        and item.event.kind == "a13n.desktop.overlay"
+    ]
+    assert [(snap.target.mount, snap.target.share_epoch, [item.id for item in snap.items]) for snap in snapshots] == [
+        ("desktop", before, []),
+        ("desktop", before, ["before"]),
+        ("desktop", before, []),
+        ("desktop", after, []),
+        ("desktop", after, ["resumed"]),
+        ("desktop", after, []),
+    ]
 
 
 async def test_native_tool_call_dispatches_batch_with_typed_steps():

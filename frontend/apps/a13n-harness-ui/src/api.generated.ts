@@ -6266,6 +6266,11 @@ export interface components {
             /** Google Key Source */
             google_key_source?: string | null;
             /**
+             * Harness Available
+             * @default true
+             */
+            harness_available?: boolean;
+            /**
              * Native Overlay Available
              * @default false
              */

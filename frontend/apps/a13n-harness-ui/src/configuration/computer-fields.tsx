@@ -64,6 +64,8 @@ export function ComputerFields({
     },
   });
   const selected = String(get("model") ?? "");
+  const enabled = get("enabled") === true;
+  const runtimeUnavailable = computer.data?.harness_available === false;
   const models = computer.data?.models ?? [];
   const detected = computer.data?.google_key_source;
   const quickAvailable =
@@ -75,13 +77,18 @@ export function ComputerFields({
         <SettingsRow
           controlId={`${id}-enabled`}
           label={t("Enable Live Computer")}
-          description={t(
-            "Adds Computer to the workbench and enables desktop sharing in the same draft.",
-          )}
+          description={
+            runtimeUnavailable
+              ? t("Live Computer requires an updated a13n-harness runtime.")
+              : t(
+                  "Adds Computer to the workbench and enables desktop sharing in the same draft.",
+                )
+          }
         >
           <Switch
             id={`${id}-enabled`}
-            checked={get("enabled") === true}
+            checked={enabled}
+            disabled={runtimeUnavailable && !enabled}
             onCheckedChange={(value) => set("enabled", value)}
           />
         </SettingsRow>

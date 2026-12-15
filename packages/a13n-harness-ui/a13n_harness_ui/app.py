@@ -1530,6 +1530,12 @@ class HarnessUiApp:
         async with self._operation():
             return source_view(await self._configurations.current(), self._require_configuration_path(), relative_path)
 
+    def _validate_configuration_edit(self, candidate: LoadedHarnessUiConfiguration, *, relative_path: str) -> None:
+        self._configurations.validate(candidate)
+        # The source validator permits only the root file or an immediate resource path.
+        if "/" not in relative_path:
+            self.computer.validate_configuration(candidate.document.webui.computer)
+
     async def validate_configuration(
         self, *, relative_path: str, request: ResourceMutationRequest
     ) -> ConfigurationValidation:
@@ -1538,7 +1544,7 @@ class HarnessUiApp:
                 self._require_configuration_path(),
                 relative_path,
                 request,
-                validate_candidate=self._configurations.validate,
+                validate_candidate=partial(self._validate_configuration_edit, relative_path=relative_path),
                 content_plugin_root=self._content_plugin_root,
             )
             return ConfigurationValidation(candidate_digest=candidate.source_digest)
@@ -1555,7 +1561,7 @@ class HarnessUiApp:
                 path,
                 relative_path,
                 request,
-                validate_candidate=self._configurations.validate,
+                validate_candidate=partial(self._validate_configuration_edit, relative_path=relative_path),
                 content_plugin_root=self._content_plugin_root,
             )
             return await self._accept_mutation(result)

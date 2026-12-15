@@ -77,6 +77,7 @@ const state = {
 const calls = vi.fn();
 let inputReady: boolean;
 let observeReady: boolean;
+let harnessAvailable: boolean | undefined;
 let draft: ThreadDraft;
 
 class Socket {
@@ -100,6 +101,7 @@ class Socket {
 beforeEach(() => {
   inputReady = false;
   observeReady = true;
+  harnessAvailable = undefined;
   draft = new ThreadDraft();
   calls.mockClear();
   Socket.current = undefined;
@@ -119,6 +121,7 @@ beforeEach(() => {
               has_thread: false,
               active: false,
               configuration: { enabled: true, model: model.id },
+              harness_available: harnessAvailable,
               models: [model],
               google_key_source: "GEMINI_API_KEY",
             }
@@ -367,6 +370,50 @@ it("drops preview and nested overlay frames from earlier shares of the same disp
   expect(screen.queryByText("Stale overlay")).toBeNull();
   expect(screen.queryByText("Wrong display")).toBeNull();
 });
+
+it("does not start the workbench on an unavailable Harness, even when desktop permissions are ready", async () => {
+  harnessAvailable = false;
+  inputReady = true;
+  mount(
+    "/computer",
+    <ComputerPage
+      profile={{ display_name: "Tester", color: "" }}
+      unauthorized={vi.fn()}
+    />,
+  );
+  await screen.findByText(
+    "Live Computer requires an updated a13n-harness runtime.",
+  );
+  const start = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Start",
+  });
+  expect(start.disabled).toBe(true);
+  fireEvent.click(start);
+  expect(Socket.current).toBeUndefined();
+  expect(screen.queryByText("Desktop preview")).toBeNull();
+});
+
+it.each([false, true])(
+  "keeps Computer settings disable-only on an unavailable Harness (enabled=%s)",
+  async (enabled) => {
+    harnessAvailable = false;
+    function Draft() {
+      const [source, set] = useState(
+        `schema_version: "1"\nwebui: {computer: {enabled: ${enabled}}}\n`,
+      );
+      return <ComputerFields source={source} onChange={set} />;
+    }
+    mount("/settings/computer", <Draft />);
+    await screen.findByText(
+      "Live Computer requires an updated a13n-harness runtime.",
+    );
+    const toggle = screen.getByRole("switch", { name: "Enable Live Computer" });
+    expect(toggle.getAttribute("aria-disabled") === "true").toBe(!enabled);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+  },
+);
 
 it("updates a single root draft and selects the quick-added Model in Computer settings", async () => {
   function Draft() {

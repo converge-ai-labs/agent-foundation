@@ -4694,6 +4694,7 @@
   "Starting Live Computer…": "लाइव कंप्यूटर शुरू हो रहा है…",
   "Stopping Live Computer…": "लाइव कंप्यूटर बंद हो रहा है…",
   "Live Computer is active in another tab.": "लाइव कंप्यूटर किसी दूसरे टैब में चल रहा है।",
+  "Live Computer requires an updated a13n-harness runtime.": "लाइव कंप्यूटर के लिए a13n-harness रनटाइम को अपडेट करें।",
   "Enable Live Computer in Computer settings to start a session.": "सत्र शुरू करने के लिए कंप्यूटर सेटिंग में लाइव कंप्यूटर चालू करें।",
   "Choose a realtime model in Computer settings to start.": "शुरू करने के लिए कंप्यूटर सेटिंग में कोई रियलटाइम मॉडल चुनें।",
   "Desktop preview": "डेस्कटॉप पूर्वावलोकन",
