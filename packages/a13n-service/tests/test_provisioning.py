@@ -112,7 +112,7 @@ async def test_docker_template_uses_the_reviewed_sandbox_release(runtime, tenant
     async with short_session(runtime.storage) as session:
         template = await session.get_one(EnvironmentTemplateRow, receipt.template_id)
         assert template.config["recipe"] == {
-            "image": "ghcr.io/converge-ai-labs/a13n-sandbox:0.8.5",
+            "image": "ghcr.io/converge-ai-labs/a13n-sandbox:0.10.0",
             "pull_policy": "if_missing",
         }
 
