@@ -69,12 +69,27 @@ def test_export_matches_service_http_and_existing_wire_models(monkeypatch: pytes
         "playback_end",
         "barge_in",
         "interrupted",
+        "desktop_overlay",
         "limit_warning",
         "ending",
         "draining",
         "sealed",
         "error",
     }
+    overlay = Draft202012Validator({"$defs": realtime["$defs"], **realtime["server_frames"]["desktop_overlay"]})
+    overlay.validate(
+        {
+            "type": "desktop_overlay",
+            "snapshot": {
+                "revision": 1,
+                "target": {"mount": "workspace", "target_id": None, "share_epoch": 0},
+                "items": [],
+                "virtual_cursor": None,
+                "ttl_ms": None,
+            },
+        }
+    )
+    assert not overlay.is_valid({"type": "desktop_overlay"})
     controls = {
         name: Draft202012Validator({"$defs": realtime["$defs"], **frame})
         for name, frame in realtime["client_frames"].items()
