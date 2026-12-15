@@ -1,3 +1,4 @@
+import pytest
 from a13n_harness.media_types import (
     audio_mime_for_extension,
     is_text_media_type,
@@ -34,3 +35,8 @@ def test_audio_mime_normalization_does_not_change_other_media_types() -> None:
         assert normalize_audio_media_type(media_type) == media_type
     assert audio_mime_for_extension(".WEBA") == "audio/webm"
     assert audio_mime_for_extension(".webm") is None
+
+
+@pytest.mark.parametrize("supplied,canonical", [("audio/m4a", "audio/mp4"), ("Audio/X-AAC; rate=48000", "audio/aac")])
+def test_audio_mime_aliases(supplied, canonical):
+    assert normalize_audio_media_type(supplied) == canonical

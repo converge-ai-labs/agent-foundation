@@ -21,6 +21,8 @@ NATIVE_AUDIO_MEDIA_TYPES = frozenset(_AUDIO_MEDIA_TYPES_BY_EXTENSION.values())
 _AUDIO_MEDIA_ALIASES = {
     "audio/x-wav": "audio/wav",
     "audio/mp3": "audio/mpeg",
+    "audio/m4a": "audio/mp4",
+    "audio/x-aac": "audio/aac",
     "audio/x-m4a": "audio/mp4",
     "audio/x-aiff": "audio/aiff",
     "audio/x-flac": "audio/flac",

@@ -154,13 +154,24 @@ def configured_price_entry(catalog: PricingCatalog, route: str) -> ModelPricingE
     return catalog.resolve(model, provider=pricing_provider(provider))
 
 
+_GOOGLE_URL_TRANSPORTS = frozenset({"google", "google-gla", "gemini"})
+_GOOGLE_MEDIA_TRANSPORTS = _GOOGLE_URL_TRANSPORTS | {"google-vertex", "google-cloud"}
+
+
+def _official_provider(provider: str) -> str:
+    if provider in _GOOGLE_MEDIA_TRANSPORTS:
+        return "google-gla"
+    catalog_provider = pricing_provider(provider)
+    return "grok" if catalog_provider == "x-ai" else catalog_provider
+
+
 def known_context_window(provider: str, model_id: str, base_url: str) -> int | None:
     """Read current official facts, then bundled pricing metadata; never fetch."""
     from a13n_harness.model_catalog import get_official_model_catalog
     from a13n_harness.pricing import get_default_pricing_catalog
 
     catalog_provider = pricing_provider(provider)
-    official_provider = {"google": "google-gla", "x-ai": "grok"}.get(catalog_provider, catalog_provider)
+    official_provider = _official_provider(provider)
     official = get_official_model_catalog().get(f"{official_provider}:{model_id}")
     if official is not None and official.characteristics.context_window_tokens is not None:
         return official.characteristics.context_window_tokens
@@ -173,7 +184,7 @@ def known_model_capabilities(route: str) -> frozenset[ModelCapability] | None:
     return characteristics.capabilities if characteristics is not None else None
 
 
-def known_model_characteristics(route: str) -> HarnessModelCharacteristics | None:
+def known_model_characteristics(route: str, *, identity: str | None = None) -> HarnessModelCharacteristics | None:
     """Materialize reviewed input facts for the selected transport, without I/O.
 
     Exact IDs remain case-sensitive, including behind custom base URLs. A URL
@@ -183,17 +194,10 @@ def known_model_characteristics(route: str) -> HarnessModelCharacteristics | Non
     from a13n_harness.model_catalog import get_official_model_catalog
     from a13n_harness.spec import HarnessModelCharacteristics, ModelCapability, UrlInputSupport
 
-    provider, _, model_id = route.partition(":")
-    catalog_provider = {
-        "openai-responses": "openai",
-        "openai-chat": "openai",
-        "openai-codex": "openai",
-        "openai-chatgpt": "openai",
-        "google": "google-gla",
-        "xai": "grok",
-    }.get(provider, provider)
-    catalog_key = f"{catalog_provider}:{model_id}"
-    if provider in {"openrouter", "vercel"}:
+    provider, _, actual_id = route.partition(":")
+    identity_provider, _, model_id = (identity or route).partition(":")
+    catalog_key = f"{_official_provider(identity_provider)}:{model_id}"
+    if identity_provider in {"openrouter", "vercel"}:
         publisher, _, upstream_id = model_id.partition("/")
         catalog_provider = {
             "openai": "openai",
@@ -216,25 +220,25 @@ def known_model_characteristics(route: str) -> HarnessModelCharacteristics | Non
             "anthropic/claude-sonnet-4.5": "anthropic:claude-sonnet-4-5",
         }.get(model_id, f"{catalog_provider}:{upstream_id}")
     entry = get_official_model_catalog().get(catalog_key)
-    if entry is None or "capabilities" not in entry.characteristics.model_fields_set:
+    known = entry.characteristics if entry is not None else None
+    # A model's catalog identity is not evidence that its serving transport
+    # implements the same file encoding or URL ingestion.
+    supported = {ModelCapability.IMAGE_UNDERSTANDING}
+    if provider in _GOOGLE_MEDIA_TRANSPORTS:
+        supported.update({ModelCapability.AUDIO_UNDERSTANDING, ModelCapability.VIDEO_UNDERSTANDING})
+    elif provider == "openai-chat" and catalog_key == f"openai:{actual_id}":
+        supported.add(ModelCapability.AUDIO_UNDERSTANDING)
+    capabilities = known.capabilities & supported if known is not None else frozenset()
+    if provider == "openrouter":
+        from a13n_harness.providers.model.openrouter import supports_catalog_audio
+
+        if supports_catalog_audio(actual_id):
+            capabilities |= {ModelCapability.AUDIO_UNDERSTANDING}
+    if not capabilities and (known is None or "capabilities" not in known.model_fields_set):
         return None
-    # Native URL facts are selected separately from binary input modalities.
-    # Compatible transports are reviewed for image input only. PDF remains a
-    # manual opt-in even when the source declares native document support.
-    supported = (
-        frozenset(
-            {
-                ModelCapability.IMAGE_UNDERSTANDING,
-                ModelCapability.AUDIO_UNDERSTANDING,
-                ModelCapability.VIDEO_UNDERSTANDING,
-            }
-        )
-        if provider in {"google", "google-gla"}
-        else frozenset({ModelCapability.IMAGE_UNDERSTANDING})
-    )
     return HarnessModelCharacteristics(
-        capabilities=entry.characteristics.capabilities & supported,
-        url_input=entry.characteristics.url_input if provider in {"google", "google-gla"} else UrlInputSupport(),
+        capabilities=capabilities,
+        url_input=known.url_input if known is not None and provider in _GOOGLE_URL_TRANSPORTS else UrlInputSupport(),
     )
 
 

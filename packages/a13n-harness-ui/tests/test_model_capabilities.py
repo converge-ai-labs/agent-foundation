@@ -12,6 +12,7 @@ from a13n_harness_ui.model_presets import known_model_capabilities
 pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 IMAGE = frozenset({ModelCapability.IMAGE_UNDERSTANDING})
+AUDIO = frozenset({ModelCapability.AUDIO_UNDERSTANDING})
 MEDIA = frozenset(
     {
         ModelCapability.IMAGE_UNDERSTANDING,
@@ -26,7 +27,24 @@ MEDIA = frozenset(
     [
         ("openai-responses:gpt-6.1-sol", IMAGE),
         ("google:gemini-2.5-pro", MEDIA),
-        ("openrouter:google/gemini-2.5-pro", IMAGE),
+        ("openrouter:google/gemini-2.5-pro", IMAGE | AUDIO),
+        ("openrouter:google/gemini-3.8-flash", IMAGE | AUDIO),
+        ("openrouter:mistralai/voxtral-small-24b-2507", AUDIO),
+        ("openrouter:qwen/qwen3.8-omni-flash", AUDIO),
+        ("openrouter:xiaomi/mimo-v2.6-pro", AUDIO),
+        ("openrouter:meta/muse-ember", AUDIO),
+        ("openrouter:openai/gpt-6.3-astra", IMAGE),
+        ("openrouter:openrouter/auto", None),
+        ("openrouter:openrouter/auto-beta", None),
+        ("openrouter:openrouter/auto-code", None),
+        ("openrouter:openrouter/auto:beta", None),
+        ("openrouter:google/gemini-2.5-pro:unknown-variant", None),
+        ("openrouter:custom", None),
+        ("openai-chat:gpt-audio-1.5", AUDIO),
+        ("openai:gpt-audio-1.5", frozenset()),
+        ("openai-responses:gpt-6.3-astra", IMAGE),
+        ("openai-codex:gpt-audio-1.5", frozenset()),
+        ("openai-chatgpt:gpt-audio-1.5", frozenset()),
         ("openrouter:openai/custom-gpt-5.4", None),
     ],
 )
@@ -119,3 +137,16 @@ def test_compatible_and_unknown_routes_never_inherit_native_youtube(route):
 
     inputs = known_model_characteristics(route)
     assert inputs is None or not inputs.url_input.video
+
+
+@pytest.mark.parametrize(
+    "provider,youtube",
+    [("google", True), ("google-gla", True), ("gemini", True), ("google-vertex", False), ("google-cloud", False)],
+)
+def test_gemini_media_and_youtube_follow_the_exact_transport(provider, youtube):
+    from a13n_harness_ui.model_presets import known_context_window, known_model_characteristics
+
+    inputs = known_model_characteristics(f"{provider}:gemini-2.5-pro")
+    assert inputs is not None and inputs.capabilities == MEDIA
+    assert bool(inputs.url_input.video) is youtube
+    assert known_context_window(provider, "gemini-4-neon", "") == 1048576

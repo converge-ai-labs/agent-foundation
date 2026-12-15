@@ -11,12 +11,15 @@ from dataclasses import dataclass
 from typing import cast
 
 from a13n_harness import ModelCapability
+from a13n_harness.media_profile import apply_media_profile
 from a13n_harness.pricing import ModelCostQuoteSource, PricingCatalog
 from a13n_harness.pricing import ModelPricingEntry as HarnessModelPricingEntry
+from a13n_harness.providers.model.apis import MODEL_APIS
 from a13n_harness.providers.model.definition import ModelProviderDefinition
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from pydantic import BaseModel, JsonValue
 from pydantic.experimental.missing_sentinel import MISSING
+from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.settings import ModelSettings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -180,6 +183,14 @@ async def duplicate_model(
             enabled=source.enabled,
         )
         return await _insert_model(session, actor, scope, copy, registry=registry, source=source)
+
+
+def transport_profile(config: ModelConfig, definition: ModelProviderDefinition) -> ModelProfile:
+    """Resolve a request transport's file limits without opening a provider connection."""
+    provider_profile = definition.model_profile(config.model_name) if definition.model_profile is not None else None
+    return MODEL_APIS[config.model_api].transport_media_profile(
+        apply_media_profile({}, config.characteristics.media_profile), provider_profile=provider_profile
+    )
 
 
 async def _insert_model(

@@ -23,14 +23,13 @@ from a13n_harness import FileUnderstandingPolicy, ModelCapability
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.image_formats import SUPPORTED_RASTER_IMAGE_MEDIA_TYPES
-from a13n_harness.media_profile import apply_media_profile, explicitly_unsupported, reader_supports_media
+from a13n_harness.media_profile import explicitly_unsupported, reader_supports_media
 from a13n_harness.media_types import (
     NATIVE_AUDIO_MEDIA_TYPES,
     NativeInputMediaKind,
     is_text_media_type,
     normalize_audio_media_type,
 )
-from a13n_harness.providers.model.apis import MODEL_APIS
 from a13n_harness.toolsets.file_media import media_source_byte_limit, native_media_kind
 from pydantic_ai.messages import (
     AudioMediaType,
@@ -52,7 +51,7 @@ from a13n_service.resources.agents import stored
 from a13n_service.resources.agents.schemas import AgentOverride
 from a13n_service.resources.assets.tables import AssetRow
 from a13n_service.resources.models.media import resolve_readers, workspace_media
-from a13n_service.resources.models.service import ResolvedModel, resolve_model
+from a13n_service.resources.models.service import ResolvedModel, resolve_model, transport_profile
 from a13n_service.runs import placement
 from a13n_service.runs.definitions import Definition
 from a13n_service.runs.schemas import AssetPart, MessagePayload
@@ -84,12 +83,7 @@ _REFUSED = frozenset(
 
 
 def _transport_profile(model: ResolvedModel, registry: Registry) -> ModelProfile:
-    config = model.config
-    definition = registry.get("model", model.provider.type)
-    provider_profile = definition.model_profile(config.model_name) if definition.model_profile is not None else None
-    return MODEL_APIS[config.model_api].transport_media_profile(
-        apply_media_profile({}, config.characteristics.media_profile), provider_profile=provider_profile
-    )
+    return transport_profile(model.config, registry.get("model", model.provider.type))
 
 
 @dataclass(frozen=True, slots=True)

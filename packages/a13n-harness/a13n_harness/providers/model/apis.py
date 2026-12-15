@@ -33,20 +33,25 @@ class ModelApi:
     def transport_media_profile(
         self, profile: ModelProfile, *, provider_profile: ModelProfile | None = None
     ) -> ModelProfile:
-        """Resolve audio profile fields and adapter file limits without opening a provider."""
+        """Resolve native audio/video profile fields and adapter file limits without opening a provider."""
         from pydantic_ai.models import _narrowed_file_input
 
         resolved: ModelProfile = {}
         if provider_profile is not None:
             if "supported_audio_media_types" in provider_profile:
                 resolved["supported_audio_media_types"] = provider_profile["supported_audio_media_types"]
-            if self.key != "openai.responses" and "supports_audio_file_input" in provider_profile:
+            if "supports_audio_file_input" in provider_profile:
                 resolved["supports_audio_file_input"] = provider_profile["supports_audio_file_input"]
-        if self.key == "openai.responses":
+            if "supports_video_input" in provider_profile:
+                resolved["supports_video_input"] = provider_profile["supports_video_input"]
+        if self.key in {"openai.responses", "bedrock_mantle.responses"}:
             resolved["supports_audio_file_input"] = bool(
                 (provider_profile or {}).get("openai_responses_supports_audio_input", False)
             )
         resolved.update(profile)
+        if self.key == "typesafe.system_one":
+            # DecisionModel's runtime profile rejects these inputs even with overrides.
+            resolved.update(supports_audio_file_input=False, supports_video_input=False)
 
         adapter: type[Model[Any]] = self._model_type
         if adapter._unsupported_file_inputs or adapter._supported_media_types:

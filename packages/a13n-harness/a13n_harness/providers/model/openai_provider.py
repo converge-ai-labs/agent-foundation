@@ -57,13 +57,19 @@ def compatible_definition(
     connection_probe: Callable[[ModelConnection[ProviderConfiguration, ApiKeyCredential]], ConnectionProbeRequest]
     | None = bearer_models_request,
 ) -> ModelProviderDefinition[ProviderConfiguration, ApiKeyCredential]:
+    def _vendor() -> type[Provider[AsyncOpenAI]]:
+        module, name = native_provider.rsplit(".", 1)
+        return cast("type[Provider[AsyncOpenAI]]", getattr(import_module(f"pydantic_ai.providers.{module}"), name))
+
+    def _model_profile(model_name: str) -> ModelProfile | None:
+        return _vendor().model_profile(model_name)
+
     def _build_provider(
         provider: ModelConnection[ProviderConfiguration, ApiKeyCredential],
         http_client: httpx2.AsyncClient,
         model_api: str,
     ) -> Provider[AsyncOpenAI]:
-        module, name = native_provider.rsplit(".", 1)
-        vendor = cast("type[Provider[AsyncOpenAI]]", getattr(import_module(f"pydantic_ai.providers.{module}"), name))
+        vendor = _vendor()
 
         class CompatibleProvider(ClientEndpointProvider, vendor):
             pass
@@ -81,9 +87,11 @@ def compatible_definition(
         build_provider=_build_provider,
         endpoint=endpoint,
         connection_probe=connection_probe,
+        model_profile=_model_profile,
     )
 
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
+    from pydantic_ai.profiles import ModelProfile
     from pydantic_ai.providers import Provider

@@ -948,3 +948,44 @@ async def test_models_round_trip_audio_input_policy_without_emitting_default(mod
     )
     assert patched.status_code == 200, patched.text
     assert "audio_input" not in patched.json()["config"]["characteristics"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "provider_type,provider_config,api,name,catalog_ref",
+    [
+        ("openrouter", {}, "openrouter.chat_completions", "openai/gpt-6.3-astra", None),
+        (
+            "cloudflare_ai_gateway",
+            {"account_id": "a" * 32},
+            "openai.chat_completions",
+            "google/gemini-3.8-flash",
+            {"provider": "cloudflare-ai-gateway", "model": "google/gemini-3.8-flash"},
+        ),
+    ],
+)
+async def test_model_writes_preserve_explicit_media_capabilities(
+    model_http, provider_type, provider_config, api, name, catalog_ref
+):
+    account = await provider(model_http, type=provider_type, config=provider_config)
+    characteristics = {
+        "capabilities": ["audio_understanding", "video_understanding"],
+        "audio_input": {"max_audio_bytes": 9999996},
+    }
+    body = manual(account["id"], "authored-media", model_name=name, model_api=api, characteristics=characteristics)
+    created = await post(model_http, "/models", {**body, "catalog_ref": catalog_ref})
+    saved = created["config"]["characteristics"]
+    assert saved["capabilities"] == characteristics["capabilities"]
+    assert saved["audio_input"] == characteristics["audio_input"]
+
+    url = f"{model_http.api}/models/{created['key']}"
+    current = await model_http.client.get(url)
+    patched = await model_http.client.patch(
+        url,
+        json={"config": {**created["config"], "characteristics": {"capabilities": ["audio_understanding"]}}},
+        headers={"If-Match": current.headers["ETag"]},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["config"]["characteristics"]["capabilities"] == ["audio_understanding"]
+    duplicate = await post(model_http, f"/models/{created['key']}/duplicate", {"key": "media-copy"})
+    assert duplicate["config"]["characteristics"] == patched.json()["config"]["characteristics"]
