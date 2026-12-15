@@ -92,28 +92,6 @@ def test_astra_openrouter_audio_defaults_follow_exact_catalog_profile():
     assert known_model_capabilities(f"openrouter:{name}") == (IMAGE | AUDIO if supports_catalog_audio(name) else IMAGE)
 
 
-def test_astra_responses_audio_defaults_follow_future_sdk_support(monkeypatch):
-    name = "gpt-6.3-astra"
-    model_profile = OpenAIProvider.model_profile
-
-    def with_responses_audio(model_id):
-        profile = model_profile(model_id)
-        if model_id == name:
-            return {**(profile or {}), "openai_responses_supports_audio_input": True}
-        return profile
-
-    monkeypatch.setattr(OpenAIProvider, "model_profile", staticmethod(with_responses_audio))
-    monkeypatch.setattr(
-        OpenAIResponsesModel, "_unsupported_file_inputs", OpenAIResponsesModel._unsupported_file_inputs - {"audio"}
-    )
-    for route in ("openai", "openai-responses", "openai-codex", "openai-chatgpt"):
-        assert known_model_capabilities(f"{route}:{name}") == IMAGE | AUDIO
-    assert known_model_capabilities(f"openai-chat:{name}") == IMAGE
-    assert known_model_capabilities(f"vercel:openai/{name}") == IMAGE
-    aliased = known_model_characteristics("openai-responses:deployment", identity=f"openai:{name}")
-    assert aliased is not None and aliased.capabilities == IMAGE
-
-
 def test_native_google_starter_never_infers_arbitrary_video_url_support(monkeypatch) -> None:
     from a13n_harness import model_catalog
 

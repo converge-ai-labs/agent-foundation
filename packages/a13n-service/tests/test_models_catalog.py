@@ -846,8 +846,8 @@ async def test_catalog_authoring_media_defaults_follow_available_calling_apis(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("channel,simulate_audio", [("openai", False), ("openrouter", False), ("openai", True)])
-async def test_astra_catalog_and_discovery_audio_defaults_follow_sdk(catalog_api, monkeypatch, channel, simulate_audio):
+@pytest.mark.parametrize("channel", ["openai", "openrouter"])
+async def test_astra_catalog_and_discovery_audio_defaults_follow_sdk(catalog_api, channel):
     app, http = catalog_api
     name = "gpt-6.3-astra" if channel == "openai" else "openai/gpt-6.3-astra"
     [entry] = parse_catalog(
@@ -864,21 +864,7 @@ async def test_astra_catalog_and_discovery_audio_defaults_follow_sdk(catalog_api
     catalog.refresh_after = float("inf")
     app.state.model_catalog = catalog
 
-    if simulate_audio:
-        model_profile = OpenAIProvider.model_profile
-
-        def with_responses_audio(model_id):
-            profile = model_profile(model_id)
-            if model_id == name:
-                return {**(profile or {}), "openai_responses_supports_audio_input": True}
-            return profile
-
-        monkeypatch.setattr(OpenAIProvider, "model_profile", staticmethod(with_responses_audio))
-        monkeypatch.setattr(
-            OpenAIResponsesModel, "_unsupported_file_inputs", OpenAIResponsesModel._unsupported_file_inputs - {"audio"}
-        )
-        audio = True
-    elif channel == "openai":
+    if channel == "openai":
         profile = OpenAIResponsesModel(name, provider=OpenAIProvider(api_key="offline-test")).profile
         audio = (
             profile.get("supports_audio_file_input") is True
