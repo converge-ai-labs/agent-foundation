@@ -240,3 +240,103 @@ it("routes ACP option invalidations to the matching active queries without prewa
     queries.clear();
   }
 });
+
+it("invalidates loaded ACP option caches on a post-reset summary open without retrying failed reads", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(JSON.stringify({ sources: [] }), {
+          headers: { "Content-Type": "application/json" },
+        }),
+    ),
+  );
+  let receive!: (event?: Schema<"SummaryInvalidation">) => void;
+  vi.spyOn(events, "watchSummary").mockImplementation(
+    (_transport, invalidate) => {
+      receive = invalidate;
+      return Object.assign(vi.fn(), { restart: vi.fn(), retry: vi.fn() });
+    },
+  );
+  const queries = new QueryClient({
+    defaultOptions: {
+      queries: { staleTime: Infinity, retry: false, retryOnMount: false },
+    },
+  });
+  const loaded = {
+    queryKey: ["thread", "loaded", "acp-options"],
+    queryFn: vi.fn(async () => []),
+  };
+  const idle = {
+    queryKey: ["thread", "idle", "acp-options"],
+    queryFn: vi.fn(async () => []),
+  };
+  const preview = {
+    queryKey: ["new-acp-options", "draft", "scope"],
+    queryFn: vi.fn(async () => ({})),
+  };
+  const failed = {
+    queryKey: ["thread", "failed", "acp-options"],
+    queryFn: vi.fn(async () => {
+      throw new Error("catalog unavailable");
+    }),
+  };
+  await queries.fetchQuery(loaded);
+  await queries.fetchQuery(idle);
+  await queries.fetchQuery(preview);
+  await expect(queries.fetchQuery(failed)).rejects.toThrow(
+    "catalog unavailable",
+  );
+  const observers = [
+    new QueryObserver(queries, loaded).subscribe(() => {}),
+    new QueryObserver(queries, preview).subscribe(() => {}),
+    new QueryObserver(queries, failed).subscribe(() => {}),
+  ];
+  const unauthorized = vi.fn();
+  const transport = createTransport("fixture", unauthorized);
+  const view = renderHook(
+    () =>
+      useLiveWorkbench(
+        { display_name: "Owner", color: "#2563eb" },
+        false,
+        unauthorized,
+      ),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queries}>
+          <TransportContext value={transport}>
+            <MemoryRouter>{children}</MemoryRouter>
+          </TransportContext>
+        </QueryClientProvider>
+      ),
+    },
+  );
+  try {
+    // Initial mount open does not refetch existing or failed ACP option queries.
+    await act(async () => {
+      receive();
+      await vi.advanceTimersByTimeAsync(216);
+    });
+    expect(loaded.queryFn).toHaveBeenCalledOnce();
+    expect(preview.queryFn).toHaveBeenCalledOnce();
+    expect(failed.queryFn).toHaveBeenCalledOnce();
+    expect(queries.getQueryState(idle.queryKey)?.isInvalidated).toBe(false);
+
+    // A subsequent non-resumed open after reset invalidates loaded caches only.
+    await act(async () => {
+      receive();
+      await vi.advanceTimersByTimeAsync(216);
+    });
+    expect(loaded.queryFn).toHaveBeenCalledTimes(2);
+    expect(preview.queryFn).toHaveBeenCalledTimes(2);
+    expect(idle.queryFn).toHaveBeenCalledOnce();
+    expect(queries.getQueryState(idle.queryKey)?.isInvalidated).toBe(true);
+    expect(failed.queryFn).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    for (const stop of observers) stop();
+    transport.close();
+    queries.clear();
+  }
+});

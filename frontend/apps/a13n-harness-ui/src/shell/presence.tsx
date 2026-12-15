@@ -132,7 +132,10 @@ export function useLiveWorkbench(
 
   useEffect(() => {
     if (transport.shareId) return;
+    let summaryOpened = false;
     const reconcile = new SummaryReconcile((events) => {
+      const resetAfterOpen = summaryOpened;
+      summaryOpened = true;
       const requests: RefreshRequest[] = [];
       const acpInvalidations: ((query: Query) => boolean)[] = [];
       const refresh = (matches: (query: Query) => boolean) =>
@@ -280,13 +283,26 @@ export function useLiveWorkbench(
         } else {
           // Open/reset reconcile all observations. Configuration changes do not
           // invalidate native files, and routine execution never reaches here.
-          refresh((query) =>
-            event
-              ? query.queryKey[0] !== "native"
-              : query.queryKey[2] !== "acp-options" &&
+          if (event) {
+            refresh((query) => query.queryKey[0] !== "native");
+          } else {
+            refresh(
+              (query) =>
+                query.queryKey[2] !== "acp-options" &&
                 query.queryKey[0] !== "acp-agent-options" &&
                 query.queryKey[0] !== "new-acp-options",
-          );
+            );
+            if (resetAfterOpen) {
+              acpInvalidations.push((query) => {
+                const [kind, , section] = query.queryKey;
+                const isAcp =
+                  (kind === "thread" && section === "acp-options") ||
+                  kind === "acp-agent-options" ||
+                  kind === "new-acp-options";
+                return isAcp && query.state.status === "success";
+              });
+            }
+          }
         }
       };
       if (events) events.forEach(reconcileEvent);

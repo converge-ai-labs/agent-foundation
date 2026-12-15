@@ -523,6 +523,7 @@ it.each([
     const knownUnselected =
       source === "reconnect from a known unselected model";
     let saved = knownUnselected ? "" : "a";
+    let mode = "code";
     let failCatalog = false;
     let detailReads = 0;
     let optionReads = 0;
@@ -542,6 +543,15 @@ it.each([
     ];
     const options = (value: string) => [
       { id: "model", name: "Model", value, choices },
+      {
+        id: "mode",
+        name: "Mode",
+        value: mode,
+        choices: [
+          { value: "code", name: "Code" },
+          { value: "plan", name: "Plan" },
+        ],
+      },
     ];
     vi.mocked(fetch).mockImplementation(async (input) => {
       const request = input as Request;
@@ -628,10 +638,24 @@ it.each([
             },
           }),
         );
+      const threadNotice = (sequence: number) =>
+        act(() =>
+          summary.receive({
+            kind: "invalidation",
+            resume_cursor: `epoch:${sequence}`,
+            event: {
+              kind: "thread",
+              epoch: "epoch",
+              sequence,
+              thread_id: "external",
+            },
+          }),
+        );
       const refreshDetail = async (sequence: number) => {
         const previousReads = detailReads;
         now += 1000;
-        reconnect(sequence);
+        if (source === "failed option read") reconnect(sequence);
+        else threadNotice(sequence);
         await waitFor(() => expect(detailReads).toBeGreaterThan(previousReads));
       };
       await userEvent.setup({ pointerEventsCheck: 0 }).click(picker);
@@ -676,6 +700,19 @@ it.each([
       }
       await waitFor(() => expect(picker.textContent).toContain("Live Model B"));
       expect(optionReads).toBe(source === "failed option read" ? 3 : 2);
+      if (source === "reconnect") {
+        // A summary reset followed by a non-resumed open reconciles even non-model options.
+        mode = "plan";
+        act(() => summary.receive({ kind: "reset", reason: "epoch_changed" }));
+        await waitFor(() =>
+          expect(
+            within(screen.getByRole("button", { name: "Mode" })).getByText(
+              "Plan",
+            ),
+          ).toBeTruthy(),
+        );
+        expect(optionReads).toBe(3);
+      }
     } finally {
       releaseOldRead();
     }
