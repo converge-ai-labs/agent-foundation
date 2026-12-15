@@ -65,7 +65,6 @@ from a13n_harness.model_context import (
     _project_model_context,
 )
 from a13n_harness.plugins import PluginRunExchange
-from a13n_harness.providers.model.realtime import live_desktop_media_policy, prepare_live_desktop_settings
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.state import HarnessState
 from a13n_harness.tools._output import _render_tool_return
@@ -431,10 +430,13 @@ class HarnessLiveStream(HarnessRunStream[None]):
             usage_limits=usage_limits,
         )
         self._live_model = model
-        self.desktop = LiveDesktopController(desktop, live_desktop_media_policy(model)) if desktop is not None else None
-        self._live_model_settings = deepcopy(
-            prepare_live_desktop_settings(model, model_settings) if desktop is not None else model_settings
-        )
+        self.desktop: LiveDesktopController | None = None
+        if desktop is not None:
+            from a13n_harness.providers.model.realtime import live_desktop_media_policy, prepare_live_desktop_settings
+
+            self.desktop = LiveDesktopController(desktop, live_desktop_media_policy(model))
+            model_settings = prepare_live_desktop_settings(model, model_settings)
+        self._live_model_settings = deepcopy(model_settings)
         self._audio_retention: AudioRetention = audio_retention
         self._retain_images_max = (
             (0 if self.desktop is not None and self.desktop.media_policy.enabled else 100)
