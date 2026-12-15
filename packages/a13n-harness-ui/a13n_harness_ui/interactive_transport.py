@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hmac
+import json
 from collections.abc import Awaitable, Callable
 
 from anyio import Lock, fail_after
-from pydantic import Field, ValidationError
+from pydantic import Field, JsonValue, ValidationError
 from starlette.types import Message
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
@@ -31,12 +32,20 @@ class InteractiveOutput:
         )
 
     async def send(self, frame: SurfaceModel) -> None:
-        text = frame.model_dump_json()
+        await self._frame({"type": "websocket.send", "text": frame.model_dump_json()})
+
+    async def send_json(self, frame: dict[str, JsonValue]) -> None:
+        await self._frame({"type": "websocket.send", "text": json.dumps(frame, ensure_ascii=False)})
+
+    async def send_binary(self, frame: bytes) -> None:
+        await self._frame({"type": "websocket.send", "bytes": frame})
+
+    async def _frame(self, message: Message) -> None:
         with fail_after(10):
             async with self._lock:
                 if self.closed:
                     raise WebSocketDisconnect(code=1001)
-                await self._send({"type": "websocket.send", "text": text})
+                await self._send(message)
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
         with fail_after(10):

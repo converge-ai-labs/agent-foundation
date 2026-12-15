@@ -59,7 +59,7 @@ from a13n_harness_ui.schedules.models import ScheduleOrigin
 from a13n_harness_ui.schedules.repository import ScheduleRepository
 from a13n_harness_ui.shutdown import Shutdown
 from a13n_harness_ui.storage import ObjectRef, Thread, ThreadConfigurationMutation
-from a13n_harness_ui.storage.contracts import ThreadExecution, ThreadRunOutput
+from a13n_harness_ui.storage.contracts import COMPUTER_THREAD_ID, ThreadExecution, ThreadRunOutput
 from a13n_harness_ui.surfaces import (
     ContinuationSelectionView,
     DecisionDeadlineView,
@@ -747,6 +747,8 @@ class RootRunCoordinator:
         ingress: AppIngress | None = None,
         schedule_origin: ScheduleOrigin | None = None,
     ) -> RootRunReceipt:
+        if thread_id == COMPUTER_THREAD_ID:
+            raise RunCoordinationError("Use the Live Computer workbench.", code="computer_thread_reserved")
         if thread_id == BOT_THREAD_ID and not (human_input or bot_input):
             raise RunCoordinationError("Bot accepts only user, heartbeat or Connector input.", code="bot_wake_rejected")
         if (prompt is None) == (prepare_prompt is None):

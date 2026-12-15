@@ -215,20 +215,48 @@ async def test_custom_reinstall_fails_before_stopping_and_download(tmp_path, mon
     assert not (await manager.status()).preparing
 
 
-async def test_pending_configuration_blocks_restart_without_stopping(tmp_path, monkeypatch):
-    from a13n_harness_ui.errors import EnvironmentLifecycleError
-
+@pytest.mark.parametrize("shares", [True, False])
+async def test_saved_desktop_configuration_applies_without_host_restart(tmp_path, monkeypatch, shares):
     path = tmp_path / "config.yaml"
     path.write_text('schema_version: "1"\n')
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
-    async with open_harness_ui_app(settings, configuration_path=path) as app:
+    async with open_harness_ui_app(settings, configuration_path=path, share_computer=shares) as app:
         start = AsyncMock()
         monkeypatch.setattr(app._envd, "start", start)
         path.write_text('schema_version: "1"\nenvd: {computer_use: true}\n')
         await app.reload_configuration()
-        with pytest.raises(EnvironmentLifecycleError, match="Restart Harness UI"):
-            await app.restart_envd()
-        start.assert_not_awaited()
+        status = await app.envd_runtime_status()
+        assert status.computer_use is status.computer_use_allowed is shares
+        assert not status.restart_required
+        await app.restart_envd()
+        assert start.await_args.kwargs == {"restart": True, "reinstall": False}
+
+
+async def test_envd_hot_apply_retires_only_affected_daemons(tmp_path, monkeypatch):
+    from a13n_harness_ui.configuration.models import EnvdConfiguration
+    from a13n_harness_ui.envd_runtime import EnvdRuntimeManager
+    from a13n_harness_ui.setup import EnvironmentReadiness
+
+    manager = EnvdRuntimeManager(settings=EnvdRuntimeSettings(), runtime_parent=tmp_path / "runtimes")
+    monkeypatch.setattr(manager, "resolve_executable", AsyncMock(return_value=tmp_path / "a13n-envd"))
+    normal = await manager.runtime(profile=_profile("environment-envd"))
+    enabled = EnvdConfiguration(computer_use=True)
+    await manager.apply_configuration(enabled)
+    desktop = await manager.runtime(profile=_profile("environment-desktop"))
+    assert await manager.runtime(profile=_profile("environment-envd")) is normal
+    close_desktop = AsyncMock(wraps=desktop.close)
+    close_normal = AsyncMock(wraps=normal.close)
+    monkeypatch.setattr(desktop, "close", close_desktop)
+    monkeypatch.setattr(normal, "close", close_normal)
+    for name in ("environment-envd", "environment-desktop"):
+        manager.record_readiness(EnvironmentReadiness(profile_id=name, ready=True, code="ready", message="Ready"))
+    await manager.apply_configuration(None)
+    close_desktop.assert_awaited_once()
+    close_normal.assert_not_awaited()
+    assert [row.profile_id for row in (await manager.status()).readiness] == ["environment-envd"]
+    await manager.apply_configuration(EnvdConfiguration(executable=str(tmp_path / "a13n-envd")))
+    close_normal.assert_awaited_once()
+    assert not (await manager.status()).readiness
 
 
 @pytest.mark.parametrize("endpoint", ["restart", "reinstall"])

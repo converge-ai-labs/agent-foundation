@@ -86,6 +86,16 @@ class LiveAgentSource(StoredContract):
     id: Literal["live"] = "live"
 
 
+COMPUTER_THREAD_ID = "thread_computer"
+
+
+class ComputerAgentSource(StoredContract):
+    """Application-owned realtime desktop executor."""
+
+    kind: Literal["computer"] = "computer"
+    id: Literal["computer"] = "computer"
+
+
 class BotAgentSource(StoredContract):
     """Application-owned persistent assistant; not a selectable Agent resource."""
 
@@ -107,6 +117,7 @@ type AgentSource = (
     | MarkdownSubagentSource
     | MemoryAgentSource
     | LiveAgentSource
+    | ComputerAgentSource
     | BotAgentSource
     | DynamicAgentSource
 )

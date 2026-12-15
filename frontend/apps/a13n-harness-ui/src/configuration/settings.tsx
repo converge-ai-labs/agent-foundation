@@ -54,6 +54,7 @@ import {
 import { UpdateNotices, type UpdateNoticeState } from "./update-notices";
 import { DevicesSection } from "./devices";
 import { RuntimePage } from "./envd";
+import { DesktopRuntimeReadiness } from "./desktop-runtime-readiness";
 import { NotificationSettings } from "../shell/notifications";
 import type { Profile } from "../shell/presence";
 import layout from "./settings.module.css";
@@ -373,11 +374,28 @@ export function ChatsPage() {
   );
 }
 
-export function WorkspaceSettingsPage({ group }: { group: "chats" | "bot" }) {
+export function WorkspaceSettingsPage({
+  group,
+}: {
+  group: "chats" | "bot" | "computer";
+}) {
   const { t } = useTranslation();
   return (
     <div className={layout.collectionPage}>
-      <PageHeader title={group === "chats" ? t("Chats") : t("Bot")} />
+      <PageHeader
+        title={
+          group === "chats"
+            ? t("Chats")
+            : group === "bot"
+              ? t("Bot")
+              : t("Computer")
+        }
+      />
+      {group === "computer" && (
+        <div className={layout.formWidth}>
+          <DesktopRuntimeReadiness />
+        </div>
+      )}
       <WorkspaceOptions group={group} />
     </div>
   );

@@ -12,6 +12,8 @@ import { useAppRegistry } from "../app-plugins/registry";
 import { useAppSkin } from "../app-plugins/skins";
 import { BotComposerProvider, BotNavigation, BotPage, useBot } from "../bot";
 import { BOT_THREAD_ID } from "../bot-identity";
+import { ComputerPage } from "../computer";
+import { COMPUTER_THREAD_ID } from "../computer-status";
 import { useTranslation } from "../i18n";
 import { UsagePage } from "../usage/page";
 import { InboxPage } from "../inbox";
@@ -214,6 +216,7 @@ function WorkbenchContent({
     (location.pathname === "/" ||
       location.pathname === "/new" ||
       location.pathname === "/bot" ||
+      location.pathname === "/computer" ||
       matchedDraft ||
       (selectedThread.data && location.pathname.startsWith("/threads/")))
   ) {
@@ -598,6 +601,19 @@ function WorkbenchContent({
                       />
                     }
                   />
+                  <Route
+                    path="/computer"
+                    element={
+                      <ComputerPage
+                        profile={profile}
+                        unauthorized={unauthorized}
+                      />
+                    }
+                  />
+                  <Route
+                    path={`/threads/${COMPUTER_THREAD_ID}`}
+                    element={<Navigate to="/computer" replace />}
+                  />
                   <Route path="/" element={newEntry} />
                   <Route path="/new" element={newEntry} />
                   <Route path="/drafts/:draftId" element={newEntry} />
@@ -701,6 +717,10 @@ function WorkbenchContent({
                     <Route
                       path="/settings/bot"
                       element={<WorkspaceSettingsPage group="bot" />}
+                    />
+                    <Route
+                      path="/settings/computer"
+                      element={<WorkspaceSettingsPage group="computer" />}
                     />
                     <Route
                       path="/settings/apps"

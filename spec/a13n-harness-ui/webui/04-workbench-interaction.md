@@ -23,6 +23,10 @@ Owner chats keep the collapsed composer bar clean and display quota inside the *
 
 Guests, read-only viewers, and archived chats never receive these controls or quota requests.
 
+## Live Computer
+
+The enabled **Computer** entry follows **Schedules**. The workbench groups display and mode selection with audio, overlay, Start and Stop above the collapsible desktop preview. The standard transcript and text composer remain below it. [Live Computer](../17-live-computer.md) owns readiness, session, and authority semantics.
+
 ## App Window
 
 Settings → Preferences → App window shows **Confirm before closing or reloading** in the standalone app window. This browser-local preference is on by default and takes effect immediately in the authenticated owner workbench. It requests the browser's native confirmation for document exits, including reloads. The browser controls whether it shows a dialog and may require prior interaction; the browser and operating system determine which Quit actions reach the page. The WebUI's programmatic logout reload skips this preference. File and composer data-loss protections apply independently.

@@ -46,6 +46,7 @@ import styles from "../shell/workbench.module.css";
 import { ResourceMultiSelect } from "./selection";
 import { useRootConfiguration } from "./root-configuration";
 import { BotFields } from "./bot-fields";
+import { ComputerFields } from "./computer-fields";
 import { DurationInput } from "./quantity-input";
 import { DictationFields } from "./dictation-fields";
 import { ModelFields } from "./model-editor";
@@ -67,6 +68,7 @@ export type RootSettingsGroup =
   | "shortcuts"
   | "agents"
   | "bot"
+  | "computer"
   | "memory"
   | "apps"
   | "model-defaults";
@@ -1329,6 +1331,9 @@ export function ResourceFields({
               onChange={onChange}
               showHeading={!group}
             />
+          )}
+          {group === "computer" && (
+            <ComputerFields source={source} onChange={onChange} />
           )}
           {group === "apps" && (
             <>

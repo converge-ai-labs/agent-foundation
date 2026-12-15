@@ -435,6 +435,20 @@ class WebUiSchedulesConfiguration(ConfigurationModel):
     retention_limit: int = Field(default=20, strict=True, ge=1, le=500)
 
 
+class ComputerConfiguration(ConfigurationModel):
+    """Settings for the built-in Live Computer executor."""
+
+    enabled: bool = False
+    model: ResourceId | None = None
+    thinking: Literal["minimal", "low", "medium", "high"] = "low"
+    voice: str | None = Field(default=None, min_length=1, max_length=128)
+    default_mode: Literal["guide", "control"] = "guide"
+    files_enabled: bool = True
+    shell_enabled: bool = True
+    native_overlay: Literal["auto", "off"] = "auto"
+    instructions: str = Field(default="", max_length=1024 * 1024)
+
+
 class WebUiConfiguration(ConfigurationModel):
     send_shortcut: ComposerSendShortcut = Field(default="enter", exclude_if=lambda value: value == "enter")
     shortcuts: WebUiShortcutsConfiguration = Field(
@@ -444,6 +458,9 @@ class WebUiConfiguration(ConfigurationModel):
     new_run_summary_reminder: bool = Field(default=False, exclude_if=lambda value: not value)
     allowed_origins: tuple[str, ...] = ()
     bot: BotConfiguration = Field(default_factory=BotConfiguration)
+    computer: ComputerConfiguration = Field(
+        default_factory=ComputerConfiguration, exclude_if=lambda value: value == ComputerConfiguration()
+    )
     schedules: WebUiSchedulesConfiguration = Field(
         default_factory=WebUiSchedulesConfiguration,
         exclude_if=lambda value: value == WebUiSchedulesConfiguration(),
@@ -563,7 +580,7 @@ class McpConfiguration(ConfigurationModel):
 
 
 class EnvdConfiguration(StrictModel):
-    """Host-owned local runtime configuration, captured when the App starts."""
+    """Desired configuration of the App-owned local runtime."""
 
     executable: str | None = Field(default=None, min_length=1, max_length=4096)
     computer_use: bool = False

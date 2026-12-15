@@ -10,6 +10,7 @@ import { EnvironmentMonitor } from "../native/environment-monitor";
 import { SourceDocument } from "./sources";
 import { useEnvdStatus } from "./envd-fields";
 import { envdDownloadLabel } from "./envd-download";
+import { DesktopRuntimeReadiness } from "./desktop-runtime-readiness";
 import styles from "../shell/workbench.module.css";
 import layout from "./runtime.module.css";
 
@@ -42,7 +43,7 @@ export function RuntimePage({ embedded = false }: { embedded?: boolean }) {
   );
 }
 
-type Action = "execution" | "desktop" | "restart" | "reinstall" | "stop";
+type Action = "execution" | "restart" | "reinstall" | "stop";
 type Confirmation = "restart" | "reinstall" | "stop";
 class RuntimePreparationError extends Error {
   constructor(
@@ -102,7 +103,7 @@ export function EnvdRuntime() {
               )
             : await result(
                 client.POST("/api/envd/start", {
-                  body: { computer_use: mode === "desktop" },
+                  body: { computer_use: false },
                   signal: pending.signal,
                 }),
               );
@@ -111,7 +112,6 @@ export function EnvdRuntime() {
           throw new Error(
             [readiness.message, ...(readiness.instructions ?? [])].join(" "),
           );
-        if (mode === "desktop") return "Computer Use ready.";
         setCheckingSandbox(true);
         const sandbox = await result(
           client.POST("/api/environments/preflight", {
@@ -141,7 +141,7 @@ export function EnvdRuntime() {
     action.isPending ||
     !!state?.preparing ||
     (!!state && state.phase !== "idle");
-  const blocked = !state || busy || state.restart_required;
+  const blocked = !state || busy;
   const displayedError = runtime.error || action.error || state?.error;
   const errorMessage =
     displayedError instanceof RuntimePreparationError
@@ -263,10 +263,6 @@ export function EnvdRuntime() {
         {busy && (
           <p role="status" className={layout.hint}>
             {progress}
-            {action.variables === "desktop" &&
-              t(
-                "Approve the permission prompt on this computer. This may take two minutes.",
-              )}
           </p>
         )}
         {notice && (
@@ -279,18 +275,6 @@ export function EnvdRuntime() {
           message={errorMessage}
           retry={() => void runtime.refetch()}
         />
-        {state?.restart_required && (
-          <div role="status" className={styles.notice}>
-            <strong>
-              {t("Restart Harness UI to apply saved configuration")}
-            </strong>
-            <p>
-              {t(
-                "Restart the server with the same launch command to load these settings.",
-              )}
-            </p>
-          </div>
-        )}
       </div>
       <SettingsSection
         variant="grouped"
@@ -313,35 +297,8 @@ export function EnvdRuntime() {
         >
           {readiness("environment-sandbox")}
         </SettingsRow>
-        <SettingsRow
-          label={t("Computer Use")}
-          description={
-            state?.computer_use
-              ? t(
-                  "Screen observation and input require permission on this host.",
-                )
-              : t(
-                  "Turn on Desktop capability below, save, and restart Harness UI.",
-                )
-          }
-        >
-          {state?.computer_use ? (
-            <div className={layout.controls}>
-              {readiness("environment-desktop")}
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={blocked}
-                onClick={() => action.mutate("desktop")}
-              >
-                {t("Check permissions")}
-              </Button>
-            </div>
-          ) : (
-            <StatusPill>{t("Disabled")}</StatusPill>
-          )}
-        </SettingsRow>
       </SettingsSection>
+      <DesktopRuntimeReadiness runtimeLink={false} />
       <SettingsSection
         variant="grouped"
         title={t("Version & updates")}
