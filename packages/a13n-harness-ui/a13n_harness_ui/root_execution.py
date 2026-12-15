@@ -45,7 +45,7 @@ from a13n_harness.side_prefix import PrefixSnapshot
 from a13n_harness.usage import UsageDeltaReporter, UsageReporter, UsageSnapshot
 from a13n_logging import get_logger
 from acp import RequestError
-from anyio import CancelScope, fail_after, get_cancelled_exc_class, to_thread
+from anyio import CancelScope, get_cancelled_exc_class, to_thread
 from opentelemetry.trace import StatusCode
 from pydantic_ai import RunContext, ToolDenied, ToolFailed
 from pydantic_ai.capabilities import AbstractCapability
@@ -337,18 +337,20 @@ class RootRunExecutor:
         return AcpSessionState.model_validate_json(value) if value is not None else None
 
     async def _save_acp_state(self, thread_id: str, state: AcpSessionState) -> None:
-        commands_changed = await self._store.threads.save_acp_state(thread_id, state.model_dump_json())
+        commands_changed, options_changed = await self._store.threads.save_acp_state(thread_id, state.model_dump_json())
         if commands_changed:
             self._publish_acp_commands(thread_id)
+        if options_changed:
+            self._publish_acp_options(thread_id)
 
     def _publish_acp_commands(self, thread_id: str) -> None:
         if self._summary_hub is not None:
             self._summary_hub.publish_nowait(kind="acp_commands", thread_id=thread_id)
 
-    async def retire_idle_acp(self, thread_id: str) -> bool:
+    async def retire_idle_acp(self, thread_id: str, *, force: bool = False) -> bool:
         saved = await self._store.threads.idle_acp_state(thread_id)
         return saved is not None and await self.acp_sessions.retire_idle(
-            thread_id, AcpSessionState.model_validate_json(saved)
+            thread_id, AcpSessionState.model_validate_json(saved), force=force
         )
 
     def _acp_turn(
@@ -694,17 +696,44 @@ class RootRunExecutor:
             return ()
         saved = await self._read_acp_state(thread_id)
         turn = self._acp_turn(composition, source, saved)
-        matching = saved is not None and self.acp_sessions.matches(thread_id, turn.digest, saved.session_id)
-        if (
-            matching
-            and change is None
-            and acp_model_needs_discovery(self.acp_sessions.options(thread_id), turn.resource.preset)
-        ):
-            # A new setup can recover a catalog the peer never published. Keep residents
-            # with selectable models so an unselected option can be set in place.
-            await self.acp_sessions.retire(thread_id)
-            matching = False
-        if not matching:
+
+        def healthy_options(state: AcpSessionState | None) -> tuple[AcpOption, ...] | None:
+            if state is not None and self.acp_sessions.matches(thread_id, turn.digest, state.session_id):
+                options = self.acp_sessions.options(thread_id)
+                if not acp_model_needs_discovery(options, turn.resource.preset):
+                    return options
+            return None
+
+        if change is None:
+            # A catalog read does not hold the Thread fence or prepare its execution session.
+            scope = acp_options_scope(turn.resource, turn.setup.cwd)
+            while True:
+                if (live := healthy_options(saved)) is not None:
+                    self.acp_sessions.touch(thread_id)
+                    return live
+                selection = saved
+                if saved is not None and not (
+                    saved.digest == turn.digest
+                    or await saved_acp_selection_matches(self._store, self._thread_files, thread, saved, scope)
+                ):
+                    selection = None
+                error = None
+                try:
+                    options = await self.acp_sessions.catalog_options(turn.resource, turn.setup.cwd, selection)
+                except HarnessUiError as exc:
+                    error = exc
+                    options = ()
+                # A PUT can install a resident or commit newer values during preview discovery.
+                current = await self._read_acp_state(thread_id)
+                if (live := healthy_options(current)) is not None:
+                    self.acp_sessions.touch(thread_id)
+                    return live
+                if current == saved:
+                    if error is not None:
+                        raise error
+                    return options
+                saved = current
+        if healthy_options(saved) is None:
             # Reuse the ACP middleware for discovery only. There is no root
             # admission, prompt, live publication, or tool-call authority.
             turn.prewarm = True
@@ -740,17 +769,13 @@ class RootRunExecutor:
                 tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,
             )
             try:
-                with fail_after(20):
-                    async with reconstructed.executable.stream(bindings=bindings, previous_state=state) as stream:
-                        async for _ in stream:
-                            pass
+                async with reconstructed.executable.stream(bindings=bindings, previous_state=state) as stream:
+                    async for _ in stream:
+                        pass
             except AcpError as exc:
                 raise ThreadError(str(exc), code=exc.code) from exc
             except (RequestError, ConnectionError, TimeoutError) as exc:
                 raise ThreadError("Could not open the external ACP session.", code="acp_session_unavailable") from exc
-        if change is None:
-            self.acp_sessions.touch(thread_id)
-            return self.acp_sessions.options(thread_id)
         previous_option = next((item for item in self.acp_sessions.options(thread_id) if item.id == change.id), None)
         options, unrestored = await self.acp_sessions.set_option(thread_id, change)
         current = await self._read_acp_state(thread_id)

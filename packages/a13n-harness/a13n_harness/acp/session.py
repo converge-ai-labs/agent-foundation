@@ -626,6 +626,10 @@ class AcpSessionRuntime:
                 )
                 self.client.config_options = response.config_options
             return self.config_options
+        except RequestError as exc:
+            if exc.code == -32000:
+                raise AcpError("acp_auth_required", "Sign in to the external ACP Agent.") from exc
+            raise
         finally:
             self._initializing = False
 

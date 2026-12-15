@@ -1107,6 +1107,7 @@ def fast_acp_model_option_grace(request: pytest.FixtureRequest, monkeypatch: pyt
     grace = 0.15 if request.node.originalname == "test_acp_preview_waits_for_delayed_model" else 0.01
     monkeypatch.setattr(acp_sessions, "MODEL_OPTION_GRACE_SECONDS", grace)
     monkeypatch.setattr(acp_sessions, "PROMPT_MODEL_OPTION_GRACE_SECONDS", 0.25)
+    monkeypatch.setattr(acp_sessions, "_CATALOG_REOPEN_DELAYS", (0, 0, 0, 0))
 
 
 @pytest.fixture(autouse=True)

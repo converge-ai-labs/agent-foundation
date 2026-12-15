@@ -135,14 +135,11 @@ export function RootFailureNotice({
     savedFailure?.code ??
     retainedFailure?.error_code ??
     (live ? display.terminalFailureCode : undefined);
-  // Model setup can fail before producing an operation outcome, even when
-  // preparation selected an empty checkpoint. The caller supplies replay
-  // only for the browser's exact failed receipt. Clearing context removes it.
   const mayRetry =
-    failureCode === "acp_model_unavailable"
-      ? continuationId != null && (!current?.outcome || !contextChanged)
-      : !contextChanged &&
-        (current?.status === "failed" || failureCode === "acp_auth_required");
+    !contextChanged &&
+    failureCode !== "acp_catalog_unavailable" &&
+    failureCode !== "acp_model_unavailable" &&
+    (current?.status === "failed" || failureCode === "acp_auth_required");
   return (
     <FailureNotice
       title={

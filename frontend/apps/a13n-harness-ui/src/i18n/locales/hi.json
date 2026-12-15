@@ -1348,7 +1348,7 @@
   "The selected ACP agent is no longer available. Choose another agent or check Settings.": "चुना गया ACP एजेंट अब उपलब्ध नहीं है। कोई अन्य एजेंट चुनें या सेटिंग्स जाँचें।",
   "Could not load {{agent}} options.": "{{agent}} के विकल्प लोड नहीं हो सके।",
   "Choose a model for {{agent}} before sending.": "भेजने से पहले {{agent}} के लिए एक मॉडल चुनें।",
-  "No model is available for {{agent}}. Retry loading options.": "{{agent}} के लिए कोई मॉडल उपलब्ध नहीं है। विकल्प फिर से लोड करें।",
+  "The ACP Agent did not provide a model catalog. Check the agent service or network.": "ACP एजेंट ने मॉडल कैटलॉग नहीं दिया। एजेंट सेवा या नेटवर्क जाँचें।",
   "Checking coordinator status…": "कोऑर्डिनेटर की स्थिति जाँची जा रही है…",
   "Remove assignment": "असाइनमेंट हटाएँ",
   "Could not load model settings.": "मॉडल सेटिंग्स लोड नहीं हो सकीं।",

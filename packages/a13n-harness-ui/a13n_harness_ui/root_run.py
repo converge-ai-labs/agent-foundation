@@ -576,15 +576,12 @@ class RootRunCoordinator:
             return await self._executor.acp_commands(thread_id, allow_saved=active is None)
 
     async def acp_options(self, thread_id: str, change: AcpOptionChange | None) -> tuple[AcpOption, ...]:
-        if change is None and thread_id in self._active_by_thread:
-            return await self._active_acp_options(thread_id)
-        try:
-            async with self.require_inactive(thread_id, clear_interaction=False):
-                options = await self._executor.prepare_acp_options(thread_id, change)
-        except RunCoordinationError as exc:
-            if change is None and exc.code == "thread_run_active":
+        if change is None:
+            if thread_id in self._active_by_thread:
                 return await self._active_acp_options(thread_id)
-            raise
+            return await self._executor.prepare_acp_options(thread_id, None)
+        async with self.require_inactive(thread_id, clear_interaction=False):
+            options = await self._executor.prepare_acp_options(thread_id, change)
         if options:
             await self._prune_idle_acp(keep=thread_id)
         return options
@@ -607,7 +604,8 @@ class RootRunCoordinator:
                     return
                 if thread_id == keep:
                     continue
-                if remaining <= IDLE_SESSION_LIMIT and not sessions.idle_expired(thread_id):
+                force = remaining > IDLE_SESSION_LIMIT
+                if not force and not sessions.idle_expired(thread_id):
                     break
                 if (
                     thread_id in self._thread_fences
@@ -622,7 +620,7 @@ class RootRunCoordinator:
                 # checking the durable state and retiring this idle resident.
                 try:
                     async with self._thread_fence(thread_id):
-                        await self._executor.retire_idle_acp(thread_id)
+                        await self._executor.retire_idle_acp(thread_id, force=force)
                 except Exception:
                     get_logger(__name__).warning("Could not retire idle ACP session: %s", thread_id, exc_info=True)
                 remaining -= 1

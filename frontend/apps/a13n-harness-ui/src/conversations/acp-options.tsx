@@ -22,9 +22,9 @@ import panelStyles from "./composer-settings.module.css";
 export function acpOptionsKey(
   threadId: string,
   agentId?: string,
-  continuation?: string | null,
+  cwd?: string,
 ) {
-  return ["thread", threadId, "acp-options", agentId, continuation] as const;
+  return ["thread", threadId, "acp-options", agentId, cwd] as const;
 }
 
 export function useAcpOptions(
@@ -32,16 +32,17 @@ export function useAcpOptions(
   enabled: boolean,
   active: boolean,
   agentId?: string,
-  continuation?: string | null,
+  cwd?: string,
 ) {
   const { client } = useTransport();
   return useQuery<Schema<"AcpOption">[]>({
-    queryKey: acpOptionsKey(threadId, agentId, continuation),
+    queryKey: acpOptionsKey(threadId, agentId, cwd),
     enabled: enabled && !active,
     retry: false,
     refetchOnWindowFocus: false,
-    staleTime: ({ state }) =>
-      hasSelectableAcpModel(state.data) ? Infinity : 0,
+    staleTime: Infinity,
+    retryOnMount: false,
+    refetchOnReconnect: false,
     queryFn: ({ signal }) =>
       result(
         client.GET("/api/threads/{thread_id}/acp-options", {
@@ -56,11 +57,11 @@ export function useAcpOptionChange(
   threadId: string,
   active: boolean,
   agentId?: string,
-  continuation?: string | null,
+  cwd?: string,
 ) {
   const transport = useTransport();
   const queries = useQueryClient();
-  const scopeKey = JSON.stringify([threadId, agentId, continuation]);
+  const scopeKey = JSON.stringify(acpOptionsKey(threadId, agentId, cwd));
   const activeScope = useRef(scopeKey);
   activeScope.current = scopeKey;
   const activeRun = useRef(active);
@@ -103,16 +104,11 @@ export function useAcpOptionChange(
       change,
       threadId,
       scopeKey,
-      queryKey: acpOptionsKey(threadId, agentId, continuation),
+      queryKey: acpOptionsKey(threadId, agentId, cwd),
     });
-  };
-  const retry = () => {
-    if (active || !matchesScope || !mutation.variables) return;
-    mutation.mutate(mutation.variables);
   };
   return {
     mutate,
-    retry,
     reset,
     isPending,
     error,
@@ -124,15 +120,11 @@ export function acpRunBlock({
   hasData,
   hasModel,
   modelOption,
-  preset,
   isFetching,
   isError,
   error,
-  connectionBlocked,
-  onRetryLoad,
   updating,
   updateError,
-  onRetryUpdate,
   onDismissUpdateError,
   acpAuthPath,
   t,
@@ -141,15 +133,11 @@ export function acpRunBlock({
   hasData: boolean;
   hasModel: boolean;
   modelOption: Schema<"AcpOption"> | undefined;
-  preset: string | null | undefined;
   isFetching: boolean;
   isError: boolean;
   error: unknown;
-  connectionBlocked?: boolean;
-  onRetryLoad: () => void;
   updating: boolean;
   updateError: unknown;
-  onRetryUpdate?: () => void;
   onDismissUpdateError: () => void;
   acpAuthPath?: string;
   t: TFunction;
@@ -165,18 +153,11 @@ export function acpRunBlock({
       message: t("Could not update {{agent}} options.", { agent: agentName }),
       detail: errorMessage(updateError, t),
       showWhenEmpty: true,
-      action: onRetryUpdate
-        ? { label: t("Retry"), onClick: onRetryUpdate }
-        : undefined,
       secondaryAction: {
         label: t("Keep current"),
         onClick: onDismissUpdateError,
       },
     };
-  if (connectionBlocked)
-    return { kind: "loading", message: t("Waiting for the connection…") };
-  // Check isFetching before isError so TanStack Query v5 retries immediately
-  // transition back to loading while a prior error is still retained.
   if ((isFetching && (!hasModel || isError)) || (!hasData && !isError))
     return {
       kind: "loading",
@@ -184,77 +165,35 @@ export function acpRunBlock({
         ? t("Refreshing {{agent}} options…", { agent: agentName })
         : t("Loading {{agent}} options…", { agent: agentName }),
     };
-  if (isError || error) {
-    const code = error instanceof ApiError ? error.code : undefined;
-    if (code === "acp_auth_required")
-      return {
-        kind: "action_required",
-        message: t("Sign in to {{agent}} before sending.", {
-          agent: agentName,
-        }),
-        showWhenEmpty: true,
-        action: acpAuthPath
-          ? { label: t("Open Agent authentication"), to: acpAuthPath }
-          : { label: t("Retry"), onClick: onRetryLoad },
-        secondaryAction: acpAuthPath
-          ? { label: t("Retry"), onClick: onRetryLoad }
-          : undefined,
-      };
-    if (
-      code === "acp_executable_missing" ||
-      code === "acp_start_timeout" ||
-      code === "acp_session_setup_timeout" ||
-      code === "acp_launch_failed"
-    )
-      return {
-        kind: "error",
-        message:
-          code === "acp_executable_missing"
-            ? t("The ACP executable was not found on the Host.")
-            : code === "acp_start_timeout"
-              ? t("The ACP Agent did not start in time.")
-              : code === "acp_session_setup_timeout"
-                ? t("The ACP Agent started but did not open a session in time.")
-                : t(
-                    "The ACP Agent could not start. Check its command on the Host.",
-                  ),
-        detail: errorMessage(error, t),
-        showWhenEmpty: true,
-        action: { label: t("Retry"), onClick: onRetryLoad },
-        secondaryAction:
-          acpAuthPath && code !== "acp_session_setup_timeout"
-            ? { label: t("Open Agent settings"), to: acpAuthPath }
-            : undefined,
-      };
-    if (code === "acp_agent_missing")
-      return {
-        kind: "error",
-        message: t(
-          "The selected ACP agent is no longer available. Choose another agent or check Settings.",
-        ),
-        showWhenEmpty: true,
-        action: { label: t("Retry"), onClick: onRetryLoad },
-      };
-    return {
-      kind: "error",
-      message: t("Could not load {{agent}} options.", { agent: agentName }),
-      detail: errorMessage(error, t),
-      showWhenEmpty: true,
-      action: { label: t("Retry"), onClick: onRetryLoad },
-    };
-  }
-  if (!hasModel && (modelOption || preset === "antigravity"))
+  const code = error instanceof ApiError ? error.code : undefined;
+  if (code === "acp_auth_required")
     return {
       kind: "action_required",
-      message: modelOption?.choices?.some((choice) => choice.value.trim())
-        ? t("Choose a model for {{agent}} before sending.", {
-            agent: agentName,
-          })
-        : t("No model is available for {{agent}}. Retry loading options.", {
-            agent: agentName,
-          }),
+      message: t("Sign in to {{agent}} before sending.", { agent: agentName }),
       showWhenEmpty: true,
-      action: { label: t("Retry"), onClick: onRetryLoad },
+      action: acpAuthPath
+        ? { label: t("Open Agent authentication"), to: acpAuthPath }
+        : undefined,
+    };
+  if (code === "acp_agent_missing")
+    return {
+      kind: "error",
+      message: t(
+        "The selected ACP agent is no longer available. Choose another agent or check Settings.",
+      ),
+      showWhenEmpty: true,
+    };
+  if (
+    !hasModel &&
+    modelOption?.value_known !== false &&
+    modelOption?.choices?.some((choice) => choice.value.trim())
+  )
+    return {
+      kind: "action_required",
+      message: t("Choose a model for {{agent}} before sending.", {
+        agent: agentName,
+      }),
+      showWhenEmpty: true,
     };
   return null;
 }
@@ -290,9 +229,11 @@ export function acpOptionLabel(
   option?: Schema<"AcpOption">,
   emptyLabel?: string,
 ) {
+  if (option?.value_known === false) return undefined;
   if (option?.value === "") return emptyLabel;
   return option
     ? (option.choices?.find((choice) => choice.value === option.value)?.name ??
+        option.value_label ??
         String(option.value))
     : undefined;
 }
@@ -338,7 +279,7 @@ export function AcpOptions({
   active,
   agentId,
   preset,
-  continuation,
+  cwd,
   options,
   change,
 }: {
@@ -346,16 +287,11 @@ export function AcpOptions({
   active: boolean;
   agentId?: string;
   preset?: string | null;
-  continuation?: string | null;
+  cwd?: string;
   options: ReturnType<typeof useAcpOptions>;
   change?: ReturnType<typeof useAcpOptionChange>;
 }) {
-  const internalChange = useAcpOptionChange(
-    threadId,
-    active,
-    agentId,
-    continuation,
-  );
+  const internalChange = useAcpOptionChange(threadId, active, agentId, cwd);
   const select = change ?? internalChange;
   return (
     <AcpOptionFields
@@ -389,6 +325,12 @@ export function AcpOptionFields({
   onChange: (change: Schema<"AcpOptionChange">) => void;
 }) {
   const { t } = useTranslation();
+  const catalogError =
+    error instanceof ApiError && error.code === "acp_catalog_unavailable"
+      ? t(
+          "The ACP Agent did not provide a model catalog. Check the agent service or network.",
+        )
+      : undefined;
   const settings = useComposerSettings();
   const isModelOption = (option: Schema<"AcpOption">) =>
     option.category === "model" || option.id === "model";
@@ -430,7 +372,7 @@ export function AcpOptionFields({
               {t("Loading Agent options…")}
             </p>
           )}
-          <ErrorNotice error={error} />
+          <ErrorNotice error={error} message={catalogError} />
         </>
       );
     const boolean = typeof activeOption.value === "boolean";
@@ -438,7 +380,9 @@ export function AcpOptionFields({
     return (
       <SettingsChoices
         options={choices}
-        value={String(activeOption.value)}
+        value={
+          activeOption.value_known === false ? "" : String(activeOption.value)
+        }
         disabled={locked || !choices.length}
         onChange={(value) => {
           onChange({
@@ -461,9 +405,12 @@ export function AcpOptionFields({
     const boolean = typeof option.value === "boolean";
     const choices = optionChoices(option);
     const disabled = locked || !choices.length;
-    const selectedLabel = boolean
-      ? choices.find(({ value }) => value === String(option.value))?.label
-      : acpOptionLabel(option, t("Not selected"));
+    const selectedLabel =
+      option.value_known === false
+        ? t("Unknown")
+        : boolean
+          ? choices.find(({ value }) => value === String(option.value))?.label
+          : acpOptionLabel(option, t("Not selected"));
     const model = isModelOption(option);
     const hasModelValue = model && option.value !== "";
     return (
@@ -507,7 +454,7 @@ export function AcpOptionFields({
           {controlOptions.map(renderRow)}
         </div>
       )}
-      <ErrorNotice error={error} />
+      <ErrorNotice error={error} message={catalogError} />
     </>
   );
 }

@@ -324,7 +324,7 @@ async def test_acp_restart_exclusion_or_failure_does_not_block_native_family(tmp
         if case == "model-missing":
             restored_acp = await app._root_runs.latest(acp.thread_id)
             assert restored_acp is not None and restored_acp.failure is not None
-            assert restored_acp.failure.code == "acp_model_unavailable"
+            assert restored_acp.failure.code == "acp_catalog_unavailable"
         restored_native = await app._root_runs.active(native.thread_id) or await app._root_runs.latest(native.thread_id)
         assert restored_native is not None
         assert (
