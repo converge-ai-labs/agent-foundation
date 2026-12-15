@@ -695,7 +695,9 @@ function NewConversation({
       ...session.settings,
       coordinator,
       acpOptions:
-        acpAgent && savedAcp?.scope === acp.data?.scope ? savedAcp : undefined,
+        acpAgent && savedAcp && (!acp.data || savedAcp.scope === acp.data.scope)
+          ? savedAcp
+          : undefined,
     };
   }
   function prepareDirectThread({

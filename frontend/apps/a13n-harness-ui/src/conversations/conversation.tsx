@@ -1123,7 +1123,10 @@ function ConversationContent({
   const savedExternalThinking =
     detail.data?.model_display?.thinking_summary ?? undefined;
   const acpCwd = thread?.configuration.local_roots?.[0];
-  const optionsKey = acpOptionsKey(threadId, acpAgent, acpCwd);
+  const optionsKey = useMemo(
+    () => acpOptionsKey(threadId, acpAgent, acpCwd),
+    [threadId, acpAgent, acpCwd],
+  );
   const acpOptionsScope = JSON.stringify(optionsKey);
   const [acpPickerScope, setAcpPickerScope] = useState<string>();
   const snapshotOperation = display.snapshot?.root_operation;
@@ -1176,8 +1179,8 @@ function ConversationContent({
     ownerCanCompose && acpAgent && acpPreset === "antigravity"
       ? acpAgent
       : undefined;
-  const effectiveExternalModelId =
-    acpBoundModelId(acpOptions.data) ?? savedExternalModelId;
+  const boundExternalModelId = acpBoundModelId(acpOptions.data);
+  const effectiveExternalModelId = boundExternalModelId ?? savedExternalModelId;
   const acpQuotaAlert = useAcpQuotaAlert(
     antigravityAgentId,
     effectiveExternalModelId,
@@ -1205,6 +1208,44 @@ function ConversationContent({
     active: acpActive,
   });
   const acpChange = useAcpOptionChange(threadId, acpActive, acpAgent, acpCwd);
+  const lastAcpReconcile = useRef<string>(undefined);
+  useEffect(() => {
+    // A newer detail can reveal an option change whose Summary event was missed.
+    if (
+      !acpOptionsFetchEnabled ||
+      acpOptions.isFetching ||
+      acpOptions.isError ||
+      acpChange.isPending ||
+      !savedExternalModelId ||
+      acpOptions.data === undefined ||
+      modelOption?.value_known === false ||
+      boundExternalModelId === savedExternalModelId ||
+      detail.dataUpdatedAt <= acpOptions.dataUpdatedAt
+    )
+      return;
+    const observation = JSON.stringify([
+      acpOptionsScope,
+      acpOptions.dataUpdatedAt,
+      savedExternalModelId,
+    ]);
+    if (lastAcpReconcile.current === observation) return;
+    lastAcpReconcile.current = observation;
+    void queries.invalidateQueries({ queryKey: optionsKey, exact: true });
+  }, [
+    acpChange.isPending,
+    acpOptions.data,
+    acpOptions.dataUpdatedAt,
+    acpOptions.isError,
+    acpOptions.isFetching,
+    acpOptionsFetchEnabled,
+    acpOptionsScope,
+    boundExternalModelId,
+    detail.dataUpdatedAt,
+    modelOption?.value_known,
+    optionsKey,
+    queries,
+    savedExternalModelId,
+  ]);
   const acpCommandsEnabled =
     !!acpAgent && !guest && !readOnly && !thread?.archived;
   const acpCommands = useQuery({

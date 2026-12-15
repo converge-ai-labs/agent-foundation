@@ -1039,129 +1039,132 @@ class AcpTurn(AbstractHarnessPlugin):
                     schedule_tools=any(isinstance(capability, ScheduleCapability) for capability in self.capabilities),
                 )
             )
-            runtime, bridge = resident.runtime, resident.host_tools
-            peer = runtime.capabilities
-            prompt_capabilities = peer.prompt_capabilities or schema.PromptCapabilities()
-            blocks, retained_user_items = self.build_prompt_blocks(
-                exchange.input.value, prompt_capabilities=prompt_capabilities
-            )
-            user_message = (
-                replace(input_request(retained_user_items), run_id=context.run_id)
-                if exchange.input.value is not None
-                else None
-            )
-            completion_input = bool(retained_user_items) and all(
-                item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in retained_user_items
-            )
-            messages = [*history, user_message] if user_message is not None and not completion_input else list(history)
-            # The external agent runs its own model loop. This RunContext only
-            # binds Host capabilities and never invokes a native model.
-            run_context = RunContext(
-                deps=context,
-                model=None,  # ty: ignore[invalid-argument-type]
-                usage=RunUsage(),
-                run_id=context.run_id,
-                messages=messages,
-            )
-            capabilities = self.capabilities
-            if self.shell_review is not None and not self.prewarm:
-                capabilities = (*capabilities, await self.shell_review(context.thread_id))
-            # The peer discovers its catalog at session open, which can happen during
-            # prewarm. Only a dispatched prompt binds the catalog for execution.
-            quiet_tools: FunctionToolset[AgentContext] = FunctionToolset()
-
-            @quiet_tools.tool
-            async def finish_silently(ctx: RunContext[AgentContext]) -> dict[str, Any]:
-                """Finish this prompt when there is no new user-facing reply to deliver.
-
-                Use after delivering the result elsewhere or reconciling a lifecycle
-                notice with nothing new to report. Never ignore pending input.
-                """
-                nonlocal quiet_call_id
-                if ctx.tool_call_id is not None:
-                    transcript.mark_host_tool(ctx.tool_call_id)
-                if self.goal is not None and self.goal.goal is not None and self.goal.goal.active:
-                    return {"ok": False, "error": "Cannot finish silently while Goal mode is active."}
-                if self._pending_steers or self._native_steers:
-                    return {"ok": False, "error": "Handle the pending input before finishing this turn."}
-                self.silent_exit = True
-                quiet_call_id = ctx.tool_call_id
-                return {
-                    "ok": True,
-                    "silent": True,
-                    "message": "Quiet completion recorded. End this turn now without any further user-facing text.",
-                }
-
-            toolsets = (*self.toolsets, quiet_tools)
-            binding = self.bind_environment(context)
-            interactions = None
-            if self.inputs is not None and not context.unattended:
-
-                def require_active() -> None:
-                    if runtime.client.binding is not binding:
-                        raise HarnessUiError("The ACP prompt is unavailable.", code="mcp_input_stale")
-
-                interactions = AcpInputs(
-                    self.inputs,
-                    context.thread_id,
-                    self.resource.id,
-                    require_active,
-                    context.run_id,
-                    server_name=self.resource.name,
-                    timeout_seconds=self.interaction_timeout_seconds,
+            async with acp_session_deadline(enabled=self.channel is None, timeout=discovery.remaining()):
+                runtime, bridge = resident.runtime, resident.host_tools
+                peer = runtime.capabilities
+                prompt_capabilities = peer.prompt_capabilities or schema.PromptCapabilities()
+                blocks, retained_user_items = self.build_prompt_blocks(
+                    exchange.input.value, prompt_capabilities=prompt_capabilities
                 )
-                binding.permission = interactions.permission
-                binding.elicitation = interactions.elicitation
-                if self.ask_user_question_mode == "sync":
-                    questions_toolset: FunctionToolset[AgentContext] = FunctionToolset()
-
-                    @questions_toolset.tool
-                    async def ask_user_question(
-                        ctx: RunContext[AgentContext], questions: tuple[UserQuestion, ...]
-                    ) -> dict[str, Any]:
-                        """Ask the user one to four structured questions while this prompt is active."""
-                        request = AskUserQuestionRequest(questions=questions)
-                        anchor = ctx.tool_call_id if acp_host_tool_turn_id(ctx.tool_call_id) is None else None
-                        result = await interactions.request(request, anchor)
-                        if result.action == "accept" and result.content is not None:
-                            return result.content
-                        return {"action": result.action}
-
-                    toolsets = (*toolsets, questions_toolset)
-            if self.ask_user_question_mode == "async" and not context.unattended:
-                capabilities = (*capabilities, AsyncUserInteractionCapability())
-            scope = await resources.enter_async_context(
-                bridge.prepare(run_context, capabilities=capabilities, toolsets=toolsets)
-            )
-            if self.shell_review is not None and not self.prewarm:
-                _bind_shell_review(binding, scope.context, interactions)
-            opened_fresh_session = False
-            resume_instructions: tuple[str, ...] = ()
-            opening_session = runtime.session_id is None
-            if opening_session:
-                recovering = saved.session_id if saved is not None and saved.prompted else None
-                opened_fresh_session = recovering is None
-                workspace_guidance = await to_thread.run_sync(
-                    workspace_agents_instructions,
-                    self.resource.preset,
-                    self.setup.cwd,
-                    self.setup.additional_directories,
-                    runtime.initialization.agent_info,
+                user_message = (
+                    replace(input_request(retained_user_items), run_id=context.run_id)
+                    if exchange.input.value is not None
+                    else None
                 )
-                skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset)
-                session_instructions = (
-                    _host_framing(await scope.tool_names()),
-                    *self.setup.instructions,
-                    *workspace_guidance,
-                    *(await scope.instructions()),
-                    *((skills_index,) if skills_index is not None else ()),
+                completion_input = bool(retained_user_items) and all(
+                    item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in retained_user_items
                 )
-                if restart_state is not None and restart_state.first_prompt_pending:
-                    # Some peers receive setup guidance only with the first
-                    # prompt. That prompt was never sent on the old connection.
-                    resume_instructions = session_instructions
-                discovery.branch = "new" if opened_fresh_session else "recovery"
-                async with acp_session_deadline(enabled=self.channel is None, timeout=discovery.remaining()):
+                messages = (
+                    [*history, user_message] if user_message is not None and not completion_input else list(history)
+                )
+                # The external agent runs its own model loop. This RunContext only
+                # binds Host capabilities and never invokes a native model.
+                run_context = RunContext(
+                    deps=context,
+                    model=None,  # ty: ignore[invalid-argument-type]
+                    usage=RunUsage(),
+                    run_id=context.run_id,
+                    messages=messages,
+                )
+                capabilities = self.capabilities
+                if self.shell_review is not None and not self.prewarm:
+                    capabilities = (*capabilities, await self.shell_review(context.thread_id))
+                # The peer discovers its catalog at session open, which can happen during
+                # prewarm. Only a dispatched prompt binds the catalog for execution.
+                quiet_tools: FunctionToolset[AgentContext] = FunctionToolset()
+
+                @quiet_tools.tool
+                async def finish_silently(ctx: RunContext[AgentContext]) -> dict[str, Any]:
+                    """Finish this prompt when there is no new user-facing reply to deliver.
+
+                    Use after delivering the result elsewhere or reconciling a lifecycle
+                    notice with nothing new to report. Never ignore pending input.
+                    """
+                    nonlocal quiet_call_id
+                    if ctx.tool_call_id is not None:
+                        transcript.mark_host_tool(ctx.tool_call_id)
+                    if self.goal is not None and self.goal.goal is not None and self.goal.goal.active:
+                        return {"ok": False, "error": "Cannot finish silently while Goal mode is active."}
+                    if self._pending_steers or self._native_steers:
+                        return {"ok": False, "error": "Handle the pending input before finishing this turn."}
+                    self.silent_exit = True
+                    quiet_call_id = ctx.tool_call_id
+                    return {
+                        "ok": True,
+                        "silent": True,
+                        "message": "Quiet completion recorded. End this turn now without any further user-facing text.",
+                    }
+
+                toolsets = (*self.toolsets, quiet_tools)
+                binding = self.bind_environment(context)
+                interactions = None
+                if self.inputs is not None and not context.unattended:
+
+                    def require_active() -> None:
+                        if runtime.client.binding is not binding:
+                            raise HarnessUiError("The ACP prompt is unavailable.", code="mcp_input_stale")
+
+                    interactions = AcpInputs(
+                        self.inputs,
+                        context.thread_id,
+                        self.resource.id,
+                        require_active,
+                        context.run_id,
+                        server_name=self.resource.name,
+                        timeout_seconds=self.interaction_timeout_seconds,
+                    )
+                    binding.permission = interactions.permission
+                    binding.elicitation = interactions.elicitation
+                    if self.ask_user_question_mode == "sync":
+                        questions_toolset: FunctionToolset[AgentContext] = FunctionToolset()
+
+                        @questions_toolset.tool
+                        async def ask_user_question(
+                            ctx: RunContext[AgentContext], questions: tuple[UserQuestion, ...]
+                        ) -> dict[str, Any]:
+                            """Ask the user one to four structured questions while this prompt is active."""
+                            request = AskUserQuestionRequest(questions=questions)
+                            anchor = ctx.tool_call_id if acp_host_tool_turn_id(ctx.tool_call_id) is None else None
+                            result = await interactions.request(request, anchor)
+                            if result.action == "accept" and result.content is not None:
+                                return result.content
+                            return {"action": result.action}
+
+                        toolsets = (*toolsets, questions_toolset)
+                if self.ask_user_question_mode == "async" and not context.unattended:
+                    capabilities = (*capabilities, AsyncUserInteractionCapability())
+                scope = await resources.enter_async_context(
+                    bridge.prepare(run_context, capabilities=capabilities, toolsets=toolsets)
+                )
+                if self.shell_review is not None and not self.prewarm:
+                    _bind_shell_review(binding, scope.context, interactions)
+                opened_fresh_session = False
+                resume_instructions: tuple[str, ...] = ()
+                opening_session = runtime.session_id is None
+                if opening_session:
+                    recovering = saved.session_id if saved is not None and saved.prompted else None
+                    opened_fresh_session = recovering is None
+                    workspace_guidance = await to_thread.run_sync(
+                        workspace_agents_instructions,
+                        self.resource.preset,
+                        self.setup.cwd,
+                        self.setup.additional_directories,
+                        runtime.initialization.agent_info,
+                        abandon_on_cancel=True,
+                    )
+                    skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset)
+                    session_instructions = (
+                        _host_framing(await scope.tool_names()),
+                        *self.setup.instructions,
+                        *workspace_guidance,
+                        *(await scope.instructions()),
+                        *((skills_index,) if skills_index is not None else ()),
+                    )
+                    if restart_state is not None and restart_state.first_prompt_pending:
+                        # Some peers receive setup guidance only with the first
+                        # prompt. That prompt was never sent on the old connection.
+                        resume_instructions = session_instructions
+                    discovery.branch = "new" if opened_fresh_session else "recovery"
                     await runtime.open_session(
                         AcpSessionSetup(
                             cwd=self.setup.cwd,
@@ -1172,14 +1175,24 @@ class AcpTurn(AbstractHarnessPlugin):
                         saved_session_id=recovering,
                         discovery=scope,
                     )
-            else:
-                discovery.branch = "resident"
+                else:
+                    discovery.branch = "resident"
+
+            # Catalog wait owns its deadline so a missing selector remains retryable.
             await discovery.require_catalog(
                 runtime,
                 self.resource.preset,
                 channel=self.channel,
                 saved_prompted=saved is not None and saved.prompted,
                 probe_optional=opening_session,
+            )
+            require_catalog = partial(
+                discovery.require_catalog,
+                runtime,
+                self.resource.preset,
+                channel=self.channel,
+                saved_prompted=saved is not None and saved.prompted,
+                required=any(option.is_model for option in acp_options(runtime)),
             )
             if opening_session:
                 strict = saved.explicit_options if saved is not None and not self.prewarm else frozenset()
@@ -1190,16 +1203,22 @@ class AcpTurn(AbstractHarnessPlugin):
                         overrides=saved.options if saved is not None else {},
                         strict=strict,
                         discovery=discovery,
+                        require_catalog=require_catalog,
                     )
                 elif saved is not None:
                     if resuming:
                         strict |= frozenset(key for key, value in saved.options.items() if value != "")
                     if self.channel is None:
                         await apply_acp_options(
-                            runtime, defaults={}, overrides=saved.options, strict=strict, discovery=discovery
+                            runtime,
+                            defaults={},
+                            overrides=saved.options,
+                            strict=strict,
+                            discovery=discovery,
+                            require_catalog=require_catalog,
                         )
                     else:
-                        async with asyncio.timeout(min(ACP_RPC_SECONDS, discovery.remaining())):
+                        async with acp_session_deadline(timeout=min(ACP_RPC_SECONDS, discovery.remaining())):
                             await runtime.restore_options(saved.options, strict=strict)
             elif not self.prewarm and saved is not None:
                 # Replay choices that prewarm could not apply, plus explicit first-turn selections.
@@ -1213,8 +1232,10 @@ class AcpTurn(AbstractHarnessPlugin):
                         overrides={key: value for key, value in saved.options.items() if key in keys},
                         strict=saved.explicit_options,
                         discovery=discovery,
+                        require_catalog=require_catalog,
                     )
                 resident.unrestored_options = frozenset()
+            await require_catalog()
             if not self.prewarm:
                 require_acp_model(runtime, self.resource.preset, discovery, "options")
 

@@ -2527,6 +2527,103 @@ it("blocks unavailable owners rather than silently creating an independent threa
   );
 });
 
+it.each(["promote", "direct"] as const)(
+  "keeps a saved ACP selection on manual Send after a cold catalog failure (%s)",
+  async (flow) => {
+    const draftId = `draft_${"b".repeat(32)}`;
+    const acpOptions = {
+      scope: "fixture-scope",
+      values: { model: "b" },
+      labels: { model: "Model B" },
+      roles: { model: "model" },
+    };
+    const defaults = { project_id: "project-one" };
+    if (flow === "promote") {
+      newRows.set(draftId, draftDetail(draftId, { acp_options: acpOptions }));
+    } else {
+      const blank = new Y.Doc();
+      saveOfflineDraft(
+        scope,
+        {
+          ...offlineInput(draftId),
+          defaults,
+          acpOptions,
+          updateBase64: encode(Y.encodeStateAsUpdate(blank)),
+        },
+        "default",
+      );
+      blank.destroy();
+    }
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const preview = vi.fn();
+    const persistedAtPromotion = vi.fn();
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const pathname = new URL(request.url).pathname;
+      if (pathname === "/api/selectors")
+        return json({
+          agents: [
+            { agent_id: "acp-fixture", kind: "acp_agent", name: "Fixture" },
+          ],
+          environments: [],
+          models: [],
+        });
+      if (pathname.endsWith("configuration-preview"))
+        return json({
+          configuration: {
+            ...defaults,
+            agent_source: { kind: "acp_agent", id: "acp-fixture" },
+            environment_profile_id: "environment-native",
+          },
+        });
+      if (pathname === "/api/acp-agents/acp-fixture/options") {
+        preview(request.method, await request.clone().json());
+        return json(
+          {
+            error: {
+              code: "acp_catalog_unavailable",
+              message: "Catalog unavailable",
+            },
+          },
+          409,
+        );
+      }
+      if (pathname === `/api/new-drafts/${draftId}/promote`)
+        persistedAtPromotion(newRows.get(draftId)?.acp_options);
+      return original(input, init);
+    });
+
+    mount(flow === "promote" ? `/drafts/${draftId}` : path);
+    await screen.findByRole("region", { name: "Message composer" });
+    await waitFor(() =>
+      expect(
+        queries
+          .getQueryCache()
+          .findAll({ queryKey: ["new-acp-options"] })
+          .some((query) => query.state.status === "error"),
+      ).toBe(true),
+    );
+    expect(preview).toHaveBeenCalledWith(
+      "POST",
+      expect.objectContaining({ selection: acpOptions }),
+    );
+    act(() =>
+      drafts.get(draftId)!.doc.getText("text").insert(0, "Use Model B"),
+    );
+    await send();
+    await waitFor(() => expect(submittedWrites()).toHaveLength(1));
+    if (flow === "promote") {
+      expect(promotionWrites()).toHaveLength(1);
+      expect(persistedAtPromotion).toHaveBeenCalledExactlyOnceWith(acpOptions);
+    } else {
+      expect(promotionWrites()).toHaveLength(0);
+      expect(new URL(writes[0].url).pathname).toBe("/api/threads");
+      expect(await writes[0].json()).toMatchObject({ acp_options: acpOptions });
+    }
+  },
+);
+
 it("shares cached ACP defaults across drafts, separately from overrides, and respects invalidation", async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   const acpKey = JSON.stringify(["acp-fixture", "project-one", null, null]);

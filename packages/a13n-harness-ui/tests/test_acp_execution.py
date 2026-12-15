@@ -1132,6 +1132,353 @@ async def test_acp_model_optional_unless_advertised(tmp_path, monkeypatch, mode)
         assert calls.count("session/prompt") == 1
 
 
+@asynccontextmanager
+async def _scripted_acp_webui(tmp_path, monkeypatch, *, peer=None, defaults=None):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.webui import create_webui
+    from httpx import ASGITransport, AsyncClient
+
+    config = _ui_peer_config(tmp_path, default_options=defaults)
+    if peer is not None:
+        script_local_peer(monkeypatch, (str(_PEER), "ui", "use-http"), peer)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+
+        @asynccontextmanager
+        async def factory():
+            yield app
+
+        server = create_webui(factory, api_key="fixture-key")
+        async with (
+            server.router.lifespan_context(server),
+            AsyncClient(
+                transport=ASGITransport(app=server),
+                base_url="http://localhost",
+                headers={"Authorization": "Bearer fixture-key"},
+            ) as client,
+        ):
+            yield app, client
+
+
+def _two_model_peer(on_set=None, *, with_mode=False):
+    fallback, _ = model_peer("standard")
+    model = {
+        "id": "model",
+        "type": "select",
+        "name": "Model",
+        "category": "model",
+        "currentValue": "a",
+        "options": [{"value": model_id, "name": model_id.upper()} for model_id in ("a", "b")],
+    }
+
+    mode = {
+        "id": "mode",
+        "type": "select",
+        "name": "Mode",
+        "category": "mode",
+        "currentValue": "chat",
+        "options": [{"value": value, "name": value.title()} for value in ("chat", "plan")],
+    }
+    options = [model, mode] if with_mode else [model]
+
+    def handle(frame):
+        method = frame["method"]
+        if method == "session/new":
+            return [
+                {
+                    "jsonrpc": "2.0",
+                    "id": frame["id"],
+                    "result": {"sessionId": "model-session", "configOptions": options},
+                }
+            ]
+        if method == "session/set_config_option":
+            key = frame["params"]["configId"]
+            option = next(item for item in options if item["id"] == key)
+            selected = dict(option, currentValue=frame["params"]["value"])
+            if on_set is not None:
+                return on_set(frame, selected, peer)
+            updated = [selected if item is option else item for item in options]
+            return [{"jsonrpc": "2.0", "id": frame["id"], "result": {"configOptions": updated}}]
+        return fallback(frame)
+
+    peer = FramePeer(handle)
+    return peer
+
+
+def _scripted_model_selection(tmp_path: Path, model: str) -> AcpOptionSelection:
+    resource = _resource().model_copy(update={"args": (str(_PEER), "ui", "use-http")})
+    return _selection(acp_options_scope(resource, str(tmp_path / "data")), model=model)
+
+
+@pytest.mark.parametrize("retired", [False, True], ids=["resident", "saved-only"])
+async def test_slow_acp_get_returns_the_model_committed_by_a_concurrent_put(tmp_path, monkeypatch, retired):
+    async with _scripted_acp_webui(tmp_path, monkeypatch, peer=_two_model_peer) as (app, client):
+        thread = await app.create_thread(acp_options=_scripted_model_selection(tmp_path, "a"))
+        path = f"/api/threads/{thread.thread_id}/acp-options"
+        preview_read = asyncio.Event()
+        release_preview = asyncio.Event()
+        discover = app._acp_sessions.catalog_options
+
+        async def delayed(*args):
+            options = await discover(*args)
+            if not preview_read.is_set():
+                assert options[0].value == "a" and options[0].value_known
+                preview_read.set()
+                await release_preview.wait()
+            return options
+
+        monkeypatch.setattr(app._acp_sessions, "catalog_options", delayed)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            read = group.create_task(client.get(path))
+            await preview_read.wait()
+            put = await client.put(path, json={"id": "model", "value": "b"})
+            assert put.status_code == 200, put.text
+            assert put.json()[0]["value"] == "b"
+            if retired:
+                await app._acp_sessions.retire(thread.thread_id)
+            release_preview.set()
+        assert read.result().status_code == 200, read.result().text
+        assert read.result().json()[0]["value"] == "b"
+        assert read.result().json()[0]["value_known"]
+
+
+async def test_acp_get_for_removed_model_omits_the_default_models_dependent_schema(tmp_path, monkeypatch):
+    def peer():
+        handler, _ = model_peer("standard")
+        return FramePeer(handler)
+
+    async with _scripted_acp_webui(tmp_path, monkeypatch, peer=peer) as (app, client):
+        preview = await app.acp_agent_options("acp-fixture", None)
+        thread = await app.create_thread(
+            acp_options=AcpOptionSelection(
+                scope=preview.scope,
+                values={"model": "removed-model", "mode": "removed-mode"},
+                labels={"model": "Retired Model"},
+            )
+        )
+        for _ in range(2):
+            response = await client.get(f"/api/threads/{thread.thread_id}/acp-options")
+            assert response.status_code == 200, response.text
+            (model,) = response.json()
+            assert (model["id"], model["value"], model["value_label"]) == ("model", "removed-model", "Retired Model")
+            assert [choice["value"] for choice in model["choices"]] == ["fixture-model"]
+        # The fallback remains usable for its actual model, including its dependent options.
+        default_thread = await app.create_thread()
+        response = await client.get(f"/api/threads/{default_thread.thread_id}/acp-options")
+        assert [option["id"] for option in response.json()] == ["model", "mode"]
+
+
+def _set_requires_auth(frame, _model, _peer):
+    return [{"jsonrpc": "2.0", "id": frame["id"], "error": {"code": -32000, "message": "Sign-in expired"}}]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+async def test_apply_acp_options_propagates_wire_auth_required(strict):
+    from a13n_harness_ui.acp_sessions import apply_acp_options
+
+    async with _two_model_peer(_set_requires_auth).open() as channel, AcpSessionRuntime.open(channel) as runtime:
+        await runtime.open_session(AcpSessionSetup(cwd="/workspace"))
+        with pytest.raises(AcpError) as failure:
+            await apply_acp_options(
+                runtime, defaults={}, overrides={"model": "b"}, strict=frozenset({"model"} if strict else ())
+            )
+        assert failure.value.code == "acp_auth_required"
+        assert str(failure.value) == "Sign in to the external ACP Agent."
+
+
+async def test_acp_put_propagates_wire_auth_required(tmp_path, monkeypatch):
+    async with _scripted_acp_webui(tmp_path, monkeypatch, peer=lambda: _two_model_peer(_set_requires_auth)) as (
+        app,
+        client,
+    ):
+        thread = await app.create_thread()
+        response = await client.put(f"/api/threads/{thread.thread_id}/acp-options", json={"id": "model", "value": "b"})
+        assert response.json()["error"]["code"] == "acp_auth_required"
+
+
+@pytest.mark.parametrize("restore_catalog", [True, False], ids=["late-model", "partial-mode"])
+async def test_acp_put_waits_for_the_existing_catalog_without_reopening_or_replaying(
+    tmp_path, monkeypatch, restore_catalog
+):
+    from a13n_harness_ui import acp_sessions
+
+    from .fixtures.acp_model_script import update
+
+    peers = []
+    writes = []
+
+    def set_option(frame, selected, peer):
+        writes.append(frame["params"])
+        if restore_catalog:
+            notification = update("config_option_update", configOptions=[selected])
+            asyncio.get_running_loop().call_later(0.02, peer.incoming.put_nowait, notification)
+        return [
+            {
+                "jsonrpc": "2.0",
+                "id": frame["id"],
+                "result": {"configOptions": [] if restore_catalog else [selected]},
+            }
+        ]
+
+    def peer():
+        runtime = _two_model_peer(set_option, with_mode=not restore_catalog)
+        peers.append(runtime)
+        return runtime
+
+    monkeypatch.setattr(acp_sessions, "PROMPT_MODEL_OPTION_GRACE_SECONDS", 0.1)
+    async with _scripted_acp_webui(tmp_path, monkeypatch, peer=peer) as (app, client):
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Bind Model A")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        before = await app._store.threads.acp_state(thread.thread_id)
+        assert before is not None and AcpSessionState.model_validate_json(before).options["model"] == "a"
+
+        key, value = ("model", "b") if restore_catalog else ("mode", "plan")
+        response = await client.put(f"/api/threads/{thread.thread_id}/acp-options", json={"id": key, "value": value})
+        after = await app._store.threads.acp_state(thread.thread_id)
+        if restore_catalog:
+            assert response.status_code == 200, response.text
+            assert response.json()[0]["value"] == "b"
+            assert after is not None and AcpSessionState.model_validate_json(after).options == {"model": "b"}
+        else:
+            assert response.json()["error"]["code"] == "acp_catalog_unavailable"
+            assert after == before
+        assert len(peers) == 1
+        assert writes == [{"configId": key, "value": value, "sessionId": "model-session"}]
+
+
+@pytest.mark.parametrize("surface", ["run", "preview"])
+async def test_acp_recovers_when_open_leaves_less_than_the_catalog_grace(tmp_path, monkeypatch, surface):
+    from a13n_harness_ui import acp_sessions
+
+    opens = 0
+    prompts = 0
+
+    def peer():
+        handler, _ = model_peer("empty-model" if opens == 0 else "standard")
+
+        def slow_first_open(frame):
+            nonlocal opens, prompts
+            replies = handler(frame)
+            if frame["method"] == "session/new":
+                opens += 1
+                if opens == 1:
+                    for reply in replies:
+                        asyncio.get_running_loop().call_later(0.4, connection.incoming.put_nowait, reply)
+                    return []
+            if frame["method"] == "session/prompt":
+                prompts += 1
+            return replies
+
+        connection = FramePeer(slow_first_open)
+        return connection
+
+    monkeypatch.setattr(acp_sessions, "_CATALOG_ATTEMPT_SECONDS", 0.6)
+    monkeypatch.setattr(acp_sessions, "_CATALOG_RECOVERY_SECONDS", 2.5)
+    monkeypatch.setattr(acp_sessions, "_CATALOG_REOPEN_DELAYS", (0, 0, 0, 0))
+    monkeypatch.setattr(acp_sessions, "PROMPT_MODEL_OPTION_GRACE_SECONDS", 1.0)
+    async with _scripted_acp_webui(tmp_path, monkeypatch, peer=peer) as (app, client), asyncio.timeout(5):
+        if surface == "run":
+            thread = await app.create_thread()
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Use the recovered model")
+            result = await app.wait_root_operation(receipt.receipt_id)
+            assert result.status == "completed", result.failure
+            assert prompts == 1
+        else:
+            response = await client.get("/api/acp-agents/acp-fixture/options")
+            assert response.status_code == 200, response.text
+            assert response.json()["options"][0]["value"] == "fixture-model"
+            assert prompts == 0
+        assert opens == 2
+
+
+@pytest.mark.parametrize("stage", ["prepare", "option"])
+async def test_acp_setup_deadline_applies_before_the_prompt(tmp_path, monkeypatch, stage):
+    from a13n_harness.acp import AcpHostToolBridge
+    from a13n_harness_ui import acp_sessions
+
+    timed_out = asyncio.Event()
+
+    @asynccontextmanager
+    async def slow_prepare(*args, **kwargs):
+        try:
+            await asyncio.sleep(10)
+            yield
+        finally:
+            timed_out.set()
+
+    def unresponsive_option(_frame, _model, _peer):
+        return []
+
+    if stage == "prepare":
+        monkeypatch.setattr(AcpHostToolBridge, "prepare", slow_prepare)
+    monkeypatch.setattr(acp_sessions, "_CATALOG_ATTEMPT_SECONDS", 0.2)
+    monkeypatch.setattr(acp_sessions, "MODEL_OPTION_GRACE_SECONDS", 0.01)
+    async with (
+        _scripted_acp_webui(
+            tmp_path, monkeypatch, peer=lambda: _two_model_peer(unresponsive_option), defaults={"model": "b"}
+        ) as (app, client),
+        asyncio.timeout(5),
+    ):
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Do not dispatch")
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.failure is not None and result.failure.code == "acp_session_setup_timeout"
+        assert await app._store.threads.acp_state(thread.thread_id) is None
+        if stage == "prepare":
+            assert timed_out.is_set()
+        put = await client.put(f"/api/threads/{thread.thread_id}/acp-options", json={"id": "model", "value": "b"})
+        assert put.json()["error"]["code"] == "acp_session_setup_timeout"
+        if stage == "option":
+            preview = await client.get("/api/acp-agents/acp-fixture/options")
+            assert preview.json()["error"]["code"] == "acp_session_setup_timeout"
+
+
+@pytest.mark.parametrize("prewarm", [False, True])
+async def test_acp_waits_for_catalog_after_successful_option_write(tmp_path, monkeypatch, prewarm):
+    from .fixtures.acp_model_script import update
+
+    pending: list[tuple[FramePeer, dict]] = []
+    original_wait = AcpSessionRuntime.wait_for_config_options
+
+    restored = False
+
+    def empty_then_publish(frame, model, peer):
+        if restored:
+            return [{"jsonrpc": "2.0", "id": frame["id"], "result": {"configOptions": [model]}}]
+        pending.append((peer, update("config_option_update", configOptions=[model])))
+        return [{"jsonrpc": "2.0", "id": frame["id"], "result": {"configOptions": []}}]
+
+    async def release_catalog(runtime, predicate, timeout):
+        nonlocal restored
+        if pending:
+            peer, frame = pending.pop()
+            peer.incoming.put_nowait(frame)
+            restored = True
+        await original_wait(runtime, predicate, timeout)
+
+    monkeypatch.setattr(AcpSessionRuntime, "wait_for_config_options", release_catalog)
+    async with _scripted_acp_webui(tmp_path, monkeypatch, peer=lambda: _two_model_peer(empty_then_publish)) as (
+        app,
+        client,
+    ):
+        thread = await app.create_thread(acp_options=_scripted_model_selection(tmp_path, "b"))
+        if prewarm:
+            # Use an offered no-op PUT to drive prewarm; B must already be confirmed by prewarm.
+            response = await client.put(
+                f"/api/threads/{thread.thread_id}/acp-options", json={"id": "model", "value": "b"}
+            )
+            assert response.status_code == 200, response.text
+        else:
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Use Model B")
+            assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        assert restored and not pending
+        saved = AcpSessionState.model_validate_json(await app._store.threads.acp_state(thread.thread_id) or "{}")
+        assert saved.options == {"model": "b"}
+        assert saved.prompted is not prewarm
+
+
 async def test_acp_prewarm_does_not_discard_an_explicit_choice_the_peer_rejects(tmp_path: Path) -> None:
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
@@ -1790,7 +2137,8 @@ async def test_acp_prewarm_preserves_and_restores_a_model_advertised_late(tmp_pa
             assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
     gate.unlink()
     async with open_harness_ui_app(settings, configuration_path=config) as app:
-        assert [option.id for option in await app.acp_options(thread_id)] == ["mode"]
+        # Without a selector the preview cannot bind the saved model or show its dependent options.
+        assert await app.acp_options(thread_id) == ()
         gate.touch()
         await app.acp_options(thread_id, AcpOptionChange(id="mode", value="plan"))
         stored = await app._store.threads.acp_state(thread_id)

@@ -498,6 +498,190 @@ it("recovers an ACP catalog read after peer invalidation without replaying stale
   }
 }, 15_000);
 
+it.each([
+  "option notice",
+  "failed option read",
+  "reconnect",
+  "reconnect from a known unselected model",
+] as const)(
+  "displays a model saved from another tab after %s",
+  async (source) => {
+    await i18n.changeLanguage("en");
+    localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
+    window.history.replaceState(null, "", "/threads/external");
+    vi.spyOn(ThreadDraft.prototype, "connect").mockImplementation(function (
+      this: ThreadDraft,
+    ) {
+      this.status = "Connected";
+      this.notify();
+      return { close() {}, presence() {} };
+    });
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const catalogError =
+      "The ACP Agent did not provide a model catalog. Check the agent service or network.";
+    const knownUnselected =
+      source === "reconnect from a known unselected model";
+    let saved = knownUnselected ? "" : "a";
+    let failCatalog = false;
+    let detailReads = 0;
+    let optionReads = 0;
+    let oldReadSignal: AbortSignal | undefined;
+    let releaseOldRead!: () => void;
+    const waitOldRead = new Promise<void>(
+      (resolve) => (releaseOldRead = resolve),
+    );
+    const agent = {
+      agent_id: "external",
+      name: "Fixture Agent",
+      kind: "acp_agent",
+    };
+    const choices = [
+      { value: "a", name: "Live Model A" },
+      { value: "b", name: "Live Model B" },
+    ];
+    const options = (value: string) => [
+      { id: "model", name: "Model", value, choices },
+    ];
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === "/api/setup") return json({ needed: false });
+      if (path === "/api/selectors")
+        return json({ agents: [agent], environments: [], models: [] });
+      if (path === "/api/threads/external") {
+        detailReads++;
+        return json({
+          available_actions: ["run"],
+          model_display:
+            !saved || (source === "option notice" && saved === "a")
+              ? undefined
+              : {
+                  model_id: saved,
+                  model_name: `Saved Model ${saved.toUpperCase()}`,
+                },
+          thread: {
+            configuration: {
+              agent_source: { kind: "acp_agent", id: agent.agent_id },
+              version: 1,
+            },
+            thread_id: "external",
+            title: "Fixture chat",
+            root_activity: { state: "inactive" },
+            archived: false,
+            metadata_version: 1,
+            role: "ordinary",
+          },
+        });
+      }
+      if (path.endsWith("/acp-options")) {
+        if (++optionReads === 1 && source === "option notice") {
+          oldReadSignal = request.signal;
+          await waitOldRead;
+          return json(options("a"));
+        }
+        if (failCatalog)
+          return json(
+            {
+              error: { code: "acp_catalog_unavailable", message: catalogError },
+            },
+            409,
+          );
+        return json(options(saved));
+      }
+      if (path.endsWith("/transcript") || path.endsWith("/inputs"))
+        return json({ entries: [], turns: [], next_cursor: null });
+      if (path.endsWith("/children"))
+        return json({ executions: [], next_cursor: null });
+      if (path.endsWith("/work"))
+        return json({ tasks: { completed: 0, total: 0 }, notes: { total: 0 } });
+      return fixture(request);
+    });
+
+    try {
+      render(<BrowserApp />);
+      const picker = await screen.findByLabelText<HTMLButtonElement>(
+        "Agent & Model settings",
+        { selector: "button" },
+      );
+      const summary = vi
+        .mocked(Realtime.prototype.subscribe)
+        .mock.calls.find(([stream]) => stream.stream === "summary")![0];
+      const reconnect = (sequence: number) =>
+        act(() =>
+          summary.receive({
+            kind: "open",
+            resumed: false,
+            resume_cursor: `epoch:${sequence}`,
+          }),
+        );
+      const notice = (sequence: number) =>
+        act(() =>
+          summary.receive({
+            kind: "invalidation",
+            resume_cursor: `epoch:${sequence}`,
+            event: {
+              kind: "acp_options",
+              epoch: "epoch",
+              sequence,
+              thread_id: "external",
+            },
+          }),
+        );
+      const refreshDetail = async (sequence: number) => {
+        const previousReads = detailReads;
+        now += 1000;
+        reconnect(sequence);
+        await waitFor(() => expect(detailReads).toBeGreaterThan(previousReads));
+      };
+      await userEvent.setup({ pointerEventsCheck: 0 }).click(picker);
+      if (source === "option notice") {
+        await waitFor(() => expect(oldReadSignal).toBeDefined());
+      } else if (knownUnselected) {
+        expect(
+          within(
+            await screen.findByRole("button", { name: "Model" }),
+          ).getByText("Not selected"),
+        ).toBeTruthy();
+      } else {
+        await waitFor(() =>
+          expect(picker.textContent).toContain("Live Model A"),
+        );
+        if (source === "reconnect") {
+          await refreshDetail(1);
+          expect(picker.textContent).toContain("Live Model A");
+          expect(optionReads).toBe(1);
+        }
+      }
+
+      saved = "b"; // The other tab's PUT is complete before its notification.
+      if (source === "option notice") {
+        now += 1000;
+        notice(2);
+        await waitFor(() => expect(oldReadSignal?.aborted).toBe(true));
+        await act(async () => releaseOldRead());
+      } else if (source === "failed option read") {
+        failCatalog = true;
+        now += 1000;
+        notice(2);
+        await screen.findByText(catalogError);
+        await refreshDetail(3);
+        await refreshDetail(4);
+        expect(optionReads).toBe(2);
+        expect(picker.textContent).toContain("Live Model A");
+        failCatalog = false;
+        notice(5);
+      } else {
+        await refreshDetail(2);
+      }
+      await waitFor(() => expect(picker.textContent).toContain("Live Model B"));
+      expect(optionReads).toBe(source === "failed option read" ? 3 : 2);
+    } finally {
+      releaseOldRead();
+    }
+  },
+);
+
 it("shows retained ACP choices in a cold running Thread without prewarming the peer", async () => {
   await i18n.changeLanguage("en");
   localStorage.setItem("a13n-harness-ui.api-key", "retained-key");

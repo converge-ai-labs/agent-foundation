@@ -696,22 +696,44 @@ class RootRunExecutor:
             return ()
         saved = await self._read_acp_state(thread_id)
         turn = self._acp_turn(composition, source, saved)
-        matching = saved is not None and self.acp_sessions.matches(thread_id, turn.digest, saved.session_id)
-        options = self.acp_sessions.options(thread_id) if matching else ()
-        healthy = matching and not acp_model_needs_discovery(options, turn.resource.preset)
+
+        def healthy_options(state: AcpSessionState | None) -> tuple[AcpOption, ...] | None:
+            if state is not None and self.acp_sessions.matches(thread_id, turn.digest, state.session_id):
+                options = self.acp_sessions.options(thread_id)
+                if not acp_model_needs_discovery(options, turn.resource.preset):
+                    return options
+            return None
+
         if change is None:
-            if healthy:
-                self.acp_sessions.touch(thread_id)
-                return options
-            # A catalog read does not recover or mutate the Thread's execution session.
+            # A catalog read does not hold the Thread fence or prepare its execution session.
             scope = acp_options_scope(turn.resource, turn.setup.cwd)
-            if saved is not None and not (
-                saved.digest == turn.digest
-                or await saved_acp_selection_matches(self._store, self._thread_files, thread, saved, scope)
-            ):
-                saved = None
-            return await self.acp_sessions.catalog_options(turn.resource, turn.setup.cwd, saved)
-        if not healthy:
+            while True:
+                if (live := healthy_options(saved)) is not None:
+                    self.acp_sessions.touch(thread_id)
+                    return live
+                selection = saved
+                if saved is not None and not (
+                    saved.digest == turn.digest
+                    or await saved_acp_selection_matches(self._store, self._thread_files, thread, saved, scope)
+                ):
+                    selection = None
+                error = None
+                try:
+                    options = await self.acp_sessions.catalog_options(turn.resource, turn.setup.cwd, selection)
+                except HarnessUiError as exc:
+                    error = exc
+                    options = ()
+                # A PUT can install a resident or commit newer values during preview discovery.
+                current = await self._read_acp_state(thread_id)
+                if (live := healthy_options(current)) is not None:
+                    self.acp_sessions.touch(thread_id)
+                    return live
+                if current == saved:
+                    if error is not None:
+                        raise error
+                    return options
+                saved = current
+        if healthy_options(saved) is None:
             # Reuse the ACP middleware for discovery only. There is no root
             # admission, prompt, live publication, or tool-call authority.
             turn.prewarm = True

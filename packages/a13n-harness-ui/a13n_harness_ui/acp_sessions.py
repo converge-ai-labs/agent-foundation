@@ -9,6 +9,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
 MODEL_OPTION_GRACE_SECONDS = 0.5
 # Let asynchronous option updates settle before declaring the catalog missing.
 PROMPT_MODEL_OPTION_GRACE_SECONDS = 3.0
+_CATALOG_UNAVAILABLE_MESSAGE = "The ACP Agent did not provide a model catalog. Check the agent service or network."
 _CATALOG_RECOVERY_SECONDS = 60.0
 _CATALOG_ATTEMPT_SECONDS = 15.0
 _CATALOG_REOPEN_DELAYS = (0, 1, 2, 3)
@@ -336,11 +338,8 @@ async def open_local_acp(
 async def acp_session_deadline(
     *, enabled: bool = True, timeout: float = ACP_SESSION_SETUP_SECONDS
 ) -> AsyncIterator[None]:
-    if not enabled:
-        yield
-        return
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout if enabled else None):
             yield
     except TimeoutError as exc:
         raise AcpError(
@@ -424,10 +423,7 @@ class _PreviewDisconnected(ConnectionError):
 
 class _MissingCatalog(AcpError):
     def __init__(self, *, retryable: bool) -> None:
-        super().__init__(
-            "acp_catalog_unavailable",
-            "The ACP Agent did not provide a model catalog. Check the agent service or network.",
-        )
+        super().__init__("acp_catalog_unavailable", _CATALOG_UNAVAILABLE_MESSAGE)
         self.retryable = retryable
 
 
@@ -504,12 +500,17 @@ class AcpModelDiscovery:
         channel: AcpChannel | None = None,
         saved_prompted: bool = False,
         probe_optional: bool = False,
+        required: bool = False,
     ) -> None:
-        if probe_optional and not acp_model_needs_discovery(acp_options(runtime), preset):
+        def missing() -> bool:
+            options = acp_options(runtime)
+            return not _has_model_catalog(options) if required else acp_model_needs_discovery(options, preset)
+
+        if probe_optional and not missing():
             await wait_for_model_catalog(runtime, min(MODEL_OPTION_GRACE_SECONDS, self.remaining()))
-        if acp_model_needs_discovery(acp_options(runtime), preset):
+        if missing():
             await wait_for_model_catalog(runtime, min(PROMPT_MODEL_OPTION_GRACE_SECONDS, self.remaining()))
-        if acp_model_needs_discovery(acp_options(runtime), preset):
+        if missing():
             self.log(runtime, preset, "discovery", "acp_catalog_missing")
             raise _MissingCatalog(
                 retryable=can_reopen_for_missing_catalog(runtime, channel=channel, saved_prompted=saved_prompted)
@@ -579,6 +580,7 @@ async def apply_acp_options(
     overrides: Mapping[str, str | bool],
     strict: frozenset[str],
     discovery: AcpModelDiscovery | None = None,
+    require_catalog: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     desired = {**defaults, **overrides}
     options = {option.id: option for option in acp_options(runtime)}
@@ -596,16 +598,18 @@ async def apply_acp_options(
                 continue
             try:
                 timeout = min(ACP_RPC_SECONDS, discovery.remaining()) if discovery is not None else ACP_RPC_SECONDS
-                async with asyncio.timeout(timeout):
+                async with acp_session_deadline(timeout=timeout) if discovery is not None else asyncio.timeout(timeout):
                     await runtime.set_config_option(key, value)
             except (AcpError, RequestError, TimeoutError) as exc:
-                if discovery is not None and isinstance(exc, TimeoutError):
-                    raise
-                if isinstance(exc, AcpError) and exc.code == "acp_auth_required":
+                if isinstance(exc, AcpError) and exc.code in {"acp_auth_required", "acp_session_setup_timeout"}:
                     raise
                 if not runtime.connected:
                     raise ConnectionError("The ACP option connection closed.") from exc
                 error = exc
+            else:
+                if require_catalog is not None:
+                    # A successful write can publish the replacement catalog asynchronously.
+                    await require_catalog()
             options = {option.id: option for option in acp_options(runtime)}
             if error is None and (current := options.get(key)) is not None and current.value == value:
                 continue
@@ -691,10 +695,13 @@ class _PreviewResident:
 
     async def reset(self, setup: AcpSessionSetup, discovery: AcpModelDiscovery) -> bool:
         try:
-            async with asyncio.timeout(min(ACP_CLOSE_SECONDS, discovery.remaining())):
-                if not await self.runtime.close_session():
-                    return False
             async with acp_session_deadline(timeout=discovery.remaining()):
+                try:
+                    async with asyncio.timeout(ACP_CLOSE_SECONDS):
+                        if not await self.runtime.close_session():
+                            return False
+                except TimeoutError:
+                    return False
                 await self.runtime.open_session(setup)
         except AcpError as exc:
             if exc.code in {"acp_auth_required", "acp_option_invalid", "acp_session_setup_timeout"}:
@@ -799,7 +806,11 @@ class AcpSessions:
                         preview = await self.preview_options(
                             resource, cwd, saved_model=(model_key, model) if model is not None else None
                         )
-                        return _catalog_schema(preview.options)
+                        options = preview.options
+                        selector = next((item for item in options if item.is_model), None)
+                        if model is not None and (selector is None or _model_id(selector.value) != model):
+                            options = (selector,) if selector is not None else ()
+                        return _catalog_schema(options)
                     finally:
                         if self._catalog_loads.get(slot) is asyncio.current_task():
                             del self._catalog_loads[slot]
@@ -816,18 +827,19 @@ class AcpSessions:
                 raise HarnessUiError("The ACP preview configuration changed.", code="acp_session_unavailable") from None
         if saved is None:
             return options
-        return tuple(
-            option.model_copy(
-                update={
-                    "value": saved.options[option.id],
-                    "value_known": True,
-                    "value_label": saved.option_labels.get(option.id),
-                }
-            )
-            if option.id in saved.options
-            else option
-            for option in options
-        )
+        merged = []
+        for option in options:
+            saved_key = model_key if option.is_model and model is not None else option.id
+            if saved_key in saved.options:
+                option = option.model_copy(
+                    update={
+                        "value": saved.options[saved_key],
+                        "value_known": True,
+                        "value_label": saved.option_labels.get(saved_key),
+                    }
+                )
+            merged.append(option)
+        return tuple(merged)
 
     async def preview_options(
         self,
@@ -868,7 +880,7 @@ class AcpSessions:
                             await entry.retire()
                     except AcpError as exc:
                         resident = entry.resident
-                        keep = (isinstance(exc, _MissingCatalog) and not exc.retryable) or (
+                        keep = (
                             exc.code == "acp_option_invalid"
                             and resident is not None
                             and _has_model_catalog(acp_options(resident.runtime))
@@ -951,30 +963,37 @@ class AcpSessions:
                     runtime = current.runtime
                 await discovery.require_catalog(runtime, resource.preset, probe_optional=probe_optional)
                 peer_model = _peer_model(runtime)
+                model = next((option for option in acp_options(runtime) if option.is_model), None)
+                require_catalog = partial(
+                    discovery.require_catalog, runtime, resource.preset, required=model is not None
+                )
                 if desired:
-                    model = next((option for option in acp_options(runtime) if option.is_model), None)
                     strict = frozenset({change.id}) if change and model and change.id == model.id else frozenset(target)
                     if current is not None:
                         current.needs_reset = True
                     try:
                         await apply_acp_options(
-                            runtime, defaults=defaults, overrides=overrides, strict=strict, discovery=discovery
+                            runtime,
+                            defaults=defaults,
+                            overrides=overrides,
+                            strict=strict,
+                            discovery=discovery,
+                            require_catalog=require_catalog,
                         )
                     except AcpError as exc:
                         if exc.code != "acp_option_invalid" or change is not None:
                             raise
                         options = acp_options(runtime)
-                        if acp_model_needs_discovery(options, resource.preset):
-                            await discovery.require_catalog(runtime, resource.preset)
                         # An optional selector can arrive after the first preview read.
-                        if any(option.is_model for option in options) or target.keys() <= {
-                            option.id for option in options
-                        }:
+                        if (
+                            model is not None
+                            or any(option.is_model for option in options)
+                            or target.keys() <= {option.id for option in options}
+                        ):
                             raise
                 if not runtime.connected:
                     raise ConnectionError("The ACP preview connection closed.")
-                if acp_model_needs_discovery(acp_options(runtime), resource.preset):
-                    await discovery.require_catalog(runtime, resource.preset)
+                await require_catalog()
             except _MissingCatalog:
                 await entry.retire()
                 raise
@@ -1265,24 +1284,32 @@ class AcpSessions:
             resident = entry.resident
             if resident is None:
                 raise ThreadError("The ACP session has retired.", code="acp_session_missing")
-            option = next((item for item in self.options(thread_id) if item.id == change.id), None)
+            before = self.options(thread_id)
+            option = next((item for item in before if item.id == change.id), None)
             if option is None or (
                 not isinstance(change.value, bool)
                 if isinstance(option.value, bool)
                 else change.value == "" or change.value not in {choice.value for choice in option.choices}
             ):
                 raise ThreadError("The ACP Agent did not offer that option value.", code="acp_option_invalid")
+            had_model = any(item.is_model for item in before)
             model_changed = option.is_model and change.value != option.value
             settled, resident.settled = resident.settled, False
             usage_version = resident.runtime.client.context_window_version
             try:
                 async with asyncio.timeout(ACP_RPC_SECONDS):
                     await resident.runtime.set_config_option(change.id, change.value)
+                    if had_model and not _has_model_catalog(self.options(thread_id)):
+                        await wait_for_model_catalog(resident.runtime, PROMPT_MODEL_OPTION_GRACE_SECONDS)
             except (AcpError, RequestError, ConnectionError, TimeoutError) as error:
+                if isinstance(error, AcpError) and error.code == "acp_auth_required":
+                    raise ThreadError(str(error), code=error.code) from error
                 raise ThreadError(
                     "The ACP Agent did not confirm the option change.", code="acp_option_failed"
                 ) from error
             options = self.options(thread_id)
+            if had_model and not _has_model_catalog(options):
+                raise ThreadError(_CATALOG_UNAVAILABLE_MESSAGE, code="acp_catalog_unavailable")
             if not any(item.id == change.id and item.value == change.value for item in options):
                 raise ThreadError("The ACP Agent did not confirm the option change.", code="acp_option_failed")
             if model_changed and resident.runtime.client.context_window_version == usage_version:

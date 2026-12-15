@@ -134,6 +134,7 @@ export function useLiveWorkbench(
     if (transport.shareId) return;
     const reconcile = new SummaryReconcile((events) => {
       const requests: RefreshRequest[] = [];
+      const acpInvalidations: ((query: Query) => boolean)[] = [];
       const refresh = (matches: (query: Query) => boolean) =>
         requests.push({ matches, delayMs: 200 });
       const reconcileEvent = (event?: Schema<"SummaryInvalidation">) => {
@@ -189,20 +190,26 @@ export function useLiveWorkbench(
           event?.kind === "acp_options" ||
           event?.kind === "acp_catalog_reset"
         ) {
-          refresh((query) => {
+          acpInvalidations.push((query) => {
             const [kind, id, section] = query.queryKey;
             const preview =
               kind === "acp-agent-options" || kind === "new-acp-options";
-            if (event.kind === "acp_catalog_reset")
-              return (
-                preview || (kind === "thread" && section === "acp-options")
-              );
+            const options = kind === "thread" && section === "acp-options";
+            if (event.kind === "acp_catalog_reset") return preview || options;
             return event.thread_id
-              ? kind === "thread" &&
-                  id === event.thread_id &&
-                  (section === "acp-options" || section === "detail")
+              ? options && id === event.thread_id
               : preview;
           });
+          if (event.kind === "acp_options" && event.thread_id) {
+            refresh((query) => {
+              const [kind, id, section] = query.queryKey;
+              return (
+                kind === "thread" &&
+                id === event.thread_id &&
+                section === "detail"
+              );
+            });
+          }
           return;
         }
         if (event?.kind === "tool_execution") {
@@ -284,6 +291,16 @@ export function useLiveWorkbench(
       };
       if (events) events.forEach(reconcileEvent);
       else reconcileEvent();
+      if (acpInvalidations.length) {
+        const filter = {
+          predicate: (query: Query) =>
+            acpInvalidations.some((matches) => matches(query)),
+        };
+        // Invalidating alone can reuse an in-flight first read (no cached data).
+        void queries
+          .cancelQueries(filter)
+          .then(() => queries.invalidateQueries(filter));
+      }
       scheduleRefreshes(queries, requests, "observation");
     });
     const close = watchSummary(

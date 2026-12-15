@@ -256,7 +256,7 @@ it.each(["acp_catalog_unavailable", "acp_model_unavailable"])(
               external: true,
               model_identity: "antigravity",
               model_name: cold ? null : "Saved Model",
-              model_id: cold ? null : "saved",
+              model_id: cold ? null : cached[0].value,
             },
           },
         };
