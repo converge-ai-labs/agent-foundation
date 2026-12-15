@@ -53,7 +53,7 @@ The optional `AGENTS.md` beside the root YAML is global user-role guidance. Its 
 
 [Workbench keyboard shortcuts](webui/04-workbench-interaction.md#workbench-keyboard-shortcuts) owns the instance `webui.shortcuts` mapping and its defaults. The [composer send shortcut](webui/04-workbench-interaction.md#conversation-and-shared-composer) uses the separate `webui.send_shortcut` key.
 
-`webui.new_run_summary_reminder` is an instance switch with a default of `false`. Native Run composition captures the switch for [new-task summary reminders](05-runtime-subagents-and-surfaces.md#new-task-summary-reminders). Existing captures that omit the switch use the default.
+`webui.new_run_summary_reminder` is an instance mapping with `enabled` (default `false`) and `threshold` (a fraction in `(0, 1]`, default `0.50`). Run compositions capture the mapping for [new-task summary reminders](05-runtime-subagents-and-surfaces.md#new-task-summary-reminders). YAML configuration and saved Run compositions accept legacy booleans as `enabled` with the default threshold. Omitted settings use both defaults.
 
 [Live Mode](10-live-mode.md#configuration-and-executor) owns the optional root `live` mapping and existing Codex Model selection. Loading configuration never enables Live or starts microphone capture.
 

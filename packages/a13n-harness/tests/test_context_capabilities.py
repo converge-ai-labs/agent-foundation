@@ -178,8 +178,8 @@ def test_handoff_model_config_distinguishes_unknown_context_from_disabled_remind
                 context_window_tokens=200_000,
                 proactive_context_management_threshold=None,
             ),
-            False,
-            0,
+            True,
+            None,
         ),
     )
     for model_characteristics, expected_enabled, expected_tokens in cases:
@@ -1897,18 +1897,23 @@ async def test_file_context_caches_live_failures_after_activation(tmp_path: Path
 
 
 async def test_new_task_summary_reminder_only_precedes_the_first_request() -> None:
-    for tokens, window, ratio, initial_input, configuration, expected in (
-        (64_000, 200_000, 0.65, True, None, True),
-        (63_999, 200_000, 0.65, True, None, False),
-        (20_800, 32_000, 0.65, True, None, True),
-        (12_000, 200_000, 0.65, True, HandoffConfiguration(summary_reminder_tokens=12_000), True),
-        (22_000, 32_000, 0.65, True, HandoffConfiguration(summary_reminder_tokens=25_000), False),
-        (82_000, 200_000, 0.65, True, HandoffConfiguration(include_summary_reminder=False), False),
-        (82_000, 200_000, 0.65, True, HandoffConfiguration(max_reminder_bytes=256), False),
-        (82_000, 200_000, None, True, None, False),
-        (82_000, None, 0.65, True, None, False),
-        (82_000, 200_000, 0.65, False, None, False),
-        (0, 200_000, 0.65, True, None, False),
+    custom = HandoffConfiguration(new_task_summary_reminder_threshold=0.75)
+    for tokens, window, native_window, initial_input, configuration, expected in (
+        (100_000, 200_000, None, True, None, True),
+        (99_999, 200_000, None, True, None, False),
+        (16_001, 32_001, None, True, None, True),
+        (16_000, 32_001, None, True, None, False),
+        (150_000, 200_000, None, True, custom, True),
+        (149_999, 200_000, None, True, custom, False),
+        (100_000, 200_000, None, True, HandoffConfiguration(summary_reminder_tokens=200_000), True),
+        (99_999, 200_000, None, True, HandoffConfiguration(summary_reminder_tokens=0), False),
+        (100_000, 200_000, None, True, HandoffConfiguration(new_task_summary_reminder_threshold=None), False),
+        (100_000, 200_000, None, True, HandoffConfiguration(max_reminder_bytes=256), False),
+        (50_000, None, 100_000, True, None, True),
+        (50_000, None, None, True, None, False),
+        (50_000, None, 0, True, None, False),
+        (100_000, 200_000, None, False, None, False),
+        (0, 200_000, None, True, None, False),
     ):
         seen: list[str] = []
 
@@ -1931,11 +1936,11 @@ async def test_new_task_summary_reminder_only_precedes_the_first_request() -> No
         executable = HarnessBuilder().build(
             HarnessAgentSpec(
                 model_characteristics=HarnessModelCharacteristics(
-                    context_window_tokens=window, proactive_context_management_threshold=ratio
+                    context_window_tokens=window,
                 )
             ),
             output_type=str,
-            model=FunctionModel(stream_function=stream),
+            model=FunctionModel(stream_function=stream, profile={"context_window": native_window}),
             capabilities=(HandoffCapability(configuration),),
         )
         previous_state = HarnessState.new(
@@ -1955,6 +1960,7 @@ async def test_new_task_summary_reminder_only_precedes_the_first_request() -> No
         assert result.output_or_raise() == "done"
         assert ('<context-reminder source="a13n.handoff">' in seen[0]) is expected
         if expected:
+            window = window or native_window
             assert window is not None
             assert f"Last observed context: {tokens:,} tokens." in seen[0]
             assert f"Model context window: {window:,} tokens ({tokens / window:.0%})." in seen[0]
@@ -1962,6 +1968,63 @@ async def test_new_task_summary_reminder_only_precedes_the_first_request() -> No
             assert "Keep the verified result." in seen[1]
             assert "New assignment" in seen[1]
             assert "<context-reminder" not in seen[1]
+
+
+@pytest.mark.parametrize(
+    ("model_threshold", "configuration", "initial_expected", "tool_results_expected"),
+    [
+        (None, None, True, False),
+        (None, HandoffConfiguration(summary_reminder_tokens=0), True, True),
+        (0.65, HandoffConfiguration(summary_reminder_tokens=None), True, False),
+        (0.65, HandoffConfiguration(new_task_summary_reminder_threshold=None, summary_reminder_tokens=0), False, True),
+        (0.65, HandoffConfiguration(include_summary_reminder=False), False, False),
+    ],
+)
+async def test_handoff_reminder_switches_independently_control_each_phase(
+    model_threshold: float | None,
+    configuration: HandoffConfiguration | None,
+    initial_expected: bool,
+    tool_results_expected: bool,
+) -> None:
+    requests: list[str] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        del info
+        requests.append(_user_text([messages[-1]]))
+        if len(requests) == 1:
+            yield {0: DeltaToolCall(name="action", json_args="{}", tool_call_id="action-1")}
+            return
+        yield "done"
+
+    def action() -> str:
+        return "completed"
+
+    executable = HarnessBuilder().build(
+        HarnessAgentSpec(
+            model_characteristics=HarnessModelCharacteristics(
+                context_window_tokens=200_000,
+                proactive_context_management_threshold=model_threshold,
+            ),
+        ),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(Capability(tools=[Tool(action)]), HandoffCapability(configuration)),
+    )
+    result = await executable.run(
+        "New task",
+        bindings=RunBindings.embedded(task_summary_reminder="initial_input"),
+        previous_state=HarnessState.new(
+            message_history=(
+                ModelRequest(parts=[UserPromptPart("Old task")]),
+                ModelResponse(parts=[TextPart("Old answer")], usage=RequestUsage(input_tokens=100_000)),
+            )
+        ),
+    )
+
+    assert result.output_or_raise() == "done"
+    assert len(requests) == 2
+    assert ("Last observed context:" in requests[0]) is initial_expected
+    assert ("Use `summarize` when the current phase" in requests[1]) is tool_results_expected
 
 
 async def test_new_task_summary_reminder_is_not_duplicated_on_recovery() -> None:
@@ -1989,7 +2052,7 @@ async def test_new_task_summary_reminder_is_not_duplicated_on_recovery() -> None
         previous_state=HarnessState.new(
             message_history=(
                 ModelRequest(parts=[UserPromptPart("Old task")]),
-                ModelResponse(parts=[TextPart("Old answer")], usage=RequestUsage(input_tokens=82_000)),
+                ModelResponse(parts=[TextPart("Old answer")], usage=RequestUsage(input_tokens=100_000)),
             )
         ),
     )

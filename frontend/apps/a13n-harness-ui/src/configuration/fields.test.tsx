@@ -640,6 +640,55 @@ it("shows Skip permission prompts unchecked when bare Antigravity preset omits a
   });
 });
 
+it.each([undefined, false, true])(
+  "edits the new-task summary threshold from the %s setting",
+  async (legacyValue) => {
+    const root = 'schema_version: "1"\n';
+    renderFields(
+      legacyValue === undefined
+        ? root
+        : `${root}webui:\n  new_run_summary_reminder: ${legacyValue}\n`,
+      "chats",
+    );
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const toggle = screen.getByRole("switch", {
+      name: "Suggest summarizing before a new task",
+    });
+    const threshold = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "New-task summary threshold (%)",
+    });
+    const increase = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Increase New-task summary threshold (%)",
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe(
+      String(legacyValue === true),
+    );
+    expect(threshold.disabled).toBe(legacyValue !== true);
+    expect(threshold.placeholder).toBe("50");
+    if (legacyValue !== true) await user.click(toggle);
+    expect(threshold.disabled).toBe(false);
+    await user.type(threshold, "75.5");
+    expect(savedSource().webui.new_run_summary_reminder).toEqual({
+      enabled: true,
+      threshold: 0.755,
+    });
+    await user.click(toggle);
+    expect(threshold.disabled).toBe(true);
+    expect(increase.disabled).toBe(true);
+    expect(savedSource().webui.new_run_summary_reminder).toEqual({
+      enabled: false,
+      threshold: 0.755,
+    });
+    await user.click(toggle);
+    expect(threshold.value).toBe("75.5");
+    await user.clear(threshold);
+    expect(savedSource().webui.new_run_summary_reminder).toEqual({
+      enabled: true,
+    });
+    expect(threshold.placeholder).toBe("50");
+  },
+);
+
 it("edits advanced steering, background compaction (preserving threshold), and CodeAct controls", async () => {
   renderFields(
     'schema_version: "1"\nbackground_compaction:\n  enabled: true\n  blocking_threshold: 0.9\n',
