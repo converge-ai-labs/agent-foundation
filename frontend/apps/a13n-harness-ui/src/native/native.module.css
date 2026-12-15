@@ -1813,24 +1813,29 @@
   flex: none;
 }
 
-:global(html[data-desktop]) .workarea {
-  --work-header-height: var(--desktop-titlebar-height);
+:global(html[data-titlebar]) .workarea {
+  --work-header-height: max(34px, var(--desktop-titlebar-height));
 }
-:global(html[data-desktop]) .workToolbar {
+:global(html[data-titlebar]) .workToolbar {
   min-height: var(--work-header-height);
   height: auto;
-  padding-inline: 14px 8px;
+  padding-left: 14px;
   app-region: drag;
   user-select: none;
 }
-:global(html[data-desktop])
+:global(html[data-titlebar])
   .workToolbar
   :is(button, a, input, [role="button"]) {
   app-region: no-drag;
 }
-:global(html[data-desktop]) .workspaceHeading {
+:global(html[data-titlebar]) .workspaceHeading {
   visibility: visible;
 }
-:global(html[data-desktop="darwin"] [data-inline-navigation]) .workToolbar {
-  padding-left: var(--window-controls-width);
+:global(html[data-titlebar] [data-inline-navigation]) .workToolbar {
+  padding-left: max(8px, var(--desktop-titlebar-inset-left));
+}
+/* In split mode the supporting tabs occupy the right end of the first row. */
+:global(html[data-titlebar]) .layout:not(.splitLayout) > .workToolbar,
+:global(html[data-titlebar]) .splitLayout > .workspaceTabs {
+  padding-right: max(8px, var(--desktop-titlebar-inset-right));
 }

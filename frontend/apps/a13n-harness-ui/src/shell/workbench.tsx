@@ -1,4 +1,4 @@
-import { isDesktop } from "../platform";
+import { hasDesktopTitlebar } from "../platform";
 import { DesktopNavigation } from "./desktop-navigation";
 import { useNotifications } from "./notifications";
 import {
@@ -384,7 +384,7 @@ function WorkbenchContent({
       ? activeSkin.logoUrl
       : undefined;
   const brandName = activeSkin?.title ?? "Harness";
-  const desktop = isDesktop();
+  const desktop = hasDesktopTitlebar();
   const inlineNavigation = desktop && (sidebarCollapsed || mobileNavigation);
   const collapseControl = (
     <Button

@@ -25,7 +25,9 @@ Guests, read-only viewers, and archived chats never receive these controls or qu
 
 ## App Window
 
-In a desktop shell, the sidebar places the navigation toggle and browser Back and Forward controls above the brand. With the sidebar collapsed or in drawer mode, the controls move to the beginning of the workspace header. On macOS the leading controls leave space for the native window buttons. Back and Forward follow route history, independently of workspace tab selection.
+A shell opts into the integrated titlebar by setting `window.a13nDesktop.titlebar` before startup. Without it the workbench keeps the browser layout. The optional `height`, `insetLeft` and `insetRight` fields use CSS pixels. An empty object defaults to 44px with no reserved space, or 38px with 84px on the left on macOS. The row retains at least 34px for controls. Hosts can adjust `--desktop-titlebar-height`, `--desktop-titlebar-inset-left` and `--desktop-titlebar-inset-right` on the document root when window geometry changes.
+
+With the integrated titlebar, the sidebar places the navigation toggle and browser Back and Forward controls above the brand. With the sidebar collapsed or in drawer mode, the controls move to the beginning of the workspace header. The outermost controls respect the configured insets, including the supporting tabs in split mode. Back and Forward follow route history, independently of workspace tab selection.
 
 Settings → Preferences → App window shows **Confirm before closing or reloading** in the standalone app window. This browser-local preference is on by default and takes effect immediately in the authenticated owner workbench. It requests the browser's native confirmation for document exits, including reloads. The browser controls whether it shows a dialog and may require prior interaction; the browser and operating system determine which Quit actions reach the page. The WebUI's programmatic logout reload skips this preference. File and composer data-loss protections apply independently.
 

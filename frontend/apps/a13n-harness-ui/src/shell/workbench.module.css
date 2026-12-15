@@ -4,14 +4,16 @@
   overflow: hidden;
   background: var(--a13n-canvas);
 }
-:global(html[data-desktop]) {
+:global(html[data-titlebar]) {
   --desktop-titlebar-height: 44px;
+  --desktop-titlebar-inset-left: 0px;
+  --desktop-titlebar-inset-right: 0px;
 }
-:global(html[data-desktop="darwin"]) {
+:global(html[data-titlebar][data-desktop="darwin"]) {
   --desktop-titlebar-height: 38px;
-  --window-controls-width: 84px;
+  --desktop-titlebar-inset-left: 84px;
 }
-:global(html[data-desktop] [data-slot="toast-viewport"]) {
+:global(html[data-titlebar] [data-slot="toast-viewport"]) {
   margin-top: var(--desktop-titlebar-height);
 }
 .navigationBody {
@@ -40,7 +42,8 @@
 }
 .desktopTitlebar {
   flex: none;
-  height: var(--desktop-titlebar-height);
+  height: max(34px, var(--desktop-titlebar-height));
+  padding-left: max(0px, calc(var(--desktop-titlebar-inset-left) - 8px));
   margin-top: -8px;
   justify-content: space-between;
   app-region: drag;
@@ -49,14 +52,11 @@
 .desktopTitlebar button {
   app-region: no-drag;
 }
-:global(html[data-desktop="darwin"]) .desktopTitlebar {
-  padding-left: calc(var(--window-controls-width) - 8px);
-}
-:global(html[data-desktop]) .sidebarHeader {
+:global(html[data-titlebar]) .sidebarHeader {
   padding-top: 10px;
   margin-bottom: 8px;
 }
-:global(html[data-desktop]) .brand {
+:global(html[data-titlebar]) .brand {
   font-size: 16px;
   font-weight: 600;
 }

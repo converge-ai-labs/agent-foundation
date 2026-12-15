@@ -13,6 +13,12 @@ export interface DesktopBridge {
   apiOrigin?: string;
   /** Operating system reported by the desktop shell. */
   platform?: "darwin" | "win32" | "linux";
+  /** Opt into integrated navigation. Dimensions are CSS pixels from the window edges. */
+  titlebar?: {
+    height?: number;
+    insetLeft?: number;
+    insetRight?: number;
+  };
   openExternal?: (url: string) => void | Promise<void>;
   copyText?: (text: string) => void | Promise<void>;
   readText?: () => string | Promise<string>;
@@ -36,6 +42,29 @@ export function isDesktop(): boolean {
 /** Desktop operating system when running inside a desktop shell. */
 export function desktopPlatform(): DesktopBridge["platform"] {
   return bridge()?.platform;
+}
+
+export function hasDesktopTitlebar(): boolean {
+  return bridge()?.titlebar != null;
+}
+
+/** Apply host geometry before the first render, leaving omitted values to CSS. */
+export function applyDesktopChrome(root: HTMLElement): void {
+  const host = bridge();
+  if (!host) return;
+  root.dataset.desktop = host.platform ?? "";
+  if (!host.titlebar) return;
+  root.dataset.titlebar = "";
+  const { height, insetLeft, insetRight } = host.titlebar;
+  for (const [name, value] of [
+    ["height", height],
+    ["inset-left", insetLeft],
+    ["inset-right", insetRight],
+  ] as const) {
+    if (value !== undefined && Number.isFinite(value) && value >= 0) {
+      root.style.setProperty(`--desktop-titlebar-${name}`, `${value}px`);
+    }
+  }
 }
 
 /**
