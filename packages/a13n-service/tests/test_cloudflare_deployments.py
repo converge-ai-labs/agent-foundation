@@ -437,7 +437,9 @@ async def test_pre_migration_deployment_without_worker_digest_can_resume(managed
         assert (await session.get_one(DeploymentRow, deployment)).worker_digest is None
 
 
-@pytest.mark.parametrize("uploaded_version,available", [(None, True), ("0.8.5", True), ("0.8.6", False)])
+@pytest.mark.parametrize(
+    "uploaded_version,available", [(None, True), ("0.8.5", True), ("0.10.0", True), ("0.11.0", False)]
+)
 async def test_envd_upgrade_compares_the_uploaded_version_only_when_known(service, uploaded_version, available):
     runtime = service.runtime
     cloudflare = CloudflareProvisioning()
