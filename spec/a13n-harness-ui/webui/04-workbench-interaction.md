@@ -25,6 +25,17 @@ Guests, read-only viewers, and archived chats never receive these controls or qu
 
 ## App Window
 
+A native shell opts into a custom titlebar by setting `window.a13nDesktop.titlebar` before startup. A shell that omits it keeps the standard browser layout. The optional `titlebar.layout` selects how the workbench places the navigation toggle and browser Back and Forward controls:
+
+- `integrated` shares the first row with the workspace header. The controls sit above the sidebar brand and move to the start of the workspace header when the sidebar collapses or becomes a drawer.
+- `standalone` places the controls in a separate draggable row above both panes. When space is tight, the navigation toggle takes priority over Back and Forward.
+
+Without an explicit layout, Windows (`platform: "win32"`) and shells with a positive `insetRight` use `standalone`. Other shells use `integrated`. [Installed browser windows](03-distribution.md#browser-installation) select the layout from the active display mode and available space. Back and Forward follow route history independently of workspace tab selection.
+
+The optional `height`, `insetLeft` and `insetRight` fields use CSS pixels and refer to the titlebar height and distances from the physical window edges. An empty object defaults to 44px with no reserved space, or 38px with 84px on the left on macOS. Explicit zero insets clear the corresponding reservation. The row retains at least 34px for controls. The outermost controls respect the insets, including the side conversation and supporting tabs in split mode.
+
+Hosts can update `--desktop-titlebar-height`, `--desktop-titlebar-inset-left` and `--desktop-titlebar-inset-right` on the document root as window geometry changes. These updates adjust spacing without changing the selected layout.
+
 Settings → Preferences → App window shows **Confirm before closing or reloading** in the standalone app window. This browser-local preference is on by default and takes effect immediately in the authenticated owner workbench. It requests the browser's native confirmation for document exits, including reloads. The browser controls whether it shows a dialog and may require prior interaction; the browser and operating system determine which Quit actions reach the page. The WebUI's programmatic logout reload skips this preference. File and composer data-loss protections apply independently.
 
 ## Appearance

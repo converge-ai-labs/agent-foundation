@@ -339,6 +339,11 @@ function OwnerApp() {
                       />
                     ) : (
                       <main className={styles.access}>
+                        <div
+                          aria-hidden="true"
+                          data-window-drag=""
+                          className={styles.titlebarStrip}
+                        />
                         <div className={styles.accessCard}>
                           <div className={styles.accessBrand}>
                             <Logo alt="" width={24} height={24} />

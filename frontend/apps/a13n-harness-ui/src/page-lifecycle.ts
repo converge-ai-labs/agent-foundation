@@ -6,10 +6,29 @@ export type PageState = {
   generation: number;
 };
 
+export const overlayDisplay = "(display-mode: window-controls-overlay)";
+const appDisplays = ["(display-mode: standalone)", overlayDisplay];
+
 export const isStandalone = () =>
-  globalThis.window?.matchMedia?.("(display-mode: standalone)")?.matches ||
+  appDisplays.some(
+    (query) => globalThis.window?.matchMedia?.(query)?.matches,
+  ) ||
   (globalThis.navigator as (Navigator & { standalone?: boolean }) | undefined)
     ?.standalone === true;
+
+function subscribeStandalone(listener: () => void) {
+  const displays = appDisplays.map((query) => window.matchMedia?.(query));
+  for (const display of displays)
+    display?.addEventListener?.("change", listener);
+  return () => {
+    for (const display of displays)
+      display?.removeEventListener?.("change", listener);
+  };
+}
+
+export function useStandalone() {
+  return useSyncExternalStore(subscribeStandalone, isStandalone);
+}
 
 export const reloadDocument = () => window.location.reload();
 

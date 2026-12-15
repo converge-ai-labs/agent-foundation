@@ -1,5 +1,20 @@
-/* Geometry comes from the Workbench sidebar; this file only adds the
-   skeleton rows and the centered connection state. */
+.titlebarStrip {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 40;
+}
+.sidebar {
+  width: 220px;
+}
+/* The sidebar already contributes 8px at the top of the window. */
+:global(html[data-titlebar]) .sidebar .sidebarHeader {
+  padding-top: calc(var(--overlay-bottom, 0px) + 2px);
+}
+@media (display-mode: window-controls-overlay) {
+  :global(html:not([data-desktop])) .sidebar .sidebarHeader {
+    padding-top: calc(var(--overlay-bottom, 0px) + 2px);
+  }
+}
 .rows {
   display: grid;
   gap: 4px;
@@ -46,9 +61,4 @@
 }
 .status button {
   margin-top: 8px;
-}
-@media (max-width: 760px) {
-  .sidebar {
-    display: none;
-  }
 }

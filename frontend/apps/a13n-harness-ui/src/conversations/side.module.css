@@ -204,3 +204,17 @@
     font-size: max(16px, var(--a13n-text-body));
   }
 }
+
+:global([data-titlebar-layout="integrated"]) .side:not([data-sheet]) .header {
+  padding-right: max(12px, var(--desktop-titlebar-inset-right));
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+:global([data-titlebar-layout="integrated"])
+  .side:not([data-sheet])
+  .header
+  button {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}

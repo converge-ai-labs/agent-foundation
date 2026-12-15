@@ -1,5 +1,4 @@
 .workarea {
-  --work-header-height: 36px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -12,7 +11,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 8px;
+  padding: 1px 16px;
   min-height: var(--work-header-height);
   flex-shrink: 0;
   border-bottom: 0;
@@ -57,8 +56,8 @@
     visibility: hidden;
   }
   .documentToolbar {
-    height: 40px;
-    min-height: 40px;
+    height: max(40px, var(--work-header-height));
+    min-height: max(40px, var(--work-header-height));
   }
 }
 .projectBreadcrumb {
@@ -264,7 +263,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: var(--work-header-height);
+  min-height: 36px;
   padding-inline: 4px;
   background: var(--a13n-surface);
 }
@@ -1811,4 +1810,53 @@
 }
 .sideError button {
   flex: none;
+}
+
+:global([data-titlebar-layout="integrated"]) .workarea {
+  --work-header-height: max(34px, var(--desktop-titlebar-height));
+}
+:global([data-titlebar-layout="integrated"]) .workspaceTabs,
+:global([data-titlebar-layout="integrated"]) .workToolbar {
+  min-height: var(--work-header-height);
+}
+:global([data-titlebar-layout="integrated"]) .workToolbar {
+  height: auto;
+}
+:global([data-titlebar-layout="integrated"]) .workToolbar,
+:global([data-titlebar-layout="integrated"]) .splitLayout > .workspaceTabs {
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+:global([data-titlebar-layout="integrated"])
+  .workToolbar
+  :is(button, a, input, [role="button"]),
+:global([data-titlebar-layout="integrated"])
+  .splitLayout
+  > .workspaceTabs
+  > .panelTools,
+:global([data-titlebar-layout="integrated"])
+  .splitLayout
+  > .workspaceTabs
+  button {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+:global(html[data-titlebar]) .workspaceHeading,
+:global([data-titlebar-layout="integrated"]) .workspaceHeading {
+  visibility: visible;
+}
+/* Center the macOS system font optically against the navigation glyphs. */
+:global(html[data-titlebar][data-desktop="darwin"]) .workspaceHeading {
+  transform: translateY(-0.5px);
+}
+:global([data-inline-navigation]) .workToolbar {
+  padding-left: max(16px, var(--desktop-titlebar-inset-left));
+}
+/* In split or side-chat mode the right pane occupies the end of the first row. */
+:global([data-titlebar-layout="integrated"])
+  .layout:not(.splitLayout):not(.sideLayout)
+  > .workToolbar,
+:global([data-titlebar-layout="integrated"]) .splitLayout > .workspaceTabs {
+  padding-right: max(16px, var(--desktop-titlebar-inset-right));
 }

@@ -211,6 +211,7 @@ export function SidePane({
   startFresh,
   conflict = false,
   narrow,
+  titlebarDrag = false,
   focus,
   clearFocus,
   remember,
@@ -223,6 +224,7 @@ export function SidePane({
   startFresh?: () => Promise<void>;
   conflict?: boolean;
   narrow: boolean;
+  titlebarDrag?: boolean;
   focus: boolean;
   clearFocus: () => void;
   remember: (threadId: string, frame: SideFrame) => void;
@@ -358,10 +360,26 @@ export function SidePane({
         }
       }}
     >
-      <header className={styles.header}>
-        <div className={styles.heading}>
-          <h2 id={title}>{t("Side conversation")}</h2>
-          <span className={styles.badge}>{t("Temporary")}</span>
+      <header
+        className={styles.header}
+        data-window-drag={!narrow && titlebarDrag ? "" : undefined}
+      >
+        <div
+          className={styles.heading}
+          data-window-drag={!narrow && titlebarDrag ? "" : undefined}
+        >
+          <h2
+            id={title}
+            data-window-drag={!narrow && titlebarDrag ? "" : undefined}
+          >
+            {t("Side conversation")}
+          </h2>
+          <span
+            className={styles.badge}
+            data-window-drag={!narrow && titlebarDrag ? "" : undefined}
+          >
+            {t("Temporary")}
+          </span>
         </div>
         <div className={styles.headerActions}>
           {startFresh && (side.messages.length > 0 || mainUpdated) && (

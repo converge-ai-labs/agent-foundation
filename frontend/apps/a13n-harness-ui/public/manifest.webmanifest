@@ -6,6 +6,7 @@
   "lang": "en",
   "start_url": "/",
   "scope": "/",
+  "display_override": ["window-controls-overlay"],
   "display": "standalone",
   "background_color": "#fbfbfd",
   "theme_color": "#fbfbfd",
