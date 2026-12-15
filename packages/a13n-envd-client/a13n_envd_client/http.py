@@ -245,12 +245,9 @@ class HttpTransport:
 
     async def _download(self, session_id: str, handle: str, state: _TransferState) -> None:
         screen = state.direction == "screen"
-        # A static screen may send no bytes for several seconds between refreshes.
-        timeout = (
-            httpx2.Timeout(self._request_timeout, read=max(self._request_timeout, 30.0))
-            if screen
-            else httpx2.USE_CLIENT_DEFAULT
-        )
+        # Screen refreshes and the consumer's frame processing can both outlast a control request.
+        transfer_timeout = max(self._request_timeout, 30.0) if screen else self._request_timeout
+        timeout = httpx2.Timeout(self._request_timeout, read=transfer_timeout) if screen else httpx2.USE_CLIENT_DEFAULT
         try:
             async with self._client.stream(
                 "GET" if screen else "POST",
@@ -272,7 +269,7 @@ class HttpTransport:
                 async for data in response.aiter_bytes(chunk_size):
                     for start in range(0, len(data), self._max_transfer_frame_bytes):
                         chunk = data[start : start + self._max_transfer_frame_bytes]
-                        async with asyncio.timeout(self._request_timeout):
+                        async with asyncio.timeout(transfer_timeout):
                             await state.window.wait(drained=screen)
                         offset = state.window.sent(len(chunk))
                         await self._received.put(
@@ -285,7 +282,7 @@ class HttpTransport:
                             )
                         )
                         state.offset += len(chunk)
-                async with asyncio.timeout(self._request_timeout):
+                async with asyncio.timeout(transfer_timeout):
                     await state.window.wait(drained=True)
                 await self._received.put(
                     DataFrame(kind=DataFrameKind.END, session_id=session_id, handle=handle, offset=state.offset)

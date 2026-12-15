@@ -21,6 +21,7 @@ from a13n_envd_client import (
     ScreenFrame,
     StdioTransport,
 )
+from a13n_envd_client._transfer_window import TransferWindow
 from a13n_envd_client.eip.v1 import (
     ComputerButton,
     ComputerClickParams,
@@ -338,5 +339,41 @@ def test_http_screen_refresh_survives_short_control_timeout(tmp_path: Path) -> N
                 refreshed = await asyncio.wait_for(anext(stream), timeout=8)
                 assert refreshed.sequence == 2 and refreshed.jpeg == first.jpeg
                 assert refreshed.captured_at_ms - first.captured_at_ms >= 4900
+
+    asyncio.run(scenario())
+
+
+def test_http_screen_credit_survives_a_slow_consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = a13n_envd_binary()
+    xsetroot = shutil.which("xsetroot")
+    if xsetroot is None:
+        pytest.skip("changing the Xvfb desktop background requires xsetroot")
+
+    async def scenario() -> None:
+        waiting_for_credit = asyncio.Event()
+        first_received = False
+        wait = TransferWindow.wait
+
+        async def track_credit_wait(window: TransferWindow, *, drained: bool = False) -> None:
+            if first_received and drained and window.pending:
+                waiting_for_credit.set()
+            await wait(window, drained=drained)
+
+        monkeypatch.setattr(TransferWindow, "wait", track_credit_wait)
+        async with (
+            _virtual_display() as display,
+            _screen_device(binary, tmp_path, display, "http", http_timeout=1.5) as device,
+        ):
+            session = await device.open_session(required_methods=("computer.open_screen_stream",))
+            async with session.open_screen_stream(max_dimension=256, min_interval_ms=100) as stream:
+                first = await asyncio.wait_for(anext(stream), timeout=3)
+                first_received = True
+                change = await asyncio.create_subprocess_exec(xsetroot, "-display", display, "-solid", "red")
+                assert await asyncio.wait_for(change.wait(), timeout=3) == 0
+                # The next HTTP payload is waiting on the credit held by the consumer.
+                await asyncio.wait_for(waiting_for_credit.wait(), timeout=3)
+                await asyncio.sleep(2.2)
+                second = await asyncio.wait_for(anext(stream), timeout=3)
+                assert second.sequence == first.sequence + 1 and second.jpeg != first.jpeg
 
     asyncio.run(scenario())
