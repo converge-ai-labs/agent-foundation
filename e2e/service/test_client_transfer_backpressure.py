@@ -26,8 +26,20 @@ pytestmark = [
 class ThrottledLink:
     connections: int = 0
     uploaded: int = 0
+    released_at: int | None = None
+    errors: list[OSError] = field(default_factory=list)
     release: asyncio.Event = field(default_factory=asyncio.Event)
     tasks: set[asyncio.Task] = field(default_factory=set)
+
+    def assert_connected(self) -> None:
+        assert not self.errors, self.errors
+        assert self.connections == 1, "the carrier reconnected during a valid transfer"
+
+    def finish_throttling(self, minimum_payload_bytes: int) -> None:
+        self.assert_connected()
+        assert self.uploaded < minimum_payload_bytes, "control made progress only after the transfer drained"
+        self.released_at = self.uploaded
+        self.release.set()
 
     async def connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, port: int) -> None:
         task = asyncio.current_task()
@@ -39,7 +51,6 @@ class ThrottledLink:
             response, upstream = await asyncio.open_connection("127.0.0.1", port)
 
             async def pump(source, destination, rate, *, upload=False):
-                await asyncio.sleep(0.035)
                 while data := await source.read(1024):
                     # Limit actual carrier bytes, not the application's consumption of file chunks.
                     if not self.release.is_set():
@@ -48,9 +59,10 @@ class ThrottledLink:
                         except TimeoutError:
                             pass
                     destination.write(data)
-                    await destination.drain()
                     if upload:
                         self.uploaded += len(data)
+                    await destination.drain()
+                raise ConnectionError("reverse carrier closed")
 
             pumps = [
                 asyncio.create_task(pump(reader, upstream, 20_000, upload=True)),
@@ -64,8 +76,8 @@ class ThrottledLink:
                 for pending in pumps:
                     pending.cancel()
                 await asyncio.gather(*pumps, return_exceptions=True)
-        except (ConnectionError, OSError):
-            pass
+        except OSError as error:
+            self.errors.append(error)
         finally:
             for connection in (writer, upstream):
                 if connection is not None:
@@ -83,11 +95,11 @@ class ThrottledLink:
             yield server.sockets[0].getsockname()[1]
         finally:
             server.close()
-            await server.wait_closed()
             active = tuple(self.tasks)
             for task in active:
                 task.cancel()
             await asyncio.gather(*active, return_exceptions=True)
+            await server.wait_closed()
 
 
 # Include cold Docker/Service startup and the reverse-link transfer.
@@ -156,6 +168,7 @@ async def test_asset_ref_and_sibling_controls_survive_slow_reverse_link(stack, r
                 receipt = await api.start(agent, "[import] Import the binary file")
 
                 async def transferring():
+                    link.assert_connected()
                     if link.uploaded > 64 * 1024:
                         return True
                     current = await api.run(receipt["run"]["id"])
@@ -177,18 +190,29 @@ async def test_asset_ref_and_sibling_controls_survive_slow_reverse_link(stack, r
                     await model.say("responsive", to=marker)
                     sibling = await api.start(agent, marker + " Read the control file")
                     siblings.append((marker, sibling))
-                for marker, sibling in siblings:
-                    result = await api.sealed(sibling["run"]["id"], timeout=90)
-                    assert result["status"] == "completed", result
-                    recorded = await model.requests(marker)
-                    assert any(
-                        "control is responsive" in value for request in recorded for value in tool_results(request)
-                    )
-                    assert link.uploaded < len(payload), "control made progress only after the transfer drained"
+                pending = {marker for marker, _ in siblings}
 
-                link.release.set()
-                result = await api.sealed(receipt["run"]["id"], timeout=120)
-                assert result["status"] == "completed", result
+                async def control_results_arrived():
+                    for marker in tuple(pending):
+                        if any(
+                            "control is responsive" in value
+                            for request in await model.requests(marker)
+                            for value in tool_results(request)
+                        ):
+                            pending.remove(marker)
+                    if not pending:
+                        link.finish_throttling(len(payload))
+                        return True
+                    link.assert_connected()
+                    assert link.uploaded < len(payload), f"transfer drained before control results arrived: {pending}"
+                    return False
+
+                await eventually(control_results_arrived, timeout=90)
+                results = await asyncio.gather(
+                    *(api.sealed(sibling["run"]["id"], timeout=90) for _, sibling in siblings),
+                    api.sealed(receipt["run"]["id"], timeout=120),
+                )
+                assert all(result["status"] == "completed" for result in results), results
                 requests = await model.requests("[import]")
                 values = [json.loads(value) for request in requests for value in tool_results(request)]
                 imported = next((value for value in values if isinstance(value, dict) and "ref" in value), None)
@@ -205,10 +229,18 @@ async def test_asset_ref_and_sibling_controls_survive_slow_reverse_link(stack, r
                 )
                 assert published["retention"] == "temporary"
                 assert (stack.directory / "objects" / published["content_ref"]).read_bytes() == payload
-                assert link.connections == 1, "the carrier reconnected during a valid transfer"
                 assert await online()
+                link.assert_connected()
             except BaseException:
-                print("Slow-link diagnostic:", {"uploaded": link.uploaded, "connections": link.connections})
+                print(
+                    "Slow-link diagnostic:",
+                    {
+                        "uploaded": link.uploaded,
+                        "released_at": link.released_at,
+                        "errors": link.errors,
+                        "connections": link.connections,
+                    },
+                )
                 print("Native daemon:", (stack.directory / "envd.log").read_text())
                 print("Model tools:", [tool_results(row) for row in await model.requests()])
                 raise

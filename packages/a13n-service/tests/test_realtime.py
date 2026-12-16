@@ -351,16 +351,14 @@ class ScriptedRealtimeProvider:
 
 
 @pytest.mark.parametrize(
-    ("api", "adapter", "media_enabled", "overlay_selection"),
+    ("api", "adapter", "media_enabled"),
     [
-        pytest.param("google.realtime", GoogleRealtimeModel, True, {"enabled": True}, id="google-overlay"),
-        pytest.param("openai.realtime", OpenAIRealtimeModel, False, {"enabled": True}, id="openai-overlay"),
-        pytest.param("google.realtime", GoogleRealtimeModel, True, {"enabled": False}, id="overlay-disabled"),
-        pytest.param("google.realtime", GoogleRealtimeModel, True, {"permission": "deny"}, id="overlay-denied"),
+        pytest.param("google.realtime", GoogleRealtimeModel, True, id="google-overlay"),
+        pytest.param("openai.realtime", OpenAIRealtimeModel, False, id="openai-overlay"),
     ],
 )
 async def test_live_desktop_over_split_worker_routes_frames_and_transient_overlay(
-    settings, serve, service_app, runs_kit, monkeypatch, api, adapter, media_enabled, overlay_selection
+    settings, serve, service_app, runs_kit, monkeypatch, api, adapter, media_enabled
 ):
     from a13n_harness.environment._facades import _ComputerFacade
     from a13n_harness.environment.computer import ComputerScreenFrame, ComputerScreenStream
@@ -378,18 +376,16 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
     provider = ScriptedRealtimeProvider()
     monkeypatch.setattr(adapter, "connect", provider.connect)
     fake_desktop_guest(monkeypatch)
-    screen_starts: asyncio.Queue[int] = asyncio.Queue()
-    screen_stops: asyncio.Queue[int] = asyncio.Queue()
+    active_streams: set[object] = set()
+    screen_opened = asyncio.Event()
     screenshots: asyncio.Queue[bytes] = asyncio.Queue()
-    opens = 0
 
     @asynccontextmanager
     async def screen(_computer, *, alias, **_):
-        nonlocal opens
         assert alias == "workspace"
-        opens += 1
-        opened = opens
-        screen_starts.put_nowait(opened)
+        stream_id = object()
+        active_streams.add(stream_id)
+        screen_opened.set()
 
         async def frames():
             while True:
@@ -398,7 +394,7 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
         try:
             yield ComputerScreenStream("display", frames(), "execution", "generation")
         finally:
-            screen_stops.put_nowait(opened)
+            active_streams.remove(stream_id)
 
     monkeypatch.setattr(_ComputerFacade, "open_screen_stream", screen)
     async with AsyncExitStack() as stack, asyncio.timeout(35):
@@ -407,7 +403,6 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
         await stack.enter_async_context(worker.router.lifespan_context(worker))
         environment = await create_native_environment(service)
         voice = await create_voice_agent(service, runs_kit, api, toolsets={"computer": {"enabled": False}})
-        overlay_enabled = overlay_selection == {"enabled": True}
         headers = await runs_kit.bearer(service)
         reply = await service.client.post(
             f"{service.api}/realtime/sessions",
@@ -422,7 +417,7 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                                 "enabled": True,
                                 "tools": {
                                     "observe": {"enabled": True},
-                                    "overlay": overlay_selection,
+                                    "overlay": {"enabled": True},
                                     "batch": {"enabled": True},
                                     "click": {"enabled": False},
                                 },
@@ -456,7 +451,6 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                         frame = json.loads(await socket.recv())
                         validators[frame["type"]].validate(frame)
                         if frame["type"] == "desktop_overlay":
-                            assert overlay_enabled
                             assert all(item["id"] != "paused" for item in frame["snapshot"]["items"])
                         if frame["type"] == kind and (not nonempty or frame["snapshot"]["items"]):
                             return frame
@@ -473,10 +467,10 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                 await provider.connection.incoming.put(ResponseDone())
 
             await receive("ready")
-            assert ("overlay_set" in provider.tools) is overlay_enabled
+            assert "overlay_set" in provider.tools
             assert "computer_batch" in provider.tools and "computer_click" not in provider.tools
             if media_enabled:
-                assert await screen_starts.get() == 1
+                await screen_opened.wait()
                 screenshots.put_nowait(b"initial JPEG")
                 assert (await provider.connection.outgoing.get()).data == b"initial JPEG"
             await provider.connection.incoming.put(
@@ -495,56 +489,31 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
             assert json.loads(batch.output)["error"]["code"] in {"environment_stale_mount", "environment_not_found"}
             await provider.connection.incoming.put(ResponseDone())
 
-            epoch = -1
-            if overlay_enabled:
-                async with runs_kit.frames(
-                    f"{url}{service.api}/sessions/{ticket['session_id']}/stream", headers
-                ) as stream:
-                    await draw("marker")
-                    overlay = (await receive("desktop_overlay", nonempty=True))["snapshot"]
-                    assert overlay["target"]["mount"] == "workspace"
-                    epoch = overlay["target"]["share_epoch"]
-                    assert isinstance(epoch, int) and epoch >= 0
-                    assert overlay["items"][0]["id"] == "marker"
-                    events = await runs_kit.until(
-                        stream,
-                        lambda frame: (
-                            frame[0] == "delta"
-                            and frame[2]["event"].get("name") == "a13n.desktop.overlay"
-                            and frame[2]["event"]["value"]["event"]["payload"]["items"]
-                        ),
-                    )
-                    data = events[-1][2]
-                    assert data.get("item") is None
-                    assert data["event"]["value"]["event"]["payload"] == overlay
-                assert isinstance(await provider.connection.outgoing.get(), ToolResult)
-                await provider.connection.incoming.put(ResponseDone())
+            async with runs_kit.frames(f"{url}{service.api}/sessions/{ticket['session_id']}/stream", headers) as stream:
+                await draw("marker")
+                overlay = (await receive("desktop_overlay", nonempty=True))["snapshot"]
+                assert overlay["target"]["mount"] == "workspace"
+                epoch = overlay["target"]["share_epoch"]
+                assert isinstance(epoch, int) and epoch >= 0
+                assert overlay["items"][0]["id"] == "marker"
+                events = await runs_kit.until(
+                    stream,
+                    lambda frame: (
+                        frame[0] == "delta"
+                        and frame[2]["event"].get("name") == "a13n.desktop.overlay"
+                        and frame[2]["event"]["value"]["event"]["payload"]["items"]
+                    ),
+                )
+                data = events[-1][2]
+                assert data.get("item") is None
+                assert data["event"]["value"]["event"]["payload"] == overlay
+            assert isinstance(await provider.connection.outgoing.get(), ToolResult)
+            await provider.connection.incoming.put(ResponseDone())
 
             runtime = service.runtime
             workspace = service.tenant.workspace_id
             async with short_session(runtime.storage) as session:
                 actor = await principal_for(session, runtime.access, service.tenant.principal_id)
-            automatic = await control.get(runtime, actor, workspace, environment)
-            human = await control.takeover(
-                runtime,
-                actor,
-                workspace,
-                environment,
-                DesktopTakeover(thread_id=ticket["thread_id"]),
-                if_match=etag(automatic.id, automatic.version),
-            )
-            if media_enabled:
-                assert await screen_stops.get() == 1
-            assert screen_starts.empty() and provider.connection.outgoing.empty()
-            if overlay_enabled:
-                while (cleared := (await receive("desktop_overlay"))["snapshot"])["items"]:
-                    pass
-                assert cleared["target"]["share_epoch"] == epoch
-                await draw("paused")
-                denied = await provider.connection.outgoing.get()
-                assert isinstance(denied, ToolResult) and denied.tool_call_id == "call_paused"
-                assert json.loads(denied.output)["ok"] is False
-                await provider.connection.incoming.put(ResponseDone())
 
             async def registered(episode):
                 async with asyncio.timeout(4):
@@ -560,13 +529,36 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                             return
                         await asyncio.sleep(0.02)
 
+            automatic = await control.get(runtime, actor, workspace, environment)
+            human = await control.takeover(
+                runtime,
+                actor,
+                workspace,
+                environment,
+                DesktopTakeover(thread_id=ticket["thread_id"]),
+                if_match=etag(automatic.id, automatic.version),
+            )
+            # Registration follows the worker's awaited pause and closes the previous share.
             await registered(human.episode)
+            assert not active_streams
+            while (cleared := (await receive("desktop_overlay"))["snapshot"])["items"]:
+                pass
+            assert cleared["target"]["share_epoch"] == epoch
+            await draw("paused")
+            while True:
+                denied = await provider.connection.outgoing.get()
+                assert not isinstance(denied, BinaryImage), "frame delivered during human takeover"
+                if isinstance(denied, ToolResult) and denied.tool_call_id == "call_paused":
+                    break
+            assert json.loads(denied.output)["ok"] is False
+            await provider.connection.incoming.put(ResponseDone())
+
+            assert not active_streams
             await control.handback(runtime, actor, workspace, environment, if_match=etag(human.id, human.version))
-            if media_enabled:
-                assert await screen_starts.get() == 2
             async with asyncio.timeout(10):
                 while True:
                     sent = await provider.connection.outgoing.get()
+                    assert not isinstance(sent, BinaryImage), "prior-epoch frame delivered after takeover"
                     text = sent.text if isinstance(sent, TextContext) else sent
                     if (
                         isinstance(text, str)
@@ -580,15 +572,14 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                         pass
                 assert image.data == b"new JPEG"
             else:
-                assert opens == 0
-            if overlay_enabled:
-                resumed = (await receive("desktop_overlay"))["snapshot"]
-                assert not resumed["items"] and resumed["target"]["share_epoch"] > epoch
-                await draw("resumed")
-                resumed = (await receive("desktop_overlay", nonempty=True))["snapshot"]
-                assert resumed["items"][0]["id"] == "resumed" and resumed["target"]["share_epoch"] > epoch
-                assert isinstance(await provider.connection.outgoing.get(), ToolResult)
-                await provider.connection.incoming.put(ResponseDone())
+                assert not screen_opened.is_set()
+            resumed = (await receive("desktop_overlay"))["snapshot"]
+            assert not resumed["items"] and resumed["target"]["share_epoch"] > epoch
+            await draw("resumed")
+            resumed = (await receive("desktop_overlay", nonempty=True))["snapshot"]
+            assert resumed["items"][0]["id"] == "resumed" and resumed["target"]["share_epoch"] > epoch
+            assert isinstance(await provider.connection.outgoing.get(), ToolResult)
+            await provider.connection.incoming.put(ResponseDone())
             automatic = await control.get(runtime, actor, workspace, environment)
             human = await control.takeover(
                 runtime,
@@ -598,9 +589,8 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                 DesktopTakeover(thread_id=ticket["thread_id"]),
                 if_match=etag(automatic.id, automatic.version),
             )
-            if media_enabled:
-                assert await screen_stops.get() == 2
             await registered(human.episode)
+            assert not active_streams
             await socket.send('{"type":"stop"}')
             assert (await receive("sealed"))["status"] == "completed"
 

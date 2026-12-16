@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    process::Command,
-    time::timeout,
+    process::{Child, Command},
+    time::{sleep, timeout},
 };
 
 pub(crate) const RECORD: &str = ".a13n-envd-supervisor.json";
@@ -125,14 +125,29 @@ pub(crate) async fn reply(stream: &mut TcpStream, error: Option<&str>) -> io::Re
     stream.shutdown().await
 }
 
+pub(crate) async fn spawn_executable(command: &mut Command) -> io::Result<Child> {
+    // As in the updater, a sibling fork can keep a freshly written executable
+    // open for writing until that child calls execve.
+    for attempt in 0..10 {
+        match command.spawn() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 9 => {
+                sleep(Duration::from_millis(10)).await;
+            }
+            result => return result,
+        }
+    }
+    unreachable!()
+}
+
 pub(crate) async fn binary_version(executable: &Path) -> io::Result<String> {
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    let mut child = spawn_executable(&mut command).await?;
     let mut output = child
         .stdout
         .take()

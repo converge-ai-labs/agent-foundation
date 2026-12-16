@@ -73,7 +73,7 @@ vi.mock("@novnc/novnc", () => ({
       root.appendChild(this.canvas);
       connections.push(this);
       if (controls.autoConnect)
-        setTimeout(() => this.dispatchEvent(new Event("connect")), 0);
+        queueMicrotask(() => this.dispatchEvent(new Event("connect")));
     }
   },
 }));

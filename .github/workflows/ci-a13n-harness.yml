@@ -48,20 +48,51 @@ env:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect native Browser test inputs
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    outputs:
+      browser: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.browser == 'true' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify native Browser inputs
+        id: filter
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            browser:
+              - '.github/workflows/ci-a13n-harness.yml'
+              - 'conftest.py'
+              - 'packages/a13n-harness/a13n_harness/capabilities/browser/**'
+              - 'packages/a13n-harness/a13n_harness/toolsets/prompts/guidance/browser.md'
+              - 'packages/a13n-harness/tests/conftest.py'
+              - 'packages/a13n-harness/tests/test_browser_*'
+              - 'packages/a13n-harness/pyproject.toml'
+              - 'pyproject.toml'
+              - 'uv.lock'
+
   harness:
     name: a13n Harness (${{ matrix.name }}, Python ${{ matrix.python-version }})
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.13","3.14","3.15"]' || '["3.13"]') }}
-        name: [tests, checks, browser, Windows]
+        python-version: &python_versions ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.13","3.14","3.15"]' || '["3.13"]') }}
+        name: [tests, checks, Windows]
         exclude:
           - name: checks
             python-version: "3.14"
@@ -76,8 +107,6 @@ jobs:
             runner: ubuntu-24.04
           - name: checks
             runner: ubuntu-24.04
-          - name: browser
-            runner: ubuntu-24.04
           - name: Windows
             runner: windows-2025
 
@@ -87,24 +116,28 @@ jobs:
     # Cold Windows installs may compile dependencies before the tests start.
     timeout-minutes: ${{ matrix.name == 'Windows' && 25 || 10 }}
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - name: Set up Python
+      - &setup_python
+        name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Set up uv
+      - &setup_uv
+        name: Set up uv
         uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: py${{ matrix.python-version }}-harness
 
-      - name: Synchronize Harness and workspace development tools
+      - &sync
+        name: Synchronize Harness and workspace development tools
         run: uv sync --locked --package a13n-harness --package a13n-workspace --extra kubernetes
 
       - name: Type-check a13n Harness
@@ -119,15 +152,43 @@ jobs:
           uv run --locked --no-sync python scripts/run_python_tests.py
           --workers 4 packages/a13n-harness/tests
 
+      - name: Test provider diagnostics without external calls
+        if: matrix.name == 'checks'
+        run: uv run --locked --no-sync python -m pytest scripts/tests/provider_smoke --junitxml=test-results/providers.xml
+
+      - name: Retain Harness test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-${{ matrix.name }}-py${{ matrix.python-version }}-${{ github.run_attempt }}
+          path: test-results/
+          retention-days: 7
+
+  browser:
+    name: a13n Harness (browser, Python ${{ matrix.python-version }})
+    needs: changes
+    if: needs.changes.outputs.browser == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: *python_versions
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *setup_python
+      - *setup_uv
+      - *sync
+
       - name: Set up Chrome for Testing
-        if: matrix.name == 'browser'
         id: chrome
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: stable
 
       - name: Allow the test browser to create sandbox namespaces
-        if: matrix.name == 'browser'
         shell: bash
         env:
           BROWSER_EXECUTABLE: ${{ steps.chrome.outputs.chrome-path }}
@@ -144,7 +205,6 @@ jobs:
           sudo apparmor_parser -r /etc/apparmor.d/harness-chrome-testing
 
       - name: Test native Chromium browser workflows
-        if: matrix.name == 'browser'
         shell: bash
         env:
           BROWSER_EXECUTABLE: ${{ steps.chrome.outputs.chrome-path }}
@@ -152,28 +212,36 @@ jobs:
           "$BROWSER_EXECUTABLE" --version
           uv run --locked --no-sync python -m pytest -vv \
             packages/a13n-harness/tests/test_browser_cdp_native.py \
-            packages/a13n-harness/tests/test_browser_workflows_native.py \
             --browser-executable="$BROWSER_EXECUTABLE" --junitxml=test-results/browser.xml
+          python - <<'PYCODE'
+          import xml.etree.ElementTree as ET
 
-      - name: Test provider diagnostics without external calls
-        if: matrix.name == 'checks'
-        run: uv run --locked --no-sync python -m pytest scripts/tests/provider_smoke --junitxml=test-results/providers.xml
+          report = ET.parse("test-results/browser.xml").getroot()
+          assert report.findall(".//testcase") and not report.findall(".//skipped")
+          PYCODE
 
-      - name: Retain Harness test reports
+      - name: Retain native Browser test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: harness-${{ matrix.name }}-py${{ matrix.python-version }}-${{ github.run_attempt }}
+          name: harness-browser-py${{ matrix.python-version }}-${{ github.run_attempt }}
           path: test-results/
           retention-days: 7
 
   linux:
     name: a13n Harness (Linux)
-    needs: harness
+    needs: [changes, harness, browser]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     steps:
-      - name: Require all Harness checks
+      - name: Require all selected Harness checks
         env:
-          RESULT: ${{ needs.harness.result }}
-        run: test "$RESULT" = success
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          HARNESS_RESULT: ${{ needs.harness.result }}
+          BROWSER_SELECTED: ${{ needs.changes.outputs.browser }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
+        run: |
+          test "$CHANGES_RESULT" = success && test "$HARNESS_RESULT" = success || exit 1
+          expected=skipped
+          if [[ "$BROWSER_SELECTED" == true ]]; then expected=success; fi
+          test "$BROWSER_RESULT" = "$expected"

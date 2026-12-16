@@ -82,7 +82,6 @@ Run the opt-in native fixtures with an already installed Chromium executable:
 ```bash
 uv run --package a13n-harness --group test pytest \
   packages/a13n-harness/tests/test_browser_cdp_native.py \
-  packages/a13n-harness/tests/test_browser_workflows_native.py \
   --browser-executable=/path/to/chromium
 ```
 

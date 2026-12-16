@@ -593,7 +593,16 @@ def _ci_shell_results(
             )
 
         if name == "test_harness_gate_requires_every_matrix_member":
-            return subprocess.run(["bash", "-e", "-c", harness_gate_run], env={"RESULT": params["result"]}, check=False)
+            return subprocess.run(
+                ["bash", "-e", "-c", harness_gate_run],
+                env={
+                    "CHANGES_RESULT": params["changes"],
+                    "HARNESS_RESULT": params["harness"],
+                    "BROWSER_SELECTED": params["selected"],
+                    "BROWSER_RESULT": params["browser"],
+                },
+                check=False,
+            )
 
         if name == "test_deployment_gate_requires_chart_helm_and_every_journey_shard":
             return subprocess.run(
@@ -737,6 +746,7 @@ def _service_matrix(
     python_versions: str = '["3.13","3.14","3.15"]',
     dev_tools_changed: str = "true",
     checks_changed: str = "true",
+    browser_native_changed: str = "false",
 ) -> list[dict[str, str]]:
     step = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "matrix")
     output = tmp_path / "output"
@@ -747,6 +757,7 @@ def _service_matrix(
             **os.environ,
             "PYTHONPATH": str(ROOT),
             "TESTS_CHANGED": tests_changed,
+            "BROWSER_NATIVE_CHANGED": browser_native_changed,
             "DEV_TOOLS_CHANGED": dev_tools_changed,
             "CHECKS_CHANGED": checks_changed,
             "PYTHON_VERSIONS": python_versions,
@@ -845,10 +856,12 @@ def test_service_ci_partitions_the_current_suite_without_duplicates(tmp_path: Pa
 def test_service_native_browser_keeps_required_chromium_coverage() -> None:
     workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
     steps = {step["name"]: step for step in workflow["jobs"]["validation"]["steps"]}
+    browser_gate = "matrix.task.name == 'native' && needs.changes.outputs.browser_native == 'true'"
     for name in ("Set up Chrome for Testing", "Allow the test browser to create sandbox namespaces"):
-        assert steps[name]["if"] == "matrix.task.name == 'native'"
+        assert steps[name]["if"] == browser_gate
     native = steps["Test native Browser lifecycle and Service assets"]
-    assert native["if"] == "matrix.task.name == 'native'"
+    assert native["if"] == browser_gate
+    assert steps["Test native Environment management drivers"]["if"] == "matrix.task.name == 'native'"
     assert "test_browser_external_native.py" in native["run"]
     assert '--browser-executable="$A13N_TEST_BROWSER_NATIVE_CHROMIUM"' in native["run"]
     assert "not report.findall('.//skipped')" in native["run"]
@@ -856,6 +869,60 @@ def test_service_native_browser_keeps_required_chromium_coverage() -> None:
     assert "--browser-executable" not in shards["run"]
     assert "--dist loadgroup --no-loadscope-reorder" in shards["run"]
     assert steps["Check local Service development tools"]["if"] == "matrix.task.name == 'dev-tools'"
+
+
+@pytest.mark.parametrize(
+    "workflow_name,output,witnesses,unrelated",
+    [
+        (
+            "harness",
+            "browser",
+            [
+                "packages/a13n-harness/tests/conftest.py",
+                "packages/a13n-harness/tests/test_browser_cdp_native.py",
+                "packages/a13n-harness/a13n_harness/toolsets/prompts/guidance/browser.md",
+            ],
+            "packages/a13n-harness/tests/test_codeact.py",
+        ),
+        (
+            "service",
+            "browser_native",
+            [
+                "packages/a13n-service/tests/conftest.py",
+                "packages/a13n-service/tests/environment_providers/desktop_access_rfb.py",
+                "packages/a13n-service/tests/test_browser_native_live.py",
+                "deploy/docker/images/browser/Dockerfile",
+            ],
+            "packages/a13n-service/tests/environment_providers/test_configuration.py",
+        ),
+    ],
+)
+def test_native_browser_jobs_select_only_browser_inputs(workflow_name, output, witnesses, unrelated):
+    workflow = _cached_yaml_load((WORKFLOWS / f"ci-a13n-{workflow_name}.yml").read_text())
+    changes = workflow["jobs"]["changes"]
+    classifier = next(step for step in changes["steps"] if step.get("id") == "filter")
+    assert classifier["if"] == "github.event_name == 'pull_request' || github.event_name == 'push'"
+    selector = changes["outputs"][output]
+    assert selector == (
+        "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || "
+        f"steps.filter.outputs.{output} == 'true' }}}}"
+    )
+    patterns = _cached_yaml_load(classifier["with"]["filters"])[output]
+    for path in (
+        *witnesses,
+        "conftest.py",
+        "packages/a13n-harness/a13n_harness/capabilities/browser/scope.py",
+        "uv.lock",
+    ):
+        assert any(Path(path).full_match(pattern) for pattern in patterns), path
+        assert any(Path(path).full_match(pattern) for pattern in workflow[True]["pull_request"]["paths"]), path
+    assert not any(Path(unrelated).full_match(pattern) for pattern in patterns)
+
+
+def test_service_browser_image_only_adds_the_native_task(tmp_path):
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+    matrix = _service_matrix(workflow, "false", tmp_path, browser_native_changed="true", python_versions='["3.13"]')
+    assert [entry["name"] for entry in matrix] == ["checks", "dev-tools", "native"]
 
 
 @pytest.fixture(scope="module")
@@ -1317,19 +1384,29 @@ def test_ui_frontend_retains_junit_reports_for_console_and_shared_packages() -> 
         assert any(report.match(pattern) for pattern in upload_paths)
 
 
-@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped"])
+@pytest.mark.parametrize(
+    "changes,harness,selected,browser,accepted",
+    [
+        ("success", "success", "true", "success", True),
+        ("success", "success", "false", "skipped", True),
+        ("failure", "success", "false", "skipped", False),
+        ("success", "failure", "false", "skipped", False),
+        ("success", "success", "true", "skipped", False),
+        ("success", "success", "true", "cancelled", False),
+        ("success", "success", "true", "failure", False),
+    ],
+)
 def test_harness_gate_requires_every_matrix_member(
-    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], result: str
+    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], changes, harness, selected, browser, accepted
 ) -> None:
     workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
     gate = workflow["jobs"]["linux"]
-    assert gate["name"] == "a13n Harness (Linux)" and gate["needs"] == "harness"
+    assert gate["name"] == "a13n Harness (Linux)" and gate["needs"] == ["changes", "harness", "browser"]
     assert "always()" in gate["if"]
-    step = gate["steps"][0]
-    assert step["env"] == {"RESULT": "${{ needs.harness.result }}"}
+    assert gate["steps"][0]["env"]["BROWSER_RESULT"] == "${{ needs.browser.result }}"
     completed = _ci_shell_results[request.node.nodeid]
     assert isinstance(completed, subprocess.CompletedProcess)
-    assert (completed.returncode == 0) == (result == "success")
+    assert (completed.returncode == 0) == accepted
 
 
 @pytest.mark.parametrize(
@@ -1387,10 +1464,13 @@ def test_harness_keeps_full_discovery_and_native_browser_coverage() -> None:
     assert "scripts/run_python_tests.py" in unit["run"]
     assert "--workers 4 packages/a13n-harness/tests" in unit["run"]
     assert unit["env"]["PYTEST_ADDOPTS"] == "-q --junitxml=test-results/harness.xml --durations=30 -r a"
-    browser = next(step for step in steps if step.get("name") == "Test native Chromium browser workflows")
-    assert browser["if"] == "matrix.name == 'browser'"
-    assert "test_browser_cdp_native.py" in browser["run"] and "test_browser_workflows_native.py" in browser["run"]
+    native = workflow["jobs"]["browser"]
+    assert native["if"] == "needs.changes.outputs.browser == 'true'"
+    assert native["strategy"]["matrix"]["python-version"] == job["strategy"]["matrix"]["python-version"]
+    browser = next(step for step in native["steps"] if step.get("name") == "Test native Chromium browser workflows")
+    assert "test_browser_cdp_native.py" in browser["run"]
     assert "--browser-executable=" in browser["run"]
+    assert 'report.findall(".//testcase") and not report.findall(".//skipped")' in browser["run"]
 
 
 def test_failure_report_contains_fixture_phase_and_captured_output(_failure_report_process) -> None:
@@ -1469,7 +1549,7 @@ def test_python_component_ci_tiers_interpreters_with_daily_schedule(
 def test_harness_python_matrix_keeps_windows_and_checks_on_python_313() -> None:
     job = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())["jobs"]["harness"]
     matrix = job["strategy"]["matrix"]
-    assert matrix["name"] == ["tests", "checks", "browser", "Windows"]
+    assert matrix["name"] == ["tests", "checks", "Windows"]
     assert matrix["exclude"] == [
         {"name": "checks", "python-version": "3.14"},
         {"name": "checks", "python-version": "3.15"},
@@ -1502,7 +1582,11 @@ def test_native_desktop_cache_is_scoped_and_checks_archive_hashes() -> None:
     resolve = next(step for step in steps if step.get("name") == "Resolve native Browser desktop packages")
     cache = next(step for step in steps if step.get("name") == "Cache native Browser desktop packages")
     install = next(step for step in steps if step.get("name") == "Install native Browser desktop dependencies")
-    assert all(step["if"] == "matrix.task.name == 'native'" for step in (resolve, cache, install))
+    browser_gate = "matrix.task.name == 'native' && needs.changes.outputs.browser_native == 'true'"
+    assert all(step["if"] == browser_gate for step in (resolve, cache, install))
+    for step in (resolve, install):
+        assert "Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources" in step["run"]
+        assert "Dir::Etc::sourceparts=-" in step["run"]
     assert set(resolve["env"]["DESKTOP_PACKAGES"].split()) == {"openbox", "websockify", "x11vnc", "xauth", "xvfb"}
     assert "Acquire::ForceHash=sha256" in resolve["run"]
     assert cache["with"]["key"].endswith("${{ steps.desktop-packages.outputs.digest }}")

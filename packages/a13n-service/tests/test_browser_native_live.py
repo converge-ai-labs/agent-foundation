@@ -2,11 +2,14 @@
 
 import asyncio
 import os
-import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from uuid import uuid4
 
 import pytest
+from a13n_service.providers.browser import native
 from a13n_service.providers.browser.definition import BrowserProviderError
 from a13n_service.providers.browser.native import Native
 from a13n_service.providers.browser.selfhost import Recipe, blocking
@@ -37,7 +40,17 @@ async def test_native_viewer_expiry_and_profile_recovery(tmp_path, monkeypatch):
 
     try:
         async with serve_http(app) as origin:
-            live = await provider.create(identity, Recipe())
+            # Startup I/O uses a transient worker; the runtime must outlive that worker.
+            with ThreadPoolExecutor(max_workers=1) as executor, monkeypatch.context() as startup:
+
+                async def transient_io(function, *args, **kwargs):
+                    return await asyncio.get_running_loop().run_in_executor(
+                        executor, partial(function, *args, **kwargs)
+                    )
+
+                startup.setattr(native, "blocking", transient_io)
+                live = await provider.create(identity, Recipe())
+            assert (await provider.inspect(identity, live.state)).runtime_id == live.runtime_id
             assert live.status == "ready" and live.runtime_id
             connection = await provider.connect(live.state)
             target = (await connection.send("Target.createTarget", {"url": "about:blank"}))["targetId"]
@@ -67,8 +80,7 @@ async def test_native_viewer_expiry_and_profile_recovery(tmp_path, monkeypatch):
             assert frame["pixel_bytes"] > 0
 
             await provider.close()
-            await asyncio.sleep(max(0, (grant.expires_at - datetime.now(UTC)).total_seconds()) + 0.5)
-            assert await blocking(rfb.closed)
+            assert await blocking(rfb.closed, time.monotonic() + 15)
             await blocking(rfb.close)
             rfb = None
             provider = Native(tmp_path, chromium)
@@ -206,39 +218,5 @@ asyncio.run(main())
         if parent.returncode is None:
             parent.terminate()
             await parent.wait()
-        await provider.delete(identity, None)
-        await provider.close()
-
-
-async def test_native_survives_executor_thread_exit(tmp_path, monkeypatch):
-    """The runtime is owned by the Service process, not a transient I/O worker."""
-    from concurrent.futures import ThreadPoolExecutor
-    from functools import partial
-
-    from a13n_service.providers.browser import native
-
-    chromium = os.environ.get("A13N_TEST_BROWSER_NATIVE_CHROMIUM")
-    if not chromium:
-        pytest.skip("Requires A13N_TEST_BROWSER_NATIVE_CHROMIUM and installed Linux desktop binaries")
-    executor = ThreadPoolExecutor(max_workers=1)
-    executor.submit(lambda: None).result()
-    original_blocking = native.blocking
-
-    async def transient_spawn(function, *args, **kwargs):
-        if function is subprocess.Popen:
-            return await asyncio.get_running_loop().run_in_executor(executor, partial(function, *args, **kwargs))
-        return await original_blocking(function, *args, **kwargs)
-
-    monkeypatch.setattr(native, "blocking", transient_spawn)
-    identity = "browser_worker_" + uuid4().hex[:16]
-    provider = Native(tmp_path, chromium)
-    try:
-        live = await provider.create(identity, Recipe())
-        executor.shutdown(wait=True)
-        await asyncio.sleep(1)
-        observed = await provider.inspect(identity, live.state)
-        assert observed and observed.status == "ready" and observed.runtime_id == live.runtime_id
-    finally:
-        executor.shutdown(wait=True)
         await provider.delete(identity, None)
         await provider.close()

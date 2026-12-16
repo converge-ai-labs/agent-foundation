@@ -768,6 +768,7 @@ async def test_child_completion_restores_frozen_authority_after_app_restart(tmp_
     path = _source(tmp_path, ("explorer",))
     path.write_text(path.read_text() + "tools:\n  execution: {mode: auto, foreground_wait_seconds: 0}\n")
     finish, offered, resumed = Event(), Event(), Event()
+    tool_execution_id = None
     stages = {"parent": 0, "child": 0}
     from a13n_harness_ui.external_context import ExternalContext
 
@@ -794,6 +795,14 @@ async def test_child_completion_restores_frozen_authority_after_app_restart(tmp_
         elif lane == "child" and stage == 0:
             yield {0: DeltaToolCall(name="run_code", json_args='{"code":"await slow()"}', tool_call_id="runner")}
         else:
+            if lane == "child" and stage == 1:
+                nonlocal tool_execution_id
+                [part] = [
+                    part
+                    for part in messages[-1].parts
+                    if isinstance(part, ToolReturnPart) and part.tool_call_id == "runner"
+                ]
+                tool_execution_id = part.content["execution_id"]
             if lane == "child" and stage == 2:
                 resumed.set()
             yield "Finished."
@@ -807,10 +816,13 @@ async def test_child_completion_restores_frozen_authority_after_app_restart(tmp_
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
     settings = _settings(tmp_path / "state")
     async with open_harness_ui_app(settings, configuration_path=path) as app:
+        deliver = app._tool_executions.deliver
 
-        async def defer_delivery(*args):
-            offered.set()
-            return False
+        async def defer_delivery(thread_id, prompt, execution_ids):
+            if thread_id == child_id and tool_execution_id in execution_ids:
+                offered.set()
+                return False
+            return await deliver(thread_id, prompt, execution_ids)
 
         app._tool_executions.deliver = defer_delivery
         parent = await app.create_thread(defaults=NewThreadDefaults(agent_id="agent-main"))
@@ -821,8 +833,13 @@ async def test_child_completion_restores_frozen_authority_after_app_restart(tmp_
         with fail_after(10):
             assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         page = await app.query_child_executions(parent_thread_id=parent.thread_id)
-        first = page.executions[0]
+        [first] = page.executions
         child_id = first.child_thread_id
+        finished = await app._subagent_operator.wait_executions(
+            parent_thread_id=parent.thread_id, execution_id=first.execution_id, timeout_seconds=10
+        )
+        assert finished.executions[0].status == "succeeded"
+        assert tool_execution_id is not None
         head = await app._store.child_executions.get(first.execution_id)
         checkpoint = await app._store.objects.read_model(head.selected_checkpoint, StoredChildCheckpoint)
         assert checkpoint.authority is not None
@@ -847,6 +864,9 @@ async def test_child_completion_restores_frozen_authority_after_app_restart(tmp_
         finish.set()
         with fail_after(10):
             await offered.wait()
+        [pending] = await app._store.tool_executions.pending(child_id)
+        assert pending.execution_id == tool_execution_id
+        assert pending.status == "succeeded"
         if change == "archived":
             await archive_child(app._store, child_id)
         elif change in {"parent", "child"}:
@@ -901,8 +921,12 @@ async def test_child_completion_restores_frozen_authority_after_app_restart(tmp_
         if change in {None, "cache_replaced"}:
             with fail_after(10):
                 await resumed.wait()
-                await successor.wait_child_executions(parent_thread_id=parent.thread_id, timeout_seconds=10)
             latest = await successor._store.child_executions.latest_for_child(child_id)
+            finished = await successor._subagent_operator.wait_executions(
+                parent_thread_id=parent.thread_id, execution_id=latest.execution_id, timeout_seconds=10
+            )
+            assert finished.executions[0].status == "succeeded"
+            latest = await successor._store.child_executions.get(latest.execution_id)
             restored = await successor._store.objects.read_model(latest.selected_checkpoint, StoredChildCheckpoint)
             assert latest.execution_id != first.execution_id
             assert latest.run_composition == head.run_composition

@@ -234,16 +234,16 @@ async def test_schedule_tools_cannot_expand_run_permissions(service, scripted_mo
         assert (await session.scalars(select(ScheduleRow))).all() == []
 
 
-@pytest.mark.parametrize(("kind", "revoked"), [("cron", False), ("cron", True)])
+@pytest.mark.parametrize("revoked", [False, True])
 async def test_composer_reviews_durable_schedule_and_preserves_authority(
-    service, scripted_model, runs_kit, listen, kind, revoked
+    service, scripted_model, runs_kit, listen, revoked
 ):
     await runs_kit.pause_sweeps(service)
     target = await runs_kit.create_agent(service, scripted_model)
     prepared = await service.client.post("/api/v1/agent-composer")
     assert prepared.status_code == 200, prepared.text
     composer = prepared.json()
-    body = {**configuration(target["id"], state="enabled"), "schedule": rule(kind)}
+    body = {**configuration(target["id"], state="enabled"), "schedule": rule("cron")}
     scripted_model.call(
         "view", {"file_path": "/platform-skills/platform-operations/references/schedules.md"}, call_id="guide"
     )
@@ -322,14 +322,15 @@ async def test_composer_reviews_durable_schedule_and_preserves_authority(
         # Advance the persisted test schedule to a due instant without wall-clock sleeps.
         due = (await now(session)).replace(second=0, microsecond=0) - timedelta(minutes=1)
         row.next_fire_at = due
-        if kind == "once":
-            row.run_at = due
         if revoked:
             await set_role(session, service, "viewer")
     assert await plan_next(service.runtime) == schedule_id
+    async with short_session(service.runtime.storage) as session:
+        pending_id = (await session.get_one(ScheduleRow, schedule_id)).pending_occurrence_id
+        assert pending_id is not None
     await dispatch.process(service.runtime, schedule_id)
     async with short_session(service.runtime.storage) as session:
-        occurrence = (await session.scalars(select(OccurrenceRow))).one()
+        occurrence = await session.get_one(OccurrenceRow, pending_id)
         if revoked:
             assert occurrence.status == "failed" and occurrence.reason == "authority_invalid"
             assert occurrence.entry_id is None

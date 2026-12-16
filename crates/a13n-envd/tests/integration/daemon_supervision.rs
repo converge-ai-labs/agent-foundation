@@ -102,7 +102,18 @@ impl Fixture {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(fs::File::create(self.root.path().join("stderr")).unwrap());
-        (Running(command.spawn().unwrap()), installation)
+        // The copy fallback can leave a writable descriptor in a sibling fork.
+        for attempt in 0..10 {
+            match command.spawn() {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 9 =>
+                {
+                    sleep(Duration::from_millis(10));
+                }
+                result => return (Running(result.unwrap()), installation),
+            }
+        }
+        unreachable!()
     }
 
     fn log(&self) -> String {

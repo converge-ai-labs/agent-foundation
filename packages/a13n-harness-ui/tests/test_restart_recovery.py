@@ -435,8 +435,16 @@ async def test_child_restores_with_active_or_completed_parent(
                 parts=[ToolCallPart("delegate", {"subagent_name": "agent-worker", "prompt": "Bounded work"})]
             )
         if calls[key] == 2 and not parent_completes:
-            parent_waiting.set()
-            return ModelResponse(parts=[ToolCallPart("wait_subagent", {"timeout_seconds": 120})])
+            [delegated] = [
+                part.content
+                for part in messages[-1].parts
+                if isinstance(part, ToolReturnPart) and part.tool_name == "delegate"
+            ]
+            return ModelResponse(
+                parts=[
+                    ToolCallPart("wait_subagent", {"execution_id": delegated["execution_id"], "timeout_seconds": 120})
+                ]
+            )
         return ModelResponse(parts=[TextPart("Parent finished")])
 
     install_model(monkeypatch, model)
@@ -444,6 +452,13 @@ async def test_child_restores_with_active_or_completed_parent(
         create_task_group() as group,
         open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app,
     ):
+        wait_child = app._restart.wait_child
+
+        async def wait_for_child(event, timeout):
+            parent_waiting.set()
+            await wait_child(event, timeout)
+
+        monkeypatch.setattr(app._restart, "wait_child", wait_for_child)
         thread = await app.create_thread()
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Delegate work")
         with fail_after(10):

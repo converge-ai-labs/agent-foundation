@@ -2,8 +2,10 @@
 
 import pytest
 from a13n_harness.environment.models import EnvironmentPermissionSet
+from a13n_harness.tools import ToolIdentity
+from a13n_service.resources.agents.definition import tool_permissions
 from a13n_service.resources.agents.schemas import AgentConfig
-from a13n_service.resources.agents.toolsets import default_toolsets
+from a13n_service.resources.agents.toolsets import default_toolsets, enabled_tool
 from a13n_service.runs.environments.desktop.live import select_desktop
 from a13n_service.runs.schemas import EnvironmentMount
 
@@ -77,6 +79,15 @@ def test_batch_admits_control_only_with_a_permitted_batch_step(tools, permission
     config = configured("observe", *tools, permissions={"batch": permission})
     mount = desktop("observe", operation)
     assert select_desktop(config, [mount], connection_types={}) == (mount, mode)
+
+
+def test_overlay_selection_distinguishes_disabled_and_denied_tools():
+    disabled = configured("observe")
+    assert enabled_tool(disabled.toolsets, "computer", "overlay") is None
+
+    denied = configured("observe", "overlay", permissions={"overlay": "deny"})
+    assert enabled_tool(denied.toolsets, "computer", "overlay") is not None
+    assert tool_permissions(denied, {}).resolve(ToolIdentity("a13n.overlay.set")) == "deny"
 
 
 @pytest.mark.anyio

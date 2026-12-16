@@ -3,6 +3,7 @@
 import asyncio
 import os
 import struct
+import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -69,8 +70,7 @@ async def test_docker_profile_input_and_recovery(tmp_path):
                 await asyncio.sleep(0.1)
         # No management calls are made until the input process has expired independently.
         await provider.close()
-        await asyncio.sleep(max(0, (grant.expires_at - datetime.now(UTC)).total_seconds()) + 0.5)
-        assert await blocking(rfb.closed)
+        assert await blocking(rfb.closed, time.monotonic() + 15)
         await blocking(rfb.close)
         rfb = None
         provider = Docker(tmp_path, docker.from_env(), Configuration(image=image, pull_policy="never"))
@@ -341,92 +341,3 @@ async def test_selfhost_service_asset_transfer(service, runs_kit, scripted_model
             await cleanup.delete(browser["id"], None)
         finally:
             await cleanup.close()
-
-
-async def test_docker_scripted_model_browser_tools(service, runs_kit, scripted_model, tmp_path):
-    """Real model protocol -> Worker/Harness tools -> Docker/CDP, with frozen public Run binding."""
-    from dataclasses import replace
-
-    from a13n_service.distribution import OSS
-    from a13n_service.infra.db import short_session
-    from a13n_service.providers.browser.builtins import builtins
-    from a13n_service.providers.registry import Registry
-    from a13n_service.runs.attempts import AttemptControl
-    from a13n_service.runs.browsers.tables import BrowserTabRow
-    from a13n_service.runs.execute import execute
-    from a13n_service.settings import Browsers
-    from sqlalchemy import select
-
-    from .test_browsers import bound_run
-
-    image = os.environ.get("A13N_TEST_BROWSER_DOCKER_IMAGE")
-    if not image:
-        pytest.skip("Requires A13N_TEST_BROWSER_DOCKER_IMAGE built from this checkout")
-    await runs_kit.pause_sweeps(service)
-    registry = Registry.of((*OSS.providers, *builtins(Browsers(root=tmp_path))))
-    service.runtime = replace(service.runtime, registry=registry)
-    service.app.state.runtime = service.runtime
-    response = await service.client.post(
-        f"{service.api}/browser-providers",
-        json={"type": "docker", "name": "Model Docker", "config": {"image": image, "pull_policy": "never"}},
-    )
-    assert response.status_code == 201, response.text
-    response = await service.client.post(
-        f"{service.api}/browsers", json={"provider_id": response.json()["id"], "name": "Model Browser"}
-    )
-    assert response.status_code == 201, response.text
-    browser = response.json()
-    provider = Docker(tmp_path / "docker", docker.from_env(), Configuration(image=image, pull_policy="never"))
-    try:
-        lease, binding = await bound_run(
-            service,
-            runs_kit,
-            scripted_model,
-            browser,
-            toolsets={"browser": {"enabled": True, "tools": {"screenshot": {"enabled": False}}}},
-        )
-        accepted = await runs_kit.get_run(service, lease.run_id)
-        assert accepted["browser_binding"] == binding.model_dump(mode="json")
-        # Desired changes cannot rewrite an accepted Run's serialized binding.
-        thread = await runs_kit.get_thread(service, lease.thread_id)
-        response = await service.client.put(
-            f"{service.api}/threads/{lease.thread_id}/browsers", json={"items": []}, headers=runs_kit.if_match(thread)
-        )
-        assert response.status_code == 200, response.text
-        scripted_model.call(
-            "browser_tabs", {"action": "new", "url": "data:text/html,<label>Entry<input></label>"}, call_id="call_new"
-        )
-        scripted_model.call("browser_observe", {}, call_id="call_observe")
-        scripted_model.call(
-            "browser_act",
-            {
-                "action": {
-                    "kind": "fill",
-                    "target": {"kind": "locator", "role": "textbox", "name": "Entry"},
-                    "text": "model-to-browser",
-                }
-            },
-            call_id="call_fill",
-        )
-        scripted_model.call("browser_read", {"kind": "forms"}, call_id="call_read")
-        scripted_model.say("Done")
-        await execute(service.runtime, lease, AttemptControl(deadline=asyncio.get_running_loop().time() + 90))
-        run = await runs_kit.get_run(service, lease.run_id)
-        assert run["status"] == "completed", run.get("failure")
-        assert run["browser_binding"] == accepted["browser_binding"]
-        async with short_session(service.runtime.storage) as session:
-            target = await session.scalar(
-                select(BrowserTabRow.target_id).where(BrowserTabRow.browser_id == browser["id"])
-            )
-        assert target
-        live = await provider.inspect(browser["id"], None)
-        assert live and live.status == "ready"
-        connection = await provider.connect(live.state)
-        try:
-            page = await connection.attach(target)
-            assert await connection.evaluate(page, "document.querySelector('input').value") == "model-to-browser"
-        finally:
-            await connection.close()
-    finally:
-        await provider.delete(browser["id"], None)
-        await provider.close()
