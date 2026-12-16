@@ -42,6 +42,7 @@ from a13n_harness.environment.dynamic import (
     DynamicEnvironmentConfiguration,
     tool_environment,
 )
+from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.events import input_events
 from a13n_harness.input import RunInputValue
 from a13n_harness.media_types import base64_encoded_bytes, normalize_audio_media_type
@@ -377,7 +378,9 @@ class _DeviceApprovals(AbstractCapability[AgentContext]):
         for call in requests.approvals:
             definition = ctx.tools.get(call.tool_name)
             identity = (definition.metadata or {}).get(TOOL_IDENTITY_KEY) if definition else None
-            if not isinstance(identity, ToolIdentity) or not identity.tool_id.startswith("environment."):
+            if not isinstance(identity, ToolIdentity) or not identity.tool_id.startswith(
+                ("environment.", "filesystem.")
+            ):
                 continue
             arguments = call.args_as_dict()
             approved = False
@@ -416,7 +419,10 @@ class _DeviceApprovals(AbstractCapability[AgentContext]):
 
 
 def _bind_shell_review(
-    binding: AcpRunBinding, context: RunContext[AgentContext], interactions: AcpInputs | None
+    binding: AcpRunBinding,
+    context: RunContext[AgentContext],
+    interactions: AcpInputs | None,
+    local_environment: BoundEnvironment,
 ) -> None:
     async def review(
         tool_call_id: str, command: ArgvCommand, cwd: str | None, environment: dict[str, str]
@@ -424,7 +430,10 @@ def _bind_shell_review(
         arguments = {"command": [command.executable, *command.arguments], "cwd": cwd, "environment": environment}
         try:
             await check_permission(
-                replace(context, tool_call_id=tool_call_id, tool_name=_SHELL.name), _SHELL, arguments
+                replace(context, tool_call_id=tool_call_id, tool_name=_SHELL.name),
+                _SHELL,
+                arguments,
+                environment=local_environment,
             )
         except ApprovalRequired:
             return None
@@ -1313,7 +1322,16 @@ class AcpTurn(AbstractHarnessPlugin):
                     bridge.prepare(run_context, capabilities=capabilities, toolsets=toolsets)
                 )
                 if self.shell_review is not None and not self.prewarm:
-                    _bind_shell_review(binding, scope.context, interactions)
+                    local_environment = binding.environment
+                    if local_environment is None:
+                        local_environment = context.environment
+                        if self.device_aliases:
+                            snapshot = local_environment.snapshot
+                            local = frozenset(m.name for m in snapshot.mounts) - self.device_aliases
+                            local_environment = local_environment.select_mounts(
+                                local, default_mount=snapshot.default_mount if snapshot.default_mount in local else None
+                            )
+                    _bind_shell_review(binding, scope.context, interactions, local_environment)
                 opened_fresh_session = False
                 resume_instructions: tuple[str, ...] = ()
                 opening_session = runtime.session_id is None

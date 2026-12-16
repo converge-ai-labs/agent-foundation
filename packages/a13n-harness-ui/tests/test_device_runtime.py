@@ -732,11 +732,17 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
     from .test_acp_execution import _latest_reply_text, _selection, _ui_peer_config
 
     approvals = []
+    local_reviews = []
+    remote_reviews = []
 
     async def review(self, request, **kwargs):
-        assert [mount["name"] for mount in request.context["mounts"]] == ["build"]
-        assert request.context["default_mount"] == (None if mixed else "build")
-        risk = "high" if "device-shell" in str(request.arguments) else "low"
+        if isinstance(request.arguments.get("command"), list):
+            local_reviews.append(request)
+            risk = "low"
+        else:
+            assert "device-shell" in str(request.arguments)
+            remote_reviews.append(request)
+            risk = "high"
         return ToolReviewResult(assessment=ToolReviewAssessment(risk=risk, reason="Fixture assessment"))
 
     async def resolve(self, model_id, **kwargs):
@@ -765,7 +771,7 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
         'schema_version: "1"\nkind: model\nid: model-review\nname: Review\nroute: openai:gpt-5\n'
         "authentication: {kind: api_key, env: FIXTURE_REVIEW_KEY}\n"
     )
-    workspace = tmp_path / "workspace"
+    workspace = tmp_path / "primary"
     workspace.mkdir()
     additional = tmp_path / "second"
     if mixed:
@@ -828,6 +834,18 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
             assert Path(payload["spill"]).is_relative_to(scratch)
             assert len(approvals) == 1 and "device-shell" in str(approvals[0])
             assert approvals[0]["alias"] == "build"
+            # The one remote command is reviewed again after inline approval.
+            assert [request.approved for request in remote_reviews] == [False, True]
+            assert len({request.tool_call_id for request in remote_reviews}) == 1
+            for request in remote_reviews:
+                assert [mount["name"] for mount in request.context["mounts"]] == ["build"]
+                assert request.context["default_mount"] == (None if mixed else "build")
+            assert len(local_reviews) == (2 if mixed else 1)
+            for request in local_reviews:
+                names = {mount["name"] for mount in request.context["mounts"]}
+                assert "build" not in names
+                assert ({"primary", "second"} if mixed else {"thread-files"}) <= names
+                assert request.context["default_mount"] == ("primary" if mixed else "thread-files")
             assert "/environment/build" in str(payload["context"])
             assert "summarize" not in payload["tools"]
             assert {item.id: item.value for item in await app.acp_options(thread.thread_id)}["mode"] == "plan"

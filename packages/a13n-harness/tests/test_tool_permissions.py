@@ -76,6 +76,26 @@ def test_selector_specificity_and_inherited_defaults() -> None:
         ToolPermissions(rules={"mcp/*/delete": "deny"})
 
 
+async def test_file_permission_cache_tracks_the_selected_environment_view(reviewer_context) -> None:
+    from a13n_harness.environment.dynamic import DynamicEnvironmentCapability, DynamicEnvironmentConfiguration
+    from a13n_harness.tools.identity import TOOL_IDENTITY_KEY
+    from a13n_harness.tools.permission_gate import check_permission
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.tools import ToolDefinition
+    from pydantic_ai.usage import RunUsage
+
+    ctx = RunContext(deps=reviewer_context, model=TestModel(), usage=RunUsage(), tool_call_id="write-1")
+    await DynamicEnvironmentCapability(DynamicEnvironmentConfiguration(), mounts=frozenset()).for_run(ctx)
+    tool = ToolDefinition(name="write", metadata={TOOL_IDENTITY_KEY: ToolIdentity("filesystem.write")})
+    selected = await check_permission(ctx, tool, {})
+    assert selected.environment is not reviewer_context.environment
+    assert await check_permission(ctx, tool, {}) is selected
+    local = reviewer_context.environment.select_mounts(frozenset(), default_mount=None)
+    explicit = await check_permission(ctx, tool, {}, environment=local)
+    assert explicit is not selected and explicit.environment is local
+    assert await check_permission(ctx, tool, {}, environment=local) is explicit
+
+
 async def test_native_tools_are_gated_before_custom_validation() -> None:
     async def run_case(mode: str) -> None:
         steps = []

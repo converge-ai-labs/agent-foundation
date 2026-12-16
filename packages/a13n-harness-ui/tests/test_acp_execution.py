@@ -4302,7 +4302,7 @@ async def test_device_write_approval_keeps_target_and_rechecks_prompt(size, stal
     handler = acp_execution._DeviceApprovals(interaction, frozenset({"build"}))
     path = "/environment/build/work/report.txt"
     call = ToolCallPart("write", {"file_path": path, "content": "a" * size}, tool_call_id="write-test")
-    definition = ToolDefinition(name="write", metadata={TOOL_IDENTITY_KEY: ToolIdentity("environment.write")})
+    definition = ToolDefinition(name="write", metadata={TOOL_IDENTITY_KEY: ToolIdentity("filesystem.write")})
     ctx = SimpleNamespace(deps=SimpleNamespace(unattended=False), tools={"write": definition})
     try:
         async with asyncio.TaskGroup() as group:

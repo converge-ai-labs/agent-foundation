@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 from dataclasses import dataclass, replace
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai import RunContext
@@ -49,6 +49,9 @@ from a13n_harness.tools.permissions import (
     mcp_annotation_risk,
 )
 
+if TYPE_CHECKING:
+    from a13n_harness.environment.providers import BoundEnvironment
+
 _JSON = TypeAdapter(dict[str, JsonValue])
 
 
@@ -57,6 +60,7 @@ class PermissionCheck:
     binding: str
     approval: ToolApprovalContext
     mode: ToolPermissionMode
+    environment: BoundEnvironment | None = None
 
 
 def permission_mode(ctx: RunContext[AgentContext], tool_def: ToolDefinition) -> ToolPermissionMode:
@@ -94,8 +98,25 @@ def _binding(tool_def: ToolDefinition, args: dict[str, JsonValue]) -> str:
     ).hexdigest()
 
 
+def _review_environment(
+    ctx: RunContext[AgentContext], tool_id: str, environment: BoundEnvironment | None
+) -> BoundEnvironment:
+    if environment is not None:
+        return environment
+    if tool_id.startswith(("environment.", "filesystem.")):
+        # Defer the import to break the permission_gate -> environment.dynamic -> tools.invocation cycle.
+        from a13n_harness.environment.dynamic import tool_environment
+
+        return tool_environment(ctx.deps)
+    return ctx.deps.environment
+
+
 async def check_permission(
-    ctx: RunContext[AgentContext], tool_def: ToolDefinition, args: dict[str, Any]
+    ctx: RunContext[AgentContext],
+    tool_def: ToolDefinition,
+    args: dict[str, Any],
+    *,
+    environment: BoundEnvironment | None = None,
 ) -> PermissionCheck:
     mode = permission_mode(ctx, tool_def)
     if mode == "deny":
@@ -104,8 +125,15 @@ async def check_permission(
     binding = _binding(tool_def, arguments)
     identity = tool_identity(tool_def)
     approval = resolve_tool_approval(ctx, tool_id=identity.tool_id)
+    target_environment = _review_environment(ctx, identity.tool_id, environment)
     cached = ctx.deps._tool_permission_checks.get(ctx.tool_call_id or "")
-    if cached is not None and cached.binding == binding and cached.approval == approval and cached.mode == mode:
+    if (
+        cached is not None
+        and cached.binding == binding
+        and cached.approval == approval
+        and cached.mode == mode
+        and cached.environment is target_environment
+    ):
         return cached
     if approval.approved:
         await append_review_evidence(
@@ -140,8 +168,8 @@ async def check_permission(
             if not isinstance(capability, ToolPermissionsCapability):
                 raise DefinitionError("Incompatible tool reviewer.", code="capability_type_mismatch")
             if capability.has_reviewer(identity.tool_id):
-                await _review(ctx, tool_def, arguments, approval, binding, capability)
-    result = PermissionCheck(binding, approval, mode)
+                await _review(ctx, tool_def, arguments, approval, binding, capability, target_environment)
+    result = PermissionCheck(binding, approval, mode, target_environment)
     ctx.deps._tool_permission_checks[ctx.tool_call_id or ""] = result
     return result
 
@@ -153,11 +181,12 @@ async def _review(
     approval: ToolApprovalContext,
     binding: str,
     capability: ToolPermissionsCapability,
+    environment: BoundEnvironment,
 ) -> None:
     review_metadata: dict[str, JsonValue] = {}
     result = None
     try:
-        request = await _review_request(ctx, tool_def, arguments, approval, binding)
+        request = await _review_request(ctx, tool_def, arguments, approval, binding, environment)
         request.to_prompt()  # Enforce the same escaped-byte budget for custom reviewers.
         with observe_operation("tool_review", capability_id=capability.id, operation_id=approval.tool_call_id) as span:
             span.set_attribute("a13n.tool.id", approval.tool_id)
@@ -275,6 +304,7 @@ async def _review_request(
     arguments: dict[str, JsonValue],
     approval: ToolApprovalContext,
     binding: str,
+    environment: BoundEnvironment,
 ) -> ToolReviewRequest:
     omitted: list[str] = []
     projected = dict(arguments)
@@ -307,11 +337,6 @@ async def _review_request(
     if description is not None and len(description) > 1024:
         description = description[:1024]
         omitted.append("description")
-    environment = ctx.deps.environment
-    if approval.tool_id.startswith("environment."):
-        from a13n_harness.environment.dynamic import tool_environment
-
-        environment = tool_environment(ctx.deps)
     snapshot = environment.snapshot
     if len(snapshot.mounts) > 16:
         omitted.append("context.mounts")
