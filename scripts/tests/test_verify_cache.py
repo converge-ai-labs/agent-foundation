@@ -308,3 +308,33 @@ def test_dry_run_does_not_acquire_worktree_lock(repository: Path, monkeypatch):
     monkeypatch.setattr(verify_cache, "worktree_lock", unexpected_lock)
     monkeypatch.setattr(verify, "plan", lambda *args, **kwargs: verify.Plan())
     assert verify.main(["--dry-run", "--no-cache", "README.md"]) == 0
+
+
+def test_environment_ignores_shell_bookkeeping_but_tracks_check_inputs(repository, monkeypatch):
+    initial = verify_cache.environment(repository)
+    volatile = ("_", "SHLVL", "PWD", "OLDPWD", "TERM", "COLORTERM", "COLUMNS", "LINES", "LS_COLORS")
+    for key in volatile:
+        monkeypatch.setenv(key, "new-shell-value")
+    assert verify_cache.environment(repository) == initial
+    for key in (
+        "PYTEST_ADDOPTS",
+        "A13N_TEST_MODE",
+        "PYTHONPATH",
+        "UV_NO_SYNC",
+        "NODE_OPTIONS",
+        "PATH",
+        "VIRTUAL_ENV",
+        "CUSTOM_TEST_INPUT",
+    ):
+        with monkeypatch.context() as patch:
+            patch.setenv(key, "new-check-input")
+            assert verify_cache.environment(repository) != initial
+
+    tree = verify.snapshot()
+    cache = verify_cache.Successes(repository, repository / "checks", tree)
+
+    def signature(env):
+        return cache.signature(["pytest"], repository, ("",), env)
+
+    assert signature({"TERM": "xterm"}) == signature({"TERM": "plain"})
+    assert signature({"PYTEST_ADDOPTS": "-x"}) != signature({"PYTEST_ADDOPTS": "-q"})

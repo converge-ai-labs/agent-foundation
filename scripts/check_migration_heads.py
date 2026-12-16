@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterable
 
+from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 
@@ -30,14 +31,17 @@ def check_graphs(graphs: Iterable[tuple[str, ScriptDirectory]]) -> int:
 
 
 def repository_graphs() -> tuple[tuple[str, ScriptDirectory], ...]:
-    from a13n_harness_ui.storage.migration import MIGRATIONS_PATH
-    from a13n_service.distribution import OSS
-    from a13n_service.migrations.runner import configuration
-
-    return (
-        ("Harness UI", ScriptDirectory(str(MIGRATIONS_PATH))),
-        ("Service OSS", ScriptDirectory.from_config(configuration(OSS))),
-    )
+    # Both shipped graphs use Alembic's standard versions/ directory. Read the
+    # packaged revisions directly; runtime configuration also assembles ORM metadata.
+    graphs = []
+    for name, location in (
+        ("Harness UI", "a13n_harness_ui:storage/migrations"),
+        ("Service OSS", "a13n_service:migrations"),
+    ):
+        config = Config()
+        config.set_main_option("script_location", location)
+        graphs.append((name, ScriptDirectory.from_config(config)))
+    return tuple(graphs)
 
 
 def main() -> int:

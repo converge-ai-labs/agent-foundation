@@ -262,12 +262,11 @@ format: sync frontend-sync ## Format repository sources
 
 .PHONY: deps-check
 deps-check: sync ## Check Python package dependency declarations
-	@(cd packages/a13n-envd-client && uv run --locked deptry a13n_envd_client)
-	@(cd packages/a13n-harness && uv run --locked deptry a13n_harness)
-	@(cd packages/a13n-stream-protocol && uv run --locked deptry a13n_stream_protocol)
-	@(cd packages/a13n-harness-ui && uv run --locked deptry a13n_harness_ui)
-	@(cd packages/a13n-logging && uv run --locked deptry a13n_logging)
-	@(cd packages/a13n-service && uv run --locked deptry a13n_service)
+	@pids=''; status=0; \
+	for package in a13n-envd-client a13n-harness a13n-stream-protocol a13n-harness-ui a13n-logging a13n-service; do \
+		(cd "packages/$$package" && uv run --no-sync deptry "$$(printf '%s' "$$package" | tr '-' '_')") & pids="$$pids $$!"; \
+	done; \
+	for pid in $$pids; do wait "$$pid" || status=1; done; exit $$status
 
 .PHONY: lint lint-hygiene
 lint: deps-check lint-hygiene ## Run non-mutating repository lint checks
@@ -275,14 +274,19 @@ lint: deps-check lint-hygiene ## Run non-mutating repository lint checks
 # A validated PR merge base limits file hygiene to its delta; local lint scans all files.
 lint-hygiene: $(if $(LINT_BASE),,sync) ## Check repository file hygiene and formatting
 	@$(if $(LINT_BASE),uv sync --quiet --locked,uv lock --check)
-	@for hook in check-added-large-files check-case-conflict check-merge-conflict check-json check-toml check-yaml; do \
-		if [ -n "$$LINT_BASE" ]; then \
-			uv run --no-sync pre-commit run "$$hook" --from-ref "$$LINT_BASE" --to-ref HEAD || exit $$?; \
+	@logs=$$(mktemp -d) || exit $$?; trap 'rm -rf "$$logs"' EXIT; \
+	hooks='check-added-large-files check-case-conflict check-merge-conflict check-json check-toml check-yaml'; \
+	pids=''; status=0; \
+	for hook in $$hooks; do \
+		( if [ -n "$$LINT_BASE" ]; then \
+			uv run --no-sync pre-commit run "$$hook" --from-ref "$$LINT_BASE" --to-ref HEAD; \
 		else \
 			git ls-files --cached --others --exclude-standard -z | \
-				xargs -0 uv run --no-sync pre-commit run "$$hook" --files || exit $$?; \
-		fi; \
-	done
+				xargs -0 uv run --no-sync pre-commit run "$$hook" --files; \
+		fi ) > "$$logs/$$hook" 2>&1 & pids="$$pids $$!"; \
+	done; \
+	for pid in $$pids; do wait "$$pid" || status=1; done; \
+	for hook in $$hooks; do cat "$$logs/$$hook"; done; exit $$status
 	@files=$$(mktemp); trap 'rm -f "$$files"' EXIT; \
 	if [ -n "$$LINT_BASE" ]; then \
 		git diff --name-only -z --no-renames --diff-filter=ACMRT "$$LINT_BASE" HEAD -- '*.md' > "$$files" || exit $$?; \
@@ -291,7 +295,7 @@ lint-hygiene: $(if $(LINT_BASE),,sync) ## Check repository file hygiene and form
 	fi; \
 	if [ -s "$$files" ]; then \
 		python3 -c 'import os,sys; sys.stdout.buffer.write(b"\0".join(p for p in sys.stdin.buffer.read().split(b"\0") if p and os.path.isfile(p)))' < "$$files" | \
-		xargs -0 uv run --no-sync mdformat --check --number; \
+		xargs -0 -n 32 -P $(CHECK_JOBS) uv run --no-sync mdformat --check --number; \
 	fi
 	@uv run --no-sync ruff check --no-fix packages scripts
 	@uv run --no-sync ruff format --check packages scripts
@@ -498,8 +502,11 @@ rust-check: rust-format-check rust-lint ## Run Rust workspace formatting and lin
 rust-check-all: rust-check rust-test rust-build rust-package ## Run the complete Rust workspace gate
 
 .PHONY: service-contract-generate
-service-contract-generate: sync frontend-sync ## Export the Service contract and regenerate Console types
-	@uv run --locked python scripts/export-a13n-service-openapi.py
+service-contract-generate: ## Export the Service contract and regenerate Console types
+	@if [ ! -f frontend/node_modules/.modules.yaml ] || [ frontend/node_modules/.modules.yaml -ot frontend/pnpm-lock.yaml ]; then \
+		pnpm --dir frontend install --frozen-lockfile; \
+	fi
+	@uv run --locked --package a13n-service python scripts/export-a13n-service-openapi.py --clean-env
 	@pnpm --dir frontend --filter a13n-console run generate
 
 .PHONY: service-contract-check
