@@ -21,6 +21,7 @@ from a13n_service.runs.routes import router as runs_router
 from a13n_service.runs.schemas import Outcome
 from a13n_service.runs.seal import seal_attempt
 from a13n_service.runs.tables import CompactionRow, RunRow, ThreadRow, UsageRecordRow
+from a13n_service.usage.budgets import router as budgets_router
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 from sqlalchemy import select, update
@@ -33,7 +34,9 @@ pytestmark = pytest.mark.anyio
 
 @pytest.fixture
 async def service(runtime):
-    async with domain_http(runtime, agents_router, models_router, providers_router, runs_router) as served:
+    async with domain_http(
+        runtime, agents_router, models_router, providers_router, runs_router, budgets_router
+    ) as served:
         yield served
 
 
@@ -596,3 +599,31 @@ async def test_oversized_frozen_input_uses_synchronous_fallback(small_object_exe
     assert "Synchronous summary" in json.dumps(request["messages"])
     async with transaction(service.runtime.storage) as session:
         assert await session.scalar(select(CompactionRow.id)) is None
+
+
+async def test_periodic_budget_refuses_background_compaction_before_dispatch(service, scripted_model, runs_kit):
+    from a13n_service.runs.tables import ModelDispatchRow
+    from a13n_service.runs.usage import ingest_delta
+
+    from .test_budgets import create_budget, usage
+
+    lease = await setup(service, scripted_model, runs_kit)
+    plan = await _plan(service.runtime, lease)
+    attempt = _Attempt(service.runtime, lease, AttemptControl(), plan)
+    created = await create_budget(service, metric="tokens", limit_amount=1)
+    assert created.status_code == 201, created.text
+    await ingest_delta(service.runtime.storage, lease.run_id, lease.attempt_id, usage("compaction-budget", 1), {})
+    operator = CompactionRun(
+        service.runtime.compactions,
+        lease,
+        Selection(
+            plan.agent.model, attempt._call_context(), plan.principal.id, plan.request_context, plan.configuration, 2
+        ),
+    )
+    operation = await operator.submit(frozen(lease, model_id=plan.agent.model.key))
+    async with asyncio.timeout(10):
+        outcome = await service.runtime.compactions.wait(lease.thread_id, operation.input.basis.operation_id)
+    assert outcome.status == "failed"
+    assert scripted_model.requests.empty()
+    async with transaction(service.runtime.storage) as session:
+        assert (await session.scalars(select(ModelDispatchRow).filter_by(run_id=lease.run_id))).all() == []

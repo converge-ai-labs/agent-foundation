@@ -35,7 +35,7 @@ from a13n_harness.environment.accessibility_operations import (
     accessibility_mutation_action,
     accessibility_mutation_requirements,
 )
-from a13n_harness.environment.computer import ComputerCall, ComputerObservation, ComputerPoint
+from a13n_harness.environment.computer import ComputerCall, ComputerDispatchCheck, ComputerObservation, ComputerPoint
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError
 
 from ._mount import _EnteredMount, _validate_provider_artifacts
@@ -330,7 +330,12 @@ class _AccessibilityFacade:
             return result
 
     async def execute(
-        self, node: AccessibilityNodeReference, request: AccessibilityMutation, *, readback: bool = False
+        self,
+        node: AccessibilityNodeReference,
+        request: AccessibilityMutation,
+        *,
+        readback: bool = False,
+        before_dispatch: ComputerDispatchCheck | None = None,
     ) -> AccessibilityMutationResult:
         if request.backend != node.backend:
             raise EnvironmentError("Native operation does not match the node backend.", code="environment_unsupported")
@@ -338,6 +343,8 @@ class _AccessibilityFacade:
         async with self._lease(action, node=node, peers=request) as (entered, call, provider):
             for required in accessibility_mutation_requirements(action, readback=readback):
                 self._environment.require_action(entered.mount_id, required)
+            if before_dispatch is not None:
+                before_dispatch()
             result = await provider.execute(node, request, readback=readback)
             evidence: dict[str, Any] = {"dispatch_stage": "unknown"}
             try:

@@ -89,6 +89,7 @@ export const settingsRouteTitles: Record<string, string> = {
   "/settings/chats": "Chats",
   "/settings/voice": "Voice",
   "/settings/bot": "Bot",
+  "/settings/computer": "Computer",
   "/settings/memory": "Memory",
   "/settings/agents": "Agents",
   "/settings/models": "Models",
@@ -175,6 +176,8 @@ function attributeRootPath(path: string[]): RootKeyAttribution {
     if (second === "shortcuts")
       return { section: "Workbench shortcuts", navPath: "/settings/chats" };
     if (second === "bot") return { section: "Bot", navPath: "/settings/bot" };
+    if (second === "computer")
+      return { section: "Computer", navPath: "/settings/computer" };
     if (
       second === "send_shortcut" ||
       second === "new_run_summary_reminder" ||
@@ -226,7 +229,6 @@ function attributeRootPath(path: string[]): RootKeyAttribution {
     return {
       section: "Local runtime",
       navPath: "/settings/environments",
-      restartSection: "Local runtime",
     };
   }
   if (top === "browser") {

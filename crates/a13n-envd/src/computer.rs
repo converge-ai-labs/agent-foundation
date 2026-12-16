@@ -23,6 +23,7 @@ use std::{
 };
 
 pub(crate) mod clipboard;
+pub(crate) mod screen;
 pub(crate) mod startup;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]

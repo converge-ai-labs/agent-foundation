@@ -1,5 +1,6 @@
+import { Button, SettingsRow, SettingsSection } from "a13n-ui";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAccess, useWorkspace } from "../../layout/workspace";
 import { AppManagement } from "../../app-plugins/management";
@@ -10,6 +11,7 @@ import { Page } from "../../shared/page";
 import { ProvidersPage } from "../providers/page";
 import { MediaUnderstandingDefaults } from "../models/media-understanding";
 import { ServiceAccountDetail, ServiceAccounts } from "./accounts";
+import { budgetPath } from "../usage/navigation";
 import { Audit } from "./audit";
 import { WorkspaceFiles } from "./files/page";
 import { ApiKeys } from "./keys";
@@ -76,7 +78,21 @@ export function WorkspaceSettings() {
                 />
               )
             }
-          />
+          >
+            <SettingsSection variant="outlined" title={t("Usage")}>
+              <SettingsRow
+                label={t("Budgets")}
+                description={t("Track and limit recurring model usage.")}
+              >
+                <Button
+                  variant="outline"
+                  render={<Link to={budgetPath(basePath)} />}
+                >
+                  {t("Open budgets")}
+                </Button>
+              </SettingsRow>
+            </SettingsSection>
+          </Profile>
         ),
         "media-understanding": (
           <MediaUnderstandingDefaults key={workspace.id} />

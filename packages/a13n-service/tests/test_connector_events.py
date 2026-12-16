@@ -1575,3 +1575,36 @@ async def test_event_retention_skips_a_failed_event_locked_for_retry(source, mon
     async with short_session(runtime.storage) as session:
         row = await session.get_one(EventRow, event_id)
         assert row.state == "pending" and row.payload == payload
+
+
+@pytest.mark.parametrize("mode", ["new_thread", "thread"])
+async def test_periodic_budget_rolls_back_connector_submission(source, runs_kit, scripted_model, mode):
+    from a13n_service.runs.claim import claim
+    from a13n_service.runs.usage import ingest_delta
+
+    from .test_budgets import create_budget, usage
+
+    service = source.service
+    target = await new_thread_target(source, runs_kit, scripted_model)
+    agent = {"id": target["agent_id"]}
+    started = await runs_kit.start_thread(service, agent, "usage producer")
+    if mode == "thread":
+        target = {
+            "mode": mode,
+            "thread_id": started["thread"]["id"],
+            "principal_id": target["principal_id"],
+            "agent_id": agent["id"],
+        }
+    trigger = await create(source, target=target)
+    await perform(service.runtime, trigger["id"])
+    event_id = await receive(source)
+    [lease] = await claim(service.runtime, worker_id="test", worker_build="test", limit=1)
+    budget = await create_budget(service, metric="tokens", limit_amount=1)
+    assert budget.status_code == 201, budget.text
+    await ingest_delta(service.runtime.storage, lease.run_id, lease.attempt_id, usage("connector-budget", 1), {})
+    await dispatch.deliver(service.runtime, event_id)
+    async with short_session(service.runtime.storage) as db:
+        row = await db.get_one(EventRow, event_id)
+        assert (row.state, row.failure, row.inbox_id) == ("failed", "conflict:budget_exceeded", None)
+        assert await db.scalar(select(func.count()).select_from(ThreadRow)) == 1
+        assert await db.scalar(select(func.count()).select_from(InboxEntryRow)) == 1

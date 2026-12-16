@@ -645,6 +645,17 @@ An asset is immutable content with metadata. `POST /assets {upload_id, name}` re
 
 `GET /storage` requires workspace `read`. It reports `active_bytes`, `retired_bytes`, and `staged_upload_bytes`, with `total_bytes` equal to their sum. `by_creator` contains the same totals per recorded principal, with `created_by_id` and `creator_name`. Workspace readers can see creator names and totals for principals with tracked files in that workspace. Asset bytes are attributed to the asset creator; staged bytes to the upload creator. An upload counts as staged until an asset references its object key, regardless of other uses of that upload. Retired assets retain their references. Totals cover tracked rows in the workspace; they exclude untracked objects and other object types.
 
+## Periodic budgets
+
+A budget is a versioned Workspace resource for one `workspace`, `agent`, or `service_account` target. Each target has at most one budget for each `(period, metric)` pair. Agent targets belong to the Workspace; Service Account targets are home-scoped to it. New budgets require active targets. Existing budgets remain manageable when their targets are archived or disabled. Scope, target, and metric are immutable.
+
+- `period` is `day` or `month`. The reset uses an IANA `timezone` accepted by both Service and PostgreSQL (default `UTC`). `reset_hour` is 0–23 (default 0). Monthly `reset_day` is 1–28 (default 1); daily budgets omit it.
+- `metric` is `usd` or `tokens`. The positive `limit_amount` has up to six decimal places and at most 14 whole digits; token limits are integers. `warning_percent` is 1–99 (default 80); `null` turns off early warning. `enabled` defaults to true; `mode` is `notify` or `block`.
+- Workspace administrators create, update, delete, and manually reset budgets. Update, delete, and reset require the current strong `If-Match` version. Each mutation records its actor and action (`budget.create`, `budget.update`, `budget.delete`, `budget.reset`) in the audit log.
+- Creation seeds the current window from existing usage. Changing the reset schedule reseeds the current window, honoring the last manual reset. Manual reset begins a fresh counter and re-arms alerts without changing the schedule or historical usage. Disabled budgets keep counting but do not alert or block. Deleting a budget removes the corresponding projection and alert records.
+
+[Accounting and threshold deliveries](07-facts-and-delivery.md#periodic-budget-accounting) and [execution enforcement](05-runs.md#periodic-budget-enforcement) use the same active window.
+
 ## Subscriptions
 
 ```

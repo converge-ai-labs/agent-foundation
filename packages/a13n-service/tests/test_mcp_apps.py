@@ -374,7 +374,9 @@ async def test_app_dispatch_reuses_request_authorization(service, app_run, monke
     assert resolutions == ["increment"]
     assert sum("FROM runs" in statement for statement in statements) == 2
     assert sum("FROM workspaces" in statement for statement in statements) == 2
-    assert len(statements) == 6 + extra_rounds
+    budget_checks = sum("budget_period_bounds" in statement for statement in statements)
+    assert budget_checks == 1 + extra_rounds  # One fresh accounting snapshot per provider dispatch.
+    assert len(statements) - budget_checks == 6 + extra_rounds
 
 
 async def test_app_request_keeps_initial_grants_but_next_request_observes_revocation(service, app_run, monkeypatch):
@@ -685,3 +687,57 @@ async def test_original_mcp_error_is_retained_without_being_replayed(service, ap
     assert response.json()["result"]["isError"] is True
     assert response.json()["result"]["_meta"]["private_app_value"] == "original-private-value"
     assert app_run.calls.show == 1
+
+
+async def test_periodic_budget_blocks_app_dispatch_without_mutating_sealed_run(service, runs_kit, app_run):
+    from .test_budgets import create_budget
+
+    before = await runs_kit.get_run(service, app_run.run_id)
+    budget = await create_budget(service, metric="tokens", limit_amount=1)
+    assert budget.status_code == 201 and budget.json()["blocking"], budget.text
+    response = await service.client.post(app_run.path + "/tools/call", json={"name": "increment"})
+    assert response.status_code == 409 and response.json()["error"]["details"]["reason"] == "budget_exceeded", (
+        response.text
+    )
+    assert app_run.calls.increment == 0
+    assert await runs_kit.get_run(service, app_run.run_id) == before
+
+
+async def test_periodic_budget_refuses_paid_connection_tool_before_invocation(service, scripted_model, runs_kit):
+    from a13n_service.runs.claim import claim
+    from a13n_service.runs.usage import ingest_delta
+
+    from .test_budgets import create_budget, usage
+
+    server = FastMCP("Paid tool")
+    calls = []
+
+    @server.tool
+    def pay() -> str:
+        calls.append("invoked")
+        return "paid"
+
+    async with serve(server.http_app(path="/mcp")) as url:
+        connection = await create(service, {"config": {"url": url + "/mcp"}})
+        agent = await runs_kit.create_agent(
+            service, scripted_model, connection_tools=[{"connection_id": connection["id"]}]
+        )
+        await runs_kit.start_thread(service, agent, "usage producer")
+        [producer] = await claim(service.runtime, worker_id="test", worker_build="test", limit=1)
+        gate = asyncio.Event()
+        scripted_model.call("pay", {}, call_id="call_paid", gate=gate)
+        started = await runs_kit.start_thread(service, agent, "call pay")
+        attempt = await runs_kit.attempt(service)
+        try:
+            await scripted_model.request()
+            await runs_kit.checkpointed(service, started["run"]["id"])
+            policy = await create_budget(service, metric="tokens", limit_amount=1)
+            assert policy.status_code == 201, policy.text
+            await ingest_delta(
+                service.runtime.storage, producer.run_id, producer.attempt_id, usage("paid-tool-budget", 1), {}
+            )
+        finally:
+            gate.set()
+            await attempt
+        failed = await runs_kit.sealed(service, started["run"]["id"])
+        assert not calls and failed["failure"]["code"] == "budget_exceeded", failed["failure"]

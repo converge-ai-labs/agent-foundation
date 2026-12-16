@@ -5,6 +5,8 @@ type Kind = Schema["LifecycleKind"];
 
 /** Labels describe the transition; wire event names stay visible beside them. */
 export const lifecycleLabels = {
+  "budget.warning": "Budget warning",
+  "budget.exceeded": "Budget exceeded",
   "run.accepted": "Accepted",
   "run.running": "Running",
   "run.waiting": "Waiting for action",

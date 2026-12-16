@@ -30,6 +30,7 @@ Harness UI depends on the [Harness](../a13n-harness/README.md), including its [E
 | [14-agent-client-protocol.md](14-agent-client-protocol.md)                                       | ACP v1, the a13n profile, session-local MCP, and unattended automation                                                                           |
 | [15-app-plugins.md](15-app-plugins.md)                                                           | App Plugin discovery, Run attachment, WebUI backend, browser SDK and host surfaces                                                               |
 | [16-schedules.md](16-schedules.md)                                                               | Schedules, Occurrences, calendar rules, Run authority, retention and owner WebUI                                                                 |
+| [17-live-computer.md](17-live-computer.md)                                                       | Realtime desktop collaboration, reserved Thread, owner duplex session and native overlay                                                         |
 
 [File Memory and Automatic Organization](08-file-memory.md) owns global/Project file scopes, foreground cursor persistence, and bounded input-triggered WebUI maintenance without ordinary Threads.
 

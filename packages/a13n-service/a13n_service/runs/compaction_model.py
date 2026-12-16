@@ -28,6 +28,7 @@ from a13n_service.runs import compactions, request_budget
 from a13n_service.runs.admission import CallContext
 from a13n_service.runs.agent import _thread_model
 from a13n_service.runs.attempts import Lease, LeaseLost, authorize_execution
+from a13n_service.runs.budgets.admission import require_within_budget
 from a13n_service.runs.pricing import ModelPricingCapability
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tables import RunRow, ThreadRow
@@ -86,6 +87,9 @@ class _CallCheck:
                     limit=selected.limit,
                     continuation=call.continuation_of is not None,
                 )
+            await require_within_budget(
+                session, workspace_id=run.workspace_id, agent_id=run.agent_id, principal_id=run.principal_id
+            )
             if runtime.admission is not None:
                 await runtime.admission.proceed(
                     session,

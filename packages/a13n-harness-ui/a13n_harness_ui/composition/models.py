@@ -233,7 +233,7 @@ class ResolvedEnvironmentTarget(CompositionModel):
 
 
 class ResolvedAgentNode(CompositionModel):
-    source_kind: Literal["agent", "markdown", "memory", "live", "bot", "dynamic", "app"]
+    source_kind: Literal["agent", "markdown", "memory", "live", "computer", "bot", "dynamic", "app"]
     source_id: str = Field(min_length=1, max_length=128)
     roster_name: str = Field(min_length=1, max_length=128)
     # Bot retains its built-in identity while recording its execution-policy source.

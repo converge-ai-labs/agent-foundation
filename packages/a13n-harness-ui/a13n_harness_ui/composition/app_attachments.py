@@ -48,6 +48,8 @@ def capture_app_attachments(
     ingress = ingress or (parent.app_ingress if parent is not None else None) or _DEFAULT_INGRESS[catalog.host]
     if not isinstance(node, ResolvedAgentNode):
         return composition.model_copy(update={"app_host": catalog.host, "app_ingress": ingress})
+    if node.source_kind == "computer":
+        return composition
     purpose: AppPurpose = "conversation"
     if node.source_kind == "memory":
         purpose = "memory_organization"

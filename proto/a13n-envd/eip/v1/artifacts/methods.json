@@ -1,6 +1,6 @@
 {
   "generated": true,
-  "method_count": 146,
+  "method_count": 148,
   "methods": [
     {
       "device_scoped": false,
@@ -759,6 +759,19 @@
     {
       "device_scoped": false,
       "error_family": "resource",
+      "introduced": "0.5",
+      "jsonrpc_method": "computer.close_screen_stream",
+      "kind": "request_response",
+      "params_type": "ComputerCloseScreenStreamParams",
+      "replay_class": "active_only",
+      "result_type": "ComputerCloseScreenStreamResult",
+      "rpc_name": "ComputerCloseScreenStream",
+      "transfer_action": "close",
+      "transfer_direction": "server_to_client"
+    },
+    {
+      "device_scoped": false,
+      "error_family": "resource",
       "introduced": "0.1",
       "jsonrpc_method": "computer.describe",
       "kind": "request_response",
@@ -805,6 +818,19 @@
       "replay_class": "active_only",
       "result_type": "ComputerObserveResult",
       "rpc_name": "ComputerObserve",
+      "transfer_action": "open",
+      "transfer_direction": "server_to_client"
+    },
+    {
+      "device_scoped": false,
+      "error_family": "resource",
+      "introduced": "0.5",
+      "jsonrpc_method": "computer.open_screen_stream",
+      "kind": "request_response",
+      "params_type": "ComputerOpenScreenStreamParams",
+      "replay_class": "active_only",
+      "result_type": "ComputerOpenScreenStreamResult",
+      "rpc_name": "ComputerOpenScreenStream",
       "transfer_action": "open",
       "transfer_direction": "server_to_client"
     },

@@ -1,0 +1,77 @@
+.page {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.controlsArea {
+  display: grid;
+  gap: 0.65rem;
+  padding: 1rem clamp(0.75rem, 3vw, 2rem) 0.5rem;
+}
+
+.toolbar,
+.cluster,
+.segment,
+.audio,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.toolbar {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cluster {
+  min-width: 0;
+  font-size: 0.8125rem;
+}
+
+.toolbar select {
+  max-width: 12rem;
+  min-width: 0;
+  min-height: 2rem;
+  color: inherit;
+  background: var(--a13n-surface);
+  border: 1px solid var(--a13n-border);
+  border-radius: 0.5rem;
+  padding: 0.125rem 0.5rem;
+  font-size: 0.8125rem;
+}
+
+.segment {
+  gap: 0.125rem;
+  background: var(--a13n-surface);
+  border-radius: 0.55rem;
+  padding: 0.125rem;
+}
+
+.actions {
+  margin-inline-start: auto;
+}
+
+.note {
+  color: var(--a13n-muted);
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.conversation {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+@media (max-width: 600px) {
+  .actions {
+    margin-inline-start: 0;
+  }
+}

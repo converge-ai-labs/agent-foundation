@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -98,43 +100,58 @@ class ComputerPoint(BaseModel):
     y: int = Field(ge=0)
 
 
+type ComputerDispatchCheck = Callable[[], None]
+
+
 type ComputerButton = Literal["left", "right", "middle"]
 
 
-class ComputerClick(BaseModel):
+class ComputerClickStep(BaseModel):
     model_config = ConfigDict(frozen=True)
     kind: Literal["click"] = "click"
-    observation: ComputerObservation
     point: ComputerPoint
     button: ComputerButton = "left"
     count: int = Field(default=1, ge=1, le=2)
 
 
-class ComputerMove(BaseModel):
+class ComputerClick(ComputerClickStep):
+    observation: ComputerObservation
+
+
+class ComputerMoveStep(BaseModel):
     model_config = ConfigDict(frozen=True)
     kind: Literal["move"] = "move"
-    observation: ComputerObservation
     point: ComputerPoint
 
 
-class ComputerDrag(BaseModel):
+class ComputerMove(ComputerMoveStep):
+    observation: ComputerObservation
+
+
+class ComputerDragStep(BaseModel):
     model_config = ConfigDict(frozen=True)
     kind: Literal["drag"] = "drag"
-    observation: ComputerObservation
     start: ComputerPoint
     end: ComputerPoint
     button: ComputerButton = "left"
     duration_ms: int = Field(default=500, ge=100, le=3000)
 
 
-class ComputerScroll(BaseModel):
+class ComputerDrag(ComputerDragStep):
+    observation: ComputerObservation
+
+
+class ComputerScrollStep(BaseModel):
     model_config = ConfigDict(frozen=True)
     kind: Literal["scroll"] = "scroll"
-    observation: ComputerObservation
     point: ComputerPoint
     delta_x: int = Field(default=0, ge=-10000, le=10000)
     delta_y: int = Field(default=0, ge=-10000, le=10000)
     unit: Literal["pixels", "steps"] = "pixels"
+
+
+class ComputerScroll(ComputerScrollStep):
+    observation: ComputerObservation
 
 
 class ComputerTypeText(BaseModel):
@@ -147,6 +164,12 @@ class ComputerPressKeys(BaseModel):
     model_config = ConfigDict(frozen=True)
     kind: Literal["press_keys"] = "press_keys"
     keys: tuple[str, ...] = Field(min_length=1, max_length=8)
+
+
+type ComputerBatchStep = Annotated[
+    ComputerClickStep | ComputerMoveStep | ComputerDragStep | ComputerScrollStep | ComputerTypeText | ComputerPressKeys,
+    Field(discriminator="kind"),
+]
 
 
 type ComputerInput = ComputerClick | ComputerMove | ComputerDrag | ComputerScroll | ComputerTypeText | ComputerPressKeys
@@ -217,3 +240,37 @@ class ProviderComputerOperations(Protocol):
     ) -> ComputerZoom: ...
 
     async def execute(self, request: ComputerInput) -> ComputerActionResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ComputerScreenFrame:
+    sequence: int
+    captured_at_ms: int
+    width: int
+    height: int
+    jpeg: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class ComputerScreenStream:
+    target_id: str
+    frames: AsyncIterator[ComputerScreenFrame]
+    execution_id: str
+    generation: str
+
+    def __aiter__(self) -> AsyncIterator[ComputerScreenFrame]:
+        return self.frames
+
+
+@runtime_checkable
+class ProviderComputerScreenOperations(Protocol):
+    """Optional computer data plane, using the existing observe permission."""
+
+    def open_screen_stream(
+        self,
+        *,
+        target_id: str | None = None,
+        max_dimension: int = 1280,
+        min_interval_ms: int = 1000,
+        diff_skip: bool = True,
+    ) -> AbstractAsyncContextManager[ComputerScreenStream]: ...

@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 import secrets
+import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, asynccontextmanager
 from pathlib import Path
@@ -46,7 +47,7 @@ from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketDisconnect
 
-from a13n_harness_ui import __version__, updater
+from a13n_harness_ui import __version__, browser_macos, updater
 from a13n_harness_ui.acp_auth import AcpAuthRequest, AcpAuthStatus, AcpPresetAuthRequest
 from a13n_harness_ui.acp_sessions import (
     AcpCommand,
@@ -83,6 +84,9 @@ from a13n_harness_ui.browser import (
     BrowserState,
 )
 from a13n_harness_ui.browser_setup import BrowserScan, BrowserSetup
+from a13n_harness_ui.computer import ComputerStatus
+from a13n_harness_ui.computer_models import ComputerModelChoice, ComputerQuickModelRequest
+from a13n_harness_ui.computer_transport import computer_socket
 from a13n_harness_ui.configuration import ResourceMutationRequest
 from a13n_harness_ui.configuration.mcp_tools import McpToolDescriptor, McpToolSelection, McpToolSettings
 from a13n_harness_ui.configuration.models import BrowserConfiguration
@@ -396,6 +400,10 @@ class SetupApplyRequest(SurfaceModel):
 
 class StartEnvdRequest(SurfaceModel):
     computer_use: bool = False
+
+
+class MacosSettingsRequest(SurfaceModel):
+    pane: Literal["screen_recording", "accessibility"]
 
 
 class StopEnvdRequest(SurfaceModel):
@@ -993,18 +1001,19 @@ def create_webui(
         await app().sharing.revoke(share_id)
         return Response(status_code=204)
 
-    def local_file_manager(request: Request) -> FileManager | None:
+    def local_computer_owner(connection: HTTPConnection) -> bool:
         local_hosts = {"127.0.0.1", "::1", "localhost"}
-        if (
-            not app().shares_computer
-            or host not in local_hosts
-            or request.url.hostname not in local_hosts
-            or not request.client
-            or request.client.host not in local_hosts
-            or any(header in request.headers for header in ("forwarded", "x-forwarded-for", "x-forwarded-host"))
-        ):
-            return None
-        return platform_file_manager()
+        return (
+            app().shares_computer
+            and host in local_hosts
+            and connection.url.hostname in local_hosts
+            and connection.client is not None
+            and connection.client.host in local_hosts
+            and not any(name == "forwarded" or name.startswith("x-forwarded-") for name in connection.headers)
+        )
+
+    def local_file_manager(request: Request) -> FileManager | None:
+        return platform_file_manager() if local_computer_owner(request) else None
 
     @server.get("/api/status", response_model=ListenerStatus)
     async def status(request: Request) -> ListenerStatus:
@@ -2035,9 +2044,40 @@ def create_webui(
         document = await _document(request, SetupApplyRequest)
         return await app().apply_setup(document.selection)
 
+    @server.get("/api/computer", response_model=ComputerStatus)
+    async def computer_status(request: Request) -> ComputerStatus:
+        return await app().computer.status(local_owner=local_computer_owner(request))
+
+    @server.post(
+        "/api/computer/quick-model", response_model=ComputerModelChoice, openapi_extra=_body(ComputerQuickModelRequest)
+    )
+    async def add_computer_model(request: Request) -> ComputerModelChoice:
+        return await app().add_computer_model(await _document(request, ComputerQuickModelRequest))
+
+    @server.websocket("/api/computer/ws")
+    async def live_computer(socket: WebSocket) -> None:
+        await computer_socket(socket, service=app().computer, api_key=api_key, local_owner=local_computer_owner)
+
     @server.get("/api/envd", response_model=EnvdStatus)
-    async def envd_runtime_status() -> EnvdStatus:
-        return await app().envd_runtime_status()
+    async def envd_runtime_status(request: Request) -> EnvdStatus:
+        status = await app().envd_runtime_status()
+        return status.model_copy(update={"macos_settings": sys.platform == "darwin" and local_computer_owner(request)})
+
+    @server.post("/api/envd/macos-settings", status_code=204, openapi_extra=_body(MacosSettingsRequest))
+    async def open_envd_macos_settings(request: Request) -> Response:
+        if sys.platform != "darwin" or not local_computer_owner(request):
+            return _error("macos_settings_unavailable", "Open System Settings on the local Mac.", 403)
+        document = await _document(request, MacosSettingsRequest)
+        open_settings = (
+            browser_macos.open_capture_settings
+            if document.pane == "screen_recording"
+            else browser_macos.open_accessibility_settings
+        )
+        try:
+            await open_settings()
+        except (OSError, TimeoutError):
+            return _error("macos_settings_failed", "Could not open System Settings on the local Mac.", 503)
+        return Response(status_code=204)
 
     @server.post("/api/envd/start", response_model=EnvironmentReadiness, openapi_extra=_body(StartEnvdRequest))
     async def start_envd(request: Request) -> EnvironmentReadiness:
@@ -3496,6 +3536,7 @@ def create_webui(
             "",
             "new",
             "bot",
+            "computer",
             "live",
             "setup",
             "settings",
@@ -3511,6 +3552,7 @@ def create_webui(
             "settings/environments",
             "settings/envd",
             "settings/runtime",
+            "settings/computer",
             "settings/connections",
             "settings/diagnostics",
             "settings/apps",

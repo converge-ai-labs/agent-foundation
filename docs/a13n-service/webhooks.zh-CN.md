@@ -52,6 +52,10 @@ curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/subscriptions" \
 
 `PATCH /api/v1/subscriptions/{id}` 修改名称、URL、kinds、filter、`enabled` 或 `signing_secret`；`DELETE` 删除订阅。两者都要求当前 `If-Match`。每个工作空间最多支持 `control.subscriptions` 个订阅，默认 32 个。
 
+### 预算提醒
+
+在 **Settings → Webhooks** 中，选择**预算预警**（`budget.warning`）、**预算已达上限**（`budget.exceeded`）或同时选择两项。如果一次用量更新同时跨过预警值和上限，Service 只发送达到上限的事件。载荷包含预算、重置窗口、已统计用量和未计价请求数。要接收工作区或服务账号的预算提醒，请将 Agent 筛选留空。设置方法见[周期预算](monitoring.md#set-a-recurring-budget)。
+
 ### 载荷与签名
 
 每条通知都是 JSON `POST`。运行事件采用以下结构，其中 ID 为占位符：

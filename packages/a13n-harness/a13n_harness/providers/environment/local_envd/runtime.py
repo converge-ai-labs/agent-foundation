@@ -42,6 +42,7 @@ class LocalEnvdProviderRuntime:
         allocate_private_runtime: LocalEnvdRuntimeAllocator,
         configuration: LocalEnvdLaunchConfiguration | None = None,
         credential_resolver: EnvdCredentialResolver | None = None,
+        macos_event_user_data: int | None = None,
     ) -> None:
         executable = executable.expanduser()
         if "\x00" in str(executable) or not executable.is_absolute():
@@ -52,6 +53,7 @@ class LocalEnvdProviderRuntime:
         self.allocate_private_runtime = allocate_private_runtime
         self.configuration = configuration or LocalEnvdLaunchConfiguration()
         self.credential_resolver = credential_resolver or EnvironmentEnvdCredentialResolver()
+        self._macos_event_user_data = macos_event_user_data
         self._device_id = "device-" + secrets.token_hex(16)
         self._owner: LocalDaemon | None = None
         self._lock = asyncio.Lock()
@@ -85,6 +87,7 @@ class LocalEnvdProviderRuntime:
                     self.allocate_private_runtime,
                     self.configuration,
                     device_id=self._device_id,
+                    macos_event_user_data=self._macos_event_user_data,
                 )
                 self._owner = owner
             assert self._owner.device is not None

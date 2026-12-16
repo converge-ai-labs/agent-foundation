@@ -909,7 +909,7 @@ async fn prometheus_scrapes_share_auth_and_cached_samples_without_sessions() {
         ("POST", "/metrics", 405),
         ("DELETE", "/metrics", 405),
         ("GET", "/eip/control", 405),
-        ("GET", "/eip/transfer", 405),
+        ("GET", "/eip/transfer", 415), // Reader GET still requires the binary content type.
         ("GET", "/metrics?token=x", 400),
     ] {
         assert_eq!(scrape(address, method, path, &auth).await.0, expected);

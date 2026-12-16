@@ -38,6 +38,7 @@ from a13n_service.runs import definitions
 from a13n_service.runs.accept import delegation
 from a13n_service.runs.admission import CallContext
 from a13n_service.runs.attempts import AuthorityRevoked, Lease, LeaseLost, authorize_execution
+from a13n_service.runs.budgets.admission import require_within_budget
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import RunOptions
 from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow, ToolExecutionRow
@@ -171,6 +172,10 @@ async def _poll(
                     raise ToolFailed("The originating MCP task binding changed during polling.")
                 if answer is not None and unattended_now:
                     raise ToolFailed("This run does not accept human input.")
+                if not cancelled:
+                    await require_within_budget(
+                        session, workspace_id=run.workspace_id, agent_id=run.agent_id, principal_id=run.principal_id
+                    )
                 if runtime.admission is not None:
                     thread = await session.get(ThreadRow, lease.thread_id)
                     if thread is None:

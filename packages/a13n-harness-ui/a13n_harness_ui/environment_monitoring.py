@@ -307,6 +307,11 @@ class EnvironmentMonitoring:
         self._observations: dict[str, _Observation] = {}
         self._omitted = 0
 
+    def set_poll_interval(self, seconds: int) -> None:
+        self._poll_seconds = seconds
+        for observation in self._observations.values():
+            observation.poll_seconds = seconds
+
     def synchronize(self) -> None:
         retained: dict[str, _Observation] = {}
         omitted = 0

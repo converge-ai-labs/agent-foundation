@@ -4,12 +4,13 @@ import asyncio
 import math
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from importlib.metadata import PackageNotFoundError, version
 from types import TracebackType
 
 from a13n_envd_client.eip.v1 import (
     METHODS,
+    ComputerOpenScreenStreamParams,
     ComputerRegion,
     DeviceDescribeParams,
     DeviceDescriptor,
@@ -51,6 +52,7 @@ from a13n_envd_client.file_transfer import (
 )
 from a13n_envd_client.output import EIPOutputReader
 from a13n_envd_client.requester import RequestCoordinator, SessionRequester
+from a13n_envd_client.screen_stream import EIPScreenStream, _open_screen_stream
 from a13n_envd_client.transport import EIPTransport
 
 
@@ -529,6 +531,26 @@ class EIPSession:
         return EIPComputerObservationReader(
             self._requester, self._client, target_id=target_id, max_dimension=max_dimension
         )
+
+    def open_screen_stream(
+        self,
+        *,
+        target_id: str | None = None,
+        max_dimension: int = 1280,
+        min_interval_ms: int = 1000,
+        diff_skip: bool = True,
+    ) -> AbstractAsyncContextManager[EIPScreenStream]:
+        """Open an independent live view of a display. Exit to stop capture."""
+        self._require_method("computer.open_screen_stream")
+        self._require_method("computer.close_screen_stream")
+        params = ComputerOpenScreenStreamParams(
+            context=EIPCallContext(operation_id=_operation_id()),
+            target_id=target_id,
+            max_dimension=max_dimension,
+            min_interval_ms=min_interval_ms,
+            diff_skip=diff_skip,
+        )
+        return _open_screen_stream(self._requester, self._client, params)
 
     def zoom_computer(
         self, *, observation_id: str, region: ComputerRegion, max_dimension: int = 1280

@@ -579,3 +579,47 @@ async def test_authority_loops_overlap_without_sharing_a_deadline(runtime, monke
         supervisor.cancel()
         with suppress(asyncio.CancelledError):
             await supervisor
+
+
+async def test_periodic_budget_keeps_tool_result_pending_until_limit_is_raised(service, scripted_model, runs_kit):
+    from a13n_service.runs.accept import ThreadAdvancer
+
+    from .test_budgets import create_budget, path, tagged
+
+    runtime, lease, _ = await _setup(service, scripted_model, runs_kit)
+    finish = asyncio.Event()
+
+    async def operation():
+        await finish.wait()
+        return "Background tool result"
+
+    try:
+        await _admit(runtime, lease, operation)
+        scripted_model.say("The original Run finishes first")
+        await execute(runtime, lease, AttemptControl())
+        policy = await create_budget(service, metric="tokens", limit_amount=1)
+        assert policy.status_code == 201 and policy.json()["blocking"], policy.text
+        finish.set()
+        async with asyncio.timeout(5):
+            while not (
+                claims := await outbox.claim(
+                    runtime.storage, "tool_result", owner="control", limit=10, lease_seconds=60, max_attempts=12
+                )
+            ):
+                await asyncio.sleep(0.01)
+        [result] = claims
+        await tool_results(service.runtime)(result)
+        advance = ThreadAdvancer(service.runtime, batch=25)
+        await advance()
+        [entry] = [item for item in await runs_kit.inbox(service, lease.thread_id) if item["kind"] == "tool_result"]
+        assert entry["status"] == "pending"
+        raised = await service.client.patch(
+            path(service, policy.json()), json={"limit_amount": 10000}, headers=tagged(policy)
+        )
+        assert raised.status_code == 200 and not raised.json()["blocking"], raised.text
+        await advance()
+        [continued] = [item for item in await runs_kit.inbox(service, lease.thread_id) if item["kind"] == "tool_result"]
+        assert continued["id"] == entry["id"] and continued["status"] == "assigned"
+    finally:
+        finish.set()
+        await runtime.executions.close()

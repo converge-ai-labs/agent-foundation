@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from pydantic import TypeAdapter
 from pydantic_ai import Agent
@@ -20,6 +20,7 @@ from a13n_harness.errors import RunError
 from a13n_harness.events import HarnessRunResultEvent
 from a13n_harness.input import RunInputFactory, RunInputValue
 from a13n_harness.live import HarnessLiveStream, LiveWebRTC
+from a13n_harness.live_desktop import LiveDesktopConfig
 from a13n_harness.models.binding import RunModelResolver
 from a13n_harness.observation import _ObservationRuntime
 from a13n_harness.plugins import AbstractHarnessPlugin, PluginActivation
@@ -312,7 +313,8 @@ class ExecutableAgent[OutputT]:
         bindings: RunBindings | None = None,
         previous_state: HarnessState | None = None,
         audio_retention: AudioRetention = "transcript_only",
-        retain_images_max: int | None = 100,
+        retain_images_max: int | Literal["auto"] | None = "auto",
+        desktop: LiveDesktopConfig | None = None,
         memory_context_bytes: int = 32768,
         webrtc: LiveWebRTC | None = None,
         usage: RunUsage | None = None,
@@ -330,6 +332,7 @@ class ExecutableAgent[OutputT]:
             previous_state=previous_state,
             audio_retention=audio_retention,
             retain_images_max=retain_images_max,
+            desktop=desktop,
             memory_context_bytes=memory_context_bytes,
             webrtc=webrtc,
             usage=usage,

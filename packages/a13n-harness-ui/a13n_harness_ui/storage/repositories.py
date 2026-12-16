@@ -2580,6 +2580,7 @@ def _configuration_value(record: ThreadConfigurationRecord) -> ThreadConfigurati
         AcpAgentSource,
         AppAgentSource,
         BotAgentSource,
+        ComputerAgentSource,
         DynamicAgentSource,
         LiveAgentSource,
         MemoryAgentSource,
@@ -2592,6 +2593,8 @@ def _configuration_value(record: ThreadConfigurationRecord) -> ThreadConfigurati
         if record.agent_source_kind == "live"
         else BotAgentSource()
         if record.agent_source_kind == "bot"
+        else ComputerAgentSource()
+        if record.agent_source_kind == "computer"
         else AppAgentSource(id=record.agent_source_id)
         if record.agent_source_kind == "app"
         else DynamicAgentSource(id=record.agent_source_id)

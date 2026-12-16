@@ -7,7 +7,6 @@ import re
 import ssl
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
@@ -188,7 +187,7 @@ class HttpTransport:
         if frame.kind is DataFrameKind.ATTACH:
             if state.task is not None:
                 raise EIPProtocolError("HTTP transfer attached more than once")
-            if state.direction == "read":
+            if state.direction != "write":
                 state.task = asyncio.create_task(
                     self._download(frame.session_id, frame.handle, state), name="eip-http-download"
                 )
@@ -226,7 +225,7 @@ class HttpTransport:
                 ) from error
             self._transfers.pop((frame.session_id, frame.handle), None)
             return
-        if state.direction == "read" and frame.kind is DataFrameKind.CREDIT:
+        if state.direction != "write" and frame.kind is DataFrameKind.CREDIT:
             state.window.credit(frame.offset)
             return
         if state.direction != "write" or state.upload is None:
@@ -245,12 +244,17 @@ class HttpTransport:
         raise EIPProtocolError("unsupported HTTP writer frame")
 
     async def _download(self, session_id: str, handle: str, state: _TransferState) -> None:
+        screen = state.direction == "screen"
+        # Screen refreshes and the consumer's frame processing can both outlast a control request.
+        transfer_timeout = max(self._request_timeout, 30.0) if screen else self._request_timeout
+        timeout = httpx2.Timeout(self._request_timeout, read=transfer_timeout) if screen else httpx2.USE_CLIENT_DEFAULT
         try:
             async with self._client.stream(
-                "POST",
+                "GET" if screen else "POST",
                 f"{self._endpoint}{_TRANSFER_PATH}",
                 headers=self._transfer_headers(session_id, handle, "read"),
                 content=b"",
+                timeout=timeout,
             ) as response:
                 if response.status_code != 200:
                     raise EIPTransferTransportError(
@@ -260,23 +264,25 @@ class HttpTransport:
                     )
                 _validate_response_headers(response, "application/octet-stream")
                 await self._received.put(DataFrame(kind=DataFrameKind.ATTACHED, session_id=session_id, handle=handle))
-                async for chunk in response.aiter_bytes(self._max_transfer_frame_bytes):
-                    if not chunk:
-                        continue
-                    async with asyncio.timeout(self._request_timeout):
-                        await state.window.wait()
-                    offset = state.window.sent(len(chunk))
-                    await self._received.put(
-                        DataFrame(
-                            kind=DataFrameKind.CHUNK,
-                            session_id=session_id,
-                            handle=handle,
-                            offset=offset,
-                            payload=chunk,
+                # Do not coalesce small live records while waiting for a full-size chunk.
+                chunk_size = None if screen else self._max_transfer_frame_bytes
+                async for data in response.aiter_bytes(chunk_size):
+                    for start in range(0, len(data), self._max_transfer_frame_bytes):
+                        chunk = data[start : start + self._max_transfer_frame_bytes]
+                        async with asyncio.timeout(transfer_timeout):
+                            await state.window.wait(drained=screen)
+                        offset = state.window.sent(len(chunk))
+                        await self._received.put(
+                            DataFrame(
+                                kind=DataFrameKind.CHUNK,
+                                session_id=session_id,
+                                handle=handle,
+                                offset=offset,
+                                payload=chunk,
+                            )
                         )
-                    )
-                    state.offset += len(chunk)
-                async with asyncio.timeout(self._request_timeout):
+                        state.offset += len(chunk)
+                async with asyncio.timeout(transfer_timeout):
                     await state.window.wait(drained=True)
                 await self._received.put(
                     DataFrame(kind=DataFrameKind.END, session_id=session_id, handle=handle, offset=state.offset)
@@ -368,11 +374,11 @@ class HttpTransport:
             "Accept-Encoding": "identity",
         }
 
-    def _transfer_headers(self, session_id: str, handle: str, direction: Literal["read", "write"]) -> dict[str, str]:
+    def _transfer_headers(self, session_id: str, handle: str, direction: TransferDirection) -> dict[str, str]:
         headers = self._headers("application/octet-stream")
         headers[_SESSION_HEADER] = _validate_header_value(session_id, "Session selector")
         headers[_HANDLE_HEADER] = _validate_header_value(handle, "transfer handle")
-        headers[_DIRECTION_HEADER] = direction
+        headers[_DIRECTION_HEADER] = "read" if direction == "screen" else direction
         return headers
 
 

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
+from contextlib import aclosing, asynccontextmanager
+
 from a13n_envd_client import EIPSession
 from a13n_envd_client.eip import v1 as eip
+from a13n_envd_client.errors import EIPClientError
 
 from a13n_harness.environment.computer import (
     ComputerActionResult,
@@ -15,14 +19,22 @@ from a13n_harness.environment.computer import (
     ComputerObservation,
     ComputerPressKeys,
     ComputerRegion,
+    ComputerScreenFrame,
     ComputerScreenshot,
+    ComputerScreenStream,
     ComputerScroll,
     ComputerTypeText,
     ComputerZoom,
     ComputerZoomImage,
 )
 from a13n_harness.environment.models import EnvironmentError
-from a13n_harness.providers.environment.eip._common import convert_receipt, invoke, new_context, session_client
+from a13n_harness.providers.environment.eip._common import (
+    convert_receipt,
+    invoke,
+    new_context,
+    raise_converted,
+    session_client,
+)
 
 
 class EIPComputerOperations:
@@ -30,6 +42,40 @@ class EIPComputerOperations:
         self._session = session
         self._execution_id = execution_id
         self._generation = generation
+
+    @asynccontextmanager
+    async def open_screen_stream(
+        self,
+        *,
+        target_id: str | None = None,
+        max_dimension: int = 1280,
+        min_interval_ms: int = 1000,
+        diff_skip: bool = True,
+    ) -> AsyncGenerator[ComputerScreenStream]:
+        required = {"computer.open_screen_stream", "computer.close_screen_stream"}
+        if not required.issubset(self._session.descriptor.available_methods):
+            raise EnvironmentError("Screen streaming is not negotiated.", code="environment_unsupported")
+        try:
+            async with self._session.open_screen_stream(
+                target_id=target_id,
+                max_dimension=max_dimension,
+                min_interval_ms=min_interval_ms,
+                diff_skip=diff_skip,
+            ) as stream:
+
+                async def frames() -> AsyncGenerator[ComputerScreenFrame]:
+                    try:
+                        async for frame in stream:
+                            yield ComputerScreenFrame(
+                                frame.sequence, frame.captured_at_ms, frame.width, frame.height, frame.jpeg
+                            )
+                    except EIPClientError as error:
+                        raise_converted(error)
+
+                async with aclosing(frames()) as records:
+                    yield ComputerScreenStream(stream.opened.target_id, records, self._execution_id, self._generation)
+        except EIPClientError as error:
+            raise_converted(error)
 
     async def read_clipboard(self, *, max_bytes: int = 16384) -> ComputerClipboard:
         result = await invoke(

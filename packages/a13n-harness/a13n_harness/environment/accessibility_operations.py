@@ -23,7 +23,7 @@ from a13n_harness.environment.accessibility_mutations import AccessibilityMutati
 from a13n_harness.environment.models import EnvironmentAction
 
 if TYPE_CHECKING:
-    from a13n_harness.environment.computer import ComputerObservation, ComputerPoint
+    from a13n_harness.environment.computer import ComputerDispatchCheck, ComputerObservation, ComputerPoint
 
 
 def accessibility_mutation_action(request: AccessibilityMutation) -> EnvironmentAction:
@@ -110,6 +110,15 @@ class ProviderAccessibilityOperations(Protocol):
 
 
 class BoundAccessibilityOperations(ProviderAccessibilityOperations, Protocol):
+    async def execute(
+        self,
+        node: AccessibilityNodeReference,
+        request: AccessibilityMutation,
+        *,
+        readback: bool = False,
+        before_dispatch: ComputerDispatchCheck | None = None,
+    ) -> AccessibilityMutationResult: ...
+
     async def roots_at_point(
         self,
         observation: ComputerObservation,

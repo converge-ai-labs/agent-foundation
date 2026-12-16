@@ -97,7 +97,7 @@ class ContextUsageView(SurfaceModel):
 
 
 class AgentSourceView(SurfaceModel):
-    kind: Literal["agent", "acp_agent", "markdown", "memory", "live", "bot", "dynamic", "app"]
+    kind: Literal["agent", "acp_agent", "markdown", "memory", "live", "computer", "bot", "dynamic", "app"]
     id: str = Field(min_length=1, max_length=128)
 
     @classmethod

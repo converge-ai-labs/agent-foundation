@@ -672,10 +672,10 @@ export function ThreadSelections({
             ? { kind: "live", id: "live" }
             : updated.configuration.agent_source.kind === "bot"
               ? { kind: "bot", id: "bot" }
-              : {
-                  ...updated.configuration.agent_source,
-                  kind: updated.configuration.agent_source.kind,
-                },
+              : updated.configuration.agent_source.kind === "computer"
+                ? { kind: "computer", id: "computer" }
+                : (updated.configuration
+                    .agent_source as Schema<"ResolvedThreadConfiguration">["agent_source"]),
       });
       updatePatch({});
       setBase(null);

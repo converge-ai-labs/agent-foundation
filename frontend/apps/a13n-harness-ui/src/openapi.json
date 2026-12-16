@@ -4943,6 +4943,52 @@
         }
       }
     },
+    "/api/computer": {
+      "get": {
+        "summary": "Computer Status",
+        "operationId": "computer_status_api_computer_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputerStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/computer/quick-model": {
+      "post": {
+        "summary": "Add Computer Model",
+        "operationId": "add_computer_model_api_computer_quick_model_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComputerQuickModelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputerModelChoice"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/envd": {
       "get": {
         "summary": "Envd Runtime Status",
@@ -4957,6 +5003,27 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/envd/macos-settings": {
+      "post": {
+        "summary": "Open Envd Macos Settings",
+        "operationId": "open_envd_macos_settings_api_envd_macos_settings_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MacosSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           }
         }
       }
@@ -13617,6 +13684,9 @@
             "$ref": "#/components/schemas/LiveAgentSource"
           },
           {
+            "$ref": "#/components/schemas/ComputerAgentSource"
+          },
+          {
             "$ref": "#/components/schemas/BotAgentSource"
           },
           {
@@ -13634,6 +13704,7 @@
               "markdown",
               "memory",
               "live",
+              "computer",
               "bot",
               "dynamic",
               "app"
@@ -16611,6 +16682,7 @@
               "markdown",
               "memory",
               "live",
+              "computer",
               "bot",
               "dynamic",
               "acp_agent",
@@ -18083,6 +18155,228 @@
           "plan_type"
         ],
         "title": "CodexUsage"
+      },
+      "ComputerAgentSource": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "computer",
+            "title": "Kind",
+            "default": "computer"
+          },
+          "id": {
+            "type": "string",
+            "const": "computer",
+            "title": "Id",
+            "default": "computer"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ComputerAgentSource",
+        "description": "Application-owned realtime desktop executor."
+      },
+      "ComputerConfiguration": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thinking": {
+            "type": "string",
+            "enum": [
+              "minimal",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Thinking",
+            "default": "low"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice"
+          },
+          "default_mode": {
+            "type": "string",
+            "enum": [
+              "guide",
+              "control"
+            ],
+            "title": "Default Mode",
+            "default": "guide"
+          },
+          "files_enabled": {
+            "type": "boolean",
+            "title": "Files Enabled",
+            "default": true
+          },
+          "shell_enabled": {
+            "type": "boolean",
+            "title": "Shell Enabled",
+            "default": true
+          },
+          "native_overlay": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "off"
+            ],
+            "title": "Native Overlay",
+            "default": "auto"
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 1048576,
+            "title": "Instructions",
+            "default": ""
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/components/schemas/JsonValue"
+        },
+        "type": "object",
+        "title": "ComputerConfiguration",
+        "description": "Settings for the built-in Live Computer executor."
+      },
+      "ComputerModelChoice": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "route": {
+            "type": "string",
+            "title": "Route"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "google",
+              "openai"
+            ],
+            "title": "Provider"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "route",
+          "provider"
+        ],
+        "title": "ComputerModelChoice"
+      },
+      "ComputerStatus": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "title": "Thread Id",
+            "default": "thread_computer"
+          },
+          "has_thread": {
+            "type": "boolean",
+            "title": "Has Thread"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "configuration": {
+            "$ref": "#/components/schemas/ComputerConfiguration"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ComputerModelChoice"
+            },
+            "type": "array",
+            "title": "Models",
+            "default": []
+          },
+          "google_key_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Google Key Source"
+          },
+          "harness_available": {
+            "type": "boolean",
+            "title": "Harness Available",
+            "default": true
+          },
+          "native_overlay_available": {
+            "type": "boolean",
+            "title": "Native Overlay Available",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "has_thread",
+          "active",
+          "configuration"
+        ],
+        "title": "ComputerStatus"
+      },
+      "ComputerTarget": {
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "title": "Target Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Width"
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Height"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target_id",
+          "name",
+          "width",
+          "height"
+        ],
+        "title": "ComputerTarget"
       },
       "ConfigurationProvenance": {
         "properties": {
@@ -20635,6 +20929,16 @@
             "title": "Computer Use",
             "default": false
           },
+          "computer_use_allowed": {
+            "type": "boolean",
+            "title": "Computer Use Allowed",
+            "default": true
+          },
+          "macos_settings": {
+            "type": "boolean",
+            "title": "Macos Settings",
+            "default": false
+          },
           "configured_executable": {
             "anyOf": [
               {
@@ -20670,6 +20974,14 @@
             },
             "type": "array",
             "title": "Readiness",
+            "default": []
+          },
+          "desktop_targets": {
+            "items": {
+              "$ref": "#/components/schemas/ComputerTarget"
+            },
+            "type": "array",
+            "title": "Desktop Targets",
             "default": []
           }
         },
@@ -39830,6 +40142,56 @@
           "selection"
         ],
         "title": "SetupApplyRequest"
+      },
+      "ComputerQuickModelRequest": {
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32768,
+                "minLength": 1,
+                "format": "password",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "credential_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ComputerQuickModelRequest"
+      },
+      "MacosSettingsRequest": {
+        "properties": {
+          "pane": {
+            "type": "string",
+            "enum": [
+              "screen_recording",
+              "accessibility"
+            ],
+            "title": "Pane"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pane"
+        ],
+        "title": "MacosSettingsRequest"
       },
       "StartEnvdRequest": {
         "properties": {

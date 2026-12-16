@@ -26,6 +26,38 @@ def test_module_entrypoint_exposes_cli_help() -> None:
         assert option in result.stdout
 
 
+def test_webui_imports_without_live_desktop_runtime() -> None:
+    script = """
+import sys
+# The newer source Harness uses these modules internally when building ordinary tools.
+# Load its internals first, then block new imports by the consumer.
+from a13n_harness import HarnessBuilder
+sys.modules['a13n_harness.capabilities.overlay'] = None
+sys.modules['a13n_harness.live_desktop'] = None
+import a13n_harness_ui.webui
+from a13n_harness_ui.computer import ComputerSelection, ComputerService, ComputerSwitch
+from a13n_harness_ui.errors import HarnessUiError
+
+service = ComputerService(None, None, None, None, None, None)
+assert not service._active
+assert ComputerSwitch.model_validate({'type': 'switch', 'mode': 'control'}).mode == 'control'
+try:
+    ComputerSelection().desktop()
+except HarnessUiError as error:
+    assert error.code == 'computer_harness_unavailable', error.code
+else:
+    raise AssertionError('Live Computer unexpectedly started without its Harness runtime')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=_ENTRYPOINT_TIMEOUT_SECONDS,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_update_entrypoint_never_loads_runtime_or_terminal_renderer() -> None:
     script = """
 import sys

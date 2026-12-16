@@ -1629,6 +1629,10 @@ class CommandLimits(EIPModel):
     cpu_time_ms: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
 
 
+class ComputerCloseScreenStreamResult(EIPModel):
+    closed: StrictBool
+
+
 class ComputerObservation(EIPModel):
     observation_id: Identifier
     target_id: Identifier
@@ -3495,6 +3499,11 @@ class ComputerClickParams(EIPModel):
     count: Annotated[StrictInt, Field(ge=1, le=2)] = 1
 
 
+class ComputerCloseScreenStreamParams(EIPModel):
+    context: EIPCallContext
+    reader: FileReaderHandle
+
+
 class ComputerDescribeParams(EIPModel):
     context: EIPCallContext
 
@@ -3532,6 +3541,22 @@ class ComputerObserveResult(EIPModel):
     reader: FileReaderHandle
     size_bytes: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     expires_at: EIPTimestamp
+
+
+class ComputerOpenScreenStreamParams(EIPModel):
+    context: EIPCallContext
+    target_id: Identifier | None = None
+    max_dimension: Annotated[StrictInt, Field(ge=256, le=2048)] = 1280
+    min_interval_ms: Annotated[StrictInt, Field(ge=100, le=10000)] = 1000
+    diff_skip: StrictBool = True
+
+
+class ComputerOpenScreenStreamResult(EIPModel):
+    reader: FileReaderHandle
+    target_id: Identifier
+    display_width: Annotated[StrictInt, Field(ge=1, le=4294967295)]
+    display_height: Annotated[StrictInt, Field(ge=1, le=4294967295)]
+    mime_type: StrictStr
 
 
 class ComputerPressKeysParams(EIPModel):
@@ -4501,6 +4526,7 @@ AtspiTextRangeTextSelectionAdd.model_rebuild()
 AtspiValue.model_rebuild()
 CommandEnvironment.model_rebuild()
 CommandLimits.model_rebuild()
+ComputerCloseScreenStreamResult.model_rebuild()
 ComputerObservation.model_rebuild()
 ComputerPoint.model_rebuild()
 ComputerReadClipboardResult.model_rebuild()
@@ -4719,12 +4745,15 @@ ComputerAtspiTextSelectionRemoveParams.model_rebuild()
 ComputerAtspiTextSelectionSetParams.model_rebuild()
 ComputerAtspiValueSetParams.model_rebuild()
 ComputerClickParams.model_rebuild()
+ComputerCloseScreenStreamParams.model_rebuild()
 ComputerDescribeParams.model_rebuild()
 ComputerDescribeResult.model_rebuild()
 ComputerDragParams.model_rebuild()
 ComputerMoveParams.model_rebuild()
 ComputerObserveParams.model_rebuild()
 ComputerObserveResult.model_rebuild()
+ComputerOpenScreenStreamParams.model_rebuild()
+ComputerOpenScreenStreamResult.model_rebuild()
 ComputerPressKeysParams.model_rebuild()
 ComputerReadClipboardParams.model_rebuild()
 ComputerScrollParams.model_rebuild()
@@ -5048,6 +5077,8 @@ __all__ = [
     "ComputerButton",
     "ComputerClickParams",
     "ComputerClipboardStatus",
+    "ComputerCloseScreenStreamParams",
+    "ComputerCloseScreenStreamResult",
     "ComputerDescribeParams",
     "ComputerDescribeResult",
     "ComputerDragParams",
@@ -5056,6 +5087,8 @@ __all__ = [
     "ComputerObservation",
     "ComputerObserveParams",
     "ComputerObserveResult",
+    "ComputerOpenScreenStreamParams",
+    "ComputerOpenScreenStreamResult",
     "ComputerPoint",
     "ComputerPressKeysParams",
     "ComputerReadClipboardParams",

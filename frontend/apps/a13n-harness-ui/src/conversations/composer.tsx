@@ -338,6 +338,7 @@ export function Composer({
   referenceAdded = 0,
   autoFocus = false,
   local = false,
+  textOnly = false,
   preThread = local,
   externalAgent = false,
   worktreeAvailable = false,
@@ -394,6 +395,7 @@ export function Composer({
   referenceAdded?: number;
   autoFocus?: boolean;
   local?: boolean;
+  textOnly?: boolean;
   preThread?: boolean;
   externalAgent?: boolean;
   worktreeAvailable?: boolean;
@@ -1253,12 +1255,21 @@ export function Composer({
       draft.doc.getText("text").length,
     to = editor.current?.state.selection.main.to ?? from,
   ) {
-    if (files.length) void insertComposerParts(files.map(filePart), from, to);
+    if (!textOnly && files.length)
+      void insertComposerParts(files.map(filePart), from, to);
     if (upload.current) upload.current.value = "";
   }
 
   function pasteComposer(payload: ComposerClipboard, from: number, to: number) {
-    void insertComposerParts(payload, from, to);
+    void insertComposerParts(
+      textOnly
+        ? payload.parts.flatMap((part) =>
+            part.kind === "text" ? [part.text] : [],
+          )
+        : payload,
+      from,
+      to,
+    );
   }
 
   const editorLocked = () =>
@@ -1839,6 +1850,7 @@ export function Composer({
             variant="ghost"
             size="icon-sm"
             className={styles.attachButton}
+            hidden={textOnly}
             aria-label={t("Attach files")}
             title={t("Attach files - you can also paste or drop files")}
             loading={uploading}

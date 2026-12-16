@@ -121,6 +121,7 @@ from a13n_service.runs.attempts import (
     prove,
 )
 from a13n_service.runs.boundaries import Boundaries, InputBoundary, Staged, close_realtime_tool
+from a13n_service.runs.budgets.admission import require_within_budget
 from a13n_service.runs.calls import CallCheck
 from a13n_service.runs.checkpoints import CHECKPOINT_DURATION, Committed, RunObjects, RunState, near_deadline
 from a13n_service.runs.child_messages import ParentMessageCapability
@@ -661,6 +662,9 @@ def _post_seal_model_resolver(
             )
             if (current.id, current.provider.id) != (model.id, model.provider.id):
                 raise AuthorityRevoked()
+            await require_within_budget(
+                session, workspace_id=run.workspace_id, agent_id=run.agent_id, principal_id=run.principal_id
+            )
             if runtime.admission is not None:
                 await runtime.admission.proceed(
                     session,
@@ -721,7 +725,16 @@ class _Attempt:
         self.client_recovery: ClientRecovery | None = None
         self.live_mounts: LiveMounts | None = None
         models = {model.key: model for model in plan.agent.models()}
-        self.check = CallCheck(runtime, control, self._call_context(), models=models, used=plan.used, limit=plan.limit)
+        self.check = CallCheck(
+            runtime,
+            control,
+            self._call_context(),
+            models=models,
+            agent_id=plan.agent.agent_id,
+            principal_id=plan.principal.id,
+            used=plan.used,
+            limit=plan.limit,
+        )
         self.compaction = (
             CompactionRun(
                 runtime.compactions,
@@ -738,7 +751,7 @@ class _Attempt:
             if plan.background_compaction
             else None
         )
-        self.usage = UsageBuffer(self.check.calls)
+        self.usage = UsageBuffer(self.check.calls, default_model=plan.agent.model if self.realtime_protocol else None)
         self.usage_reporter = DeltaReporter(
             runtime.storage, lease.run_id, lease.attempt_id, self.usage, check=self.check.reconcile
         )
@@ -1205,7 +1218,7 @@ class _Attempt:
 
     async def _check_realtime_budget(self, channel: Channel) -> None:
         policy = self.runtime.admission
-        if channel.end_reason == "usage_limit_exceeded" or not isinstance(policy, RealtimeBudgetPolicy):
+        if channel.end_reason == "usage_limit_exceeded":
             return
         # Harness attributes the native turn before publishing its event; reports may be retried by flush.
         await self.usage_reporter.flush()
@@ -1214,7 +1227,14 @@ class _Attempt:
         )
         try:
             async with transaction(self.runtime.storage) as session:
-                await policy.check_realtime_budget(session, context)
+                await require_within_budget(
+                    session,
+                    workspace_id=self.lease.workspace_id,
+                    agent_id=self.plan.agent.agent_id,
+                    principal_id=self.plan.principal.id,
+                )
+                if isinstance(policy, RealtimeBudgetPolicy):
+                    await policy.check_realtime_budget(session, context)
         except (ServiceError, UsageLimitExceeded):
             channel.end_for_limit("usage_limit_exceeded")
 

@@ -185,7 +185,7 @@ class Sharing:
                 and thread.app_id is None
                 and thread.schedule_id is None
                 and thread.memory_scope is None
-                and thread.configuration.agent_source.kind not in {"live", "bot"}
+                and thread.configuration.agent_source.kind not in {"live", "bot", "computer"}
             ):
                 return thread.title or thread.excerpt.first_input or None, thread.role
         raise unavailable()
@@ -231,7 +231,7 @@ class Sharing:
             root.app_id is not None
             or root.schedule_id is not None
             or root.memory_scope is not None
-            or root.configuration.agent_source.kind in {"live", "bot"}
+            or root.configuration.agent_source.kind in {"live", "bot", "computer"}
         ):
             raise unavailable()
         allowed = (

@@ -141,6 +141,10 @@ A compact baseline and an intact sequence of item patches reconstruct the foldâ€
 
 The display fold attaches the latest update to the matching `in_progress` tool call. It clears the overlay when the call or its execution ends. Observer history, exported items, checkpoint deltas, parser continuation and model messages exclude progress. A live transport may deliver progress on a lossy lane separate from its contiguous display suffix; a checkpoint does not restore the overlay.
 
+### Live desktop overlay
+
+`a13n.desktop.overlay` forwards the Harness overlay snapshot as a live `CUSTOM` event. Its source event payload carries `revision`, `target`, `items`, `virtual_cursor`, and `ttl_ms`; clients replace the entire overlay and apply the TTL locally. Each snapshot is independent, so a newer one supersedes any dropped update. The display fold returns `item=None`. Observer history, display Items, and checkpoint continuation exclude overlays; the Host's transient delivery lane can carry them outside the contiguous durable suffix.
+
 ### Reply memory sources
 
 At `TEXT_MESSAGE_END`, assistant text items receive `content.memory_sources` from automatic memory delivery observations seen in their own inline scope during this Run. The corresponding patch sets `memory_sources` once, rather than repeating it on each text delta. Sources are historical delivery evidence, not model citations, a promise that all supplied content remains in the current model context, or an inventory of inherited history and explicit memory tool reads.
