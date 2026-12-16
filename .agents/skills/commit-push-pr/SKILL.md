@@ -7,6 +7,10 @@ description: Prepare focused commits, push branches, and create or update GitHub
 
 Complete the requested Git/GitHub handoff under `AGENTS.md` and `CONTRIBUTING.md`. Preserve existing authorization across follow-ups. Do not add Issue creation, reviewer requests, PR merges, releases, or deployments unless authorized. Do not start a separate code review or review subagent unless the user requests it.
 
+## Batched Execution
+
+Batch work that can proceed together: inspect Git state, the base-branch template, and any existing PR in one preflight; stage explicit paths, verify the staged diff, commit, and push in a fail-fast command (`set -e`); then upload prepared evidence if needed, create or edit the PR, and verify it in one publication batch. Split a batch when intermediate evidence determines the next action. A failed or rewriting hook stops the push: inspect, revalidate, and deliberately restage any intended edits before retrying the commit.
+
 ## Inspect and Prepare
 
 - Inspect `git status --short --branch`, the diff, untracked files, and relevant remotes. Separate intended changes from unrelated work, secrets, local configuration, caches, and generated artifacts.
@@ -56,7 +60,7 @@ Check for an existing open PR for the confirmed head/base so updates do not crea
 gh pr view --json number,url,state,isDraft,title
 ```
 
-If no open PR exists, create one with the intended head/base. Preserve an existing PR's draft state; create a ready PR unless the user requests a draft. Drafts skip code CI; marking a draft ready starts the applicable checks. Do not toggle readiness just to refresh automatic labels.
+If no open PR exists, create one with the intended head/base. Preserve existing readiness unless a change is authorized. Create a ready PR by default; create a draft when requested or when an authorized Coordinator brief selects draft delivery. In this repository, drafts skip code CI; marking a draft ready starts the applicable checks. Do not toggle readiness just to refresh automatic labels.
 
 Use the same scoped Conventional Commit format and [canonical scope table](../../../CONTRIBUTING.md#canonical-scopes) for the PR title. Describe the resulting change rather than editing or review activity. Write it for the component's users or integrators, not just someone familiar with the implementation:
 
@@ -76,7 +80,7 @@ Examples (use only when supported by the diff):
 
 The [PR Labels workflow](../../../CONTRIBUTING.md#pr-labels) automatically classifies PRs on opening and readiness; ordinary PRs need no manual labels or notes file. Mark incompatible changes with `!` and explain impact and migration in the body. Existing type labels are preserved, so when an update changes the PR's classification, inspect its labels and adjust only the relevant ones with `gh pr edit`; preserve unrelated labels. Do not classify user-visible changes as `chore`. Label corrections are part of the authorized PR handoff, not permission to change repository settings or publish a release.
 
-Read the repository PR template, preferring the base-branch version. Preserve required headings and checklist items, remove placeholders such as `Closes #`, link a relevant Issue when one exists, and mark only verified conditions. Human-review items require evidence from the human author.
+Read the repository PR template, preferring the base-branch version. Preserve required headings and checklist items, remove placeholders such as `Closes #`, link a relevant Issue when one exists, and mark only verified conditions. Human-review items require evidence from the human author. When an agent materially contributed to the change, put the verified [Agent Attribution](../../../CONTRIBUTING.md#agent-attribution) blockquote first.
 
 Follow [Writing Issues and Pull Requests](../../../CONTRIBUTING.md#writing-issues-and-pull-requests) for the opening explanation, choice of visuals, and concise validation evidence. Keep the body and diagrams aligned with the final diff when the PR scope changes. Explain material compatibility implications; use GitHub checks for CI status rather than repeating routine check results in the body. If no template exists, a short summary and validation section suffice. Pass multiline content with `--body-file` using a temporary file outside the repository. Do not claim a missing check passed or omit a known blocker.
 

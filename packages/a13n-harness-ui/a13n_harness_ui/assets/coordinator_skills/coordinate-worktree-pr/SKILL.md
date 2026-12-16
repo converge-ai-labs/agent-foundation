@@ -1,26 +1,26 @@
 ---
 name: coordinate-worktree-pr
-description: Lead a repository change through one worker in an isolated Git worktree. Align scope and repository standards, review and refine the change before publication by default, verify the published PR, and own the user handoff.
+description: Lead a repository change through one worker in an isolated Git worktree. Align scope and standards, keep authorized PR delivery continuous by default, review the candidate alongside CI when possible, and own the user handoff.
 ---
 
 # Coordinate Worktree Pull Request
 
-Own user communication, the review decision, and the handoff. Keep implementation and follow-up with one worker on one task branch and PR.
+Own user communication, the review decision, and the handoff. Keep implementation, delivery, and follow-up with one worker on one task branch and PR.
 
-## Align Scope and Repository Standards
+## Align Scope and Delivery
 
-Before dispatching implementation, clarify material ambiguities in the outcome, non-goals, acceptance criteria, compatibility boundaries, or authorized stop point with the user. Use `coordinate-pair-design` for unresolved architecture or product decisions. Reuse the design worker for implementation when its Environment and tools fit.
+Before dispatching, clarify material ambiguities in the outcome, non-goals, acceptance criteria, compatibility boundaries, or authorization. Use `coordinate-pair-design` for unresolved architecture or product decisions. Reuse the design worker when its Environment and tools fit.
 
-Read the target repository's contributor and agent guides (such as `CONTRIBUTING.md` and `AGENTS.md`), PR templates, and local worktree, commit, and PR skills. Prefer those workflows to ad hoc steps. Identify commit and PR title conventions, labels, required checks, and evidence such as UI screenshots or migration checks.
+Read the repository's contributor and agent guides, PR template, and worktree and PR skills. Give the worker a short brief covering:
 
-Give the worker a short brief:
-
-- Outcome, non-goals, compatibility boundaries, and acceptance checks.
-- Repository standards and where to find them, including required validation and evidence.
+- Outcome, non-goals, compatibility boundaries, acceptance checks, and required evidence such as rendered UI screenshots or migration checks.
+- Repository standards and where to find them, including commit and PR conventions, labels, and required validation.
 - Target repository and forge, base remote and branch, and push destination, including a fork if applicable. For follow-ups, give the existing worktree, head branch, and PR.
-- Authorized stages and the exact stop point. By default, have the worker return the implemented and validated change for Coordinator review before pushing or opening a PR.
+- Authorized stages and PR readiness or local stop point.
 
-A worktree-to-PR request covers the necessary delivery stages; a narrower request sets an earlier stop. Combine implementation and publication only for genuinely trivial, unambiguous edits or small, unambiguous fixes on an existing PR, and only within authorization. Review every change before handing it off to the user.
+When opening or updating a PR is authorized, default to one continuous worker Run: implement, validate, capture evidence, inspect the diff, commit, push, and open or update the PR. Prefer a ready PR for well-scoped, aligned changes so CI and Coordinator review can run in parallel. Use a draft when the scope, trade-offs, or risk warrants review before committing CI resources or notifying reviewers. Check how the target repository handles draft CI and notifications, and preserve existing readiness unless a change is authorized.
+
+Use an earlier local checkpoint for narrower authorization or when a product, contract, schema, security, or external blocker needs a decision before delivery. Preserve completed work and report where it stopped, with verified facts, options, and a recommendation.
 
 ## Establish and Track the Worktree
 
@@ -30,36 +30,23 @@ Have the worker fetch the target base, branch from the freshly fetched revision,
 
 Register the active worktree path and PR URL via `link_thread_resource` (`worktree` / `url`) as they become available. Unlink them after authorized cleanup.
 
-## Review and Refine Before Publishing
+## Review the Candidate and PR Together
 
-Ask the worker for the diff or commit, validation commands and results for that candidate, and any skipped or failed checks. Inspect the actual `git diff`, affected code, contracts, tests, docs, and validation evidence yourself. Use a shareable diff and check output if you cannot read the checkout directly. For high-risk, cross-cutting, or uncertain changes, seek an independent review when a second perspective would help.
+Have the worker follow the repository's delivery skill, validate the candidate, and inspect its own diff. Leave independent review to the Coordinator. If a hook, rebase, or other step changes the validated content, have the worker inspect the new diff and rerun affected checks before pushing. Ask for the worktree, candidate commit or local diff, PR URL when published, validation commands and results, and any skipped or failed checks.
 
-Check that the change addresses the root cause, stays simple and in scope, and covers relevant edge cases and regressions. Check repository standards and companion artifacts, including updated contracts or docs and required UI evidence. Check the files intended for publication for stray changes or sensitive content.
+By default, review the reported candidate and PR presentation together while ready-PR CI runs:
 
-Send backend, logic, test, and routine fixes to the same worker with concrete findings and expected outcomes. Review the revised evidence until the candidate meets the acceptance criteria and repository standards. Focus on material issues and keep new scope out of routine rework.
+- Inspect the committed diff (`git diff origin/main...HEAD` for an `origin/main` base), or the actual local diff if the candidate is uncommitted. Use a shareable diff and check output if you cannot read the checkout directly. Check the root cause, scope, affected contracts, tests, docs, and required rendered UI or other evidence. Check for stray changes and sensitive content.
+- For a published candidate, confirm the repository, base, and head, and match the remote head SHA to the reviewed commit. Check the title, template, truthful checklist marks, validation evidence, labels, draft or ready state, and current CI for that head.
 
-For UI, visual, or interaction polish, inspect the rendered behavior. When hands-on iteration is more effective, polish in the task worktree only if you have access and the worker is idle. Keep one writer at a time; tell the worker what changed and hand back validation and delivery.
+For high-risk, cross-cutting, security, persistence, or concurrency changes, run an independent review in parallel with your audit. Keep the review decision with the Coordinator.
 
-Keep routine rework between you and the worker. Raise product or scope forks, changes to public contracts, schemas, or security boundaries, material out-of-scope defects, and external blockers early with verified facts, concrete options, and a recommendation. Preserve completed work and state the exact stop point if a prerequisite blocks delivery.
+Send material code, test, and PR metadata fixes to the same worker and worktree in one consolidated follow-up. Recheck affected validation, the updated remote head, and its checks. Mark an approved draft ready when ready delivery was authorized, then inspect checks for that head. Check actual remote state before retrying an uncertain push or PR operation.
 
-## Publish and Audit the PR
+For hands-on UI polish, use the task worktree only if you have access and the worker is idle. Keep one writer at a time, tell the worker what changed, and hand back validation and delivery.
 
-Once review passes, required local checks are satisfied, and publication is authorized, have the same worker complete the authorized commit, push, and PR creation or update using the repository's workflow and local PR skill when available. Tie review and validation to the content being published. If a rebase, hook, or other step changes that content, review the resulting diff and revalidate the affected behavior before pushing.
+## Report the Outcome
 
-Inspect the published PR directly before handoff:
+Review every change before handing it off. Get explicit authorization before merging, rewriting published history, posting unrequested external review replies, deploying, releasing, or cleaning up.
 
-- Confirm the target repository, base, and head, and verify the remote head SHA matches the reviewed, validated revision. If review preceded the commit, compare the committed diff with the reviewed candidate.
-- Check that the title follows repository conventions and describes the final outcome. Check the body against the PR template, including truthful checklist marks, validation summary, and required visual or other evidence.
-- Verify draft or ready state, required labels, and the absence of stray or sensitive files. Read current CI checks for that head.
-
-Send gaps back to the same worker and verify the corrections. Check actual remote state before retrying an uncertain push or PR operation.
-
-## Keep One Mainline and Report the Outcome
-
-Send follow-up review and CI fixes to the same worker and worktree. Review the updates, revalidate affected behavior, and verify the new remote head and checks. Get authorization before merging, rewriting published history, posting unrequested external review replies, deploying, releasing, or cleaning up.
-
-Lead the handoff with your delivery judgment. Include:
-
-- Verified worktree, commit and PR URL when available, and observed CI status. Pending checks are status, not a reason to wait unless requested.
-- What you reviewed and refined, what validation covers, and any material gaps.
-- What remains for the user to decide or do, if anything.
+Lead with your delivery judgment. Include the verified worktree, commit, PR URL when available, what review and validation covered, and any remaining gaps or decisions. Report observed CI status without waiting for pending checks unless requested.
