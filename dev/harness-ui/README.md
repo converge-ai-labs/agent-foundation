@@ -50,17 +50,17 @@ An alternate environment file is used unchanged. If it does not exist, the launc
 
 ## Disposable design review
 
-For browser layout and interaction review without model credentials, run two terminals from the repository root:
+For browser layout and interaction review without model credentials, run one command from the repository root after `make sync` and `make frontend-sync`:
 
 ```bash
-uv run --locked python dev/harness-ui/review.py --port 8876
+uv run --locked python dev/harness-ui/review.py --seed minimal --webui
 ```
 
-```bash
-A13N_HARNESS_UI_URL=http://127.0.0.1:8876 pnpm --dir frontend --filter a13n-harness-ui-webui dev --port 5184
-```
+When both loopback servers return HTTP 200, the launcher prints a JSON line with `url`, `api_url`, `api_key`, `seed`, and `pid`. Open `url` and log in with `test-only-key`. For automation, pass `--state-file /tmp/my-review.json` to write the same record to a file after readiness. Use a fresh path per launch. Fixture thread paths are logged to stderr. Ctrl+C stops both servers and removes the disposable App state.
 
-Open `http://127.0.0.1:5184` and log in with `test-only-key`. Connections includes a fictional TinyFish MCP server with dozens of local tools; only `search` and `fetch_content` start enabled. The Research assistant Agent demonstrates tool search. Load tools, change selections, and save through the real configuration API; this fixture never contacts TinyFish or makes external tool requests. The disposable instance seeds fictional Projects and chats with Markdown, code, tables, tool steps, long output, and failure states. Prompts containing `[slow]`, `[long]`, `[failure]`, or `[question]` exercise those states through the real App. Model output and tool results are scripted; the shell tool never executes its supplied command. The Host browser is disabled. Native Files and Terminal use the local Host, so deliberate native actions retain their normal effects. Ctrl+C removes the temporary configuration, history, and fixture workspace; existing configuration and credentials are not copied.
+`--seed minimal` creates two fictional Projects and one completed `Atlas storefront` conversation. Use `--seed all --webui` for the full history, including Inbox, Bot, question, and background-work examples. Both seeds include the fictional TinyFish MCP server in Connections and the Research assistant Agent, which demonstrates tool search; only `search` and `fetch_content` start enabled. Load tools, change selections, and save through the real configuration API. The fixture never contacts TinyFish or invokes an external model. Prompts such as `[slow]`, `[long]`, `[failure]`, and `[question]` exercise the corresponding states. The scripted shell tool never executes its supplied command. The Host browser is disabled; deliberate actions through native Files and Terminal keep their normal local effects.
+
+`--webui` uses ephemeral ports for both servers by default and requires a POSIX process group. Choose fixed ports with `--port` for the API and `--webui-port` for Vite. For API-only use, omit `--webui`: `--port` still defaults to `8876`, `--port 0` selects an ephemeral port, and `--seed` defaults to `all`. To run Vite separately, set `A13N_HARNESS_UI_URL` to the reported `api_url` and run `pnpm --dir frontend --filter a13n-harness-ui-webui dev`.
 
 Dictation starts in Codex subscription mode with a fictional group. Microphone capture and final-text insertion use the real WebUI flow; the fixture returns scripted final text after three seconds and never invokes Codex. Stop recording to inspect the waiting indicator, then the single insertion without a preview or confirmation.
 
