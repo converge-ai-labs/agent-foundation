@@ -7,7 +7,7 @@ import json
 import secrets
 import sys
 from base64 import b64encode
-from collections.abc import AsyncIterator, Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from inspect import isawaitable, signature
@@ -74,6 +74,10 @@ class AcpHostToolScope:
     context: RunContext[AgentContext]
     capability: AbstractCapability[AgentContext]
     toolset: AbstractToolset[AgentContext]
+
+    async def wrap_run[T](self, handler: Callable[[], Awaitable[T]]) -> T:
+        """Keep run-scoped tool resources active while the peer drives the turn."""
+        return cast(T, await self.capability.wrap_run(self.context, handler=cast(Any, handler)))
 
     async def instructions(self) -> tuple[str, ...]:
         sources = self.capability.get_instructions()
@@ -262,17 +266,22 @@ class AcpHostToolBridge:
         sources = (*self._capabilities, *capabilities)
         toolsets = (*self._toolsets, *toolsets)
         composition = CombinedCapability(sources)
-        if isinstance(context.deps, AgentContext) and context.deps.tool_execution is not None:
+        if isinstance(context.deps, AgentContext):
             from a13n_harness.capabilities.interaction import AsyncUserInteractionCapability
+            from a13n_harness.environment.dynamic import DynamicEnvironmentCapability
             from a13n_harness.tools.client import ClientToolsCapability
             from a13n_harness.tools.invocation import ToolExecutionBoundaryCapability
             from a13n_harness.tools.surface import ToolSurfaceCapability
             from a13n_harness.toolsets.async_deferred import AsyncDeferredToolset
 
             selected = tuple(_build_run_capabilities(composition).values())
-            if any(
-                isinstance(item, AsyncUserInteractionCapability | ClientToolsCapability) for item in selected
-            ) or any(isinstance(item, AsyncDeferredToolset) for item in toolsets):
+            if any(isinstance(item, DynamicEnvironmentCapability) for item in selected) or (
+                context.deps.tool_execution is not None
+                and (
+                    any(isinstance(item, AsyncUserInteractionCapability | ClientToolsCapability) for item in selected)
+                    or any(isinstance(item, AsyncDeferredToolset) for item in toolsets)
+                )
+            ):
                 # ACP uses the same preparation and permission boundary as the native managed tools.
                 mandatory = (ToolExecutionBoundaryCapability, ToolSurfaceCapability)
                 composition = CombinedCapability(

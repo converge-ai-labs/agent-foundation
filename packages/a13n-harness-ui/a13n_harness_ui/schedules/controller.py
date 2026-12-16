@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from pydantic_ai.capabilities import AbstractCapability
 
     from a13n_harness_ui.bot import BotController
-    from a13n_harness_ui.composition import CompositionAcceptanceService
+    from a13n_harness_ui.composition import CompositionAcceptanceService, ResolvedRunComposition
     from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
     from a13n_harness_ui.live import HarnessUiSummaryHub
     from a13n_harness_ui.root_execution import RootRunAdmission
@@ -138,22 +138,22 @@ class ScheduleController:
     def capabilities(
         self, admission: RootRunAdmission, interactive: bool
     ) -> tuple[AbstractCapability[AgentContext], ...]:
+        if (not interactive and admission.schedule_origin is None) or admission.thread.parent_thread_id is not None:
+            return ()
+        return self.root_capabilities(admission.published.value, admission.schedule_origin)
+
+    def root_capabilities(
+        self, composition: ResolvedRunComposition, origin: ScheduleOrigin | None = None
+    ) -> tuple[AbstractCapability[AgentContext], ...]:
         from .capability import ScheduleCapability
 
-        composition = admission.published.value
         if (
-            (not interactive and admission.schedule_origin is None)
-            or composition.app_ingress == "guest_prompt"
+            composition.app_ingress == "guest_prompt"
             or composition.coordinator_thread_id is not None
             or composition.root.source_kind in {"app", "live", "memory"}
-            or admission.thread.parent_thread_id is not None
         ):
             return ()
-        return (
-            ScheduleCapability(
-                self, ScheduleActor(composition.thread_id, composition.project_id, admission.schedule_origin)
-            ),
-        )
+        return (ScheduleCapability(self, ScheduleActor(composition.thread_id, composition.project_id, origin)),)
 
     async def _eligible_actor(self, actor: ScheduleActor) -> None:
         thread = await self._threads.get(actor.thread_id)

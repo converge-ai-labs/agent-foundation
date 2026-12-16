@@ -12,6 +12,7 @@ import {
   EnvironmentBindings,
   type EnvironmentBinding,
 } from "./environment-bindings";
+import { EnvironmentsEditor } from "./environments";
 import { ForgetEnvironment } from "./forget-environment";
 import { fullControl, readOnly } from "./environment-permissions";
 
@@ -532,4 +533,33 @@ it("edits a persisted colliding alias but rejects a new alias shadowing its loca
   expect(
     JSON.parse(screen.getByTestId("selection").textContent!).bindings,
   ).toEqual([binding]);
+});
+
+it("keeps Device controls when switching a local ACP Agent to Full Control", async () => {
+  const user = userEvent.setup();
+  const onChange = vi.fn();
+  mount(
+    <EnvironmentsEditor
+      localAcp
+      value={{
+        local_roots: ["/local"],
+        environment_profile_id: "environment-sandbox",
+        environment_bindings: [binding],
+        default_environment: "workspace",
+      }}
+      onChange={onChange}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Use Full Control" }));
+  expect(onChange).toHaveBeenCalledWith({
+    environment_profile_id: "environment-native",
+  });
+  expect(
+    screen.getByRole("button", { name: "Add remote environment" }),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("combobox", { name: "Default directory" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Build machine - /work" }),
+  );
+  expect(onChange).toHaveBeenLastCalledWith({ default_environment: "build" });
 });

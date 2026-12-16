@@ -250,6 +250,10 @@ def _claim_execution(execution: EnvironmentExecution, owner: object) -> bool:
 class BoundEnvironment(ABC):
     """Stable provider-neutral facade available for one logical Harness run."""
 
+    def select_mounts(self, names: frozenset[str], *, default_mount: str | None) -> BoundEnvironment:
+        """Borrow selected mount incarnations for this Run without opening providers again."""
+        raise NotImplementedError("This Environment does not support mount selection.")
+
     @property
     @abstractmethod
     def snapshot(self) -> EnvironmentSnapshot: ...

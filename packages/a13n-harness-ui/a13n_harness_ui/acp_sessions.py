@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
@@ -42,7 +43,7 @@ from a13n_harness_ui.errors import HarnessUiError, ThreadError
 from a13n_harness_ui.surfaces import NewThreadDefaults, PeerSessionCost, PeerUsageCoverage, SurfaceModel, ThreadRole
 
 if TYPE_CHECKING:
-    from a13n_harness_ui.composition.models import ResolvedAcpNode
+    from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunComposition
 
 # A short grace period for peers that publish their model selector after session setup.
 MODEL_OPTION_GRACE_SECONDS = 0.5
@@ -153,7 +154,7 @@ class AcpOptionPreviewChange(SurfaceModel):
 _ACP_NON_PEER_FIELDS = {"default_options", "description"}
 
 
-def acp_options_scope(resource: AcpAgentResource, cwd: str) -> str:
+def acp_options_scope(resource: AcpAgentResource, cwd: str | None) -> str:
     return canonical_digest({"resource": resource.model_dump(mode="json", exclude=_ACP_NON_PEER_FIELDS), "cwd": cwd})
 
 
@@ -163,12 +164,21 @@ def acp_session_digest(
     additional_directories: tuple[str, ...],
     thread_files: Path | None,
     role: ThreadRole | None,
+    composition: ResolvedRunComposition | None = None,
 ) -> str:
     payload = {
         "root": node.model_dump(mode="json", exclude={"resource": _ACP_NON_PEER_FIELDS}),
         "cwd": cwd,
         "additional_directories": (*additional_directories, *((str(thread_files),) if thread_files else ())),
     }
+    if composition is not None and composition.environment_bindings:
+        payload["environment_bindings"] = [
+            item.model_dump(mode="json", exclude={"device": {"name"}}) for item in composition.environment_bindings
+        ]
+        aliases = {item.selection.alias for item in composition.environment_bindings}
+        payload["default_environment"] = (
+            composition.default_environment if composition.default_environment in aliases else None
+        )
     if role != "ordinary":
         payload["role"] = role
     return canonical_digest(payload)
@@ -640,6 +650,7 @@ class _Resident:
     host_tools: AcpHostToolBridge
     resources: AsyncExitStack
     schedule_tools: bool = False
+    device_tools: bool = False
     catalog_generation: int = 0
     unrestored_options: frozenset[str] = frozenset()
     settled: bool = False
@@ -686,6 +697,7 @@ class _ThreadSession:
 
 @dataclass(slots=True)
 class _PreviewResident:
+    setup: AcpSessionSetup
     runtime: AcpSessionRuntime
     resources: AsyncExitStack
     applied: dict[str, str | bool] = field(default_factory=dict)
@@ -739,7 +751,7 @@ class _PreviewSession:
                 await resident.resources.aclose()
 
 
-def _catalog_key(resource: AcpAgentResource, cwd: str) -> _CatalogKey:
+def _catalog_key(resource: AcpAgentResource, cwd: str | None) -> _CatalogKey:
     return resource.id, acp_options_scope(resource, cwd), canonical_digest(resource.default_options)
 
 
@@ -790,7 +802,7 @@ class AcpSessions:
         return None
 
     async def catalog_options(
-        self, resource: AcpAgentResource, cwd: str, saved: AcpSessionState | None
+        self, resource: AcpAgentResource, cwd: str | None, saved: AcpSessionState | None
     ) -> tuple[AcpOption, ...]:
         key = _catalog_key(resource, cwd)
         model_key = saved.display_option_ids.get("model", "model") if saved else "model"
@@ -844,7 +856,7 @@ class AcpSessions:
     async def preview_options(
         self,
         resource: AcpAgentResource,
-        cwd: str,
+        cwd: str | None,
         request: AcpOptionPreviewChange | None = None,
         *,
         saved_model: tuple[str, str] | None = None,
@@ -860,7 +872,6 @@ class AcpSessions:
             )
         selections = selection.values if selection is not None else {}
         target = {**selections, change.id: change.value} if change is not None else selections
-        setup = AcpSessionSetup(cwd=cwd)
 
         while True:
             if self._closed or generation != self._catalog_generation:
@@ -874,7 +885,7 @@ class AcpSessions:
                         continue
                     try:
                         result = await self._read_preview(
-                            entry, key, resource, setup, target, change, generation, saved_model
+                            entry, key, resource, cwd, target, change, generation, saved_model
                         )
                         if not _has_model_catalog(result.options):
                             await entry.retire()
@@ -908,7 +919,7 @@ class AcpSessions:
         entry: _PreviewSession,
         key: _CatalogKey,
         resource: AcpAgentResource,
-        setup: AcpSessionSetup,
+        cwd: str | None,
         target: dict[str, str | bool],
         change: AcpOptionChange | None,
         generation: int,
@@ -948,11 +959,16 @@ class AcpSessions:
                         and not (defaults and changing_model)
                         and all(desired.get(key) == value for key, value in current.applied.items())
                     )
-                    if not current.runtime.connected or (not reusable and not await current.reset(setup, discovery)):
+                    if not current.runtime.connected or (
+                        not reusable and not await current.reset(current.setup, discovery)
+                    ):
                         await entry.retire()
                         current = None
                     probe_optional = not reusable
                 if current is None:
+                    setup = AcpSessionSetup(
+                        cwd=cwd or resources.enter_context(TemporaryDirectory(prefix="a13n-acp-preview-"))
+                    )
                     transport, availability = resolve_local_transport(resource, setup.cwd)
                     runtime = await open_local_acp(
                         resources, transport, availability, client=make_client(), discovery=discovery
@@ -1004,7 +1020,7 @@ class AcpSessions:
                 raise
 
             if current is None:
-                current = entry.resident = _PreviewResident(runtime, resources.pop_all(), peer_model=peer_model)
+                current = entry.resident = _PreviewResident(setup, runtime, resources.pop_all(), peer_model=peer_model)
             options = acp_options(runtime)
             current.applied = {item.id: item.value for item in options if desired.get(item.id) == item.value}
             current.needs_reset = False
@@ -1072,10 +1088,12 @@ class AcpSessions:
         channel: AcpChannel | None = None,
         interactive: bool = False,
         schedule_tools: bool = False,
+        scratch: bool = False,
+        device_tools: bool = False,
     ) -> AsyncIterator[_Resident]:
         if self._closed:
             raise AcpError("acp_sessions_closed", "The ACP session owner is closed.")
-        key = _catalog_key(resource, cwd)
+        key = _catalog_key(resource, None if scratch else cwd)
         entry = self._threads.setdefault(thread_id, _ThreadSession())
         async with entry.lock:
             if self._closed or self._threads.get(thread_id) is not entry:
@@ -1089,6 +1107,13 @@ class AcpSessions:
                     reason = "disconnected"
                 # The bridge does not advertise tools/list_changed. Reopen to announce added
                 # tools where possible; the bound Run scope handles removals.
+                elif (
+                    device_tools
+                    and not resident.device_tools
+                    and channel is None
+                    and (not saved_prompted or resident.recoverable)
+                ):
+                    reason = "device_tools_added"
                 elif schedule_tools and not resident.schedule_tools and (not saved_prompted or resident.recoverable):
                     reason = "schedule_tools_added"
                 if reason is not None:
@@ -1163,6 +1188,7 @@ class AcpSessions:
                         bridge,
                         resources.pop_all(),
                         schedule_tools=schedule_tools,
+                        device_tools=device_tools,
                         catalog_generation=generation,
                     )
             retire_reason = None

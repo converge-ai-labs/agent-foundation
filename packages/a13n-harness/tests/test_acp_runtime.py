@@ -1089,3 +1089,64 @@ async def test_session_response_metadata_and_extension_notifications(tmp_path, m
         if await runtime.close_session():
             assert runtime.session_meta is None
     assert runtime.session_meta is None
+
+
+@pytest.mark.parametrize("decision", ["allow", "deny", "unattended"])
+async def test_acp_device_scope_and_inline_permissions(reviewer_context, tmp_path, decision):
+    from a13n_harness.environment.dynamic import DynamicEnvironmentCapability, DynamicEnvironmentConfiguration
+    from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
+    from pydantic_ai.capabilities import AbstractCapability
+    from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
+
+    from .test_dynamic_environment import _two_local_bindings
+
+    approvals = []
+
+    class Decide(AbstractCapability[AgentContext]):
+        async def handle_deferred_tool_calls(self, ctx, *, requests):
+            (call,) = requests.approvals
+            approvals.append(call.tool_name)
+            result = ToolApproved() if decision == "allow" else ToolDenied("Rejected by user")
+            return DeferredToolResults(approvals={call.tool_call_id: result})
+
+    remote = tmp_path / "device"
+    remote.mkdir()
+    (remote / "text").write_text("device-only")
+    runtime = _two_local_bindings(tmp_path, remote, second_process_output=True)
+    async with bind(runtime) as environment:
+        await runtime._activate()
+        context = replace(reviewer_context, environment=environment, unattended=decision == "unattended")
+        ctx = RunContext(deps=context, model=TestModel(), usage=RunUsage(), run_id=context.run_id)
+        bridge = AcpHostToolBridge(
+            [
+                DynamicEnvironmentCapability(DynamicEnvironmentConfiguration(), mounts=frozenset({"shared"})),
+                ToolPermissionsCapability(ToolPermissions(default="ask")),
+                Decide(),
+            ]
+        )
+        async with bridge.prepare(ctx) as scope:
+            names = await scope.tool_names()
+            if context.unattended:
+                assert "view" not in names and "shell_exec" not in names
+                assert not approvals
+                return
+            assert {"view", "shell_exec"} <= names
+            context_text = "".join(await scope.prompt_context())
+            assert '"default_mount":null' in context_text and '"name":"local"' not in context_text
+
+            async def run():
+                bridge._bind(scope, "prompt")
+                try:
+                    return await bridge._dispatch(
+                        "tools/call", {"name": "view", "arguments": {"file_path": "/environment/shared/text"}}
+                    )
+                finally:
+                    await bridge._unbind()
+
+            result = await scope.wrap_run(run)
+            assert approvals == ["view"]
+            if decision == "allow":
+                assert "device-only" in str(result)
+            else:
+                assert result["isError"] and "Rejected by user" in str(result)
+        await context._close_run_cleanups()

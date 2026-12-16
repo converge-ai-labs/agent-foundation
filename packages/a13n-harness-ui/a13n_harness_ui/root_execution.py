@@ -93,6 +93,7 @@ from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedAgentNod
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
 from a13n_harness_ui.conversation import ConversationExcerpt, ExcerptCollector, checkpoint_excerpt
 from a13n_harness_ui.diagnostics import exception_feedback
+from a13n_harness_ui.directory_aliases import local_root_aliases
 from a13n_harness_ui.display_history import (
     DisplayHistory,
     DisplayHistoryCollector,
@@ -303,6 +304,9 @@ class RootRunExecutor:
         self._root_capability_factory: Callable[[ResolvedRunComposition], AbstractCapability[AgentContext]] | None = (
             None
         )
+        self.acp_schedule_catalog: (
+            Callable[[ResolvedRunComposition], tuple[AbstractCapability[AgentContext], ...]] | None
+        ) = None
         self.observe_thread_branch: Callable[[Thread], Awaitable[None]] | None = None
         self._pending_inspections: dict[
             str,
@@ -366,18 +370,32 @@ class RootRunExecutor:
         node = composition.root
         assert isinstance(node, ResolvedAcpNode)
         thread_id = composition.thread_id
-        if composition.environment_profile.profile_id != FULL_CONTROL_PROFILE_ID or composition.environment_bindings:
+        if composition.environment_profile.profile_id != FULL_CONTROL_PROFILE_ID:
             raise RunCoordinationError(
-                "Launching a local ACP executable requires Full Control without Device bindings.",
+                "Launching a local ACP executable requires the Full Control local mode.",
                 code="acp_requires_native_environment",
             )
         workspaces = composition.project_roots
-        cwd = workspaces[0] if workspaces else str(self._store.settings.data_root)
         thread_files = self._thread_files.directory(thread_id) if self._thread_files is not None else None
+        if workspaces:
+            cwd = workspaces[0]
+        elif thread_files is not None:
+            cwd = str(thread_files / "tmp")
+        else:
+            raise RunCoordinationError("ACP scratch requires Thread files.", code="thread_files_unavailable")
+        devices = frozenset(item.selection.alias for item in composition.environment_bindings)
+        primary = local_root_aliases(workspaces, reserved=devices)[0] if workspaces else "thread-files"
+
+        def bind_environment(context: AgentContext) -> AcpRunBinding:
+            local = frozenset(mount.name for mount in context.environment.snapshot.mounts) - devices
+            return AcpRunBinding(environment=context.environment.select_mounts(local, default_mount=primary))
+
         return AcpTurn(
+            scratch=not workspaces,
+            device_aliases=devices,
             sessions=self.acp_sessions,
             resource=node.resource,
-            digest=acp_session_digest(node, cwd, workspaces[1:], thread_files, composition.role),
+            digest=acp_session_digest(node, cwd, workspaces[1:], thread_files, composition.role, composition),
             setup=AcpSessionSetup(
                 cwd=cwd,
                 instructions=(*node.global_guidance, node.resource.instructions),
@@ -400,7 +418,7 @@ class RootRunExecutor:
             update_commands=partial(self._publish_acp_commands, thread_id),
             mark_completion_uncertain=partial(self._store.tool_executions.mark_uncertain, thread_id),
             restore_completion_unoffered=partial(self._store.tool_executions.restore_unoffered, thread_id),
-            bind_environment=lambda context: AcpRunBinding(environment=context.environment),
+            bind_environment=bind_environment,
         )
 
     async def _set_acp_title(self, thread_id: str, title: str) -> None:
@@ -622,6 +640,9 @@ class RootRunExecutor:
             raise ThreadError("The selected continuation has no ACP agent.", code="acp_fork_unavailable")
         turn = self._acp_turn(composition, source, None)
 
+        if turn.scratch and self._thread_files is not None:
+            await self._thread_files.touch(thread.thread_id)
+
         async def fork(runtime: AcpSessionRuntime) -> None:
             async with idle_acp_source():
                 current = await self._threads.side_source(thread.thread_id)
@@ -706,7 +727,7 @@ class RootRunExecutor:
 
         if change is None:
             # A catalog read does not hold the Thread fence or prepare its execution session.
-            scope = acp_options_scope(turn.resource, turn.setup.cwd)
+            scope = acp_options_scope(turn.resource, turn.workspace)
             while True:
                 if (live := healthy_options(saved)) is not None:
                     self.acp_sessions.touch(thread_id)
@@ -719,7 +740,7 @@ class RootRunExecutor:
                     selection = None
                 error = None
                 try:
-                    options = await self.acp_sessions.catalog_options(turn.resource, turn.setup.cwd, selection)
+                    options = await self.acp_sessions.catalog_options(turn.resource, turn.workspace, selection)
                 except HarnessUiError as exc:
                     error = exc
                     options = ()
@@ -737,45 +758,58 @@ class RootRunExecutor:
             # Reuse the ACP middleware for discovery only. There is no root
             # admission, prompt, live publication, or tool-call authority.
             turn.prewarm = True
+            if turn.scratch and self._thread_files is not None:
+                await self._thread_files.touch(thread_id)
             skills_recipe = next((item for item in composition.root.capabilities if item.capability == "skills"), None)
-            if skills_recipe is not None:
-                async with self._environments.preview(composition) as (bound, path_layout):
-                    manager = create_skill_manager(
+            preparation = (
+                self._environments.side_preparation(composition)
+                if skills_recipe is not None or turn.device_aliases
+                else nullcontext(None)
+            )
+            async with preparation as plan:
+                if skills_recipe is not None and plan is not None:
+                    turn.skill_manager = create_skill_manager(
                         skills_recipe.configuration,
-                        path_layout=path_layout,
+                        path_layout=plan.path_layout,
                         include_coordinator_skills=composition.role == "coordinator",
                     )
-                    turn.initial_skill_catalog = await manager.scan_environment(environment=bound)
-            state, _, _, _, positions, _, _ = await self._load_run_state(thread)
-            browser_binding, browser_unavailable = await self._capture_browser(composition)
-            reconstructed = self._agents.reconstruct(
-                composition,
-                subagent_operator=None,
-                acp_turn=turn,
-                root_capabilities=self._conversation_capabilities(composition, browser_binding, browser_unavailable),
-                subscription_sources=self._subscription_sources,
-                memory_positions=positions,
-            )
-            bindings = RunBindings(
-                instance=AgentInstanceContext(
-                    identity=AgentIdentityRef(issuer="a13n-harness-ui", subject=thread_id),
-                    agent_instance_id=f"agent-{uuid4().hex[:20]}",
-                    actor="a13n-harness-ui.root",
-                    host_refs={"thread_id": thread_id},
-                ),
-                configuration=reconstructed.run_configuration,
-                model_resolver=reconstructed.model_resolver,
-                unattended=self._unattended,
-                tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,
-            )
-            try:
-                async with reconstructed.executable.stream(bindings=bindings, previous_state=state) as stream:
-                    async for _ in stream:
-                        pass
-            except AcpError as exc:
-                raise ThreadError(str(exc), code=exc.code) from exc
-            except (RequestError, ConnectionError, TimeoutError) as exc:
-                raise ThreadError("Could not open the external ACP session.", code="acp_session_unavailable") from exc
+                state, _, _, _, positions, _, _ = await self._load_run_state(thread)
+                browser_binding, browser_unavailable = await self._capture_browser(composition)
+                reconstructed = self._agents.reconstruct(
+                    composition,
+                    subagent_operator=None,
+                    acp_turn=turn,
+                    root_capabilities=(
+                        *self._conversation_capabilities(composition, browser_binding, browser_unavailable),
+                        # Discovery only. The prompt's own admission supplies execution authority.
+                        *(self.acp_schedule_catalog(composition) if self.acp_schedule_catalog is not None else ()),
+                    ),
+                    subscription_sources=self._subscription_sources,
+                    memory_positions=positions,
+                )
+                bindings = RunBindings(
+                    instance=AgentInstanceContext(
+                        identity=AgentIdentityRef(issuer="a13n-harness-ui", subject=thread_id),
+                        agent_instance_id=f"agent-{uuid4().hex[:20]}",
+                        actor="a13n-harness-ui.root",
+                        host_refs={"thread_id": thread_id},
+                    ),
+                    environment=plan.runtime if plan is not None else None,
+                    configuration=reconstructed.run_configuration,
+                    model_resolver=reconstructed.model_resolver,
+                    unattended=self._unattended,
+                    tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,
+                )
+                try:
+                    async with reconstructed.executable.stream(bindings=bindings, previous_state=state) as stream:
+                        async for _ in stream:
+                            pass
+                except AcpError as exc:
+                    raise ThreadError(str(exc), code=exc.code) from exc
+                except (RequestError, ConnectionError, TimeoutError) as exc:
+                    raise ThreadError(
+                        "Could not open the external ACP session.", code="acp_session_unavailable"
+                    ) from exc
         previous_option = next((item for item in self.acp_sessions.options(thread_id) if item.id == change.id), None)
         options, unrestored = await self.acp_sessions.set_option(thread_id, change)
         current = await self._read_acp_state(thread_id)

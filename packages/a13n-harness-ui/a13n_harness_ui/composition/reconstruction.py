@@ -381,6 +381,7 @@ class AgentReconstructor:
             acp_turn.pricing_catalog = pricing_catalog
             acp_turn.capabilities = (
                 CurrentAgentContextCapability(model_name_provider=lambda: acp_turn.current_model_id),
+                *((ToolExecutionCapability(composition.tool_execution),) if acp_turn.device_aliases else ()),
                 *root_capabilities,
                 *((memory,) if memory is not None else ()),
                 *(self._mcp_capability(item) for item in composition.root.mcp_servers),

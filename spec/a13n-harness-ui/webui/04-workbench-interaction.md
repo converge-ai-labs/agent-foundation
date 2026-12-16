@@ -298,7 +298,7 @@ Chat configuration follows the selected agent, including an unsaved selection. F
 
 New chat and saved-chat owner composers follow [ACP model readiness](../14-agent-client-protocol.md#discovery-authentication-and-options). Choose an offered model in **Agent & Model** when a selection is required. The Host owns catalog recovery. Catalog read errors stay visible in the picker and leave manual Send available after loading finishes; manual Send retains saved selections for the current draft scope. Authentication, a missing Agent, an unselected offered model, and an unresolved option update still gate Send. If a Run fails with `acp_catalog_unavailable` or `acp_model_unavailable`, WebUI shows the failure, keeps the current draft and last known model display, and does not replay the failed input. After `acp_catalog_unavailable`, a chat without a saved model waits for the user to open the picker before loading options. The user can send again or change the Agent or its options.
 
-Local ACP agents require **Full Control** without remote Device bindings. When the existing configuration is incompatible, the editor offers an explicit switch to Full Control and removal of any remote selections before saving. An incompatible Project-defaults preview cannot be applied. Captured ACP run settings omit the Harness model, thinking, and reasoning controls.
+Local ACP Agents require **Full Control**. The editor offers an explicit switch from incompatible local modes, preserving Device bindings. Users can edit remote directories and select a Device as the default. An incompatible Project-defaults preview cannot be applied. Captured ACP run settings omit the Harness model, thinking, and reasoning controls.
 
 ### Inherited lists and applying Project defaults
 

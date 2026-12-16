@@ -67,7 +67,6 @@ class AcpRunBinding:
     review_command: Callable[[CommandRequest], Awaitable[bool]] | None = None
     on_update: Callable[[AcpUpdate], Awaitable[None] | None] | None = None
     on_child_update: Callable[[str, AcpUpdate], Awaitable[None] | None] | None = None
-    terminal_alias: str | None = None
     files_enabled: bool = True
     terminals_enabled: bool = True
     host_tools: AcpHostToolScope | None = None
@@ -420,7 +419,7 @@ class AcpEnvironmentClient:
         )
         mount_id = None
         if binding.review_command is not None:
-            mount_id, actions = environment._select_command_mount(request, alias=binding.terminal_alias)
+            mount_id, actions = environment._select_command_mount(request, alias=None)
             if EnvironmentAction.PROCESS_START not in actions or not await self._interact(
                 binding.review_command(request), binding
             ):
@@ -428,9 +427,7 @@ class AcpEnvironmentClient:
         if self.binding is not binding:
             raise RequestError.invalid_request({"code": "acp_run_inactive"})
         started, cancellation = await _settle_task(
-            asyncio.create_task(
-                environment.processes.start(request, alias=binding.terminal_alias, expected_mount_id=mount_id)
-            )
+            asyncio.create_task(environment.processes.start(request, alias=None, expected_mount_id=mount_id))
         )
         handle = started.process.handle
         terminal_id = f"terminal-{uuid4().hex}"

@@ -537,7 +537,7 @@ function ProjectDefaultsDialog({
         {incompatiblePreview && (
           <p>
             {t(
-              "These defaults cannot be applied: local ACP agents require Full Control without remote Devices.",
+              "These defaults cannot be applied: local ACP agents require Full Control.",
             )}
           </p>
         )}

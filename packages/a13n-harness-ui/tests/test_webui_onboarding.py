@@ -203,6 +203,42 @@ async def test_setup_status_exposes_acp_agents_and_environment_names_only(
 
 
 @pytest.mark.anyio
+async def test_setting_acp_default_preserves_inherited_device(tmp_path: Path) -> None:
+    from .test_device_configuration import binding, device
+    from .test_project_defaults import _project
+
+    path = tmp_path / "config.yaml"
+    path.write_text('schema_version: "1"\ndefaults: {project: project-main}\n')
+    (tmp_path / "devices").mkdir()
+    (tmp_path / "devices/build.yaml").write_text(device().model_dump_json())
+    (tmp_path / "projects").mkdir()
+    project = tmp_path / "projects/main.yaml"
+    project.write_text(
+        _project(
+            tmp_path,
+            {
+                "environment_profile": "environment-native",
+                "environment_bindings": [binding().model_dump(mode="json")],
+                "default_environment": "build",
+            },
+        )
+    )
+    original = project.read_bytes()
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"))
+    async with open_harness_ui_app(settings, configuration_path=path) as app:
+        selection = SetupSelection.model_validate(
+            {
+                "primary_acp_agent": {"preset": "claude_code"},
+                "configure_workspace": False,
+                "environment_profile": "environment-native",
+            }
+        )
+        await app.preview_setup(selection)
+        assert (await app.apply_setup(selection)).completed
+        assert project.read_bytes() == original
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("project_override", [False, True])
 async def test_setting_acp_default_rejects_an_inherited_sandbox(tmp_path: Path, project_override: bool) -> None:
     path = tmp_path / "config.yaml"

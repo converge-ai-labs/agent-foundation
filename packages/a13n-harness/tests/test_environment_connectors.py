@@ -269,3 +269,33 @@ async def test_run_exit_settles_activation_after_its_only_waiter_cancels(tmp_pat
     assert cancelled.is_set()
     assert source.ready_calls == 1
     assert source.connector.opened == source.connector.closed == []
+
+
+async def test_mount_view_shares_readiness_and_pins_routes(tmp_path: Path) -> None:
+    from a13n_harness.environment import EnvironmentMount
+
+    source = Source(Connector(tmp_path))
+    runtime = create_environment_runtime(
+        mounts={
+            "local": EnvironmentMount(source=source, mount_path="/work"),
+            "device": EnvironmentMount(source=source, mount_path="/work/device"),
+        },
+        default_mount="device",
+    )
+    async with bind(runtime) as environment:
+        await runtime._activate()
+        local = environment.select_mounts(frozenset({"local"}), default_mount="local")
+        with pytest.raises(EnvironmentError) as error:
+            await local._set_default(None)
+        assert error.value.code == "environment_request_invalid"
+        with pytest.raises(EnvironmentError):
+            local.resolve_path("/work/device/file.txt")
+        with pytest.raises(EnvironmentError):
+            local.resolve_path(".", alias="device")
+        await local.files.write_text("file.txt", "ok", mode="create")
+        await environment.files.stat("/work/file.txt")
+        assert len(source.connector.opened) == 1
+        await runtime.replace("local", source)
+        assert local.snapshot.mounts == () and local.snapshot.default_mount is None
+        with pytest.raises(EnvironmentError):
+            local.resolve_path(".")
