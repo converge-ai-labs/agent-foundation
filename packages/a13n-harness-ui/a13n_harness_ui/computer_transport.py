@@ -109,6 +109,7 @@ async def _run(session: ComputerRun, messages: AsyncIterator[str | bytes], outpu
     async with create_task_group() as group:
         await output.send_json(session.state())
         group.start_soon(_run_commands, session, messages, output, pending_audio)
+        group.start_soon(session.watch_capture)
         group.start_soon(native)
         if session.audio_output:
             group.start_soon(audio)
