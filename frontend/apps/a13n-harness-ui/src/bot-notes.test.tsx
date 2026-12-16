@@ -1,19 +1,16 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { ThreadBotNote } from "./bot-notes";
+import { ConversationDetails } from "./conversations/details";
 import { createTransport } from "./transport/client";
 import { TransportContext } from "./transport/context";
 
 vi.mock("./bot", () => ({
   useBot: () => ({ data: { enabled: true, state: { paused: true } } }),
-}));
-vi.mock("./conversations/queries", () => ({
-  useThread: () => ({
-    data: { thread: { configuration: { agent_source: { kind: "agent" } } } },
-  }),
 }));
 vi.mock("./conversations/message-text", () => ({
   MessageText: ({ text }: { text: string }) => <div>{text}</div>,
@@ -52,6 +49,25 @@ function mount(view: React.ReactNode) {
         });
       if (path === "/api/bot/notes/thread-work")
         return Response.json({ thread_id: "thread-work", content });
+      if (path === "/api/threads/activity") return Response.json({ rows: [] });
+      if (path === "/api/threads/thread-work")
+        return Response.json({
+          thread: {
+            thread_id: "thread-work",
+            configuration: { agent_source: { kind: "agent" } },
+          },
+        });
+      if (path === "/api/threads/thread-work/children")
+        return Response.json({ executions: [], total: 0 });
+      if (path === "/api/threads/thread-work/work")
+        return Response.json({
+          tasks: { page: { tasks: [] } },
+          notes: {
+            page: {
+              notes: [{ key: "Private note", value: "Work in progress" }],
+            },
+          },
+        });
       if (path === "/api/projects")
         return Response.json([
           { project_id: "project-atlas", name: "Atlas", roots: [] },
@@ -78,7 +94,7 @@ function mount(view: React.ReactNode) {
 
 it("keeps the own Bot Note separate from private notes and shows paused follow-up", async () => {
   const fixture = mount(<ThreadBotNote threadId="thread-work" />);
-  expect(screen.getByRole("heading", { name: "Bot Note" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Bot Note" })).toBeTruthy();
   expect(screen.getByText("Automation paused")).toBeTruthy();
   expect(
     await screen.findByText("Full handoff with verified references."),
@@ -96,4 +112,29 @@ it("keeps the own Bot Note separate from private notes and shows paused follow-u
   expect(fixture.requests.every((request) => request.startsWith("GET "))).toBe(
     true,
   );
+});
+
+it("shows the Bot Note from Tasks & usage without opening a private note", async () => {
+  mount(<ConversationDetails threadId="thread-work" reconcile={vi.fn()} />);
+  await userEvent.click(screen.getByRole("tab", { name: "Tasks & usage" }));
+  const panel = within(screen.getByRole("tabpanel", { name: "Tasks & usage" }));
+  const privateNote = await panel.findByText("Private note");
+  const botNote = await panel.findByRole("heading", { name: "Bot Note" });
+  expect(privateNote.closest("details")?.open).toBe(false);
+  expect(botNote.closest("section")?.parentElement).toBe(
+    privateNote.closest("section"),
+  );
+  expect(
+    await panel.findByText("Full handoff with verified references."),
+  ).toBeTruthy();
+});
+
+it("does not query or show the Bot Note in read-only chat details", async () => {
+  const { requests } = mount(
+    <ConversationDetails threadId="thread-work" reconcile={vi.fn()} readOnly />,
+  );
+  await userEvent.click(screen.getByRole("tab", { name: "Tasks & usage" }));
+  expect(await screen.findByText("Private note")).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Bot Note" })).toBeNull();
+  expect(requests).not.toContain("GET /api/bot/notes/thread-work");
 });

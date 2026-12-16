@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -175,6 +176,7 @@ function setup(
   const POST = vi.fn(async (): Promise<{ data: unknown }> => ({
     data: { accepted: true, execution_id: "exec-one-0" },
   }));
+  const openFiles = vi.fn();
   const view = (id: string, content?: React.ReactNode) => (
     <QueryClientProvider client={query}>
       <TransportContext
@@ -184,6 +186,7 @@ function setup(
           <ChildControlsProvider>
             <BackgroundScope
               threadId={id}
+              linkActions={{ openFiles }}
               onOpen={open}
               closeOnOpen={closeOnOpen}
             >
@@ -196,7 +199,7 @@ function setup(
       </TransportContext>
     </QueryClientProvider>
   );
-  return { view, open, GET, POST, query };
+  return { view, open, openFiles, GET, POST, query };
 }
 it("stays closed as work arrives, remembers open per Thread, and only exposes permitted controls", async () => {
   const user = userEvent.setup();
@@ -224,6 +227,109 @@ it("stays closed as work arrives, remembers open per Thread, and only exposes pe
   expect(screen.queryByRole("region", { name: "Activity" })).toBeNull();
   page.rerender(test.view("root"));
   expect(screen.getByRole("region", { name: "Activity" })).toBeTruthy();
+});
+
+function setupWorktreeMenu() {
+  const test = setup([]);
+  test.query.setQueryData(["thread-links", "root"], {
+    worktrees: [{ path: "/review/atlas", branch: "checkout", state: "ready" }],
+    urls: [],
+  });
+  test.query.setQueryDefaults(["thread-links"], { staleTime: Infinity });
+  render(test.view("root"));
+  return test;
+}
+
+it("opens a linked worktree menu on click, not hover, and routes Files to its path", async () => {
+  const user = userEvent.setup();
+  const test = setupWorktreeMenu();
+  await user.click(screen.getByRole("button", { name: "Activity" }));
+  const row = await screen.findByRole("button", { name: /atlas/ });
+  vi.useFakeTimers();
+  try {
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    fireEvent.mouseEnter(row);
+    fireEvent.mouseMove(row);
+    act(() => vi.advanceTimersByTime(250));
+    expect(screen.queryByRole("menu")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+  await user.click(row);
+  const menu = within(await screen.findByRole("menu"));
+  expect(menu.queryByRole("menuitem", { name: "Terminal" })).toBeNull();
+  expect(menu.getByRole("menuitem", { name: "Unlink" })).toBeTruthy();
+  await user.click(menu.getByRole("menuitem", { name: "Files" }));
+  expect(test.openFiles).toHaveBeenCalledWith("/review/atlas");
+});
+
+it.each(["{Enter}", "[Space]", "{ArrowDown}"])(
+  "opens a linked worktree menu with %s and supports keyboard selection",
+  async (key) => {
+    const user = userEvent.setup();
+    const test = setupWorktreeMenu();
+    await user.click(screen.getByRole("button", { name: "Activity" }));
+    const row = await screen.findByRole("button", { name: /atlas/ });
+    row.focus();
+    await user.keyboard(key);
+    const files = await screen.findByRole("menuitem", { name: "Files" });
+    await waitFor(() => expect(document.activeElement).toBe(files));
+    await user.keyboard("{Enter}");
+    expect(test.openFiles).toHaveBeenCalledWith("/review/atlas");
+  },
+);
+
+it("offers full history only when the preview omits items", async () => {
+  const user = userEvent.setup();
+  const test = setup([
+    child("one"),
+    child("two"),
+    child("three"),
+    child("four"),
+  ]);
+  render(test.view("root"));
+  await user.click(screen.getByRole("button", { name: "Activity" }));
+  await user.click(await screen.findByRole("button", { name: "View all" }));
+  expect(test.open).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "subagents", threadId: "root" }),
+  );
+});
+
+it("collapses Activity groups independently without opening a resource", async () => {
+  const user = userEvent.setup();
+  const test = setup(
+    [child("one")],
+    [
+      {
+        execution_id: "exec-tool",
+        tool_name: "report",
+        foreground_released: true,
+        status: "running",
+        available_actions: ["cancel"],
+      } as Schema<"ToolExecutionView">,
+    ],
+  );
+  render(test.view("root"));
+  await user.click(screen.getByRole("button", { name: "Activity" }));
+  const agents = await screen.findByRole("button", {
+    name: "Subagents 1",
+    expanded: true,
+  });
+  expect(screen.getByRole("button", { name: /Agent one/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View all" })).toBeNull();
+  await user.click(agents);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /Agent one/ })).toBeNull(),
+  );
+  expect(
+    screen.getByRole("button", { name: "Tool calls 1", expanded: true }),
+  ).toBeTruthy();
+  expect(test.open).not.toHaveBeenCalled();
+  await user.keyboard("{Enter}");
+  await user.click(await screen.findByRole("button", { name: /Agent one/ }));
+  expect(test.open).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "one", kind: "child" }),
+  );
 });
 
 it.each([

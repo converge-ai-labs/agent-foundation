@@ -1,6 +1,6 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowSquareOut,
   Folder,
   GitBranch,
   GitDiff,
@@ -8,14 +8,14 @@ import {
   LinkSimpleBreak,
   Terminal,
 } from "@phosphor-icons/react";
-import { Button, ScrollArea } from "a13n-ui";
+import { Button, MenuItem, MenuSeparator, ScrollArea } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import { ErrorNotice } from "../shell/ui";
 import { scheduleRefresh } from "../conversations/refresh";
 import { useBackground } from "../conversations/background-context";
-import { ActivitySectionHeading } from "../conversations/activity-section-heading";
+import { ActivityGroup } from "../conversations/activity-group";
+import { ActivityRow } from "../conversations/activity-row";
 import {
-  sectionTarget,
   SECTION_LABELS,
   type LinkSection,
 } from "../conversations/background-work";
@@ -124,91 +124,76 @@ function WorktreeItems({
   onUnlink: (path: string) => void;
 }) {
   const { t } = useTranslation();
-  const worktreeAction = (
-    label: string,
-    Icon: typeof GitDiff,
-    callback: ((path: string) => void) | undefined,
-    path: string,
-  ) =>
-    callback && (
-      <Button
-        variant="ghost"
-        size="sm"
-        className={styles.actionButton}
-        onClick={() => callback(path)}
-      >
-        <Icon aria-hidden />
-        <span>{label}</span>
-      </Button>
-    );
+  const [openPath, setOpenPath] = useState<string | null>(null);
   return (
-    <ul className={styles.list}>
+    <ul>
       {items.map((link) => {
         const name = pathBasename(link.path);
         const available = link.state === "ready" || link.state === "detached";
+        const openChanges = available && actions?.openChanges;
+        const openFiles = link.state !== "removed" && actions?.openFiles;
+        const openTerminal = link.state !== "removed" && actions?.openTerminal;
+        const canOpen = openChanges || openFiles || openTerminal;
         return (
-          <li key={link.path} className={styles.worktree}>
-            <div className={styles.row}>
-              <GitBranch className={styles.icon} aria-hidden />
-              <div className={styles.identity}>
-                <span className={styles.name} title={link.path}>
-                  <span className={styles.nameText}>
-                    {link.label ? `${link.label} · ${name}` : name}
-                  </span>
-                </span>
-                <span
-                  className={styles.detail}
-                  title={link.head_oid ?? link.branch ?? undefined}
-                >
-                  {link.branch ??
-                    (link.state === "detached"
-                      ? t("Detached HEAD") +
-                        (link.head_oid ? ` · ${link.head_oid.slice(0, 7)}` : "")
-                      : link.state === "removed"
-                        ? t("Removed")
-                        : t("Status unavailable"))}
-                </span>
-              </div>
-              {!link.implicit && (
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={t("Unlink")}
-                  title={t("Unlink")}
-                  disabled={unlinkPending}
-                  onClick={() => onUnlink(link.path)}
-                >
-                  <LinkSimpleBreak />
-                </Button>
-              )}
-            </div>
-            {link.state !== "removed" &&
-              (actions?.openChanges ||
-                actions?.openFiles ||
-                actions?.openTerminal) && (
-                <div className={styles.actions}>
-                  {available &&
-                    worktreeAction(
-                      t("Changes"),
-                      GitDiff,
-                      actions.openChanges,
-                      link.path,
-                    )}
-                  {worktreeAction(
-                    t("Files"),
-                    Folder,
-                    actions.openFiles,
-                    link.path,
+          <ActivityRow
+            key={link.path}
+            open={openPath === link.path}
+            onOpenChange={(open) =>
+              setOpenPath((current) =>
+                open ? link.path : current === link.path ? null : current,
+              )
+            }
+            icon={<GitBranch aria-hidden />}
+            title={link.label ? `${link.label} · ${name}` : name}
+            tooltip={link.path}
+            description={
+              <span title={link.head_oid ?? link.branch ?? undefined}>
+                {link.branch ??
+                  (link.state === "detached"
+                    ? t("Detached HEAD") +
+                      (link.head_oid ? ` · ${link.head_oid.slice(0, 7)}` : "")
+                    : link.state === "removed"
+                      ? t("Removed")
+                      : t("Status unavailable"))}
+              </span>
+            }
+            menu={
+              canOpen || !link.implicit ? (
+                <>
+                  {openChanges && (
+                    <MenuItem onClick={() => openChanges(link.path)}>
+                      <GitDiff />
+                      {t("Changes")}
+                    </MenuItem>
                   )}
-                  {worktreeAction(
-                    t("Terminal"),
-                    Terminal,
-                    actions.openTerminal,
-                    link.path,
+                  {openFiles && (
+                    <MenuItem onClick={() => openFiles(link.path)}>
+                      <Folder />
+                      {t("Files")}
+                    </MenuItem>
                   )}
-                </div>
-              )}
-          </li>
+                  {openTerminal && (
+                    <MenuItem onClick={() => openTerminal(link.path)}>
+                      <Terminal />
+                      {t("Terminal")}
+                    </MenuItem>
+                  )}
+                  {!link.implicit && (
+                    <>
+                      {canOpen && <MenuSeparator />}
+                      <MenuItem
+                        disabled={unlinkPending}
+                        onClick={() => onUnlink(link.path)}
+                      >
+                        <LinkSimpleBreak />
+                        {t("Unlink")}
+                      </MenuItem>
+                    </>
+                  )}
+                </>
+              ) : null
+            }
+          />
         );
       })}
     </ul>
@@ -226,49 +211,44 @@ function UrlItems({
 }) {
   const { t } = useTranslation();
   return (
-    <ul className={styles.list}>
+    <ul>
       {items.map((link) => {
         const host = urlHostname(link.url);
         const artifact = link.artifact;
         const name = artifact?.title || link.label || host;
         return (
-          <li key={link.url} className={`${styles.row} ${styles.linkRow}`}>
-            <UrlIcon artifact={artifact} className={styles.icon} />
-            <a
-              href={link.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={styles.identity}
-            >
-              <span className={styles.name} title={link.url}>
-                <span className={styles.nameText}>{name}</span>
-                <ArrowSquareOut className={styles.externalIcon} aria-hidden />
-              </span>
-              {(artifact || name !== host) && (
-                <span className={styles.detail}>
-                  <span className={styles.detailText}>
-                    {artifact?.project_label ?? host}
-                  </span>
+          <ActivityRow
+            key={link.url}
+            href={link.url}
+            icon={<UrlIcon artifact={artifact} />}
+            title={name}
+            tooltip={link.url}
+            description={
+              (artifact || name !== host) && (
+                <>
+                  <span>{artifact?.project_label ?? host}</span>
                   {artifact && (
                     <span className={styles.artifactNumber}>
                       {compactUrlLabel(link)}
                     </span>
                   )}
                   <UrlStatusBadge artifact={artifact} />
-                </span>
-              )}
-            </a>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t("Unlink")}
-              title={t("Unlink")}
-              disabled={unlinkPending}
-              onClick={() => onUnlink(link.url)}
-            >
-              <LinkSimpleBreak />
-            </Button>
-          </li>
+                </>
+              )
+            }
+            action={
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t("Unlink")}
+                title={t("Unlink")}
+                disabled={unlinkPending}
+                onClick={() => onUnlink(link.url)}
+              >
+                <LinkSimpleBreak />
+              </Button>
+            }
+          />
         );
       })}
     </ul>
@@ -296,19 +276,17 @@ export function ThreadLinksPreview() {
         </p>
       )}
       {sections.map((section) => {
-        const target = sectionTarget(section, bg.threadId, t);
         const count =
           section === "worktrees"
             ? threadLinks.worktrees.length
             : threadLinks.urls.length;
         if (!count) return null;
         return (
-          <section key={section} aria-label={target.title}>
-            <ActivitySectionHeading
-              title={target.title}
-              count={count}
-              onOpen={() => bg.open(target)}
-            />
+          <ActivityGroup
+            key={section}
+            title={t(SECTION_LABELS[section])}
+            count={count}
+          >
             {section === "worktrees" ? (
               <WorktreeItems
                 items={threadLinks.worktrees}
@@ -325,7 +303,7 @@ export function ThreadLinksPreview() {
                 onUnlink={(url) => unlink.mutate({ kind: "url", target: url })}
               />
             )}
-          </section>
+          </ActivityGroup>
         );
       })}
     </>

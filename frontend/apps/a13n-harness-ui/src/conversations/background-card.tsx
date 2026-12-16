@@ -1,6 +1,7 @@
 import { usePageVisible } from "../page-lifecycle";
 import { WorkPreview, useWorkPreview } from "./work-activity";
-import { ActivitySectionHeading } from "./activity-section-heading";
+import { ActivityGroup } from "./activity-group";
+import { ActivityRow } from "./activity-row";
 import { ThreadLinksPreview } from "../native/thread-links";
 import { BackgroundStateIcon } from "./background-state-icon";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
@@ -30,8 +31,8 @@ import {
   backgroundGroups,
   backgroundKey,
   glyphIdentity,
-  sectionTarget,
   SECTION_LABELS,
+  sectionTarget,
   type BackgroundItem,
   type BackgroundSection,
 } from "./background-work";
@@ -263,40 +264,42 @@ export function BackgroundList({
       {!bg.loading && !bg.error && !compact && !groups.length && (
         <p className={styles.empty}>{t("Nothing has run yet.")}</p>
       )}
-      {groups.map((group) => (
-        <section
-          key={group.section}
-          aria-label={t(SECTION_LABELS[group.section])}
-        >
-          {compact && (
-            <ActivitySectionHeading
-              title={t(SECTION_LABELS[group.section])}
-              count={group.items.length}
-              onOpen={() =>
-                bg.open(sectionTarget(group.section, bg.threadId, t))
-              }
-            />
-          )}
-          {compact ? (
-            <BackgroundRows
-              items={group.items.slice(
-                0,
-                Math.max(
-                  3,
-                  group.items.findLastIndex((item) => item.running) + 1,
-                ),
-              )}
-              now={now}
-            />
-          ) : (
+      {groups.map((group) => {
+        const title = t(SECTION_LABELS[group.section]);
+        const limit = Math.max(
+          3,
+          group.items.findLastIndex((item) => item.running) + 1,
+        );
+        return compact ? (
+          <ActivityGroup
+            key={group.section}
+            title={title}
+            count={group.items.length}
+          >
+            <BackgroundRows items={group.items.slice(0, limit)} now={now} />
+            {(group.items.length > limit || bg.more[group.section]) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className={styles.showMore}
+                onClick={() =>
+                  bg.open(sectionTarget(group.section, bg.threadId, t))
+                }
+              >
+                {t("View all")}
+              </Button>
+            )}
+          </ActivityGroup>
+        ) : (
+          <section key={group.section} aria-label={title}>
             <BackgroundHistory
               items={group.items}
               section={group.section}
               now={now}
             />
-          )}
-        </section>
-      ))}
+          </section>
+        );
+      })}
       {children}
     </ScrollArea>
   );
@@ -388,43 +391,42 @@ function BackgroundRow({ item, now }: { item: BackgroundItem; now: number }) {
       : undefined;
   const shell = item.process || item.target.icon === "terminal";
   return (
-    <li className={styles.row}>
-      <button
-        type="button"
-        className={styles.item}
-        onClick={() => bg.open(item.target)}
-      >
-        <span className={styles.icon}>
-          {item.child ? (
-            <SubagentGlyph
-              id={item.child.child_thread_id}
-              running={item.running}
-            />
-          ) : shell ? (
-            <TerminalWindow />
-          ) : (
-            <Wrench />
-          )}
-        </span>
-        <span
-          className={`${styles.name} ${shell ? styles.command : ""}`}
-          title={[item.target.title, item.preview].filter(Boolean).join("\n")}
-        >
-          {item.target.title}
-        </span>
-        <span className={styles.metadata}>
-          <BackgroundStateIcon state={item.state} />
+    <ActivityRow
+      onOpen={() => bg.open(item.target)}
+      icon={
+        item.child ? (
+          <SubagentGlyph
+            id={item.child.child_thread_id}
+            running={item.running}
+          />
+        ) : shell ? (
+          <TerminalWindow />
+        ) : (
+          <Wrench />
+        )
+      }
+      title={
+        shell ? (
+          <span className={styles.command}>{item.target.title}</span>
+        ) : (
+          item.target.title
+        )
+      }
+      tooltip={[item.target.title, item.preview].filter(Boolean).join("\n")}
+      metadata={
+        <>
           {duration && <time>{duration}</time>}
-        </span>
-      </button>
-      <span className={styles.action}>
-        {item.child ? (
+          <BackgroundStateIcon state={item.state} />
+        </>
+      }
+      action={
+        item.child ? (
           <ChildStop item={item} />
         ) : item.tool ? (
           <ToolCancel item={item} />
-        ) : null}
-      </span>
-    </li>
+        ) : null
+      }
+    />
   );
 }
 export function ChildStop({ item }: { item: BackgroundItem }) {
