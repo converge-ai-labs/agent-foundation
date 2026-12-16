@@ -49,6 +49,7 @@ function ToastViewport({
   return (
     <ToastPrimitive.Portal>
       <ToastPrimitive.Viewport
+        data-slot="toast-viewport"
         aria-label={viewportLabel}
         className="fixed top-[max(0.5rem,env(safe-area-inset-top))] left-1/2 z-100 flex w-[min(30rem,calc(100vw-1rem))] -translate-x-1/2 flex-col gap-1.5 outline-none sm:top-5 sm:w-[min(30rem,calc(100vw-2rem))] sm:gap-2"
       >

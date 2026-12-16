@@ -184,6 +184,8 @@
     "$defs": {
       "LifecycleKind": {
         "enum": [
+          "budget.warning",
+          "budget.exceeded",
           "run.accepted",
           "run.running",
           "run.waiting",
@@ -292,7 +294,7 @@
             "items": {
               "$ref": "#/$defs/LifecycleKind"
             },
-            "maxItems": 21,
+            "maxItems": 23,
             "minItems": 1,
             "title": "Kinds",
             "type": "array"

@@ -20,6 +20,7 @@ from a13n_harness_ui.configuration.models import (
     CapabilitySelection,
     DeviceResource,
     ModelCharacteristics,
+    NewRunSummaryReminderConfiguration,
     SubagentsConfiguration,
     SubscriptionGroupResource,
     WebProviderResource,
@@ -344,7 +345,10 @@ class ResolvedRunComposition(CompositionModel):
         default=None, max_length=64, exclude_if=lambda value: value is None
     )
     memory_organization: bool = Field(default=False, exclude_if=lambda value: not value)
-    new_run_summary_reminder: bool = Field(default=False, exclude_if=lambda value: not value)
+    new_run_summary_reminder: NewRunSummaryReminderConfiguration = Field(
+        default_factory=NewRunSummaryReminderConfiguration,
+        exclude_if=lambda value: value == NewRunSummaryReminderConfiguration(),
+    )
     background_compaction: BackgroundCompactionConfiguration = Field(
         default_factory=lambda: BackgroundCompactionConfiguration(enabled=False),
         exclude_if=lambda value: value == BackgroundCompactionConfiguration(enabled=False),

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 450" role="img" aria-label="Three attention tracks converge on one checked change." font-family="monospace" font-size="15">
+  <path class="pf" fill="none" stroke="silver" d="M40 47H680M40 403H680M73 110H299M73 225H389M73 340H299"/>
+  <path class="pf dash" fill="none" stroke="silver" d="M73 86V364M286 86V364M491 86V364"/>
+  <path class="band" fill="lavender" d="M75 92H256L405 215V235L256 128H75ZM75 322H256L405 215V235L256 358H75Z"/>
+  <path class="pl" fill="none" stroke="currentColor" d="M73 110H256L405 225L256 340H73M73 225H405"/>
+  <path class="pa" fill="none" stroke="slateblue" stroke-width="2" d="M73 110H160M73 225H160M73 340H160M405 225H491M481 217L491 225L481 233"/>
+  <path class="pf thick" fill="none" stroke="silver" stroke-width="4" d="M177 211V239M188 211V239M199 211V239M210 211V239M221 211V239M232 211V239M243 211V239M254 211V239M265 211V239M276 211V239M287 211V239M298 211V239M309 211V239"/>
+  <path class="fi" d="M180 103h14v14h-14zM203 103h14v14h-14zM180 333h14v14h-14zM203 333h14v14h-14zM226 333h14v14h-14z"/>
+  <circle class="fa" fill="slateblue" cx="405" cy="225" r="6"/>
+  <rect class="pl" fill="none" stroke="currentColor" x="491" y="132" width="156" height="186" rx="4"/>
+  <path class="pf" fill="none" stroke="silver" d="M491 164H647M512 186H621M512 201H582M512 250H617M512 265H571M512 280H558"/>
+  <rect class="band" fill="lavender" x="499" y="212" width="140" height="26"/>
+  <path class="pa" fill="none" stroke="slateblue" stroke-width="2" d="M511 225H523M517 219V231M536 225H607M585 285L595 295L624 266"/>
+  <text class="pt" x="73" y="83">contract</text>
+  <text class="pt" x="73" y="198">implementation</text>
+  <text class="pt" x="73" y="313">review</text>
+  <text class="pt acc" x="569" y="350" text-anchor="middle">verified diff</text>
+</svg>

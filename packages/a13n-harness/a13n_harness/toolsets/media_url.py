@@ -12,6 +12,7 @@ from pydantic_ai.toolsets import FunctionToolset
 from a13n_harness._media_urls import download_media, media_kind
 from a13n_harness._urls import require_audience_safe_url
 from a13n_harness._video_urls import video_url_error
+from a13n_harness.audio_input import AUDIO_OVERSIZE_GUIDANCE
 from a13n_harness.context import AgentContext
 from a13n_harness.http import ProviderHttpError
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
@@ -20,15 +21,19 @@ from a13n_harness.video_input import VideoUrlType
 
 from ._instructions import InstructionFunctionToolset, tool_guidance
 from ._media import (
+    audio_source_byte_limit,
     available_media_kinds,
     dispatch_media,
     media_understanding_error,
+    native_media_accepted,
     resolve_media_understanding,
     supports_native_media,
 )
 from ._results import ToolFailure, tool_failure
 from .file_media import (
+    MediaUnderstandingAvailability,
     MediaUnderstandingError,
+    MediaUnderstandingProvider,
     MediaUnderstandingRequest,
     NativeInputMediaKind,
     media_source_byte_limit,
@@ -98,7 +103,23 @@ class MediaUrlToolset:
     ) -> ToolReturn | ToolFailure:
         characteristics = ctx.deps.model_characteristics
 
-        def byte_limit(kind: NativeInputMediaKind) -> int:
+        audio_maximum: int | None = None
+        audio_reader: MediaUnderstandingProvider | None = None
+
+        def byte_limit(kind: NativeInputMediaKind, resolved_media_type: str) -> int:
+            nonlocal audio_maximum, audio_reader
+            if kind == "audio":
+                if not native_media_accepted(ctx, kind, resolved_media_type):
+                    if (
+                        kind not in available_media_kinds(ctx)
+                        or (audio_reader := resolve_media_understanding(ctx, kind)) is None
+                        or (
+                            isinstance(audio_reader, MediaUnderstandingAvailability) and not audio_reader.supports(kind)
+                        )
+                    ):
+                        raise MediaUnderstandingError("media_understanding_unavailable")
+                audio_maximum = audio_source_byte_limit(ctx, resolved_media_type)
+                return audio_maximum
             maximum = media_source_byte_limit(kind)
             if supports_native_media(characteristics, kind):
                 if kind == "video" and characteristics is not None:
@@ -144,6 +165,12 @@ class MediaUrlToolset:
                 "media_download_denied", "The media destination or redirect is denied by Run network policy."
             )
         except ProviderHttpError as error:
+            if error.code == "response_too_large" and audio_maximum is not None:
+                return tool_failure(
+                    "media_input_too_large",
+                    f"Audio exceeds the download limit of {audio_maximum:,} source bytes. {AUDIO_OVERSIZE_GUIDANCE}",
+                    retry_hint="request_change",
+                )
             return tool_failure(
                 "media_input_too_large" if error.code == "response_too_large" else error.code,
                 "The resource exceeds the media byte budget or has an invalid media response.",
@@ -166,7 +193,7 @@ class MediaUrlToolset:
         return await dispatch_media(
             ctx,
             request,
-            resolve=resolve_media_understanding,
+            resolve=lambda ctx, kind: audio_reader if kind == "audio" else resolve_media_understanding(ctx, kind),
             tool_id=MEDIA_URL_TOOL_ID,
             usage_source="media.url_understanding",
         )

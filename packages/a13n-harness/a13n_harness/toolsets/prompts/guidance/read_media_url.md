@@ -7,8 +7,9 @@
 <read-media-url-inline>
 - Direct HTTP(S) media resources are downloaded with bounded bytes; web pages containing media are not direct resources.
 - Native input is preferred when the current model supports the kind. Otherwise the configured understanding model returns text. Focused instructions apply to both paths.
-- Original images are limited to 100 MiB; audio and video to 16 MiB. Native videos also fit the current model's encoded-byte budget (10 MiB by default), individually and in aggregate per request.
+- Original images are limited to 100 MiB; audio and video to 16 MiB. Native audio and video also fit their respective encoded-byte budgets (10 MiB each by default), individually and in aggregate per request.
 - Oversized resources are rejected; no video compression, splitting, or frame extraction is performed. Image request preparation uses the receiving model's policy.
+- If audio exceeds the reported byte limit and shell or media tools are available, you can inspect its duration and trim, split, or re-encode smaller segments before reading again.
 </read-media-url-inline>
 
 <read-media-url-youtube>

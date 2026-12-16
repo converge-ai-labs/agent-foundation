@@ -48,29 +48,32 @@ it("persists local changes and follows local storage changes from another window
   }
 });
 
-it("only shows the setting in a standalone window and updates the switch live", () => {
-  const display = Object.assign(new EventTarget(), { matches: false });
-  vi.stubGlobal("matchMedia", (query: string) =>
-    query === "(display-mode: standalone)"
-      ? display
-      : Object.assign(new EventTarget(), { matches: false }),
-  );
-  render(
-    <MemoryRouter initialEntries={["/settings"]}>
-      <AppearanceProvider>
-        <LanguageProvider>
-          <PreferencesPage />
-        </LanguageProvider>
-      </AppearanceProvider>
-    </MemoryRouter>,
-  );
-  expect(screen.queryByRole("switch", { name: label })).toBeNull();
-  act(() => {
-    display.matches = true;
-    display.dispatchEvent(new Event("change"));
-  });
-  const setting = screen.getByRole("switch", { name: label });
-  expect(setting.getAttribute("aria-checked")).toBe("true");
-  act(() => setConfirmCloseInAppWindow(false));
-  expect(setting.getAttribute("aria-checked")).toBe("false");
-});
+it.each(["standalone", "window-controls-overlay"])(
+  "shows the setting in %s mode and updates the switch live",
+  (mode) => {
+    const display = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === `(display-mode: ${mode})`
+        ? display
+        : Object.assign(new EventTarget(), { matches: false }),
+    );
+    render(
+      <MemoryRouter initialEntries={["/settings"]}>
+        <AppearanceProvider>
+          <LanguageProvider>
+            <PreferencesPage />
+          </LanguageProvider>
+        </AppearanceProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole("switch", { name: label })).toBeNull();
+    act(() => {
+      display.matches = true;
+      display.dispatchEvent(new Event("change"));
+    });
+    const setting = screen.getByRole("switch", { name: label });
+    expect(setting.getAttribute("aria-checked")).toBe("true");
+    act(() => setConfirmCloseInAppWindow(false));
+    expect(setting.getAttribute("aria-checked")).toBe("false");
+  },
+);

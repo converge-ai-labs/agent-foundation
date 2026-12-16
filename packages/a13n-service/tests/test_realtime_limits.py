@@ -294,3 +294,94 @@ async def test_soft_budget_reads_charged_usage_and_seals_failed(
         }
         run = await runs_kit.get_run(service, ticket["run_id"])
         assert run["status"] == "failed" and run["failure"]["code"] == "usage_limit_exceeded"
+
+
+@pytest.mark.parametrize("priced", [False, True])
+async def test_periodic_budget_closes_live_after_recording_model_and_price(executing, runs_kit, monkeypatch, priced):
+    from decimal import Decimal
+
+    from a13n_service.resources.models.tables import ModelRow
+    from a13n_service.runs.tables import UsageRecordRow
+    from sqlalchemy import select
+
+    from .test_budgets import create_budget
+    from .test_models import price
+
+    provider = ScriptedRealtimeProvider()
+    monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+    voice = await create_voice_agent(executing, runs_kit)
+    url = f"{executing.api}/models/voice"
+    model = await executing.client.get(url)
+    policy = (
+        {"pricing": price("gpt-realtime-2.1")}
+        if priced
+        else {
+            "pricing_mode": "none",
+            "pricing": None,
+            "config": {"model_name": "fixture-unknown-realtime-model", "model_api": "openai.realtime"},
+        }
+    )
+    saved = await executing.client.patch(url, json=policy, headers={"If-Match": model.headers["etag"]})
+    assert saved.status_code == 200, saved.text
+    budget = await create_budget(
+        executing, metric="usd" if priced else "tokens", limit_amount="0.0002" if priced else 7
+    )
+    assert budget.status_code == 201, budget.text
+    async with _call(executing, voice) as (socket, ticket):
+        assert json.loads(await socket.recv())["type"] == "ready"
+        await socket.send('{"type":"text","text":"Hello"}')
+        assert await provider.connection.outgoing.get() == "Hello"
+        for event in (
+            OutputTranscript("Reply", is_final=True),
+            SessionUsage(RequestUsage(output_tokens=7)),
+            ResponseDone(),
+        ):
+            await provider.connection.incoming.put(event)
+        frames = [json.loads(frame) async for frame in socket]
+    assert {"type": "ending", "reason": "usage_limit_exceeded"} in frames
+    assert frames[-1]["status"] == "failed" and frames[-1]["reason"] == "usage_limit_exceeded"
+    async with short_session(executing.runtime.storage) as session:
+        fact = (
+            await session.scalars(
+                select(UsageRecordRow)
+                .filter_by(run_id=ticket["run_id"])
+                .where(UsageRecordRow.record["kind"].astext == "model")
+            )
+        ).one()
+        model_id = await session.scalar(select(ModelRow.id).filter_by(key="voice", workspace_id=fact.workspace_id))
+    assert fact.model_id is not None and fact.model_id == model_id
+    view = (await executing.client.get(f"{executing.api}/budgets/{budget.json()['id']}")).json()
+    assert Decimal(view["spent_amount"]) == (Decimal("0.00021") if priced else 7)
+    assert view["unpriced_requests"] == (0 if priced else 1), fact.record
+    blocked = await executing.client.post(f"{executing.api}/realtime/sessions", json={"agent_id": voice["id"]})
+    assert blocked.status_code == 409 and blocked.json()["error"]["details"]["reason"] == "budget_exceeded", (
+        blocked.text
+    )
+
+
+async def test_realtime_ticket_redemption_rechecks_periodic_budget(service, scripted_model, runs_kit):
+    from a13n_service.runs.claim import claim
+    from a13n_service.runs.usage import ingest_delta
+
+    from .test_budgets import create_budget, usage
+
+    voice = await create_voice_agent(service, runs_kit)
+    issued = await service.client.post(f"{service.api}/realtime/sessions", json={"agent_id": voice["id"]})
+    assert issued.status_code == 201, issued.text
+    ticket = issued.json()
+    agent = await runs_kit.create_agent(service, scripted_model)
+    await runs_kit.start_thread(service, agent, "usage producer")
+    [lease] = await claim(service.runtime, worker_id="test", worker_build="test", limit=1)
+    budget = await create_budget(service, metric="tokens", limit_amount=1)
+    assert budget.status_code == 201, budget.text
+    await ingest_delta(service.runtime.storage, lease.run_id, lease.attempt_id, usage("ticket-budget", 1), {})
+    # Redemption runs after the protocol upgrade and before any accepted frame or durable Run.
+    async with serve_http(service.app, lifespan="off") as url, asyncio.timeout(5):
+        async with connect(
+            url.replace("http://", "ws://", 1) + ticket["websocket_path"],
+            subprotocols=[ticket["subprotocol"], ticket["ticket"]],
+        ) as socket:
+            frame = json.loads(await socket.recv())
+            assert frame == {"type": "error", "code": "conflict", "message": "The workspace budget has been exceeded"}
+    async with short_session(service.runtime.storage) as session:
+        assert await session.get(RunRow, ticket["run_id"]) is None

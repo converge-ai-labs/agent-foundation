@@ -153,6 +153,8 @@ async def ingest_delta(
     attempt_id: str,
     delta: UsageDelta,
     calls: Mapping[str, ResolvedModel],
+    *,
+    default_model: ResolvedModel | None = None,
 ) -> None:
     """Commit changed contributions and their scope progress in one short transaction.
 
@@ -162,10 +164,10 @@ async def ingest_delta(
     cursor = _UsageCursor(**delta.scope.model_dump())
     payload = cursor.model_dump(mode="json")
     digest = hashlib.sha256(canonical_json([delta.model_dump(mode="json"), run_id, attempt_id])).hexdigest()
-    reports = []
-    for record in sorted(delta.records, key=lambda record: record.record_id):
-        model = calls.get(record.call_id or "") if isinstance(record, ModelUsageRecord) else None
-        reports.append(UsageReport(record, model.id if model else None, price_snapshot(model) if model else None))
+    reports = [
+        _attribute(record, calls, default_model)
+        for record in sorted(delta.records, key=lambda record: record.record_id)
+    ]
     async with transaction(storage) as session:
         # Keep checkpoint lock order. Late charges are deliberately not lease-fenced.
         run = (
@@ -303,13 +305,31 @@ class DeltaReporter:
     async def flush(self) -> None:
         async with self._lock:
             for key, delta in tuple(self._pending.items()):
-                await ingest_delta(self.storage, self.run_id, self.attempt_id, delta, self.buffer.calls)
+                await ingest_delta(
+                    self.storage,
+                    self.run_id,
+                    self.attempt_id,
+                    delta,
+                    self.buffer.calls,
+                    default_model=self.buffer.default_model,
+                )
                 self.buffer.ingested_records(delta.records)
                 del self._pending[key]
 
 
 def price_snapshot(model: ResolvedModel) -> dict[str, JsonValue] | None:
     return model.pricing.model_dump(mode="json") if model.pricing is not None else None
+
+
+def _attribute(
+    record: UsageRecord, calls: Mapping[str, ResolvedModel], default_model: ResolvedModel | None
+) -> UsageReport:
+    model = None
+    if isinstance(record, ModelUsageRecord):
+        model = calls.get(record.call_id or "")
+        if model is None and record.source == "live":
+            model = default_model
+    return UsageReport(record, model.id, price_snapshot(model)) if model is not None else UsageReport(record)
 
 
 class UsageBuffer:
@@ -319,8 +339,9 @@ class UsageBuffer:
     call check admitted to their models.
     """
 
-    def __init__(self, calls: Mapping[str, ResolvedModel]):
+    def __init__(self, calls: Mapping[str, ResolvedModel], *, default_model: ResolvedModel | None = None):
         self.calls = calls
+        self.default_model = default_model
         self.seen: set[str] = set()
         self._pending: list[UsageReport] = []
 
@@ -335,13 +356,7 @@ class UsageBuffer:
             if record.record_id in self.seen:
                 continue
             self.seen.add(record.record_id)
-            if isinstance(record, ModelUsageRecord):
-                # A charge is recorded even if its model cannot be told: unattributed, with an unknown price.
-                model = self.calls.get(record.call_id) if record.call_id is not None else None
-                model_id, price = (model.id, price_snapshot(model)) if model is not None else (None, None)
-                self._pending.append(UsageReport(record, model_id, price))
-            else:
-                self._pending.append(UsageReport(record))
+            self._pending.append(_attribute(record, self.calls, self.default_model))
 
     def pending(self) -> tuple[UsageReport, ...]:
         """Reports not yet ingested, oldest first."""

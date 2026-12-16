@@ -20,6 +20,8 @@ from a13n_service.infra.crypto import Envelope
 from a13n_service.infra.ids import ObjectId
 
 type LifecycleKind = Literal[
+    "budget.warning",
+    "budget.exceeded",
     "run.accepted",
     "run.running",
     "run.waiting",

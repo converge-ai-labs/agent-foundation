@@ -36,6 +36,7 @@ from a13n_service.resources.agents.tables import AgentRevisionRow, AgentRow
 from a13n_service.resources.assets.routes import router as assets_router
 from a13n_service.resources.assets.routes import storage_router
 from a13n_service.resources.assets.tables import AssetRow
+from a13n_service.resources.budgets.tables import BudgetRow
 from a13n_service.resources.connections.operations import recover_operations
 from a13n_service.resources.connections.routes import router as connections_router
 from a13n_service.resources.connections.tables import ConnectionRow
@@ -97,6 +98,8 @@ from a13n_service.runs.browsers.tables import (
     BrowserTabRow,
     ThreadBrowserRow,
 )
+from a13n_service.runs.budgets.sweeps import evaluate_budgets, prune_budget_usage
+from a13n_service.runs.budgets.tables import BudgetAlertRow, BudgetUsageRow
 from a13n_service.runs.checkpoints import CLEANUP, clean
 from a13n_service.runs.children import child_results
 from a13n_service.runs.cloudflare.reconcile import sweep as cloudflare_deployment_sweep
@@ -209,6 +212,7 @@ from a13n_service.tenancy.tables import (
     TokenRow,
     WorkspaceRow,
 )
+from a13n_service.usage.budgets import router as budgets_router
 from a13n_service.usage.routes import router as usage_router
 
 # Background work needs the assembled runtime, so a distribution lists factories.
@@ -442,6 +446,16 @@ def _purge_outbox(runtime: Runtime) -> Sweep:
     )
 
 
+def _evaluate_budgets(runtime: Runtime) -> Sweep:
+    return Sweep(
+        "evaluate_budgets", runtime.settings.control.scan_seconds, partial(evaluate_budgets, runtime), timeout=60
+    )
+
+
+def _prune_budget_usage(runtime: Runtime) -> Sweep:
+    return Sweep("prune_budget_usage", 3600, partial(prune_budget_usage, runtime), timeout=60)
+
+
 OSS = Distribution(
     platform_tools=(platform_catalog,),
     name="oss",
@@ -539,6 +553,9 @@ OSS = Distribution(
         CompactionRow,
         ModelDispatchRow,
         UsageRecordRow,
+        BudgetRow,
+        BudgetUsageRow,
+        BudgetAlertRow,
     ),
     routers=(
         tenancy_router,
@@ -565,6 +582,7 @@ OSS = Distribution(
         runs_router,
         tool_executions_router,
         usage_router,
+        budgets_router,
         traces_router,
         findings_router,
         environment_templates_router,
@@ -584,6 +602,8 @@ OSS = Distribution(
     ),
     migrations=(Path(__file__).parent / "migrations" / "versions",),
     sweeps=(
+        _evaluate_budgets,
+        _prune_budget_usage,
         schedule_sweep,
         _advance_threads,
         organization_sweep,

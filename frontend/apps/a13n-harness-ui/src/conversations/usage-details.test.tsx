@@ -2,7 +2,9 @@
 import { afterEach, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { DebugProvider } from "../shell/debug";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import type { Schema } from "../transport/client";
+import { GuestAccessContext } from "../transport/context";
 import { ContextDetails, UsageDetails } from "./usage-details";
 
 afterEach(() => {
@@ -50,6 +52,53 @@ const usage: Schema<"ThreadUsageView"> = {
   recent_runs: [],
   other_runs: zero,
 };
+
+it("opens analytics in the Router with the current Thread filter", () => {
+  function Analytics() {
+    return (
+      <h1>
+        Usage for {new URLSearchParams(useLocation().search).get("thread_id")}
+      </h1>
+    );
+  }
+  render(
+    <MemoryRouter initialEntries={["/threads/one"]}>
+      <Routes>
+        <Route path="/threads/one" element={<UsageDetails usage={usage} />} />
+        <Route path="/usage" element={<Analytics />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole("link", { name: "Open analytics" }));
+  expect(screen.getByRole("heading", { name: "Usage for one" })).toBeTruthy();
+});
+
+it("does not offer owner analytics in a shared Thread", () => {
+  render(
+    <MemoryRouter
+      basename="/share/share-a"
+      initialEntries={["/share/share-a/threads/one"]}
+    >
+      <GuestAccessContext
+        value={{
+          title: null,
+          grant: {
+            share_id: "share-a",
+            target_id: "one",
+            scope: "thread",
+            permission: "view",
+            created_at: "2026-10-19",
+            expires_at: "2026-10-20",
+          },
+        }}
+      >
+        <UsageDetails usage={usage} />
+      </GuestAccessContext>
+    </MemoryRouter>,
+  );
+  expect(screen.getByText("Model cost - USD")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Open analytics" })).toBeNull();
+});
 
 function number(label: string) {
   return screen.getAllByText(label, { selector: "dt" })[0].nextElementSibling!

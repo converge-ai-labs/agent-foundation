@@ -71,7 +71,9 @@ capabilities:
     configuration: {}
 ```
 
-在 Model 的 `model_characteristics` 中统一设置上下文预算，参见 [Model 预算](models-and-authentication.md)。这些 Capability 从预算派生常规默认值。需要单独覆盖时，在相应 Capability 的 `configuration` 中配置 `runtime_context.context_window_tokens`、`handoff.summary_reminder_tokens` 或 `compaction.trigger_tokens`。显式值优先。
+在 Model 的 `model_characteristics` 中统一设置上下文预算，参见[模型预算](models-and-authentication.md)。用 `runtime_context.configuration.context_window_tokens` 覆盖向智能体报告的预算，用 `compaction.configuration.trigger_tokens` 覆盖历史压缩的触发阈值。
+
+`handoff.configuration` 有两项提醒设置。`summary_reminder_tokens` 设置工具结果返回后触发提醒的 token 数（`0` 表示每批都提醒，`null` 表示关闭）。`new_task_summary_reminder_threshold` 可覆盖[实例的新任务摘要阈值](webui.md#organize-projects-and-work-in-a-conversation)，例如填 `0.75`；设为 `null` 可关闭该智能体的新任务提醒。设置 `include_summary_reminder: false` 可关闭两种提醒，同时保留 `summarize` 工具。
 
 ### 重复动作循环
 

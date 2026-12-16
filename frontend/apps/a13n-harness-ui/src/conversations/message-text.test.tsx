@@ -16,6 +16,7 @@ import {
 } from "../transport/context";
 import { renderDiagram } from "a13n-ui/mermaid-render";
 import { OpenHostFile } from "./tool-call";
+import { OpenHostChanges } from "../native/workspace-links";
 const highlights = vi.hoisted(() => vi.fn());
 vi.mock("lowlight", async (importOriginal) => {
   const actual = await importOriginal<typeof import("lowlight")>();
@@ -150,7 +151,7 @@ it("opens same-instance Host file links in the workbench and leaves external lin
     <OpenHostFile value={open}>
       <MessageText
         text={
-          "[Open report](/threads/thread-a?native=files&native_path=%2Ftmp%2Freport.md) [Website](https://example.com/?native=files&native_path=%2Ftmp%2Fother.md)"
+          "[Open report](?native=files&native_path=%2Ftmp%2Freport.md) [Website](https://example.com/?native=files&native_path=%2Ftmp%2Fother.md)"
         }
       />
     </OpenHostFile>,
@@ -161,6 +162,135 @@ it("opens same-instance Host file links in the workbench and leaves external lin
   expect(open).toHaveBeenCalledWith("/tmp/report.md", undefined);
   const website = screen.getByRole("link", { name: "Website" });
   expect(website.getAttribute("target")).toBe("_blank");
+});
+
+it("opens same-workbench Changes and selected diffs only on unmodified clicks", () => {
+  const open = vi.fn();
+  render(
+    <MemoryRouter initialEntries={["/threads/thread-a"]}>
+      <OpenHostChanges value={open}>
+        <MessageText
+          text={
+            "[Changes](/threads/thread-a?native=changes&native_path=%2Ftmp%2Frepo) [Diff](?native=changes&native_path=%2Ftmp%2Frepo&diff_path=reviewed.txt&comparison=staged)"
+          }
+        />
+      </OpenHostChanges>
+    </MemoryRouter>,
+  );
+  const changes = screen.getByRole("link", { name: "Changes" });
+  for (const modifier of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) {
+    expect(fireEvent.click(changes, { [modifier]: true })).toBe(true);
+  }
+  expect(fireEvent.click(changes, { button: 1 })).toBe(true);
+  expect(open).not.toHaveBeenCalled();
+  expect(fireEvent.click(changes)).toBe(false);
+  expect(open).toHaveBeenLastCalledWith({ path: "/tmp/repo" });
+  expect(fireEvent.click(screen.getByRole("link", { name: "Diff" }))).toBe(
+    false,
+  );
+  expect(open).toHaveBeenLastCalledWith({
+    path: "/tmp/repo",
+    diffPath: "reviewed.txt",
+    comparison: "staged",
+  });
+});
+
+it("navigates owner Markdown links in the Router and keeps external links separate", () => {
+  const open = vi.fn();
+  function CurrentRoute() {
+    const { pathname, search } = useLocation();
+    return <output aria-label="Active route">{pathname + search}</output>;
+  }
+  render(
+    <MemoryRouter initialEntries={["/threads/thread-a"]}>
+      <OpenHostChanges value={open}>
+        <MessageText
+          text={[
+            "[Thread](/threads/thread-b) [Settings](/settings/appearance)",
+            "[Changes](/threads/thread-c?native=changes&native_path=%2Ftmp%2Frepo)",
+            "[API](/api/status) [Outside](https://example.com/settings)",
+          ].join("\n\n")}
+        />
+      </OpenHostChanges>
+      <CurrentRoute />
+    </MemoryRouter>,
+  );
+  const route = screen.getByLabelText("Active route");
+  const thread = screen.getByRole("link", { name: "Thread" });
+  expect(fireEvent.click(thread, { ctrlKey: true })).toBe(true);
+  expect(route.textContent).toBe("/threads/thread-a");
+  fireEvent.click(thread);
+  expect(route.textContent).toBe("/threads/thread-b");
+  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+  expect(route.textContent).toBe("/settings/appearance");
+  fireEvent.click(screen.getByRole("link", { name: "Changes" }));
+  expect(route.textContent).toBe(
+    "/threads/thread-c?native=changes&native_path=%2Ftmp%2Frepo",
+  );
+  expect(open).not.toHaveBeenCalled();
+  for (const name of ["API", "Outside"]) {
+    const link = screen.getByRole("link", { name });
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  }
+});
+
+it("preserves a new-chat project's local file URLs and navigates to a different project", () => {
+  const open = vi.fn();
+  function CurrentProject() {
+    return (
+      <output aria-label="Active project">
+        {new URLSearchParams(useLocation().search).get("project")}
+      </output>
+    );
+  }
+  render(
+    <MemoryRouter initialEntries={["/new?project=one"]}>
+      <OpenHostChanges value={open}>
+        <MessageText text="[Local report](file:///repo/report.md) [Other changes](/new?project=two&native=changes&native_path=%2Frepo)" />
+      </OpenHostChanges>
+      <CurrentProject />
+    </MemoryRouter>,
+  );
+  expect(
+    screen.getByRole("link", { name: "Local report" }).getAttribute("href"),
+  ).toBe("/new?native=files&native_path=%2Frepo%2Freport.md&project=one");
+  fireEvent.click(screen.getByRole("link", { name: "Other changes" }));
+  expect(screen.getByLabelText("Active project").textContent).toBe("two");
+  expect(open).not.toHaveBeenCalled();
+});
+
+it.each(["/apps/test-app/page", "/threads/thread-a/"])(
+  "opens relative file links inside the existing %s workspace",
+  (pathname) => {
+    const open = vi.fn();
+    render(
+      <MemoryRouter initialEntries={[pathname]}>
+        <OpenHostFile value={open}>
+          <MessageText
+            text="[Sibling](sibling.md)"
+            basePath="/repo/report.md"
+          />
+        </OpenHostFile>
+      </MemoryRouter>,
+    );
+    const sibling = screen.getByRole("link", { name: "Sibling" });
+    expect(sibling.getAttribute("href")).toBe(
+      `${pathname}?native=files&native_path=%2Frepo%2Fsibling.md`,
+    );
+    fireEvent.click(sibling);
+    expect(open).toHaveBeenCalledExactlyOnceWith("/repo/sibling.md", undefined);
+  },
+);
+
+it("renders a same-window owner anchor when no Router is present", () => {
+  render(
+    <MessageText text="[Inbox](/inbox) [File](/threads/thread-a?native=files&native_path=%2Ftmp%2Freport.md)" />,
+  );
+  for (const name of ["Inbox", "File"])
+    expect(
+      screen.getByRole("link", { name }).getAttribute("target"),
+    ).toBeNull();
 });
 
 it("renders stripped and malformed destinations as text without repairing them into Host paths", () => {
@@ -413,7 +543,7 @@ it("navigates only to known shared Threads and scrolls to headings within the sa
               text={[
                 "[Other Thread](/threads/thread%2Dtwo) [First Thread](/share/share-one/threads/thread-one)",
                 "[Other share](/share/share-other/threads/thread-one) [Unknown Thread](/threads/unknown)",
-                "[Changes](/threads/thread-one?native=changes) [Fragment](/threads/thread-one#part)",
+                "[Changes](/threads/thread-one?native=changes&native_path=%2Ftmp%2Frepo) [Fragment](/threads/thread-one#part)",
                 "[Bad segment](/threads/thread%2Fone) [Bad escape](/threads/thread%XXone) [Owner](/settings)",
                 "[Local file](file:///tmp/report.md) [Heading](#some-findings) [Line](#L10) [Absent](#missing)",
                 "## Some findings\n\n## L10",

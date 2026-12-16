@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="attention-stage" viewBox="0 0 760 440" font-family="monospace" font-size="11" role="img" aria-label="A Coordinator routes design, execution and review to independent workers and sends corrections back to the same worktree.">
+  <text class="pt" x="16" y="21">COORDINATOR / WORKERS</text>
+  <text class="pt" x="332" y="21">REPOSITORY</text>
+  <text class="pt" x="744" y="21" text-anchor="end">agent-foundation</text>
+  <path class="pf" stroke="silver" fill="none" d="M16 32H744"/>
+  <g stroke="silver" fill="none" class="pf">
+    <rect x="42" y="50" width="208" height="76" rx="4"/>
+    <rect x="42" y="140" width="208" height="56" rx="4"/>
+    <rect x="42" y="208" width="208" height="56" rx="4"/>
+    <rect x="42" y="276" width="208" height="58" rx="4"/>
+    <rect x="332" y="50" width="412" height="76" rx="4"/>
+    <rect x="332" y="140" width="412" height="194" rx="4"/>
+    <path d="M332 177H744M351 194V311M351 198H367M351 236H367M351 274H367M351 312H367"/>
+    <path d="M42 88H12V305H42M22 88V236H42M32 88V168H42"/>
+  </g>
+  <g data-cues="1 2 4">
+    <rect class="band" fill="lavender" x="42" y="50" width="208" height="76" rx="4"/>
+    <path class="pa" stroke="slateblue" d="M42 62V114"/>
+    <path class="band" fill="lavender" d="M250 85L332 56V120L250 91Z"/>
+    <path class="pa thin" stroke="slateblue" d="M250 88H332"/>
+    <circle class="fa" fill="slateblue" cx="332" cy="88" r="3"/>
+  </g>
+  <circle class="fa" fill="slateblue" cx="42" cy="88" r="4"/>
+  <text class="pt ink" x="54" y="73">Gemini 4 Carbon</text>
+  <text class="pt acc" x="54" y="93">Coordinator · auto-followup</text>
+  <path class="pa thick" stroke="slateblue" stroke-width="4" d="M56 109H150"/>
+  <path class="fi" data-cues="22 3 4" d="M160 105h8v8h-8zM173 105h8v8h-8z"/>
+  <path class="fi" data-cues="42" d="M186 105h8v8h-8zM199 105h8v8h-8zM212 105h8v8h-8z"/>
+  <g data-cues="11 12 2 4">
+    <rect class="band" fill="lavender" x="346" y="90" width="384" height="24" rx="2"/>
+    <path class="pa thin" stroke="slateblue" fill="none" d="M350 102H360M355 97V107"/>
+  </g>
+  <text class="pt ink" x="350" y="74">origin/main · protected</text>
+  <text class="pt acc" x="726" y="74" text-anchor="end">0 dirty files</text>
+  <text class="pt ink" x="368" y="106">spec/ · DEVELOPMENT.md · CONTRIBUTING.md</text>
+  <g data-cues="12 2">
+    <path class="pa thin" fill="none" stroke="slateblue" d="M42 88H32V168H42M37 163L42 168L37 173"/>
+    <rect class="band" fill="lavender" x="42" y="140" width="208" height="56"/>
+    <path class="band" fill="lavender" d="M250 165L332 91V115L250 171Z"/>
+    <path class="pa thin" fill="none" stroke="slateblue" d="M250 168L332 103"/>
+    <circle class="fa" fill="slateblue" cx="332" cy="103" r="3"/>
+  </g>
+  <g data-cues="21 22">
+    <path class="pa thin" stroke="slateblue" fill="none" d="M250 168L332 198"/>
+    <circle class="fa" fill="slateblue" cx="332" cy="198" r="3"/>
+  </g>
+  <text class="pt ink" x="54" y="162">GPT-6.3 Astra · Pair Design</text>
+  <path class="pa thick" stroke="slateblue" stroke-width="4" d="M56 180H122"/>
+  <g data-cues="40 42">
+    <path class="pa thin" fill="none" stroke="slateblue" d="M42 88H22V236H42M37 231L42 236L37 241"/>
+    <rect class="band" fill="lavender" x="42" y="208" width="208" height="56"/>
+    <path class="band" fill="lavender" d="M250 233L332 298V326L250 239Z"/>
+    <path class="pa thin" stroke="slateblue" fill="none" d="M250 236L332 312"/>
+    <circle class="fa" fill="slateblue" cx="332" cy="312" r="3"/>
+    <path class="fi" d="M135 244h8v8h-8zM148 244h8v8h-8zM161 244h8v8h-8z"/>
+  </g>
+  <text class="pt ink" x="54" y="230">GPT-6.3 Astra · Fresh Review</text>
+  <path class="pa thick" stroke="slateblue" stroke-width="4" d="M56 248H122"/>
+  <g data-cues="3 41">
+    <path class="pa thin" fill="none" stroke="slateblue" d="M42 88H12V305H42M37 300L42 305L37 310"/>
+    <rect class="band" fill="lavender" x="42" y="276" width="208" height="58"/>
+    <path class="band" fill="lavender" d="M250 302L332 184V326L250 308Z"/>
+    <path class="pa thin" stroke="slateblue" fill="none" d="M250 305L332 255"/>
+    <circle class="fa" fill="slateblue" cx="332" cy="255" r="3"/>
+  </g>
+  <text class="pt ink" x="54" y="298">GPT-6.2 Sol · Worktree</text>
+  <path class="pa thick" stroke="slateblue" stroke-width="4" d="M56 317H96"/>
+  <g fill="none" stroke="gray" stroke-width="3">
+    <path class="pf thick" data-cues="3 4" d="M109 311V323M116 311V323M123 311V323M130 311V323"/>
+    <path class="pf thick" data-cues="31 32 4" d="M137 311V323M144 311V323M151 311V323M158 311V323"/>
+    <path class="pf thick" data-cues="32 4" d="M165 311V323M172 311V323M179 311V323M186 311V323"/>
+  </g>
+  <path class="fi" data-cues="32 4" d="M199 313h8v8h-8zM212 313h8v8h-8z"/>
+  <text class="pt ink" x="350" y="163">.worktrees/envd-screen-stream · isolated</text>
+  <g data-cues="21 22 30 31 32 41 42">
+    <rect class="band" fill="lavender" x="367" y="185" width="363" height="26" rx="2"/>
+    <path class="pa" stroke="slateblue" d="M367 186V210"/>
+  </g>
+  <g data-cues="30 31 32 41">
+    <rect class="band" fill="lavender" x="367" y="223" width="363" height="26" rx="2"/>
+    <path class="pa" stroke="slateblue" d="M367 224V248"/>
+  </g>
+  <g data-cues="31 32 41">
+    <rect class="band" fill="lavender" x="367" y="261" width="363" height="26" rx="2"/>
+    <path class="pa" stroke="slateblue" d="M367 262V286"/>
+  </g>
+  <g data-cues="32 4">
+    <rect class="band" fill="lavender" x="367" y="299" width="363" height="26" rx="2"/>
+    <path class="pa" stroke="slateblue" d="M367 300V324"/>
+  </g>
+  <text class="pt ink" x="379" y="202">proto/a13n-envd/eip/v1</text>
+  <text class="pt acc" x="719" y="202" text-anchor="end">open_screen_stream</text>
+  <text class="pt ink" x="379" y="240">crates/a13n-envd</text>
+  <text class="pt" x="719" y="240" text-anchor="end">screen.rs</text>
+  <text class="pt ink" x="379" y="278">packages/a13n-envd-client</text>
+  <text class="pt" x="719" y="278" text-anchor="end">screen_stream.py</text>
+  <text class="pt ink" x="379" y="316">tests/eip</text>
+  <text class="pt" x="719" y="316" text-anchor="end">test_screen_stream.py</text>
+  <g data-cues="32 40 41" class="pt acc" fill="slateblue">
+    <text x="628" y="240">??</text><text x="583" y="278">??</text><text x="549" y="316">??</text>
+  </g>
+  <g class="rework" data-cues="41">
+    <path class="pa return-path" fill="none" stroke="slateblue" pathLength="1" d="M345 384C345 348 292 366 292 326Q292 302 264 302H251"/>
+    <path class="pa" fill="none" stroke="slateblue" d="M259 295L251 302L259 309"/>
+    <text class="pt acc" fill="slateblue" x="182" y="361">auto-rework</text>
+  </g>
+  <path class="pf" stroke="silver" d="M20 384H740"/>
+  <g class="pf" stroke="silver">
+    <circle fill="var(--paper, #fbfbfd)" cx="20" cy="384" r="3"/>
+    <circle fill="var(--paper, #fbfbfd)" cx="176" cy="384" r="3"/>
+    <circle fill="var(--paper, #fbfbfd)" cx="345" cy="384" r="3"/>
+    <circle fill="var(--paper, #fbfbfd)" cx="610" cy="384" r="3"/>
+  </g>
+  <g data-cues="12 2 3 4">
+    <circle class="fa" fill="slateblue" cx="20" cy="384" r="4"/>
+  </g>
+  <g data-cues="22 3 4">
+    <path class="pa" stroke="slateblue" d="M20 384H176"/>
+    <circle class="fa" fill="slateblue" cx="176" cy="384" r="4"/>
+  </g>
+  <g data-cues="32 4">
+    <path class="pa" stroke="slateblue" d="M176 384H345"/>
+    <circle class="fa" fill="slateblue" cx="345" cy="384" r="4"/>
+  </g>
+  <g data-cues="42">
+    <path class="pa" stroke="slateblue" fill="none" d="M345 384H740M734 378L740 384L734 390"/>
+    <circle class="fa" fill="slateblue" cx="610" cy="384" r="4"/>
+  </g>
+  <text class="pt ink" x="16" y="412">01 Brief</text>
+  <text class="pt ink" x="172" y="412">02 Contract</text>
+  <text class="pt ink" x="341" y="412">03 Candidate (status+diff+??)</text>
+  <text class="pt ink" x="606" y="412">04 Converged PR</text>
+</svg>

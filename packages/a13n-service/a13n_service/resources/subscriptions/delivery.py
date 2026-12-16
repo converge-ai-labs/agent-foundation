@@ -51,9 +51,9 @@ class Subject:
     """The identities available on a lifecycle event for subscription filtering."""
 
     workspace_id: str
-    agent_id: str
-    session_id: str
-    thread_id: str | None
+    agent_id: str | None = None
+    session_id: str | None = None
+    thread_id: str | None = None
     schedule_id: str | None = None
 
 

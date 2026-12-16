@@ -9,6 +9,8 @@ from typing import Any
 
 from pydantic_ai.messages import BinaryContent
 
+from a13n_harness.media_types import base64_encoded_bytes
+
 
 class JsonLimitExceeded(ValueError):
     pass
@@ -61,7 +63,7 @@ def bounded_json_size(value: Any, limit: int, *, allow_binary: bool = False) -> 
                 raise ValueError("CodeAct numbers must be finite")
             increment = len(json.dumps(item))
         elif isinstance(item, BinaryContent) and allow_binary:
-            increment = 4 * ((len(item.data) + 2) // 3) + 256
+            increment = base64_encoded_bytes(len(item.data)) + 256
         elif isinstance(item, Mapping | list | tuple):
             identity = id(item)
             if identity in active:

@@ -17,6 +17,7 @@ import { useTransport } from "./transport/context";
 import { result } from "./transport/client";
 import { useConnectivity } from "./shell/connection";
 import { VoiceSession } from "./voice-session";
+import layout from "./shell/workbench.module.css";
 import styles from "./voice.module.css";
 
 const VoiceContext = createContext<VoiceSession | null>(null);
@@ -136,6 +137,11 @@ export function VoicePage() {
         : t("Ready when you are");
   return (
     <main className={styles.page} id="main-content">
+      <div
+        aria-hidden="true"
+        data-window-drag=""
+        className={layout.titlebarStrip}
+      />
       <header className={styles.header}>
         <Link to="/">
           <ArrowLeft size={17} /> {t("Workspace")}

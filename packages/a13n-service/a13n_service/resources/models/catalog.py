@@ -7,23 +7,28 @@ endpoint policy, so a cancelled read never aborts one. A failed refresh keeps th
 is retried for a read at least `RETRY_SECONDS` later.
 """
 
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from time import monotonic
 
 import anyio
-from a13n_harness import model_catalog_updates
-from a13n_harness.model_catalog import get_official_model_catalog
+from a13n_harness import ModelCapability, model_catalog_updates
+from a13n_harness.model_catalog import OfficialModelCatalog, get_official_model_catalog
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_harness.providers.model.apis import MODEL_APIS
+from a13n_harness.providers.model.aws_bedrock import catalog_api_profile
 from a13n_harness.providers.model.definition import ModelProviderDefinition
+from a13n_harness.providers.model.openrouter import supports_catalog_audio
 from a13n_harness.spec import HarnessModelCharacteristics
 from a13n_logging import exception_details, get_logger
 from anyio import to_thread
+from pydantic_ai.exceptions import UserError
 
 from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.outbound import open_http
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.models.models_dev import parse_catalog
-from a13n_service.resources.models.schemas import ModelCatalog
+from a13n_service.resources.models.schemas import CatalogModel, ModelCatalog
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal
 from a13n_service.tenancy.provider_access import organization_policy, provider_available
@@ -69,23 +74,72 @@ async def read_scoped_catalog(
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
         selection = await organization_policy(session, scope.organization_id)
-    channels = catalog_channels(
-        definition
-        for definition in registry.models.values()
-        if provider_available(registry, "model", definition.type, selection)
-    )
+    channels: dict[str, list[ModelProviderDefinition]] = defaultdict(list)
+    for definition in registry.models.values():
+        if provider_available(registry, "model", definition.type, selection):
+            for channel in definition.catalog_providers:
+                channels[channel].append(definition)
     snapshot = await catalog.read()
-    return snapshot.model_copy(
-        update={
-            "items": [
-                item
-                for item in snapshot.items
-                if item.ref.provider in channels
-                and (provider is None or item.ref.provider == provider)
-                and (model is None or item.ref.model == model)
-            ]
-        }
-    )
+
+    def project() -> ModelCatalog:
+        official = get_official_model_catalog()
+        items = []
+        for entry in snapshot.items:
+            channel, name = entry.ref.provider, entry.ref.model
+            if channel not in channels or (provider is not None and channel != provider):
+                continue
+            if model is not None and name != model:
+                continue
+            item = _with_official_characteristics(official, entry)
+            if item.model_api is None:
+                facts = _narrow_provider_characteristics(item.characteristics, name, channels[channel])
+                if facts is not item.characteristics:
+                    item = item.model_copy(update={"characteristics": facts})
+            items.append(item)
+        return snapshot.model_copy(update={"items": items})
+
+    return await to_thread.run_sync(project)
+
+
+def _narrow_provider_characteristics(
+    characteristics: HarnessModelCharacteristics, model_name: str, definitions: Iterable[ModelProviderDefinition]
+) -> HarnessModelCharacteristics:
+    """Keep each declared media default if any applicable ordinary calling API accepts it."""
+    audio, video = ModelCapability.AUDIO_UNDERSTANDING, ModelCapability.VIDEO_UNDERSTANDING
+    unsupported = characteristics.capabilities & {audio, video}
+    if not unsupported:
+        return characteristics
+    for definition in definitions:
+        if definition.type == "openrouter" and "/" not in model_name:
+            continue
+        try:
+            provider_profile = definition.model_profile(model_name) if definition.model_profile is not None else None
+        except UserError:
+            # Provider profiles can reject an ID shared by another definition on this channel.
+            continue
+        for api in definition.supported_model_apis:
+            transport = MODEL_APIS.get(api)
+            if transport is None:
+                continue
+            api_profile = provider_profile
+            if definition.type == "aws_bedrock":
+                api_profile = catalog_api_profile(model_name, api)
+                if api_profile is None:
+                    continue
+            profile = transport.transport_media_profile({}, provider_profile=api_profile)
+            if (
+                audio in unsupported
+                and profile.get("supports_audio_file_input") is not False
+                and profile.get("supported_audio_media_types") != frozenset()
+                and definition.type != "cloudflare_ai_gateway"
+                and (definition.type != "openrouter" or supports_catalog_audio(model_name))
+            ):
+                unsupported -= {audio}
+            if profile.get("supports_video_input") is not False:
+                unsupported -= {video}
+            if not unsupported:
+                return characteristics
+    return characteristics.model_copy(update={"capabilities": characteristics.capabilities - unsupported})
 
 
 def model_characteristics(
@@ -106,23 +160,34 @@ def model_characteristics(
         ),
         None,
     )
-    # A later declared live channel still outranks an earlier official-only fallback.
-    for channel in (entry.ref.provider,) if entry is not None else channels:
-        official_channel = {
-            "google": "google-gla",
-            "xai": "grok",
-            "x-ai": "grok",
-            "fireworks-ai": "fireworks",
-            "togetherai": "together",
-        }.get(channel, channel)
-        bundled = official.get(f"{official_channel}:{model}")
-        if entry is None and bundled is None:
-            continue
-        facts = bundled.characteristics.model_dump(exclude_unset=True) if bundled is not None else {}
-        if entry is not None:
-            facts.update(entry.characteristics.model_dump(exclude_unset=True, exclude_none=True))
-        return HarnessModelCharacteristics.model_validate(facts)
+    if entry is not None:
+        # A later declared live channel still outranks an earlier official-only fallback.
+        return _with_official_characteristics(official, entry).characteristics
+    for channel in channels:
+        if (bundled := official.get(f"{_official_channel(channel)}:{model}")) is not None:
+            return bundled.characteristics
     return None
+
+
+def _official_channel(channel: str) -> str:
+    return {
+        "google": "google-gla",
+        "google-vertex": "google-gla",
+        "xai": "grok",
+        "x-ai": "grok",
+        "fireworks-ai": "fireworks",
+        "togetherai": "together",
+    }.get(channel, channel)
+
+
+def _with_official_characteristics(official: OfficialModelCatalog, entry: CatalogModel) -> CatalogModel:
+    channel, model = entry.ref.provider, entry.ref.model
+    bundled = official.get(f"{_official_channel(channel)}:{model}")
+    if bundled is None:
+        return entry
+    facts = bundled.characteristics.model_dump(exclude_unset=True)
+    facts.update(entry.characteristics.model_dump(exclude_unset=True, exclude_none=True))
+    return entry.model_copy(update={"characteristics": HarnessModelCharacteristics.model_validate(facts)})
 
 
 class ModelsDevCatalog:
@@ -165,13 +230,19 @@ class ModelsDevCatalog:
         )
 
     async def characteristics(
-        self, channels: tuple[str, ...], models: tuple[str, ...]
+        self, definition: ModelProviderDefinition, models: tuple[str, ...]
     ) -> dict[str, HarnessModelCharacteristics | None]:
         """Enrich discovered IDs from the current snapshot without waiting for network I/O."""
         snapshot = await self.read(wait=False)
 
         def resolve() -> dict[str, HarnessModelCharacteristics | None]:
-            return {model: model_characteristics(channels, model, snapshot) for model in models}
+            result: dict[str, HarnessModelCharacteristics | None] = {}
+            for model in models:
+                facts = model_characteristics(definition.catalog_providers, model, snapshot)
+                result[model] = (
+                    _narrow_provider_characteristics(facts, model, (definition,)) if facts is not None else None
+                )
+            return result
 
         # The bundled fallback lazily reads YAML and builds the pricing snapshot.
         return await to_thread.run_sync(resolve)

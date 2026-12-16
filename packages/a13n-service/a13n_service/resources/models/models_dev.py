@@ -18,6 +18,7 @@ from a13n_service.resources.models.schemas import CatalogModel, CatalogRef, Mode
 RELEASED_SINCE = date(2026, 4, 23)
 MAX_PROVIDERS = 1000
 MAX_MODELS = 50_000
+_TRANSCRIPTION_ID = re.compile(r"(?:^|[/_.-])(?:transcribe|transcription|whisper)(?:$|[/_.-])", re.IGNORECASE)
 UNSUPPORTED_PRICING = "Unsupported catalog pricing; configure prices manually"
 # models.dev prices, in USD per million tokens, by the genai-prices key a pricing entry states them under.
 _PRICE_KEYS = {
@@ -94,7 +95,7 @@ def _catalog_model(
             api = "xai.realtime"
         if api is None:
             return None
-    elif "text" not in modalities["output"]:
+    elif "text" not in modalities["output"] or _TRANSCRIPTION_ID.search(model):
         return None
     identity, name = _identity(channel, model, value.get("name", model), identities)
     pricing, warning = _pricing(value.get("cost"), channel, model, value.get("last_updated") or value["release_date"])

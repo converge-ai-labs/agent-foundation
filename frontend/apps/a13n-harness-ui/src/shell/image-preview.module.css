@@ -14,7 +14,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: calc(12px + env(safe-area-inset-top))
+  padding: calc(
+      12px + max(env(safe-area-inset-top, 0px), var(--overlay-bottom, 0px))
+    )
     max(16px, env(safe-area-inset-right)) 12px
     max(24px, env(safe-area-inset-left));
   border-bottom: 1px solid var(--a13n-border);

@@ -4,7 +4,7 @@ from typing import Protocol
 
 import httpx2
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
-from a13n_harness.providers.model.definition import ProviderOperationError
+from a13n_harness.providers.model.definition import ModelProviderDefinition, ProviderOperationError
 from a13n_harness.spec import HarnessModelCharacteristics
 from anyio import fail_after
 
@@ -26,7 +26,7 @@ class ModelMetadata(Protocol):
     """Nonblocking metadata enrichment, independent of the catalog implementation."""
 
     async def characteristics(
-        self, channels: tuple[str, ...], models: tuple[str, ...]
+        self, definition: ModelProviderDefinition, models: tuple[str, ...]
     ) -> dict[str, HarnessModelCharacteristics | None]: ...
 
 
@@ -77,7 +77,7 @@ async def discover_models(
             "unavailable", "Provider model discovery failed; retry or enter a model ID manually"
         ) from None
     # Metadata availability must never delay or replace authenticated choices.
-    metadata = await catalog.characteristics(definition.catalog_providers, tuple(model.model_name for model in models))
+    metadata = await catalog.characteristics(definition, tuple(model.model_name for model in models))
     return [
         ProviderModel(
             slug=model.model_name,

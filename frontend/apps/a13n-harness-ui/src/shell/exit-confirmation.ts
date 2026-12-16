@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from "react";
-import { isStandalone } from "../page-lifecycle";
 import {
   preferenceStorageKey,
   readPreference,
@@ -46,14 +45,4 @@ export function useConfirmCloseInAppWindow() {
     subscribeConfirmCloseInAppWindow,
     getConfirmCloseInAppWindow,
   );
-}
-
-function subscribeStandalone(listener: () => void) {
-  const display = window.matchMedia?.("(display-mode: standalone)");
-  display?.addEventListener?.("change", listener);
-  return () => display?.removeEventListener?.("change", listener);
-}
-
-export function useStandalone() {
-  return useSyncExternalStore(subscribeStandalone, isStandalone);
 }

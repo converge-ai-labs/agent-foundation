@@ -23,9 +23,13 @@ from a13n_harness import FileUnderstandingPolicy, ModelCapability
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.image_formats import SUPPORTED_RASTER_IMAGE_MEDIA_TYPES
-from a13n_harness.media_profile import apply_media_profile, reader_supports_media
-from a13n_harness.media_types import NativeInputMediaKind, is_text_media_type
-from a13n_harness.providers.model.apis import MODEL_APIS
+from a13n_harness.media_profile import explicitly_unsupported, reader_supports_media
+from a13n_harness.media_types import (
+    NATIVE_AUDIO_MEDIA_TYPES,
+    NativeInputMediaKind,
+    is_text_media_type,
+    normalize_audio_media_type,
+)
 from a13n_harness.toolsets.file_media import media_source_byte_limit, native_media_kind
 from pydantic_ai.messages import (
     AudioMediaType,
@@ -47,7 +51,7 @@ from a13n_service.resources.agents import stored
 from a13n_service.resources.agents.schemas import AgentOverride
 from a13n_service.resources.assets.tables import AssetRow
 from a13n_service.resources.models.media import resolve_readers, workspace_media
-from a13n_service.resources.models.service import ResolvedModel, resolve_model
+from a13n_service.resources.models.service import ResolvedModel, resolve_model, transport_profile
 from a13n_service.runs import placement
 from a13n_service.runs.definitions import Definition
 from a13n_service.runs.schemas import AssetPart, MessagePayload
@@ -78,6 +82,10 @@ _REFUSED = frozenset(
 )
 
 
+def _transport_profile(model: ResolvedModel, registry: Registry) -> ModelProfile:
+    return transport_profile(model.config, registry.get("model", model.provider.type))
+
+
 @dataclass(frozen=True, slots=True)
 class Recipient:
     """What a run takes a file as: the content its model understands, and whether it mounts a primary environment."""
@@ -86,6 +94,8 @@ class Recipient:
     primary: bool
     prepares_images: bool
     max_video_raw_bytes: int
+    max_audio_raw_bytes: int
+    serving_profile: ModelProfile | None
     readers: Mapping[NativeInputMediaKind, tuple[ModelProfile, bool]]
 
     @classmethod
@@ -94,6 +104,7 @@ class Recipient:
         model: ResolvedModel,
         *,
         primary: bool,
+        registry: Registry,
         policy: FileUnderstandingPolicy | None = None,
         readers: Mapping[NativeInputMediaKind, ResolvedModel] | None = None,
     ) -> "Recipient":
@@ -103,9 +114,7 @@ class Recipient:
         fallbacks = (
             {
                 kind: (
-                    MODEL_APIS[reader.config.model_api].transport_media_profile(
-                        apply_media_profile({}, reader.config.characteristics.media_profile)
-                    ),
+                    _transport_profile(reader, registry),
                     reader.config.characteristics.image_input is not None,
                 )
                 for kind, reader in (readers or {}).items()
@@ -115,7 +124,13 @@ class Recipient:
             else {}
         )
         return cls(
-            characteristics.capabilities, primary, prepares_images, characteristics.video_input.max_raw_bytes, fallbacks
+            capabilities=characteristics.capabilities,
+            primary=primary,
+            prepares_images=prepares_images,
+            max_video_raw_bytes=characteristics.video_input.max_raw_bytes,
+            max_audio_raw_bytes=characteristics.audio_input.max_raw_bytes,
+            serving_profile=_transport_profile(model, registry) if request_model else None,
+            readers=fallbacks,
         )
 
     def receives(
@@ -125,11 +140,22 @@ class Recipient:
 
         A `truncatable` text too long to inline is inlined truncated when there is no environment to place it in.
         """
-        if _NATIVE.get(media_type) in self.capabilities and (
+        if self.serving_profile is not None:
+            media_type = normalize_audio_media_type(media_type)
+        if self.serving_profile is not None and media_type in NATIVE_AUDIO_MEDIA_TYPES:
+            rejected = explicitly_unsupported(self.serving_profile, "audio", media_type)
+            if not rejected and ModelCapability.AUDIO_UNDERSTANDING in self.capabilities:
+                if size <= self.max_audio_raw_bytes:
+                    return "native"
+            elif rejected and size <= media_source_byte_limit("audio"):
+                reader = self.readers.get("audio")
+                if reader is not None and not explicitly_unsupported(reader[0], "audio", media_type):
+                    return "native"
+        elif _NATIVE.get(media_type) in self.capabilities and (
             self.prepares_images or media_type not in _PREPARED_RASTER_TYPES
         ):
             return "native"
-        if media_type in _NATIVE and (kind := native_media_kind(media_type)) is not None:
+        elif media_type in _NATIVE and (kind := native_media_kind(media_type)) is not None:
             reader = self.readers.get(kind)
             if reader is not None and size <= media_source_byte_limit(kind):
                 profile, prepares_images = reader
@@ -174,7 +200,10 @@ async def attach(recipient: Recipient, environment: BoundEnvironment, file: Atta
     """
     received = recipient.receives(file.media_type, file.size, field=file.field, truncatable=file.truncatable)
     if received == "native":
-        return BinaryContent(await file.read(), media_type=file.media_type, identifier=file.identifier)
+        media_type = (
+            normalize_audio_media_type(file.media_type) if recipient.serving_profile is not None else file.media_type
+        )
+        return BinaryContent(await file.read(), media_type=media_type, identifier=file.identifier)
     name = _segment(file.name)
     label = f'Attachment "{name}" ({file.media_type}, {file.size} bytes)'
     metadata = {"source_id": file.source_id, "display": False}
@@ -288,7 +317,7 @@ async def require_readable(
             registry=registry,
             strict=False,
         )
-    recipient = Recipient.for_model(model, primary=primary, policy=policy, readers=readers)
+    recipient = Recipient.for_model(model, primary=primary, registry=registry, policy=policy, readers=readers)
     rows = await session.execute(
         select(AssetRow.id, AssetRow.content_type, AssetRow.size).where(
             AssetRow.workspace_id == scope.workspace_id, AssetRow.id.in_(set(fields.values()))

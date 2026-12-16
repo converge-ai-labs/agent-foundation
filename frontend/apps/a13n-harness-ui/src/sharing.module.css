@@ -519,8 +519,15 @@
   display: grid;
   place-content: center;
   text-align: center;
-  padding: 32px;
+  padding: max(32px, env(safe-area-inset-top, 0px), var(--overlay-bottom, 0px))
+    max(32px, env(safe-area-inset-right, 0px))
+    max(32px, env(safe-area-inset-bottom, 0px))
+    max(32px, env(safe-area-inset-left, 0px));
   background: var(--a13n-canvas);
+}
+.unavailableStrip {
+  position: fixed;
+  inset: 0 0 auto;
 }
 .unavailable > div {
   max-width: 420px;

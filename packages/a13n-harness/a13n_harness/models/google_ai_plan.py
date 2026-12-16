@@ -519,6 +519,8 @@ class _GoogleStream(StreamedResponse):
 
 
 class GoogleAIPlanModel(Model[httpx2.AsyncClient]):
+    _unsupported_file_inputs = frozenset({"audio", "video", "document"})
+
     def __init__(self, model_name: str, *, provider: GoogleAIPlanProvider) -> None:
         self._name = model_name
         self._provider = self._plan_provider = provider

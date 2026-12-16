@@ -198,3 +198,29 @@ def test_anthropic_creation_materializes_model_appropriate_thinking(model_id, pr
     assert "anthropic_thinking" not in options.presets[-1].settings
     assert "anthropic_effort" not in options.presets[-1].settings
     assert "anthropic_betas" not in options.presets[-1].settings
+
+
+@pytest.mark.parametrize("base_model", ["google-gla:gemini-3.8-flash", "google-gla:gemini-2.5-pro"])
+def test_gateway_uses_base_model_identity_without_adopting_its_media_transport(base_model):
+    options = {
+        "connection": "openai-chat",
+        "model_id": "custom-gemini",
+        "base_url": "http://localhost:8080/v1",
+        "base_model": base_model,
+    }
+    expected = {"image_understanding"}
+    defaults = model_options(ModelOptionsRequest(**options))
+    assert defaults.characteristics.capabilities == expected
+    assert not defaults.characteristics.url_input.video
+
+    recipe = prepare_model(
+        ModelRecipeRequest(
+            **options,
+            authentication=ApiKeyAuthentication(kind="api_key", env="TEST_KEY"),
+            model_characteristics=HarnessModelCharacteristics(),
+        )
+    )
+    document = recipe_document(recipe)
+    assert document["model_characteristics"]["capabilities"] == sorted(expected)
+    assert "url_input" not in document["model_characteristics"]
+    assert recipe_document(ModelRecipe.model_validate(document)) == document

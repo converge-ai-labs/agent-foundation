@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -16,6 +16,8 @@ import { appearanceStore } from "./appearance/store";
 import { BrowserApp } from "./app";
 import { useHostActions } from "./app-plugins/context";
 import type { AppContribution } from "./app-plugins/contract";
+import { EditorView } from "@codemirror/view";
+import { appTabSearch, readAppTab } from "./native/workspace-tabs";
 import { FileBuffer, FileBuffers } from "./native/buffer";
 import { ThreadDraft } from "./conversations/draft";
 import { ComposerDrafts } from "./conversations/composer";
@@ -1005,6 +1007,71 @@ it("distinguishes an unavailable listener from rejected credentials and automati
   }
 });
 
+it.each(["Win32", "MacIntel"])(
+  "switches overlay navigation on %s without remounting the workbench",
+  async (platform) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    let width = 800;
+    const controls = Object.assign(new EventTarget(), {
+      getTitlebarAreaRect: () => ({ width }),
+    });
+    Object.defineProperty(navigator, "windowControlsOverlay", {
+      configurable: true,
+      value: controls,
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(navigator, "windowControlsOverlay");
+    });
+    await i18n.changeLanguage("en");
+    localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
+    const overlay = Object.assign(new EventTarget(), { matches: false });
+    const match = window.matchMedia;
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === "(display-mode: window-controls-overlay)"
+        ? overlay
+        : match(query),
+    );
+    render(<BrowserApp />);
+    const sidebar = await screen.findByRole("complementary", {
+      name: "Workbench navigation",
+    });
+    const toggle = () =>
+      screen.getByRole("button", { name: "Collapse navigation" });
+    expect(sidebar.contains(toggle())).toBe(true);
+    for (const matches of [true, false]) {
+      act(() => {
+        overlay.matches = matches;
+        overlay.dispatchEvent(new Event("change"));
+      });
+      expect(sidebar.isConnected).toBe(true);
+      const integrated = matches && platform === "MacIntel";
+      expect(sidebar.contains(toggle())).toBe(!matches || integrated);
+      const forward = screen.queryByRole("button", { name: "Forward" });
+      expect(!!forward).toBe(matches);
+      if (integrated) {
+        expect(sidebar.contains(forward)).toBe(true);
+        for (const available of [239, 240]) {
+          act(() => {
+            width = available;
+            controls.dispatchEvent(new Event("geometrychange"));
+          });
+          expect(sidebar.contains(toggle())).toBe(available === 240);
+        }
+        fireEvent.click(toggle());
+        const expand = screen.getByRole("button", {
+          name: "Expand navigation",
+        });
+        expect(
+          expand
+            .closest("header")
+            ?.contains(screen.getByRole("button", { name: "Forward" })),
+        ).toBe(true);
+        fireEvent.click(expand);
+      }
+    }
+  },
+);
+
 it("consumes the fragment before all network requests and retains only an accepted key", async () => {
   window.history.replaceState(null, "", "/#api_key=generated%2Bkey&keep=yes");
   const fetcher = vi.fn((request: Request) => {
@@ -1144,6 +1211,75 @@ it("recovers configured App Home after the first inventory request fails", async
     finishInventory();
     focusManager.setFocused(undefined);
   }
+});
+
+it("keeps the new chat editor mounted across App tab instances", async () => {
+  const panel = { appId: "fixture", tabId: "panel" };
+  function Panel() {
+    const { openWorkbenchTab } = useHostActions();
+    return (
+      <button
+        onClick={() => openWorkbenchTab({ ...panel, instanceKey: "two" })}
+      >
+        Open second panel
+      </button>
+    );
+  }
+  appLoaders.module.mockResolvedValue({
+    default: {
+      workbenchTabs: [
+        {
+          id: "panel",
+          label: "Fixture panel",
+          singleton: false,
+          component: Panel,
+        },
+      ],
+    },
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) =>
+      new URL(request.url).pathname === "/api/app-plugins/"
+        ? json(appInventory("core"))
+        : fixture(request),
+    ),
+  );
+  const search = appTabSearch("?project=", { ...panel, instanceKey: "one" });
+  window.history.replaceState(null, "", `/new${search}`);
+  render(<BrowserApp />);
+  const open = await screen.findByRole("button", { name: "Open second panel" });
+  const textbox = await screen.findByRole("textbox");
+  const editor = EditorView.findFromDOM(textbox)!;
+  act(() =>
+    editor.dispatch({
+      changes: { from: 0, insert: "draft" },
+      selection: { anchor: 2 },
+    }),
+  );
+  const user = userEvent.setup();
+  await user.click(open);
+  expect(readAppTab(window.location.search)?.instanceKey).toBe("two");
+  const tabs = screen.getAllByRole("tab", { name: "Fixture panel" });
+  await user.click(tabs[0]!);
+  expect(window.location.search).toBe(search);
+  await user.click(tabs[1]!);
+  expect(readAppTab(window.location.search)?.instanceKey).toBe("two");
+  const close = screen.getAllByRole("button", {
+    name: "Close tab: Fixture panel",
+  });
+  await user.click(close[1]!);
+  expect(window.location.search).toBe(search);
+  await user.click(close[0]!);
+  expect(readAppTab(window.location.search)).toBeUndefined();
+  expect(screen.getByRole("textbox")).toBe(textbox);
+  expect(EditorView.findFromDOM(textbox)).toBe(editor);
+  expect(editor.state.doc.toString()).toBe("draft");
+  expect(editor.state.selection.main.head).toBe(2);
+  await user.click(
+    screen.getByRole("button", { name: "New chat in Without a project" }),
+  );
+  expect(screen.getByRole("textbox")).not.toBe(textbox);
 });
 
 it("keeps App Home mounted through supporting tab changes and a failed setup refresh", async () => {

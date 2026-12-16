@@ -33,6 +33,7 @@ from a13n_service.resources.agents.validation import require_subagent_tool_names
 from a13n_service.runs import definitions, inbox, submission_errors
 from a13n_service.runs.admission import AcceptedIntent
 from a13n_service.runs.attachments import require_readable
+from a13n_service.runs.budgets.admission import budget_exceeded, require_within_budget
 from a13n_service.runs.environments.lifecycle import reserve
 from a13n_service.runs.environments.mounts import (
     PRIMARY,
@@ -569,6 +570,9 @@ async def start_run(
             activation=app_activation,
         )
     run_id = preallocated_id or new_object_id("run")
+    await require_within_budget(
+        session, workspace_id=thread.workspace_id, agent_id=revision.agent_id, principal_id=principal.id
+    )
     if runtime.admission is not None:
         await runtime.admission.accept(
             session,
@@ -724,6 +728,11 @@ async def accept(
             async with session.begin_nested():
                 return await start_run(session, runtime, thread, source)
         except ServiceError as error:
+            if budget_exceeded(error):
+                if explicit is not None and entry is explicit.entry:
+                    raise
+                # A threshold is temporary. Keep this durable entry eligible for the next sweep.
+                return None
             if (
                 submission_errors.is_transient(error)
                 or submission_errors.is_internal(error)

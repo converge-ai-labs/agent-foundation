@@ -71,6 +71,27 @@ def _build_provider(
     raise ValueError(f"unsupported Bedrock calling API {model_api!r}")
 
 
+def catalog_api_profile(model_name: str, model_api: str) -> ModelProfile | None:
+    """Resolve an ordinary Bedrock catalog route; None means the API cannot serve this ID."""
+    if model_api == "bedrock.converse":
+        from pydantic_ai.providers.bedrock import BedrockProvider
+
+        profile = BedrockProvider.model_profile(model_name) or {}
+        return None if profile.get("bedrock_supported_on_converse") is False else profile
+    if model_api in {"bedrock_mantle.responses", "bedrock_mantle.chat_completions"}:
+        from pydantic_ai.exceptions import UserError
+        from pydantic_ai.providers.bedrock_mantle import bedrock_mantle_model_profile
+
+        try:
+            profile = bedrock_mantle_model_profile(model_name)
+        except UserError:
+            return None
+        chat = profile.get("bedrock_mantle_interface") == "chat"
+        if chat == (model_api == "bedrock_mantle.chat_completions"):
+            return profile
+    return None
+
+
 class Config(ProviderConfiguration):
     region: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(?:-gov)?-[a-z]+-\d$")]
     base_url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2048)] | None = Field(
@@ -104,4 +125,5 @@ DEFINITION = ModelProviderDefinition(
 )
 
 if TYPE_CHECKING:
+    from pydantic_ai.profiles import ModelProfile
     from pydantic_ai.providers import Provider

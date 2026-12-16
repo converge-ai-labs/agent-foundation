@@ -300,6 +300,7 @@ function setup(
     },
   );
   const focus = vi.fn();
+  const notes: { key: string; value: string }[] = [];
   const get = vi.fn(
     async (
       url: string,
@@ -314,7 +315,7 @@ function setup(
         ? {
             data: {
               tasks: { total: 0, available: true, page: { tasks: [] } },
-              notes: { total: 0, available: true, page: { notes: [] } },
+              notes: { total: 0, available: true, page: { notes } },
             },
           }
         : url.endsWith("/children")
@@ -1393,6 +1394,163 @@ it.each(["Chat"])(
     await waitFor(() => expect(focus).toHaveBeenLastCalledWith(null));
     expect(screen.queryByText("Editor /native/slow.txt")).toBeNull();
     expect(screen.getByTestId("chat").closest("[hidden]")).toBeNull();
+  },
+);
+
+const changesLink =
+  "/threads/current?native=changes&native_path=%2Fother-repository";
+const fileLink =
+  "/threads/current?native=files&native_path=%2Fnative%2Freport.txt";
+const markdownLinks = `[Open repository](${changesLink}) [Open report](${fileLink})`;
+
+it("opens Changes from Markdown and reopens it when the URL already addresses Changes", async () => {
+  setup(
+    changesLink,
+    true,
+    undefined,
+    "project-one",
+    "project-one",
+    ["/native"],
+    <MessageText text={markdownLinks} />,
+  );
+  await screen.findByText("Repository /other-repository - Diff");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Close supporting panel" }),
+  );
+  expect(screen.queryByRole("tabpanel", { name: "Changes" })).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "Open repository" }));
+  expect(
+    await screen.findByRole("tab", { name: "Changes", selected: true }),
+  ).toBeTruthy();
+  expect(screen.getByTestId("chat").dataset.location).toBe(changesLink);
+});
+
+it.each([
+  ["Open repository", "Repository /other-repository - Diff"],
+  ["Open report", "Editor /native/report.txt"],
+])(
+  "opens %s from a Side conversation without changing the active route",
+  async (label, expected) => {
+    const { post } = setup("/threads/current");
+    post.mockResolvedValue({
+      data: {
+        kind: "side",
+        epoch: "process",
+        revision: 1,
+        side: {
+          side_id: "side-one",
+          turn_id: null,
+          messages: [{ role: "assistant", text: markdownLinks }],
+        },
+      },
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Ask a side question" }),
+    );
+    fireEvent.click(await screen.findByRole("link", { name: label }));
+    expect((await screen.findByText(expected)).closest("[hidden]")).toBeNull();
+    expect(screen.getByTestId("chat").dataset.location).toBe(
+      "/threads/current",
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Ask a side question" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  },
+);
+
+it.each([
+  ["Open repository", "Repository /other-repository - Diff"],
+  ["Open report", "Editor /native/report.txt"],
+])(
+  "opens %s from a saved note in the supporting panel",
+  async (label, expected) => {
+    const { get } = setup("/threads/current?native=notes");
+    const original = get.getMockImplementation()!;
+    get.mockImplementation((url, options) =>
+      url.endsWith("/work")
+        ? Promise.resolve({
+            data: {
+              tasks: { total: 0, available: true, page: { tasks: [] } },
+              notes: {
+                total: 1,
+                available: true,
+                page: {
+                  notes: [{ key: "Review artifacts", value: markdownLinks }],
+                },
+              },
+            },
+          })
+        : original(url, options),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Review artifacts/ }),
+    );
+    fireEvent.click(screen.getByRole("link", { name: label }));
+    expect((await screen.findByText(expected)).closest("[hidden]")).toBeNull();
+    expect(screen.getByTestId("chat").dataset.location).toBe(
+      "/threads/current?native=notes",
+    );
+  },
+);
+
+it.each([
+  ["Open repository", changesLink, "Repository /other-repository - Diff"],
+  ["Open report", fileLink, "Editor /native/report.txt"],
+  [
+    "Open local report",
+    "/?native=files&native_path=%2Fnative%2Freport.txt",
+    "Editor /native/report.txt",
+  ],
+])(
+  "navigates from Inbox to the workbench for %s",
+  async (label, target, expected) => {
+    setup(
+      "/inbox",
+      true,
+      undefined,
+      "project-one",
+      "project-one",
+      ["/native"],
+      <MessageText
+        text={`${markdownLinks} [Open local report](file:///native/report.txt)`}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("link", { name: label }));
+    expect((await screen.findByText(expected)).closest("[hidden]")).toBeNull();
+    expect(screen.getByTestId("chat").dataset.location).toBe(target);
+  },
+);
+
+it.each([true, false])(
+  "reopens an Activity section at the same URL with Host sharing=%s",
+  async (sharing) => {
+    const route = "/threads/current?native=notes";
+    setup(
+      route,
+      sharing,
+      undefined,
+      "project-one",
+      "project-one",
+      ["/native"],
+      <MessageText text={`[Show saved notes](${route})`} />,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    await screen.findByText("No notes yet.");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close supporting panel" }),
+    );
+    expect(screen.queryByText("No notes yet.")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Show saved notes" }));
+    expect(
+      (await screen.findByText("No notes yet.")).closest("[hidden]"),
+    ).toBeNull();
+    expect(screen.getByTestId("chat").dataset.location).toBe(route);
   },
 );
 

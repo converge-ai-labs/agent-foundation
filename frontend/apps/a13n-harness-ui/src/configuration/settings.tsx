@@ -49,8 +49,8 @@ import { InstallSettings } from "../shell/install";
 import {
   setConfirmCloseInAppWindow,
   useConfirmCloseInAppWindow,
-  useStandalone,
 } from "../shell/exit-confirmation";
+import { useStandalone } from "../page-lifecycle";
 import { UpdateNotices, type UpdateNoticeState } from "./update-notices";
 import { DevicesSection } from "./devices";
 import { RuntimePage } from "./envd";

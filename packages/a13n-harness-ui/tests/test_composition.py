@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from a13n_harness.capabilities import HandoffCapability
 from a13n_harness.capabilities.skills import SkillsCapability
 from a13n_harness.models import SelfHealingModelCapability
 from a13n_harness.plugin_factories import HarnessPluginFactory, HarnessPluginFactoryContext
@@ -18,6 +20,7 @@ from a13n_harness_ui.composition import (
     CompositionAcceptanceService,
     ThreadCompositionSelection,
 )
+from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunComposition
 from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.environment_paths import BUILTIN_SKILLS_PATH, EnvironmentPathLayout
 from a13n_harness_ui.environment_profiles import SANDBOX_PROFILE_ID
@@ -235,6 +238,68 @@ async def test_resolves_complete_credential_free_run_composition(tmp_path: Path)
         "environment_provider",
         "environment_adapter",
     }
+
+
+async def test_new_task_summary_threshold_is_captured_and_reconstructed_for_each_agent(tmp_path: Path) -> None:
+    path = _write_source(tmp_path)
+    path.write_text(path.read_text() + "webui:\n  new_run_summary_reminder: {enabled: true, threshold: 0.75}\n")
+    assistant = tmp_path / "agents/assistant.yaml"
+    assistant.write_text(assistant.read_text().replace("capabilities:\n", "capabilities:\n  - capability: handoff\n"))
+    reviewer = tmp_path / "agents/reviewer.yaml"
+    reviewer.write_text(
+        reviewer.read_text()
+        + "capabilities:\n  - capability: handoff\n    configuration: {new_task_summary_reminder_threshold: null}\n"
+    )
+    source = await load_harness_ui_configuration(path)
+    catalog = _catalog()
+    composition = AgentCompositionResolver(catalog).resolve_run(source, _selection())
+    capture = ResolvedRunComposition.model_validate_json(composition.model_dump_json())
+    assert capture.new_run_summary_reminder.enabled
+    assert capture.new_run_summary_reminder.threshold == 0.75
+
+    reconstructor = AgentReconstructor(catalog)
+    reconstructed = reconstructor.reconstruct(capture, subagent_operator=_UnusedOperator())
+    assert reconstructed.task_summary_reminder(initial_input=True) == "initial_input"
+    assert reconstructed.task_summary_reminder(initial_input=False) == "inline_children"
+    definition = reconstructed.executable.definition
+    handoff = next(item for item in definition.capabilities if isinstance(item, HandoffCapability))
+    assert handoff.configuration.new_task_summary_reminder_threshold == 0.75
+    expected = {"explorer": 0.75, "agent-reviewer": None}
+    for child in definition.subagents:
+        handoff = next(item for item in child.agent.capabilities if isinstance(item, HandoffCapability))
+        assert handoff.configuration.new_task_summary_reminder_threshold == expected.pop(child.name)
+    assert expected == {}
+
+
+async def test_new_run_summary_reminder_restores_legacy_capture_values(tmp_path: Path) -> None:
+    source = await load_harness_ui_configuration(_write_source(tmp_path))
+    composition = AgentCompositionResolver(_catalog()).resolve_run(source, _selection())
+    payload = json.loads(composition.model_dump_json())
+    key = "new_run_summary_reminder"
+    assert key not in payload
+    assert not ResolvedRunComposition.model_validate_json(json.dumps(payload)).new_run_summary_reminder.enabled
+    for legacy in (True, False):
+        capture = ResolvedRunComposition.model_validate_json(json.dumps({**payload, key: legacy}))
+        assert capture.new_run_summary_reminder.enabled is legacy
+        assert capture.new_run_summary_reminder.threshold == 0.50
+        serialized = json.loads(capture.model_dump_json())
+        assert serialized.get(key) == ({"enabled": True} if legacy else None)
+
+
+async def test_new_run_summary_reminder_excludes_acp(tmp_path: Path) -> None:
+    path = _write_source(tmp_path)
+    path.write_text(path.read_text() + "webui: {new_run_summary_reminder: {enabled: true, threshold: 0.75}}\n")
+    (tmp_path / "acp_agents").mkdir()
+    (tmp_path / "acp_agents/acp.yaml").write_text(
+        'schema_version: "1"\nkind: acp_agent\nid: acp-test\nname: ACP test\ncommand: peer\n'
+    )
+    source = await load_harness_ui_configuration(path)
+    catalog = _catalog()
+    selection = replace(_selection(), agent_source_kind="acp_agent", agent_source_id="acp-test")
+    composition = AgentCompositionResolver(catalog).resolve_run(source, selection)
+    assert isinstance(composition.root, ResolvedAcpNode)
+    assert not composition.new_run_summary_reminder.enabled
+    assert composition.new_run_summary_reminder.threshold == 0.75
 
 
 async def test_environment_selection_and_reference_report_missing_provider(tmp_path: Path):

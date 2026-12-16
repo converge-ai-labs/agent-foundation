@@ -2,6 +2,7 @@ import { LanguageChoice } from "../i18n/language";
 import { useTranslation } from "../i18n";
 import { ConnectionNotice, useConnectivity } from "./connection";
 import { Button, Logo } from "a13n-ui";
+import sidebarStyles from "./sidebar.module.css";
 import shell from "./workbench.module.css";
 import styles from "./startup.module.css";
 
@@ -24,11 +25,16 @@ export function Startup({
   const { notice } = useConnectivity();
   return (
     <main className={shell.shell} aria-busy={connecting && notice === "hidden"}>
+      <div
+        aria-hidden="true"
+        data-window-drag=""
+        className={`${shell.titlebarStrip} ${styles.titlebarStrip}`}
+      />
       <aside
-        className={`${shell.sidebar} ${styles.sidebar}`}
+        className={`${sidebarStyles.sidebar} ${styles.sidebar}`}
         aria-hidden="true"
       >
-        <div className={shell.sidebarHeader}>
+        <div className={`${shell.sidebarHeader} ${styles.sidebarHeader}`}>
           <span className={shell.brand}>
             <Logo alt="" width={20} height={20} />
             <span>Harness</span>

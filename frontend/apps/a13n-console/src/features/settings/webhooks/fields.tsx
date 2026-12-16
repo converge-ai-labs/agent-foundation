@@ -99,6 +99,7 @@ export function SubscriptionFields({
             { prefix: "run_attempt.", label: "Attempt" },
             { prefix: "schedule.", label: "Schedule" },
             { prefix: "schedule_occurrence.", label: "Occurrence" },
+            { prefix: "budget.", label: "Budget" },
           ].map(({ prefix, label }) => (
             <fieldset key={prefix} className={styles.eventGroup}>
               <legend>{t(label)}</legend>

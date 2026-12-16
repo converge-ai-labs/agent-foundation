@@ -1,10 +1,15 @@
 import { composerReference } from "./composer-reference";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, ModalFrame } from "a13n-ui";
-import { ChatIcon, PencilSimpleIcon, PlayIcon } from "@phosphor-icons/react";
+import {
+  ChatIcon,
+  GaugeIcon,
+  PencilSimpleIcon,
+  PlayIcon,
+} from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import { data, ifMatch, representation } from "../../shared/api";
@@ -16,6 +21,7 @@ import {
 } from "../../shared/feedback";
 import { ResourceReference } from "../../shared/identity";
 import { DetailHeader, DetailPage, useTabParam } from "../../shared/page";
+import { budgetPath } from "../usage/navigation";
 import { useComposerPageReference } from "./panel-context";
 import { useAgentComposer } from "./composer";
 import { ConnectAgent } from "./connect";
@@ -198,6 +204,20 @@ export function AgentDetail() {
           }
           actions={
             <>
+              <Button
+                variant="outline"
+                render={
+                  <Link
+                    to={budgetPath(basePath, {
+                      scope: "agent",
+                      agent_id: agent.id,
+                    })}
+                  />
+                }
+              >
+                <GaugeIcon aria-hidden="true" />
+                {t("Budgets")}
+              </Button>
               {composer.available && (
                 <Button
                   variant="outline"

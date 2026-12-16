@@ -781,3 +781,41 @@ def test_image_input_checks_later_pages_without_reencoding():
         first.save(output, format="TIFF", save_all=True, append_images=[second], compression="tiff_lzw")
     with pytest.raises(ValueError, match="exceeds 32 megapixels"):
         image_bytes("scan.tiff", output.getvalue())
+
+
+@pytest.mark.anyio
+async def test_retained_audio_webm_stores_with_weba_extension_and_bounded_reads(tmp_path):
+    from a13n_harness_ui.thread_files import read_retained_attachment
+
+    files = ThreadFiles(tmp_path)
+    thread_id = "thread-audio"
+    data = b"audio-only WebM"
+    attachment = await files.stage(thread_id, AttachmentUpload("voice.webm", data, "audio/webm"))
+    video = await files.stage(thread_id, AttachmentUpload("video.webm", data, "video/webm"))
+    assert attachment.storage_name == "content.weba" and video.storage_name == "content.webm"
+    directory = files.directory(thread_id)
+    assert read_retained_attachment(directory, attachment, max_bytes=len(data)) is None  # still a draft
+    await files.retain(thread_id, attachment.attachment_id)
+    assert read_retained_attachment(directory, attachment, max_bytes=len(data)) == data
+    assert read_retained_attachment(directory, attachment, max_bytes=len(data) - 1) is None
+    if os.name == "posix":
+        outside = tmp_path / "outside"
+        outside.write_bytes(data)
+        retained = directory / attachment.relative_path
+        retained.unlink()
+        retained.symlink_to(outside)
+        assert read_retained_attachment(directory, attachment, max_bytes=len(data)) is None
+    await files.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("declared", [None, "application/octet-stream"])
+async def test_weba_attachment_inference_without_an_os_mime_mapping(tmp_path, monkeypatch, declared):
+    monkeypatch.setattr("a13n_harness_ui.thread_files.mimetypes.guess_type", lambda _: (None, None))
+    clip = tmp_path / "clip.weba"
+    clip.write_bytes(b"audio bytes")
+    assert read_attachment(clip).media_type == "audio/webm"
+    files = ThreadFiles(tmp_path / "data")
+    staged = await files.stage("thread-audio", AttachmentUpload(clip.name, clip.read_bytes(), declared))
+    assert staged.media_type == "audio/webm" and staged.storage_name == "content.weba"
+    await files.close()

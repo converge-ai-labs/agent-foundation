@@ -1,8 +1,82 @@
 .shell {
+  /* Center the workspace controls on the sidebar brand and toggle at 24px. */
+  --work-header-height: 48px;
   display: flex;
   height: 100dvh;
   overflow: hidden;
   background: var(--a13n-canvas);
+}
+/* Chromium updates titlebar-area-* as window controls move or resize. */
+@media (display-mode: window-controls-overlay) {
+  :global(html:not([data-desktop])) {
+    --desktop-titlebar-height: max(34px, env(titlebar-area-height, 34px));
+    --desktop-titlebar-inset-left: env(titlebar-area-x, 0px);
+    --desktop-titlebar-inset-right: calc(
+      100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)
+    );
+    --overlay-top: env(titlebar-area-y, 0px);
+    --overlay-bottom: calc(var(--overlay-top) + var(--desktop-titlebar-height));
+  }
+  .shell[data-titlebar-layout="integrated"] {
+    padding-top: var(--overlay-top, 0px);
+  }
+}
+.shell[data-titlebar-layout="standalone"] {
+  --work-header-height: 36px;
+  flex-direction: column;
+}
+.shellBody {
+  display: contents;
+}
+.shell[data-titlebar-layout="standalone"] .shellBody {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.windowTitlebar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  container-type: inline-size;
+  margin-top: var(--overlay-top, 0px);
+  height: max(34px, var(--desktop-titlebar-height));
+  padding-left: max(8px, var(--desktop-titlebar-inset-left));
+  padding-right: max(8px, var(--desktop-titlebar-inset-right));
+  background: var(--sidebar);
+  color: var(--a13n-secondary);
+  app-region: drag;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.windowTitlebar button {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+:global(html[data-titlebar]) {
+  --desktop-titlebar-height: 44px;
+  --overlay-bottom: max(34px, var(--desktop-titlebar-height));
+  --desktop-titlebar-inset-left: 0px;
+  --desktop-titlebar-inset-right: 0px;
+}
+:global(html[data-titlebar][data-desktop="darwin"]) {
+  --desktop-titlebar-height: 38px;
+  --desktop-titlebar-inset-left: 84px;
+}
+:global([data-slot="toast-viewport"]) {
+  margin-top: var(--overlay-bottom, 0px);
+}
+.titlebarStrip {
+  flex: none;
+  height: var(--overlay-bottom, 0px);
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+.access > .titlebarStrip {
+  position: fixed;
+  inset: 0 0 auto;
 }
 .navigationBody {
   display: flex;
@@ -22,14 +96,62 @@
   padding: 0 4px 8px 8px;
   margin-bottom: 4px;
 }
-/* Desktop shells draw their own titlebar: keep the header draggable and
-   leave room for macOS window controls. */
-:global(html[data-desktop]) .sidebarHeader {
-  padding-top: 32px;
-  app-region: drag;
+.desktopTitlebar,
+.desktopNavigation {
+  display: flex;
+  align-items: center;
+  color: var(--a13n-secondary);
 }
-:global(html[data-desktop]) .sidebarHeader :is(a, button) {
+/* Keep the visible gap from the sidebar glyph to the title near 16px. */
+.shell:not([data-inline-navigation]) .expandNavigation {
+  margin-inline-end: 2px;
+}
+/* Balance the sidebar button's inner padding on the title side. */
+.shell[data-inline-navigation] .desktopNavigation {
+  margin-right: 9px;
+}
+.windowTitlebar .desktopNavigation {
+  gap: 2px;
+}
+/* Retain the sidebar toggle when caption controls leave little room. */
+@container (width < 100px) {
+  .windowTitlebar .desktopNavigation {
+    display: none;
+  }
+}
+@container (width < 92px) {
+  .desktopTitlebar .desktopNavigation {
+    display: none;
+  }
+}
+.desktopTitlebar {
+  container-type: inline-size;
+  flex: none;
+  height: max(34px, var(--desktop-titlebar-height));
+  padding-left: max(8px, calc(var(--desktop-titlebar-inset-left) - 8px));
+  padding-right: 8px;
+  margin-top: -8px;
+  justify-content: space-between;
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+.desktopTitlebar button {
+  -webkit-app-region: no-drag;
   app-region: no-drag;
+}
+:global(html[data-titlebar]) .sidebarHeader,
+.shell[data-titlebar-layout="integrated"] .sidebarHeader {
+  padding-top: 10px;
+  margin-bottom: 8px;
+}
+.shell[data-titlebar-layout="standalone"] .sidebarHeader {
+  padding-top: 2px;
+}
+:global(html[data-titlebar]) .brand,
+.shell[data-titlebar-layout="integrated"] .brand {
+  font-size: 16px;
+  font-weight: 600;
 }
 .headerActions {
   display: flex;
@@ -404,6 +526,17 @@
   line-height: 1;
   white-space: nowrap;
 }
+.feedbackTitlebar {
+  display: none;
+}
+.shell[data-titlebar-layout="integrated"]
+  .feedbackTitlebar:has(+ .workbenchFeedback:not(:empty)) {
+  display: block;
+  flex: none;
+  height: max(34px, var(--desktop-titlebar-height));
+  -webkit-app-region: drag;
+  app-region: drag;
+}
 .workbenchFeedback {
   display: flex;
   flex-direction: column;
@@ -681,7 +814,7 @@
   min-height: 100dvh;
   display: grid;
   place-items: center;
-  padding: max(24px, env(safe-area-inset-top))
+  padding: max(24px, env(safe-area-inset-top), var(--overlay-bottom, 0px))
     max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom))
     max(24px, env(safe-area-inset-left));
   background: var(--a13n-canvas);
@@ -716,17 +849,22 @@
   padding: 12px;
 }
 .skipLink:focus {
-  top: 10px;
+  top: calc(var(--overlay-bottom, 0px) + 10px);
 }
 .mobileMenu {
   display: none;
 }
 .mobileNavigation {
+  --mobile-nav-top: max(
+    24px,
+    env(safe-area-inset-top),
+    calc(var(--overlay-bottom, 0px) + 8px)
+  );
   padding: 24px 16px;
   gap: 16px;
   overflow: hidden;
   max-width: 300px;
-  padding-top: max(24px, env(safe-area-inset-top));
+  padding-top: var(--mobile-nav-top);
   padding-bottom: max(24px, env(safe-area-inset-bottom));
   padding-left: max(16px, env(safe-area-inset-left));
   transition-property: opacity, translate;
@@ -751,7 +889,7 @@
 /* Center the 44px close button on the title row below the status bar. */
 .mobileNavigationClose {
   position: absolute;
-  top: calc(max(24px, env(safe-area-inset-top)) - 12px);
+  top: max(calc(var(--mobile-nav-top) - 12px), var(--overlay-bottom, 0px));
   right: 8px;
 }
 .mobileNavigationHeader {

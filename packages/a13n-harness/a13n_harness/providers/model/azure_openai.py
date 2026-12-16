@@ -110,6 +110,12 @@ def _official_endpoint(value: str) -> str:
     return urlunsplit(("https", parsed.netloc, path, "", ""))
 
 
+def _model_profile(model_name: str) -> ModelProfile | None:
+    from pydantic_ai.providers.azure import AzureProvider
+
+    return AzureProvider.model_profile(model_name)
+
+
 DEFINITION = ModelProviderDefinition(
     type="azure_openai",
     catalog_providers=("azure",),
@@ -118,6 +124,7 @@ DEFINITION = ModelProviderDefinition(
     configuration_model=Config,
     credential_model=ApiKeyCredential,
     supported_model_apis=("openai.responses", "openai.chat_completions"),
+    model_profile=_model_profile,
     build_provider=_build_provider,
     endpoint=_endpoint,
     reserved_headers=("authorization", "api-key"),
@@ -125,4 +132,5 @@ DEFINITION = ModelProviderDefinition(
 )
 
 if TYPE_CHECKING:
+    from pydantic_ai.profiles import ModelProfile
     from pydantic_ai.providers.azure import AzureProvider

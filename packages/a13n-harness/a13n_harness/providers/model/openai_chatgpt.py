@@ -19,7 +19,7 @@ from .types import ModelConnection, ProviderConfiguration
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
-    from pydantic_ai.profiles import ModelProfileSpec
+    from pydantic_ai.profiles import ModelProfile, ModelProfileSpec
     from pydantic_ai.providers import Provider
     from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTCredentialSource
 
@@ -106,6 +106,12 @@ async def _discover(
     return tuple(DiscoveredModel(model_name=model.slug, display_name=model.display_name) for model in models)
 
 
+def _model_profile(model_name: str) -> ModelProfile | None:
+    from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTProvider
+
+    return OpenAIChatGPTProvider.model_profile(model_name)
+
+
 DEFINITION = ModelProviderDefinition(
     type="openai_chatgpt",
     display_name="ChatGPT",
@@ -113,6 +119,7 @@ DEFINITION = ModelProviderDefinition(
     credential_model=None,
     authentication=Authentication(mode=CredentialMode.forbidden),
     supported_model_apis=("openai.responses",),
+    model_profile=_model_profile,
     oauth=ModelOAuth(scheme="openai-chatgpt", build_provider=_provider),
     build_model=_model,
     model_discovery=_discover,

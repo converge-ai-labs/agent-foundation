@@ -9,7 +9,7 @@
     translate 220ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 180ms ease-out;
   overflow: hidden;
-  padding-top: env(safe-area-inset-top);
+  padding-top: max(env(safe-area-inset-top, 0px), var(--overlay-bottom, 0px));
   padding-bottom: env(safe-area-inset-bottom);
   touch-action: pan-y;
 }

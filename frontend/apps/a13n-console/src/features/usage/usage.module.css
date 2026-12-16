@@ -510,3 +510,13 @@
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-sm);
 }
+
+.viewToolbar {
+  display: grid;
+  justify-items: start;
+  gap: 1rem;
+}
+
+.viewToolbar .filters {
+  width: 100%;
+}

@@ -481,7 +481,7 @@ def model_options(
         if connection.authentication == "api_key" or base_model
         else None
     )
-    known_inputs = known_model_characteristics(identity)
+    known_inputs = known_model_characteristics(route, identity=base_model)
     known_capabilities = known_inputs.capabilities if known_inputs is not None else None
     context = (
         HarnessModelCharacteristics().context_window_tokens
@@ -596,8 +596,9 @@ def prepare_model(
         settings=apply_reasoning_mode(options.route, settings, None),
         model_configuration=configuration,
         model_characteristics=_characteristics(
-            options.base_model or options.route,
+            options.route,
             request.model_characteristics if request.model_characteristics is not None else options.characteristics,
+            identity=options.base_model,
         ),
     )
 
@@ -610,10 +611,12 @@ def recipe_name(recipe: ModelRecipe) -> str:
     return model_name(naming_provider, model_id)
 
 
-def _characteristics(route: str, authored: ModelCharacteristics | None) -> ModelCharacteristics:
+def _characteristics(
+    route: str, authored: ModelCharacteristics | None, *, identity: str | None
+) -> ModelCharacteristics:
     """Materialize omitted capabilities before any JSON or YAML boundary."""
     characteristics = authored if authored is not None else HarnessModelCharacteristics()
-    known = known_model_characteristics(route)
+    known = known_model_characteristics(route, identity=identity)
     if known is not None:
         updates = {
             field: getattr(known, field)
@@ -627,7 +630,7 @@ def _characteristics(route: str, authored: ModelCharacteristics | None) -> Model
 def recipe_document(recipe: ModelRecipe) -> dict[str, JsonValue]:
     """Stable creation bytes, including omitted reviewed input capabilities."""
     document = recipe.model_dump(mode="json", exclude_none=True)
-    characteristics = _characteristics(recipe.base_model or recipe.route, recipe.model_characteristics)
+    characteristics = _characteristics(recipe.route, recipe.model_characteristics, identity=recipe.base_model)
     policy = characteristics.model_dump(mode="json")
     policy["capabilities"] = sorted(item.value for item in characteristics.capabilities)
     if "url_input" in characteristics.model_fields_set:

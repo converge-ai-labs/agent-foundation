@@ -71,7 +71,9 @@ capabilities:
     configuration: {}
 ```
 
-Set the context budget once in the Model's `model_characteristics`; see [Model budgets](models-and-authentication.md). The Capabilities derive their normal defaults from that budget. For a specific override, configure `runtime_context.context_window_tokens`, `handoff.summary_reminder_tokens`, or `compaction.trigger_tokens` inside the respective Capability's `configuration`. Explicit values take precedence.
+Set the context budget once in the Model's `model_characteristics`; see [Model budgets](models-and-authentication.md). To override the budget reported to the Agent, set `runtime_context.configuration.context_window_tokens`. To override when history compacts, set `compaction.configuration.trigger_tokens`.
+
+Handoff has two reminder settings under `handoff.configuration`. `summary_reminder_tokens` sets the token count for reminders after tool results (`0` for every batch, `null` to turn them off). `new_task_summary_reminder_threshold` overrides the [instance threshold for new tasks](webui.md#organize-projects-and-work-in-a-conversation) as a fraction such as `0.75`; `null` turns off new-task reminders for that Agent. Set `include_summary_reminder: false` to turn off both reminders while keeping the `summarize` tool available.
 
 ### Repeated-action loops
 

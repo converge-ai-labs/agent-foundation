@@ -97,11 +97,13 @@ from a13n_harness.capabilities import (
 # 1. 运行期间自动压缩（默认在达到 context_window_tokens 的 90% 时触发）：
 compaction = CompactionCapability(CompactionPolicy(trigger_tokens=100_000))
 
-# 2. 向智能体暴露 summarize 主动交接工具（默认在 65% 时注入提醒）：
+# 2. 向智能体暴露 summarize 主动交接工具：
 handoff = HandoffCapability()
 
 # 3. 宿主在两次运行之间对已落盘检查点直接执行压缩：
 # compacted = await executable.compact(previous_state=saved_state)
 ```
+
+要在新任务开始前提示摘要，请传入 `RunBindings.embedded(task_summary_reminder="initial_input")`。`HandoffConfiguration.new_task_summary_reminder_threshold` 默认为模型上下文窗口的 `0.50`；设为 `None` 可关闭该智能体的新任务提醒。`summary_reminder_tokens` 单独控制工具返回后的提醒；`include_summary_reminder=False` 会关闭两种提醒。
 
 生成摘要替换旧历史后，Harness 会自动保留当前工作笔记与任务清单并落入压缩后的 `HarnessState`（同时发出 `CompactionSummaryEvent`）。在后台异步执行压缩的宿主也可将 `compaction_result` 连同 `previous_state` 一并传给 `run()` 或 `stream()`。
