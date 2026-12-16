@@ -6,14 +6,20 @@ import argparse
 import asyncio
 import json
 import os
+import re
+import signal
+import socket
 import subprocess
 import sys
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from typing import Literal
 
 import a13n_harness_ui.app as app_module
+import httpx2
 import uvicorn
 import yaml
 from a13n_harness.content import project_input_content, request_input_content
@@ -37,6 +43,12 @@ from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaThinkingPart, DeltaToolCall, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
+
+ROOT = Path(__file__).resolve().parents[2]
+HOST = "127.0.0.1"
+API_KEY = "test-only-key"
+VITE_URL = re.compile(r"Local:\s+(http://127\.0\.0\.1:\d+)/")
+Seed = Literal["all", "minimal"]
 
 ANSWER = r"""The checkout flow has a small but important gap: a slow request can submit the same order twice.
 
@@ -229,7 +241,7 @@ def seed_workspace(workspace: Path) -> None:
     )
 
 
-def configuration(root: Path) -> Path:
+def configuration(root: Path, *, seed: Seed = "all") -> Path:
     workspace = root / "workspace"
     seed_workspace(workspace)
     for source, name, description in (
@@ -259,7 +271,7 @@ def configuration(root: Path) -> Path:
             "webui": {
                 "bot": {
                     # Scripted view/shell_exec tools replace Bot's native workspace tools.
-                    "enabled": True,
+                    "enabled": seed == "all",
                     "files_enabled": False,
                     "shell_enabled": False,
                     "computer_enabled": False,
@@ -338,7 +350,8 @@ def configuration(root: Path) -> Path:
         path = root / "config" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(yaml.safe_dump(value))
-    seed_memory(root / "config")
+    if seed == "all":
+        seed_memory(root / "config")
     return root / "config/a13n-harness-ui.yaml"
 
 
@@ -711,8 +724,21 @@ async def model(messages, info) -> AsyncIterator[str | dict[int, DeltaToolCall] 
         await asyncio.sleep(0.5 if "[slow]" in prompt else 0.01)
 
 
-async def serve(root: Path, port: int):
-    path = configuration(root)
+@dataclass(frozen=True)
+class ViteOptions:
+    port: int
+    environment: dict[str, str]
+
+
+async def serve(
+    root: Path,
+    port: int,
+    *,
+    seed: Seed = "all",
+    webui: ViteOptions | None = None,
+    state_file: Path | None = None,
+) -> None:
+    path = configuration(root, seed=seed)
     preview_closing = asyncio.Event()
     fixture_runtime = {}
     original = AgentReconstructor.reconstruct
@@ -821,15 +847,15 @@ async def serve(root: Path, port: int):
             ]
         )
 
-    async def resolve(self, model_id, *, thread_id):
+    async def resolve(self, model_id, *, thread_id, prediction_account=None, prediction=False, notify_selection=True):
         return FunctionModel(function=dictation, stream_function=model)
 
-    async def directory():
+    async def directory() -> tuple[model_catalog.CatalogModel, ...]:
         return model_catalog.bundled_models()
 
     AgentReconstructor.reconstruct = reconstruct
     HarnessUiModelResolver.resolve = resolve
-    model_catalog.fetch_directory = directory
+    model_catalog.fetch_directory = directory  # ty: ignore[invalid-assignment] - Identical signature, local fixture override.
 
     async def subscription_dictation(self, request, source, *, reference):
         # Exercise real recording and one final insertion without provider I/O.
@@ -847,7 +873,7 @@ async def serve(root: Path, port: int):
             expected = "failed" if "[failure]" in prompt else "completed"
             if operation.status != expected:
                 raise RuntimeError(f"Fixture {title!r} ended with {operation.status}, expected {expected}")
-        print(f"  {title}: /threads/{thread.thread_id}", flush=True)
+        fixture_log(f"  {title}: /threads/{thread.thread_id}")
 
     async def run_startup_chats(app: app_module.HarnessUiApp) -> None:
         # Wait for the workbench without replaying any saved completion events.
@@ -865,6 +891,63 @@ async def serve(root: Path, port: int):
             ):
                 chats.create_task(review_chat(app, title, "project-atlas", prompt))
 
+    async def seed_background(app: app_module.HarnessUiApp) -> None:
+        background = await app.create_thread(
+            title="Background work · Checkout reliability", defaults=NewThreadDefaults(project_id="project-atlas")
+        )
+        receipt = await app.submit_thread(
+            thread_id=background.thread_id,
+            prompt="Review checkout reliability with the specialist team and keep the long-running checks in the background.",
+        )
+        await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
+        children = await app.query_child_executions(parent_thread_id=background.thread_id, limit=100)
+        if len(children.executions) != 24:
+            raise RuntimeError("The background fixture must retain all 24 child conversations")
+        guided = next(
+            child for child in children.executions if child.subagent_name == "Slow-response and retry investigator"
+        )
+        await app.steer_child_execution(
+            parent_thread_id=background.thread_id,
+            execution_id=guided.execution_id,
+            message="Please prioritize keyboard-only retry flows and keep the form values intact.",
+        )
+        await asyncio.sleep(2)
+        from datetime import UTC, datetime, timedelta
+
+        from a13n_harness_ui.storage.database import transaction
+        from a13n_harness_ui.storage.models import ToolExecutionHeadRecord
+        from sqlalchemy import update
+
+        records = await app.tool_executions(background.thread_id, limit=100)
+        reports = [record for record in records if record.tool_name == "review_report"]
+        if reports:
+            async with transaction(app._store.tool_executions.sessions) as session:
+                await session.execute(
+                    update(ToolExecutionHeadRecord)
+                    .where(ToolExecutionHeadRecord.execution_id == reports[0].execution_id)
+                    .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+                )
+        packet = await app.submit_thread(
+            thread_id=background.thread_id, prompt="Summarize the background review handoff."
+        )
+        await asyncio.sleep(0.4)
+        await app._deliver_subagent_input(
+            background.thread_id,
+            format_execution_header("Subagent message", guided.subagent_name, guided.execution_id, "running")
+            + "\nThe slow-response checks are still running; no customer input has been lost.",
+            (guided.execution_id,),
+        )
+        completed = next(child for child in children.executions if child.subagent_name == "Checkout safety reviewer")
+        await app._deliver_subagent_input(
+            background.thread_id,
+            format_execution_header("Subagent result", completed.subagent_name, completed.execution_id, "succeeded")
+            + "\n"
+            + "The duplicate-submit check passed; the order identifier is reused safely.\n" * 180,
+            (completed.execution_id,),
+        )
+        await app.wait_root_operation(packet.receipt_id, timeout_seconds=30)
+        fixture_log(f"  Background work: /threads/{background.thread_id}")
+
     @asynccontextmanager
     async def app_context():
         async with open_harness_ui_app(
@@ -874,75 +957,22 @@ async def serve(root: Path, port: int):
             status = await app.status()
             if status.candidate_error_message:
                 raise RuntimeError(status.candidate_error_message)
-            background = await app.create_thread(
-                title="Background work · Checkout reliability", defaults=NewThreadDefaults(project_id="project-atlas")
-            )
-            receipt = await app.submit_thread(
-                thread_id=background.thread_id,
-                prompt="Review checkout reliability with the specialist team and keep the long-running checks in the background.",
-            )
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
-            children = await app.query_child_executions(parent_thread_id=background.thread_id, limit=100)
-            if len(children.executions) != 24:
-                raise RuntimeError("The background fixture must retain all 24 child conversations")
-            guided = next(
-                child for child in children.executions if child.subagent_name == "Slow-response and retry investigator"
-            )
-            await app.steer_child_execution(
-                parent_thread_id=background.thread_id,
-                execution_id=guided.execution_id,
-                message="Please prioritize keyboard-only retry flows and keep the form values intact.",
-            )
-            await asyncio.sleep(2)
-            from datetime import UTC, datetime, timedelta
-
-            from a13n_harness_ui.storage.database import transaction
-            from a13n_harness_ui.storage.models import ToolExecutionHeadRecord
-            from sqlalchemy import update
-
-            records = await app.tool_executions(background.thread_id, limit=100)
-            reports = [record for record in records if record.tool_name == "review_report"]
-            if reports:
-                async with transaction(app._store.tool_executions.sessions) as session:
-                    await session.execute(
-                        update(ToolExecutionHeadRecord)
-                        .where(ToolExecutionHeadRecord.execution_id == reports[0].execution_id)
-                        .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+            try:
+                if seed == "minimal":
+                    await review_chat(
+                        app, "Atlas storefront", "project-atlas", "[answer] How should the checkout handle retries?"
                     )
-            packet = await app.submit_thread(
-                thread_id=background.thread_id, prompt="Summarize the background review handoff."
-            )
-            await asyncio.sleep(0.4)
-            await app._deliver_subagent_input(
-                background.thread_id,
-                format_execution_header("Subagent message", guided.subagent_name, guided.execution_id, "running")
-                + "\nThe slow-response checks are still running; no customer input has been lost.",
-                (guided.execution_id,),
-            )
-            completed = next(
-                child for child in children.executions if child.subagent_name == "Checkout safety reviewer"
-            )
-            await app._deliver_subagent_input(
-                background.thread_id,
-                format_execution_header("Subagent result", completed.subagent_name, completed.execution_id, "succeeded")
-                + "\n"
-                + "The duplicate-submit check passed; the order identifier is reused safely.\n" * 180,
-                (completed.execution_id,),
-            )
-            await app.wait_root_operation(packet.receipt_id, timeout_seconds=30)
-            print(f"  Background work: /threads/{background.thread_id}", flush=True)
-            print(f"Review API: http://127.0.0.1:{port} (key: test-only-key)", flush=True)
-            print(
-                "All responses and tool results are scripted. Try [slow], [long], [thought], [retry], [answer], [failure], or [question].",
-                flush=True,
-            )
-            async with asyncio.TaskGroup() as tasks:
-                startup_chats = tasks.create_task(run_startup_chats(app))
-                try:
                     yield app
-                finally:
-                    startup_chats.cancel()
-                    preview_closing.set()
+                else:
+                    await seed_background(app)
+                    async with asyncio.TaskGroup() as tasks:
+                        startup_chats = tasks.create_task(run_startup_chats(app))
+                        try:
+                            yield app
+                        finally:
+                            startup_chats.cancel()
+            finally:
+                preview_closing.set()
 
     # Write saved history through the real App before opening the serving App.
     async def seed_history() -> None:
@@ -964,7 +994,7 @@ async def serve(root: Path, port: int):
             )
             if (await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)).status != "completed":
                 raise RuntimeError("The skills fixture did not finish")
-            print(f"  Skills playground: /threads/{picker.thread_id}", flush=True)
+            fixture_log(f"  Skills playground: /threads/{picker.thread_id}")
             demo = await app.create_thread(
                 title="白昼咖啡 · 品牌方案", defaults=NewThreadDefaults(project_id="project-research")
             )
@@ -973,7 +1003,7 @@ async def serve(root: Path, port: int):
                 result = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
                 if result.status != "completed":
                     raise RuntimeError("Branch review fixture did not finish")
-            print(f"  Branch preview: /threads/{demo.thread_id}", flush=True)
+            fixture_log(f"  Branch preview: /threads/{demo.thread_id}")
             for title, project, prompts in (
                 ("Investigate deployment failure", "project-atlas", ("[failure] Check the deployment configuration.",)),
                 (
@@ -1040,7 +1070,7 @@ async def serve(root: Path, port: int):
                     created_at=datetime.now(UTC),
                 )
             )
-            print(f"  Connector setup: /threads/{connection_chat.thread_id}", flush=True)
+            fixture_log(f"  Connector setup: /threads/{connection_chat.thread_id}")
             from a13n_harness_ui.bot_models import BotSubmit
             from a13n_harness_ui.inbox_models import InboxItemMutation
 
@@ -1050,7 +1080,7 @@ async def serve(root: Path, port: int):
                     receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
                     if (await app.wait_root_operation(receipt.receipt_id, timeout_seconds=60)).status != "completed":
                         raise RuntimeError(f"Inbox fixture {title!r} did not finish")
-                print(f"  {title}: /threads/{thread.thread_id}", flush=True)
+                fixture_log(f"  {title}: /threads/{thread.thread_id}")
 
             await inbox_chat("撰写 0.35 发布说明", "project-research", "[inbox:notes] 整理 0.35 版本的发布说明。")
             await inbox_chat("迁移订单历史", "project-atlas", "[inbox:migration] 把订单历史迁移到新的存储。")
@@ -1079,7 +1109,7 @@ async def serve(root: Path, port: int):
             posted = {item.title: item for item in (await app.inbox().page(state="open", before=None, limit=100)).items}
             await app.inbox().update(posted[INBOX_POSTS["notes"][1]].item_id, InboxItemMutation(done=True))
             await app.inbox().update(posted[INBOX_POSTS["migration"][1]].item_id, InboxItemMutation(read=True))
-            print(f"  Inbox ({len(posted)} items): /inbox", flush=True)
+            fixture_log(f"  Inbox ({len(posted)} items): /inbox")
             question = await app.create_thread(
                 title="Choose the review scope", defaults=NewThreadDefaults(project_id="project-research")
             )
@@ -1089,7 +1119,7 @@ async def serve(root: Path, port: int):
             operation = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
             if operation.status != "suspended":
                 raise RuntimeError(f"Question fixture ended with {operation.status}, expected suspended")
-            print(f"  Choose the review scope: /threads/{question.thread_id}", flush=True)
+            fixture_log(f"  Choose the review scope: /threads/{question.thread_id}")
             async_thread = await app.create_thread(
                 title="Async question receipts", defaults=NewThreadDefaults(project_id="project-research")
             )
@@ -1174,17 +1204,216 @@ async def serve(root: Path, port: int):
                     if not pending and active is None:
                         break
                     await asyncio.sleep(0.05)
-            print(f"  Async question receipts: /threads/{async_thread.thread_id}", flush=True)
+            fixture_log(f"  Async question receipts: /threads/{async_thread.thread_id}")
 
-    await seed_history()
-    server = create_webui(app_context, api_key="test-only-key")
-    await uvicorn.Server(uvicorn.Config(server, host="127.0.0.1", port=port, log_level="warning")).serve()
+    # Keep the bound socket until Uvicorn takes it, including during seeding.
+    with socket.socket() as listener:
+        listener.bind((HOST, port))
+        api_port = listener.getsockname()[1]
+        if seed == "all":
+            await seed_history()
+        app = create_webui(app_context, api_key=API_KEY)
+        server = ReviewServer(uvicorn.Config(app, host=HOST, port=api_port, log_level="warning"))
+        await run_preview(server, listener, root, seed, webui, state_file)
 
 
-def main():
+def fixture_log(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+class ReviewServer(uvicorn.Server):
+    @contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        # The launcher owns shutdown for both servers, including before API startup.
+        yield
+
+
+async def http_ready(client: httpx2.AsyncClient, url: str) -> bool:
+    try:
+        return (await client.get(url)).status_code == 200
+    except httpx2.HTTPError:
+        return False
+
+
+@asynccontextmanager
+async def launch_vite(
+    root: Path, options: ViteOptions, api_url: str, client: httpx2.AsyncClient
+) -> AsyncIterator[tuple[asyncio.subprocess.Process, str]]:
+    environment = {**options.environment, "A13N_HARNESS_UI_URL": api_url, "NO_COLOR": "1", "FORCE_COLOR": "0"}
+    log_path = root / "vite.log"
+    process = None
+    try:
+        with log_path.open("wb") as output:
+            spawn = asyncio.create_task(
+                asyncio.create_subprocess_exec(
+                    "pnpm",
+                    "--dir",
+                    "frontend",
+                    "--filter",
+                    "a13n-harness-ui-webui",
+                    "exec",
+                    "vite",
+                    "--host",
+                    HOST,
+                    "--port",
+                    str(options.port),
+                    "--strictPort",
+                    cwd=ROOT,
+                    env=environment,
+                    start_new_session=True,
+                    stdout=output,
+                    stderr=output,
+                )
+            )
+            try:
+                process = await asyncio.shield(spawn)
+            except asyncio.CancelledError:
+                # Obtain the process group even if shutdown arrives during spawn.
+                process = await spawn
+                raise
+        url = None
+        try:
+            async with asyncio.timeout(30):
+                while process.returncode is None:
+                    if url is None and (
+                        match := VITE_URL.search(log_path.read_text(encoding="utf-8", errors="replace"))
+                    ):
+                        # Vite owns port 0 and reports the port it actually bound.
+                        url = match[1]
+                    if url and await http_ready(client, url) and process.returncode is None:
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    raise RuntimeError(f"Vite exited before readiness (status {process.returncode})")
+        except TimeoutError as exc:
+            raise RuntimeError("Vite did not become ready within 30 seconds") from exc
+        yield process, url
+    except Exception:
+        fixture_log(log_path.read_text(encoding="utf-8", errors="replace"))
+        raise
+    finally:
+        if process is not None:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGTERM)
+            try:
+                async with asyncio.timeout(5):
+                    await process.wait()
+            except TimeoutError:
+                pass
+            finally:
+                # The pnpm wrapper can exit before its descendants.
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                await process.wait()
+
+
+def publish_ready(api_url: str, url: str, seed: Seed, state_file: Path | None) -> None:
+    payload = json.dumps({"api_url": api_url, "url": url, "api_key": API_KEY, "seed": seed, "pid": os.getpid()})
+    if state_file is not None:
+        with NamedTemporaryFile("w", encoding="utf-8", dir=state_file.parent, delete=False) as output:
+            path = Path(output.name)
+            try:
+                output.write(payload + "\n")
+                output.close()
+                path.replace(state_file)
+            finally:
+                path.unlink(missing_ok=True)
+    print(payload, flush=True)
+
+
+async def wait_for_api(client: httpx2.AsyncClient, api_url: str, backend: asyncio.Task[None]) -> None:
+    try:
+        async with asyncio.timeout(90):
+            while not backend.done():
+                if await http_ready(client, f"{api_url}/readyz"):
+                    return
+                await asyncio.sleep(0.05)
+            await backend
+            raise RuntimeError("Review API stopped before readiness")
+    except TimeoutError as exc:
+        raise RuntimeError("Review API did not become ready within 90 seconds") from exc
+
+
+async def run_preview(
+    server: ReviewServer,
+    listener: socket.socket,
+    root: Path,
+    seed: Seed,
+    webui: ViteOptions | None,
+    state_file: Path | None,
+) -> None:
+    api_url = f"http://{HOST}:{listener.getsockname()[1]}"
+    backend = asyncio.create_task(server.serve(sockets=[listener]))
+    try:
+        async with httpx2.AsyncClient(trust_env=False, timeout=2) as client:
+            if webui is None:
+                await wait_for_api(client, api_url, backend)
+                publish_ready(api_url, api_url, seed, state_file)
+                await asyncio.shield(backend)
+            else:
+                # Vite can bind and serve its entry page while the App starts.
+                async with launch_vite(root, webui, api_url, client) as (process, url):
+                    await wait_for_api(client, api_url, backend)
+                    if process.returncode is not None:
+                        raise RuntimeError(f"Vite exited before readiness (status {process.returncode})")
+                    publish_ready(api_url, url, seed, state_file)
+                    vite = asyncio.create_task(process.wait())
+                    try:
+                        done, _ = await asyncio.wait((backend, vite), return_when=asyncio.FIRST_COMPLETED)
+                        if vite in done:
+                            raise RuntimeError(f"Vite stopped (status {vite.result()})")
+                    finally:
+                        vite.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await vite
+    finally:
+        server.should_exit = True
+        if not server.started and not backend.done():
+            backend.cancel()
+        with suppress(asyncio.CancelledError):
+            await backend
+
+
+async def run_until_terminated(
+    root: Path, port: int, seed: Seed, webui: ViteOptions | None, state_file: Path | None
+) -> None:
+    task = asyncio.create_task(serve(root, port, seed=seed, webui=webui, state_file=state_file))
+    loop = asyncio.get_running_loop()
+    previous = signal.signal(signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(task.cancel))
+    try:
+        await task
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def port_number(raw: str) -> int:
+    port = int(raw)
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 0 and 65535")
+    return port
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8876)
+    parser.add_argument("--port", type=port_number, help="API port (default: 8876, or ephemeral with --webui)")
+    parser.add_argument("--seed", choices=("all", "minimal"), default="all", help="History to seed (default: all)")
+    parser.add_argument("--webui", action="store_true", help="Also start the Vite development server")
+    parser.add_argument("--webui-port", type=port_number, help="Vite port (default: ephemeral)")
+    parser.add_argument("--state-file", type=Path, help="Write readiness JSON to this file")
     args = parser.parse_args()
+    if not args.webui and args.webui_port is not None:
+        parser.error("--webui-port requires --webui")
+    if args.webui and os.name != "posix":
+        parser.error("--webui requires a POSIX process group; start Vite separately on this platform")
+    port = args.port if args.port is not None else (0 if args.webui else 8876)
+    # Vite uses the installed pnpm and its ordinary tool cache, not the App's fictional HOME.
+    webui = (
+        ViteOptions(
+            args.webui_port or 0, {name: value for name, value in os.environ.items() if not name.startswith("A13N_")}
+        )
+        if args.webui
+        else None
+    )
     with TemporaryDirectory(prefix="harness-ui-review-") as directory:
         root = Path(directory)
         # Isolate all configuration, history, native files, and account discovery.
@@ -1196,7 +1425,10 @@ def main():
             GROK_HOME=str(root / "grok"),
             GROK_AUTH_PATH=str(root / "grok/auth.json"),
         )
-        asyncio.run(serve(root, args.port))
+        try:
+            asyncio.run(run_until_terminated(root, port, args.seed, webui, args.state_file))
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            pass
 
 
 if __name__ == "__main__":
