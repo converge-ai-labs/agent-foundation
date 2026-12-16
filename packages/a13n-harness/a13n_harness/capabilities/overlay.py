@@ -105,24 +105,27 @@ class OverlayCapability(AbstractCapability[AgentContext]):
 
     id = OVERLAY_CAPABILITY_ID
 
+    def __init__(self, default_target: OverlayTarget | None = None) -> None:
+        self._default_target = default_target
+
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
         existing = ctx.deps._run_capability(OVERLAY_CAPABILITY_ID)
         if existing is not None:
             if not isinstance(existing, _OverlayRunCapability):
                 raise DefinitionError("Overlay has an incompatible run replacement.", code="capability_type_mismatch")
             return existing
-        active = _OverlayRunCapability(ctx.deps)
+        active = _OverlayRunCapability(ctx.deps, target=self._default_target)
         ctx.deps._record_run_capability(OVERLAY_CAPABILITY_ID, active)
         return active
 
 
 @dataclass(init=False)
 class _OverlayRunCapability(OverlayCapability):
-    def __init__(self, context: AgentContext) -> None:
+    def __init__(self, context: AgentContext, *, target: OverlayTarget | None) -> None:
         self._context = context
         self.updates_paused = False
         self._items: dict[str, OverlayItem] = {}
-        self._target: OverlayTarget | None = None
+        self._target = target
         self._cursor: _Cursor | None = None
         self._revision = 0
         self._expires_at: float | None = None

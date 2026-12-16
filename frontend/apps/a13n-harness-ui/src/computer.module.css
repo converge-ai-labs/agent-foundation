@@ -11,9 +11,6 @@
   display: grid;
   gap: 0.65rem;
   padding: 1rem clamp(0.75rem, 3vw, 2rem) 0.5rem;
-  max-height: 58%;
-  overflow: auto;
-  scrollbar-width: thin;
 }
 
 .toolbar,
@@ -65,52 +62,6 @@
   font-size: 0.8125rem;
 }
 
-.preview {
-  border: 1px solid var(--a13n-border);
-  border-radius: 0.625rem;
-  background: var(--a13n-surface);
-  overflow: clip;
-}
-
-.preview summary {
-  cursor: pointer;
-  color: var(--a13n-text);
-  padding: 0.5rem 0.75rem;
-  font-size: 0.8125rem;
-}
-
-.stage {
-  display: grid;
-  justify-items: center;
-  align-items: center;
-  min-height: 4rem;
-  background: var(--a13n-canvas);
-  overflow: hidden;
-}
-
-.frame {
-  position: relative;
-  overflow: clip;
-  max-width: 100%;
-}
-
-.frame img {
-  display: block;
-  width: auto;
-  height: auto;
-  max-width: 100%;
-  max-height: clamp(7rem, 27dvh, 26rem);
-}
-
-.noFrame {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: var(--a13n-muted);
-  padding: 0.75rem;
-  font-size: 0.8125rem;
-}
-
 .conversation {
   display: flex;
   min-width: 0;
@@ -120,10 +71,6 @@
 }
 
 @media (max-width: 600px) {
-  .controlsArea {
-    max-height: 54%;
-  }
-
   .actions {
     margin-inline-start: 0;
   }

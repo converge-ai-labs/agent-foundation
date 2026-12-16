@@ -7,7 +7,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Gear, Microphone, Monitor, SpeakerHigh } from "@phosphor-icons/react";
-import { Button, DesktopOverlay, StatusPill } from "a13n-ui";
+import { Button, StatusPill } from "a13n-ui";
 import { Link, NavLink } from "react-router";
 import { COMPUTER_THREAD_ID, useComputerStatus } from "./computer-status";
 import { ComputerSession, type Mode, type Selection } from "./computer-session";
@@ -54,7 +54,6 @@ export function ComputerPage({
   const configuration = status.data?.configuration;
   const [selectedTarget, setSelectedTarget] = useState("");
   const [mode, setMode] = useState<Mode>();
-  const [native, setNative] = useState<boolean>();
   const [micDevice, setMicDevice] = useState("");
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [composeError, setComposeError] = useState("");
@@ -84,10 +83,6 @@ export function ComputerPage({
       (configuration?.default_mode === "control" && input
         ? "control"
         : "guide"),
-    native_overlay:
-      live.state?.native_requested ??
-      native ??
-      !!status.data?.native_overlay_available,
   };
   const selectedModel = status.data?.models?.find(
     (model) => model.id === configuration?.model,
@@ -135,7 +130,6 @@ export function ComputerPage({
     if (active) session.switch(change);
     if (change.target_id !== undefined) setSelectedTarget(change.target_id);
     if (change.mode !== undefined) setMode(change.mode);
-    if (change.native_overlay !== undefined) setNative(change.native_overlay);
   };
   const submit = () => {
     if (!active && (busy || !canStart)) return;
@@ -168,9 +162,6 @@ export function ComputerPage({
       if (!opening) complete(sent);
     }
   };
-  const { frame, overlay } = live;
-  const nativeStatus =
-    active && live.state?.native_requested ? live.state.native_overlay : null;
   const composerReady = active || (!busy && !!canStart);
   return (
     <section className={styles.page}>
@@ -289,31 +280,10 @@ export function ComputerPage({
                 {t("Speaker")}
               </Button>
             </div>
-            {(status.data?.native_overlay_available ||
-              live.state?.native_requested) && (
-              <div className={styles.cluster}>
-                <Button
-                  size="sm"
-                  variant={selection.native_overlay ? "secondary" : "ghost"}
-                  aria-pressed={selection.native_overlay}
-                  aria-describedby={
-                    nativeStatus !== null ? `${id}-native` : undefined
-                  }
-                  disabled={busy}
-                  onClick={() =>
-                    apply({ native_overlay: !selection.native_overlay })
-                  }
-                >
-                  {t("Native overlay")}
-                </Button>
-                {nativeStatus !== null && (
-                  <span id={`${id}-native`}>
-                    <StatusPill variant={nativeStatus ? "success" : "warning"}>
-                      {nativeStatus ? t("Active") : t("Unavailable")}
-                    </StatusPill>
-                  </span>
-                )}
-              </div>
+            {active && live.state?.native_overlay && (
+              <StatusPill variant="neutral">
+                {t("Native overlay active")}
+              </StatusPill>
             )}
             <div className={styles.actions}>
               {active && selection.mode === "control" && (
@@ -376,34 +346,6 @@ export function ComputerPage({
           </p>
         )}
         {showReadiness && <DesktopRuntimeReadiness />}
-        {!runtimeUnavailable && enabled && observe && (
-          <details className={styles.preview} open>
-            <summary>{t("Desktop preview")}</summary>
-            <div className={styles.stage}>
-              {frame ? (
-                <div
-                  className={styles.frame}
-                  style={{ aspectRatio: `${frame.width} / ${frame.height}` }}
-                >
-                  <img
-                    alt={t("Live desktop frame")}
-                    src={`data:image/jpeg;base64,${frame.jpeg}`}
-                    width={frame.width}
-                    height={frame.height}
-                  />
-                  <DesktopOverlay snapshot={overlay} />
-                </div>
-              ) : (
-                <div className={styles.noFrame}>
-                  <Monitor size={22} aria-hidden="true" />
-                  {active
-                    ? t("Waiting for the desktop frame…")
-                    : t("Start a session to preview your desktop.")}
-                </div>
-              )}
-            </div>
-          </details>
-        )}
       </div>
       <div className={styles.conversation}>
         <Conversation

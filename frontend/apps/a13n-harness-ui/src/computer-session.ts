@@ -1,4 +1,3 @@
-import type { DesktopOverlaySnapshot } from "a13n-ui";
 import { isDisplayItem } from "a13n-ui/display";
 import { FocusDisplay, type DisplayBlock } from "./conversations/stream";
 import processor from "./conversations/dictation-worklet.js?url&no-inline";
@@ -7,32 +6,21 @@ export type Mode = "guide" | "control";
 export type Selection = {
   target_id: string;
   mode: Mode;
-  native_overlay: boolean;
 };
-type Share = { target_id: string | null; share_epoch: number };
-type SessionState = Share & {
+type SessionState = {
+  target_id: string | null;
   mode: Mode;
   yielded: boolean;
   native_overlay: boolean;
-  native_requested: boolean;
   input_rate: number;
   output_rate: number;
   audio_output: boolean;
 };
-type Frame = Share & { jpeg: string; width: number; height: number };
-type Overlay = DesktopOverlaySnapshot & { target: Share | null };
 type Opening = { text: string; complete: (sent: boolean) => void };
 
-function sameShare(a: Share | null | undefined, b: Share | null): boolean {
-  return (
-    !!a && !!b && a.target_id === b.target_id && a.share_epoch === b.share_epoch
-  );
-}
 type Snapshot = {
   phase: "idle" | "starting" | "active" | "stopping";
   state: SessionState | null;
-  frame: Frame | null;
-  overlay: Overlay | null;
   blocks: DisplayBlock[];
   mic: boolean;
   speaker: boolean;
@@ -41,8 +29,6 @@ type Snapshot = {
 const initial: Snapshot = {
   phase: "idle",
   state: null,
-  frame: null,
-  overlay: null,
   blocks: [],
   mic: false,
   speaker: false,
@@ -105,19 +91,11 @@ export class ComputerSession {
       switch (message.type) {
         case "state": {
           const state = message as typeof message & SessionState;
-          const previous = this.snapshot.state;
-          const changed = !sameShare(previous, state);
-          const modeChanged = previous?.mode !== state.mode;
           const starting = this.snapshot.phase === "starting";
           if (starting) this.refresh();
           clearTimeout(this.timer);
           if (this.snapshot.phase !== "stopping") {
-            this.update({
-              phase: "active",
-              state,
-              ...(changed ? { frame: null } : {}),
-              ...(changed || modeChanged ? { overlay: null } : {}),
-            });
+            this.update({ phase: "active", state });
             if (starting && this.opening) {
               const opening = this.opening;
               this.opening = undefined;
@@ -129,23 +107,6 @@ export class ComputerSession {
               }
             }
           }
-          break;
-        }
-        case "preview": {
-          const preview = message as typeof message &
-            Share & { frame: Frame | null };
-          const state = this.snapshot.state;
-          if (
-            sameShare(preview, state) &&
-            (preview.frame === null || sameShare(preview.frame, state))
-          )
-            this.update({ frame: preview.frame });
-          break;
-        }
-        case "overlay": {
-          const overlay = (message as { snapshot?: Overlay }).snapshot;
-          if (overlay && sameShare(overlay.target, this.snapshot.state))
-            this.update({ overlay });
           break;
         }
         case "interrupted":
@@ -235,7 +196,7 @@ export class ComputerSession {
     clearTimeout(this.timer);
     this.stopMic();
     this.stopSpeaker();
-    this.update({ phase: "idle", state: null, frame: null, overlay: null });
+    this.update({ phase: "idle", state: null });
     if (socket) this.refresh();
   };
   stopMic() {

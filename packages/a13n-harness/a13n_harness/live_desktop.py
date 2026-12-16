@@ -33,17 +33,6 @@ type _InterruptReason = Literal["barge_in", "yield", "target_changed", "stopped"
 _ANCHOR_SECONDS = 90
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class LiveDesktopPreview:
-    """One latest Host-facing preview frame; never model context or history."""
-
-    target_id: str
-    share_epoch: int
-    jpeg: bytes
-    width: int
-    height: int
-
-
 @dataclass(frozen=True, slots=True)
 class LiveDesktopConfig:
     """Select an Environment mount or a Host-pushed, guide-only source."""
@@ -51,7 +40,6 @@ class LiveDesktopConfig:
     mode: LiveDesktopMode = "guide"
     mount: str | None = None
     target_id: str | None = None
-    preview: bool = False
     frame_delivery: Callable[[], AbstractAsyncContextManager[bool]] | None = None
 
     def __post_init__(self) -> None:
@@ -382,19 +370,6 @@ class LiveDesktopController:
         self._latest: tuple[bytes, int, int] | None = None
         self._closed = False
         self._resolved_target_id: str | None = None
-        self.latest_preview: LiveDesktopPreview | None = None
-        self._preview_changed = asyncio.Event()
-
-    async def wait_for_preview(self, previous: LiveDesktopPreview | None) -> LiveDesktopPreview | None:
-        """Observe a newer preview (or a cleared preview) without buffering frames."""
-        while self.latest_preview is previous and not self._closed:
-            if self.error is not None:
-                raise self.error
-            self._preview_changed.clear()
-            await self._preview_changed.wait()
-        if self.error is not None:
-            raise self.error
-        return self.latest_preview
 
     @property
     def config(self) -> LiveDesktopConfig:
@@ -425,7 +400,7 @@ class LiveDesktopController:
             return
         await self._set_overlay_target(self.config.mount, self.config.target_id)
         self._pause_overlay_updates(False)
-        if self.media_policy.enabled or (self.config.preview and self.config.mount is not None):
+        if self.media_policy.enabled:
             self._pump = asyncio.create_task(self._run_pump(self._session, self.config))
 
     def _pause_overlay_updates(self, paused: bool) -> None:
@@ -437,8 +412,6 @@ class LiveDesktopController:
         self._latest = None
         self._pending.clear()
         self._resolved_target_id = None
-        self.latest_preview = None
-        self._preview_changed.set()
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -471,18 +444,10 @@ class LiveDesktopController:
                 ) as stream:
                     target = _LiveTarget(config.mount, stream.target_id, stream.execution_id, stream.generation)
                     self._resolved_target_id = target.target_id
-                    if self.media_policy.enabled:
-                        self._binding.target = target
-                    share_epoch = self.share_epoch
+                    self._binding.target = target
                     await self._set_overlay_target(target.mount, target.target_id)
                     async for frame in stream:
-                        if config.preview and target.target_id is not None:
-                            self.latest_preview = LiveDesktopPreview(
-                                target.target_id, share_epoch, frame.jpeg, frame.width, frame.height
-                            )
-                            self._preview_changed.set()
-                        if self.media_policy.enabled:
-                            await self._send_frame(session, frame.jpeg, frame.width, frame.height)
+                        await self._send_frame(session, frame.jpeg, frame.width, frame.height)
         except EnvironmentError as error:
             self.error = error
             get_logger(__name__).warning("Live desktop capture stopped", extra={"code": error.code})
@@ -494,8 +459,6 @@ class LiveDesktopController:
             if self._pump is asyncio.current_task():
                 self._binding.interrupt("stopped", new_share=True)
                 self._resolved_target_id = None
-                self.latest_preview = None
-                self._preview_changed.set()
                 await self._clear_overlay()
 
     async def _send_frame(self, session: RealtimeSession, jpeg: bytes, width: int, height: int) -> None:
@@ -533,10 +496,9 @@ class LiveDesktopController:
         async with self._change:
             if self._closed:
                 raise RunError("Live desktop is closed.", code="live_desktop_closed")
-            if (self.config.mount, self.config.target_id, self.config.preview, self.config.frame_delivery) == (
+            if (self.config.mount, self.config.target_id, self.config.frame_delivery) == (
                 config.mount,
                 config.target_id,
-                config.preview,
                 config.frame_delivery,
             ):
                 if config.mode != self.config.mode:
