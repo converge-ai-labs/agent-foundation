@@ -20,6 +20,9 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
+# Bump when a previously passing tree may omit newly required checks.
+CACHE_VERSION = 2
+
 # Shell bookkeeping and presentation settings do not affect the selected checks.
 VOLATILE_ENV = {"_", "SHLVL", "PWD", "OLDPWD", "TERM", "COLORTERM", "COLUMNS", "LINES", "LS_COLORS"}
 
@@ -49,7 +52,16 @@ def digest(value: object) -> str:
 
 def environment(root: Path) -> str:
     paths = {Path(sys.executable)}
-    paths.update(Path(path) for tool in ("uv", "node", "pnpm", "make") if (path := shutil.which(tool)))
+    paths.update(
+        Path(path)
+        for tool in ("uv", "node", "pnpm", "make", "cargo", "rustfmt", "clippy-driver")
+        if (path := shutil.which(tool))
+    )
+    rust_version = None
+    if rustc := shutil.which("rustc"):
+        # A rustup shim can stay unchanged when the selected compiler changes.
+        version = subprocess.run([rustc, "--version"], cwd=root, capture_output=True, text=True, check=False)
+        rust_version = (version.returncode, version.stdout, version.stderr)
     paths.update(Path(sys.prefix).glob("lib/python*/site-packages/*.dist-info/METADATA"))
     paths.update((root / ".venv/pyvenv.cfg", root / "frontend/node_modules/.modules.yaml"))
     versions = {}
@@ -57,7 +69,7 @@ def environment(root: Path) -> str:
         if path.is_file():
             stat = path.stat()
             versions[str(path)] = (stat.st_size, stat.st_mtime_ns)
-    return digest((sys.version, sys.platform, _check_environment(os.environ), versions))
+    return digest((CACHE_VERSION, sys.version, sys.platform, rust_version, _check_environment(os.environ), versions))
 
 
 class Successes:

@@ -10,6 +10,7 @@ from a13n_service.app import build_app
 from a13n_service.distribution import OSS
 from a13n_service.runs.stream import frames_schema
 from a13n_service.runs.thread_stream import frames_schema as thread_frames_schema
+from a13n_service.settings import Settings
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -17,7 +18,8 @@ MAX = 18446744073709551615
 
 
 def test_openapi_integer_bounds_match_runtime_and_stream_without_other_changes(monkeypatch):
-    app = build_app(distribution=OSS, apps=())
+    monkeypatch.setenv("A13N_HARNESS_UI_API_KEY", "synthetic-session-key")
+    app = build_app(distribution=OSS, settings=Settings(), apps=())
     app.openapi_schema = None
     with monkeypatch.context() as patch:
         patch.setattr("a13n_service.app.preserve_integer_schema_bounds", lambda *_: None)
@@ -56,8 +58,11 @@ def test_openapi_integer_bounds_match_runtime_and_stream_without_other_changes(m
             differences.append((path, old, new))
 
     compare(baseline, corrected)
-    assert len(differences) == 67
-    assert all(path[-1] == "maximum" and old == float(2**64) and new == MAX for path, old, new in differences)
+    assert {new for _, _, new in differences} == {2**63 - 1, MAX}
+    assert all(
+        path[-1] == "maximum" and type(old) is float and type(new) is int and old == float(new)
+        for path, old, new in differences
+    )
     assert (
         fields["idle_timeout_ms"]["minimum"]
         == baseline["components"]["schemas"]["SessionLifecyclePolicy"]["properties"]["idle_timeout_ms"]["minimum"]

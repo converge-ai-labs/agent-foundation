@@ -80,12 +80,7 @@ Release archives add `-slim` or `-vm` before the extension; ordinary names stay 
 
 Default binaries and sandbox images use native execution without VM SDKs or runtime assets. Linux `-vm` archives and `vm`, `slim-vm`, and `desktop-vm` image tags opt into both embedded Rust SDK backends and their runtime assets. Release and development-image builds run natively on Linux x86_64 and ARM64. VM execution requires accessible Linux KVM and image-registry access. macOS and Windows binaries retain native execution; these Envd VM backends currently target Linux.
 
-`make rust-build` builds the default native-only daemon. For a VM source build, install a C compiler, `protoc` (3.12 or newer), and the Rust toolchain, then explicitly enable the `vm` feature:
-
-```bash
-BOXLITE_DEPS_STUB=2 BOXLITE_EMBED_RUNTIME=1 \
-  cargo build --locked -p a13n-envd --features vm
-```
+`make rust-build`, `make rust-check`, and `make rust-test` use the default native-only features. On Linux, use `make rust-vm-build`, `make rust-vm-lint`, and `make rust-vm-test` to opt into both VM backends. Set `VM_FEATURES=vm-boxlite` or `VM_FEATURES=vm-microsandbox` to select one backend. Install a C compiler and the Rust toolchain for VM development. Builds and checks that include BoxLite also require `protoc` 3.12 or newer on `PATH`.
 
 BoxLite mode `2` downloads the SDK's versioned prebuilt runtime; mode `1` produces check-only stubs and must not be used for executable builds. Envd acquires Microsandbox's SDK-pinned runtime at build time and embeds one static archive, then delegates extraction and runtime validation to the SDK. `MSB_EMBED_RUNTIME_BUNDLE_PATH` selects a local runtime bundle for offline builds. Asset preparation failures stop the build. Plain Cargo builds without VM features remain available for native-only development. Guest images must provide a compatible Linux userspace for the Envd executable and `/bin/sh`.
 

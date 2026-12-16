@@ -54,9 +54,13 @@ accessibility-chromium-test: ## Test real Chromium AT-SPI (A13N_ATSPI_CHROMIUM=/
 	cargo build --release --locked --package a13n-envd --features "$(ENVD_FEATURES)"
 	A13N_ATSPI_CHROMIUM="$(A13N_ATSPI_CHROMIUM)" A13N_ENVD_TEST_BINARY="$(CURDIR)/target/release/a13n-envd" bash dev/fixtures/linux-desktop/test-accessibility.sh uv run --locked --package a13n-harness --group test --no-default-groups pytest packages/a13n-harness/tests/test_accessibility_chromium_native.py -q
 
-.PHONY: sync
-sync: ## Synchronize the locked Python workspace
+.PHONY: sync sync-hygiene
+# Order both syncs when PR hygiene and workspace checks share the environment.
+sync: $(if $(LINT_BASE),sync-hygiene) ## Synchronize the locked Python workspace
 	@uv sync --quiet --locked --all-packages
+
+sync-hygiene:
+	@uv sync --quiet --locked
 
 # Phony per-project targets let Make bound parallelism without sharing virtual environments.
 EXAMPLE_STEPS := sync lock-check format-check typecheck test build
@@ -246,17 +250,22 @@ a13n-harness-ui-db-migrate: sync ## Generate a Harness UI SQLite migration again
 	@test -n "$(msg)" || { echo 'msg is required: make a13n-harness-ui-db-migrate msg="description"'; exit 2; }
 	@uv run --locked python -m a13n_harness_ui.storage.migrations.generate "$(msg)"
 
+# Git's index can include paths already deleted from the working tree.
+EXISTING_FILES = python3 -c 'import os,sys; sys.stdout.buffer.write(b"\0".join(p for p in sys.stdin.buffer.read().split(b"\0") if p and os.path.isfile(p)))'
+
 .PHONY: format
 format: sync frontend-sync ## Format repository sources
-	@run_formatters() { \
+	@tmp=$$(mktemp -d) || exit $$?; trap 'rm -rf "$$tmp"' EXIT; \
+	git ls-files --cached --others --exclude-standard -z > "$$tmp/paths" || exit $$?; \
+	$(EXISTING_FILES) < "$$tmp/paths" > "$$tmp/files" || exit $$?; \
+	run_formatters() { \
 		formatter_status=0; \
 		for hook in end-of-file-fixer trailing-whitespace mdformat ruff-format; do \
-			git ls-files --cached --others --exclude-standard -z | \
-				xargs -0 uv run --locked pre-commit run "$$hook" --files || formatter_status=$$?; \
+			xargs -0 uv run --no-sync pre-commit run "$$hook" --files < "$$tmp/files" || formatter_status=$$?; \
 		done; \
 		return "$$formatter_status"; \
 	}; \
-	run_formatters || run_formatters
+	if [ -s "$$tmp/files" ]; then run_formatters || run_formatters; fi
 	@cargo fmt --all
 	@pnpm --dir frontend run format
 
@@ -272,30 +281,28 @@ deps-check: sync ## Check Python package dependency declarations
 lint: deps-check lint-hygiene ## Run non-mutating repository lint checks
 
 # A validated PR merge base limits file hygiene to its delta; local lint scans all files.
-lint-hygiene: $(if $(LINT_BASE),,sync) ## Check repository file hygiene and formatting
-	@$(if $(LINT_BASE),uv sync --quiet --locked,uv lock --check)
-	@logs=$$(mktemp -d) || exit $$?; trap 'rm -rf "$$logs"' EXIT; \
+lint-hygiene: $(if $(LINT_BASE),sync-hygiene,sync) ## Check repository file hygiene and formatting
+	@$(if $(LINT_BASE),:,uv lock --check)
+	@tmp=$$(mktemp -d) || exit $$?; trap 'rm -rf "$$tmp"' EXIT; \
+	if [ -n "$$LINT_BASE" ]; then \
+		git diff --name-only -z --no-renames --diff-filter=ACMRT "$$LINT_BASE" HEAD > "$$tmp/paths" || exit $$?; \
+	else \
+		git ls-files --cached --others --exclude-standard -z > "$$tmp/paths" || exit $$?; \
+	fi; \
+	$(EXISTING_FILES) < "$$tmp/paths" > "$$tmp/files" || exit $$?; \
 	hooks='check-added-large-files check-case-conflict check-merge-conflict check-json check-toml check-yaml'; \
 	pids=''; status=0; \
 	for hook in $$hooks; do \
-		( if [ -n "$$LINT_BASE" ]; then \
-			uv run --no-sync pre-commit run "$$hook" --from-ref "$$LINT_BASE" --to-ref HEAD; \
-		else \
-			git ls-files --cached --others --exclude-standard -z | \
-				xargs -0 uv run --no-sync pre-commit run "$$hook" --files; \
-		fi ) > "$$logs/$$hook" 2>&1 & pids="$$pids $$!"; \
+		( if [ -s "$$tmp/files" ]; then \
+			xargs -0 uv run --no-sync pre-commit run "$$hook" --files < "$$tmp/files"; \
+		fi ) > "$$tmp/$$hook" 2>&1 & pids="$$pids $$!"; \
 	done; \
 	for pid in $$pids; do wait "$$pid" || status=1; done; \
-	for hook in $$hooks; do cat "$$logs/$$hook"; done; exit $$status
-	@files=$$(mktemp); trap 'rm -f "$$files"' EXIT; \
-	if [ -n "$$LINT_BASE" ]; then \
-		git diff --name-only -z --no-renames --diff-filter=ACMRT "$$LINT_BASE" HEAD -- '*.md' > "$$files" || exit $$?; \
-	else \
-		git ls-files --cached --others --exclude-standard -z -- '*.md' > "$$files" || exit $$?; \
-	fi; \
-	if [ -s "$$files" ]; then \
-		python3 -c 'import os,sys; sys.stdout.buffer.write(b"\0".join(p for p in sys.stdin.buffer.read().split(b"\0") if p and os.path.isfile(p)))' < "$$files" | \
-		xargs -0 -n 32 -P $(CHECK_JOBS) uv run --no-sync mdformat --check --number; \
+	for hook in $$hooks; do cat "$$tmp/$$hook"; done; \
+	[ "$$status" -eq 0 ] || exit "$$status"; \
+	python3 -c 'import sys; sys.stdout.buffer.write(b"\0".join(p for p in sys.stdin.buffer.read().split(b"\0") if p.endswith(b".md")))' < "$$tmp/files" > "$$tmp/markdown" || exit $$?; \
+	if [ -s "$$tmp/markdown" ]; then \
+		xargs -0 -n 32 -P $(CHECK_JOBS) uv run --no-sync mdformat --check --number < "$$tmp/markdown"; \
 	fi
 	@uv run --no-sync ruff check --no-fix packages scripts
 	@uv run --no-sync ruff format --check packages scripts
@@ -455,18 +462,13 @@ a13n-envd-client-build: sync ## Build the a13n-envd client Python distributions
 rust-format-check: ## Check Rust formatting
 	@cargo fmt --all -- --check
 
-# BoxLite mode 2 acquires real versioned runtime assets; mode 1 is check-only.
-# Optional VM checks embed their runtime assets; ordinary builds stay non-VM.
-rust-lint rust-test rust-build: export BOXLITE_DEPS_STUB = 2
-rust-lint rust-test rust-build: export BOXLITE_EMBED_RUNTIME = 1
-
 .PHONY: rust-lint
-rust-lint: ## Run Clippy with warnings denied
-	@cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+rust-lint: ## Run Clippy on the default Rust workspace features with warnings denied
+	@cargo clippy --workspace --all-targets --locked -- -D warnings
 
 .PHONY: rust-test
-rust-test: ## Run Rust workspace tests
-	@cargo test --workspace --all-features --locked
+rust-test: ## Run Rust workspace tests with default features
+	@cargo test --workspace --locked
 
 .PHONY: rust-build
 rust-build: ## Build the Rust workspace without optional VM backends
@@ -474,10 +476,14 @@ rust-build: ## Build the Rust workspace without optional VM backends
 
 VM_FEATURES ?= vm
 vm_comma := ,
-.PHONY: rust-vm-build rust-vm-test rust-vm-preflight
-rust-vm-build rust-vm-test: rust-vm-preflight
-rust-vm-build rust-vm-test: export BOXLITE_DEPS_STUB = 2
-rust-vm-build rust-vm-test: export BOXLITE_EMBED_RUNTIME = 1
+.PHONY: rust-vm-lint rust-vm-build rust-vm-test rust-vm-preflight
+rust-vm-lint rust-vm-build rust-vm-test: rust-vm-preflight
+# BoxLite mode 2 acquires real versioned runtime assets; mode 1 is check-only.
+rust-vm-lint rust-vm-build rust-vm-test: export BOXLITE_DEPS_STUB = 2
+rust-vm-lint rust-vm-build rust-vm-test: export BOXLITE_EMBED_RUNTIME = 1
+
+rust-vm-lint: ## Run Clippy on a13n-envd with the selected VM_FEATURES
+	@cargo clippy --locked --package a13n-envd --all-targets --features "$(VM_FEATURES)" -- -D warnings
 
 rust-vm-build: ## Build a13n-envd with VM_FEATURES=vm, vm-boxlite or vm-microsandbox
 	@cargo build --locked --package a13n-envd --features "$(VM_FEATURES)"
@@ -499,7 +505,7 @@ rust-package: ## Verify the a13n-envd crates.io package
 rust-check: rust-format-check rust-lint ## Run Rust workspace formatting and lint checks
 
 .PHONY: rust-check-all
-rust-check-all: rust-check rust-test rust-build rust-package ## Run the complete Rust workspace gate
+rust-check-all: rust-check rust-test rust-build rust-package ## Run the complete default-feature Rust workspace gate
 
 .PHONY: service-contract-generate
 service-contract-generate: ## Export the Service contract and regenerate Console types
@@ -515,7 +521,7 @@ service-contract-generate: ## Export the Service contract and regenerate Console
 
 .PHONY: service-contract-check
 service-contract-check: sync frontend-sync ## Check Service contract and Console type drift without changing files
-	@uv run --locked python scripts/export-a13n-service-openapi.py --check
+	@uv run --locked --no-sync python scripts/export-a13n-service-openapi.py --check --clean-env
 	@pnpm --dir frontend --filter a13n-console run generate:check
 
 .PHONY: frontend-sync
@@ -550,7 +556,7 @@ a13n-harness-ui-webui-build: frontend-sync ## Build Harness UI WebUI production 
 
 .PHONY: a13n-service-assets
 a13n-service-assets: a13n-console-build ## Prepare bundled Skill schemas and Console production assets
-	@uv run --locked python scripts/export-a13n-service-openapi.py --skills-only
+	@uv run --locked python scripts/export-a13n-service-openapi.py --skills-only --clean-env
 	@rm -rf packages/a13n-service/a13n_service/static
 	@cp -R frontend/apps/a13n-console/dist packages/a13n-service/a13n_service/static
 
@@ -668,7 +674,7 @@ check: ## Format, then run fast checks in parallel (override with CHECK_JOBS=N)
 	@printf '\n==> Format repository sources with pre-commit hooks\n'
 	@$(MAKE) --no-print-directory format
 	@printf '\n==> Run $(words $(CHECK_TARGETS)) independent checks with $(CHECK_JOBS) workers\n'
-	@$(MAKE) --no-print-directory -j$(CHECK_JOBS) $(CHECK_TARGETS)
+	@$(MAKE) --no-print-directory -j$(CHECK_JOBS) --assume-old=sync --assume-old=sync-hygiene --assume-old=frontend-sync $(CHECK_TARGETS)
 	@printf '\n==> Formatting and checks completed\n'
 
 .PHONY: check-all

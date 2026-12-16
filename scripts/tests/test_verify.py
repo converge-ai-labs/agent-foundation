@@ -165,9 +165,22 @@ def test_python_steps_lint_changed_files_and_run_the_selection(workspace: Path) 
     result = verify.plan(["packages/a13n-core/a13n_core/models.py"], graph=verify.PythonGraph(workspace))
     steps = verify.steps_for(result)
     assert [step.name for step in steps] == ["ruff check", "ruff format", "ty", "python tests a13n-core"]
-    assert steps[2].command == ["uv", "run", "--locked", "ty", "check", "packages/a13n-core/a13n_core/models.py"]
+    assert steps[2].command == [
+        "uv",
+        "run",
+        "--locked",
+        "ty",
+        "check",
+        "--force-exclude",
+        "packages/a13n-core/a13n_core/models.py",
+    ]
     assert steps[-1].command[:2] == ["make", "test"]
     assert "-q --tb=short" in steps[-1].env["PYTEST_ADDOPTS"]
+
+
+def test_tooling_tests_are_linted_and_run_but_not_type_checked(workspace: Path) -> None:
+    result = verify.plan(["scripts/tests/test_tool.py"], graph=verify.PythonGraph(workspace))
+    assert [step.name for step in verify.steps_for(result)] == ["ruff check", "ruff format", "python tests scripts"]
 
 
 def test_build_hooks_are_linted_but_not_type_checked(workspace: Path) -> None:
@@ -176,6 +189,75 @@ def test_build_hooks_are_linted_but_not_type_checked(workspace: Path) -> None:
     result = verify.plan(["packages/a13n-core/hatch_build.py"], graph=verify.PythonGraph(workspace))
     names = [step.name for step in verify.steps_for(result)]
     assert names[:2] == ["ruff check", "ruff format"] and "ty" not in names
+
+
+@pytest.mark.parametrize(
+    "path,commands",
+    [
+        ("Cargo.toml", ["rust-check", "rust-test"]),
+        ("Cargo.lock", ["rust-check", "rust-test"]),
+        ("crates/a13n-envd/src/deleted.rs", ["rust-check", "rust-test"]),
+        ("crates/a13n-envd/protocol/eip/v1/descriptor.pb", ["eip-verify", "rust-check", "rust-test"]),
+        ("proto/a13n-envd/eip/v1/computer.proto", ["eip-verify"]),
+    ],
+)
+def test_rust_and_eip_changes_select_workspace_checks(workspace: Path, path: str, commands: list[str]) -> None:
+    steps = verify.steps_for(verify.plan([path], graph=verify.PythonGraph(workspace)))
+    assert [step.command for step in steps] == [["make", target] for target in commands]
+    for step in steps:
+        if step.name.startswith("rust "):
+            assert step.inputs == ("Makefile", "Cargo.toml", "Cargo.lock", "crates")
+
+
+@pytest.mark.parametrize(
+    "path,selected",
+    [
+        ("proto/a13n-service/openapi.json", True),
+        ("packages/a13n-service/a13n_service/app.py", True),
+        ("packages/a13n-harness/a13n_harness/deleted.py", True),
+        ("packages/a13n-service/tests/test_foundation.py", False),
+        ("packages/a13n-harness-ui/a13n_harness_ui/app.py", False),
+        ("scripts/export-a13n-service-openapi.py", True),
+        ("frontend/apps/a13n-console/generate-service-client.mjs", True),
+        ("frontend/apps/a13n-console/package.json", True),
+        ("frontend/apps/a13n-console/src/service-client/schema.ts", True),
+        ("frontend/generation-cache.mjs", True),
+        ("frontend/pnpm-lock.yaml", True),
+        ("uv.lock", True),
+        ("CONTRIBUTING.md", False),
+    ],
+)
+def test_service_contract_follows_generation_inputs(path: str, selected: bool, repository_graph: verify.PythonGraph):
+    result = verify.plan([path], graph=repository_graph)
+    steps = [step for step in verify.steps_for(result, graph=repository_graph) if step.name == "service contract check"]
+    if selected:
+        (step,) = steps
+        assert step.command == ["make", "service-contract-check"]
+        assert {"Makefile", "proto/a13n-service", "packages", "uv.lock", "frontend/pnpm-lock.yaml"} <= set(step.inputs)
+    else:
+        assert not steps
+
+
+def test_eip_generation_is_checked_when_the_locked_compiler_can_change(workspace: Path) -> None:
+    result = verify.plan(["uv.lock"], graph=verify.PythonGraph(workspace))
+    (step,) = [step for step in verify.steps_for(result) if step.name == "eip verify"]
+    assert "uv.lock" in step.inputs
+
+
+def test_eip_generation_is_checked_when_ruff_configuration_changes(workspace: Path, monkeypatch) -> None:
+    old = {"tool": {"ruff": {"lint": {"extend-ignore": []}}}}
+    new = {"tool": {"ruff": {"lint": {"extend-ignore": ["UP035"]}}}}
+    monkeypatch.setattr(verify.verify_inputs, "documents", lambda *args: (old, new))
+
+    result = verify.plan(["pyproject.toml"], graph=verify.PythonGraph(workspace))
+    (step,) = [step for step in verify.steps_for(result) if step.name == "eip verify"]
+    assert "pyproject.toml" in step.inputs
+
+
+def test_full_verify_keeps_rust_and_contract_coverage() -> None:
+    commands = [step.command for step in verify.full_steps()]
+    for target in ("eip-verify", "rust-check", "rust-test", "service-contract-check"):
+        assert ["make", target] in commands
 
 
 def test_deleted_source_without_maps_runs_own_suite(workspace: Path) -> None:
@@ -357,6 +439,16 @@ def test_verify_covers_the_changes_since_the_last_passing_run(tmp_path: Path, mo
     outcome[0] = 0
     assert verify.main([]) == 0
     assert planned[-1] == ["first.py", "second.py"]
+
+
+def test_missing_passed_tree_falls_back_without_git_error(tmp_path: Path, monkeypatch, capfd) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    monkeypatch.setattr(verify, "REPOSITORY_ROOT", tmp_path)
+    monkeypatch.setattr(verify.verify_cache, "environment", lambda _root: "test-environment")
+    verify.record_passed("1" * 40, consumers=False)
+
+    assert verify.passed_tree(consumers=False) is None
+    assert not capfd.readouterr().err
 
 
 def test_snapshot_sees_a_same_size_edit_made_in_the_indexed_second(tmp_path: Path, monkeypatch) -> None:

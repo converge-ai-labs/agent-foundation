@@ -43,6 +43,30 @@ FRONTEND_SUFFIXES = {".ts", ".tsx", ".mjs", ".js", ".css", ".json"}
 FRONTEND_PROJECTS = verify_inputs.FRONTEND_PROJECTS
 COMPACT_PYTEST = "-q --tb=short --no-header"
 DEFAULT_BASE = "origin/main"
+RUST_INPUTS = ("Makefile", "Cargo.toml", "Cargo.lock", "crates")
+EIP_DIRS = (
+    "crates/a13n-envd/protocol",
+    "packages/a13n-envd-client/a13n_envd_client/eip",
+    "proto/a13n-envd",
+    "scripts/eip_codegen",
+)
+SERVICE_CONTRACT_INPUTS = (
+    "Makefile",
+    ".pre-commit-config.yaml",
+    ".python-version",
+    "pyproject.toml",
+    "uv.lock",
+    "packages",
+    "proto/a13n-service",
+    "scripts/export-a13n-service-openapi.py",
+    "frontend/package.json",
+    "frontend/pnpm-lock.yaml",
+    "frontend/pnpm-workspace.yaml",
+    "frontend/apps/a13n-console/package.json",
+    "frontend/apps/a13n-console/generate-service-client.mjs",
+    "frontend/apps/a13n-console/src/service-client",
+    "frontend/generation-cache.mjs",
+)
 # Below this much recorded (coverage-traced) test time, xdist worker startup costs more than it saves.
 SERIAL_SECONDS = 10.0
 # Per-worktree record of the last tree verify passed on, and whether consumers were included.
@@ -54,6 +78,9 @@ class Plan:
     workflows: set[str] = field(default_factory=set)
     lint_all_workflows: bool = False
     examples: bool = False
+    rust: bool = False
+    eip: bool = False
+    service_contract: bool = False
     python_tests: set[str] = field(default_factory=set)
     consumer_tests: set[str] = field(default_factory=set)
     python_files: set[str] = field(default_factory=set)
@@ -125,7 +152,9 @@ def passed_tree(*, consumers: bool) -> str | None:
         return None
     if context != verify_cache.environment(REPOSITORY_ROOT):
         return None
-    exists = subprocess.run(["git", "cat-file", "-e", f"{tree}^{{tree}}"], cwd=REPOSITORY_ROOT, check=False)
+    exists = subprocess.run(
+        ["git", "cat-file", "-e", f"{tree}^{{tree}}"], cwd=REPOSITORY_ROOT, stderr=subprocess.DEVNULL, check=False
+    )
     return tree if exists.returncode == 0 else None
 
 
@@ -456,16 +485,19 @@ def _frontend_manifest(path: str, project: str | None, base: str, result: Plan) 
 def plan(
     files: Iterable[str], graph: PythonGraph | None = None, *, consumers: bool = False, base: str = "HEAD"
 ) -> Plan:
-    result = Plan()
-    files = list(files)
+    files = [Path(relative).as_posix() for relative in files]
+    result = Plan(
+        rust=any(path in {"Cargo.toml", "Cargo.lock"} or path.startswith("crates/") for path in files),
+        eip="uv.lock" in files or any(path.startswith(f"{directory}/") for path in files for directory in EIP_DIRS),
+        service_contract=verify_inputs.service_contract_changed(REPOSITORY_ROOT, files),
+    )
     python_sources: list[Path] = []
     package_python: list[Path] = []
     python_full = False
     frontend_full = False
 
-    for relative in files:
-        path = REPOSITORY_ROOT / relative
-        posix = Path(relative).as_posix()
+    for posix in files:
+        path = REPOSITORY_ROOT / posix
         if posix.endswith(".md") and path.is_file():
             result.markdown_files.add(posix)
         declared = verify_dependencies.tests_for(posix, REPOSITORY_ROOT)
@@ -502,6 +534,9 @@ def plan(
             documents = verify_inputs.documents(REPOSITORY_ROOT, posix, base)
             runtime, checks = verify_inputs.python_manifest(*documents) if documents else (True, set())
             result.static_checks.update(checks)
+            if posix == "pyproject.toml" and (documents is None or "ruff" in checks):
+                # The generator runs Ruff before comparing the checked-in Python artifacts.
+                result.eip = True
             if runtime:
                 tests_dir = _distribution_tests(path)
                 if tests_dir:
@@ -792,6 +827,26 @@ def _python_inputs(owner: str, graph: PythonGraph) -> tuple[str, ...]:
     return (*common, *(f"packages/{name}" for name in sorted(packages)), *sorted(declared))
 
 
+def _contract_and_rust_steps(*, eip: bool, rust: bool, service_contract: bool) -> list[Step]:
+    steps = []
+    if eip:
+        inputs = (
+            "Makefile",
+            "pyproject.toml",
+            "uv.lock",
+            "conftest.py",
+            "scripts/tests/test_eip_codegen.py",
+            *EIP_DIRS,
+        )
+        steps.append(Step("eip verify", ["make", "eip-verify"], inputs=inputs))
+    if rust:
+        steps.append(Step("rust check", ["make", "rust-check"], inputs=RUST_INPUTS))
+        steps.append(Step("rust tests", ["make", "rust-test"], inputs=RUST_INPUTS))
+    if service_contract:
+        steps.append(Step("service contract check", ["make", "service-contract-check"], inputs=SERVICE_CONTRACT_INPUTS))
+    return steps
+
+
 def steps_for(result: Plan, graph: PythonGraph | None = None) -> list[Step]:
     steps: list[Step] = []
     static_commands = {
@@ -830,20 +885,22 @@ def steps_for(result: Plan, graph: PythonGraph | None = None) -> list[Step]:
     if python_files:
         steps.append(Step("ruff check", ["uv", "run", "--locked", "ruff", "check", "--no-fix", *python_files]))
         steps.append(Step("ruff format", ["uv", "run", "--locked", "ruff", "format", "--check", *python_files]))
-        # Like the full gate, skip package tests and build hooks, which run in the build backend's environment.
+        # Tests are outside the full type gate; package build hooks run in the backend's environment.
         typed = [
             f
             for f in python_files
-            if not f.startswith("packages/") or ("/tests/" not in f and not f.endswith("/hatch_build.py"))
+            if not f.startswith("scripts/tests/")
+            and (not f.startswith("packages/") or ("/tests/" not in f and not f.endswith("/hatch_build.py")))
         ]
         if typed:
-            steps.append(Step("ty", ["uv", "run", "--locked", "ty", "check", *typed]))
+            steps.append(Step("ty", ["uv", "run", "--locked", "ty", "check", "--force-exclude", *typed]))
     if result.markdown_files:
         steps.append(
             Step(
                 "mdformat", ["uv", "run", "--locked", "mdformat", "--check", "--number", *sorted(result.markdown_files)]
             )
         )
+    steps.extend(_contract_and_rust_steps(eip=result.eip, rust=result.rust, service_contract=result.service_contract))
     frontend_files = sorted(result.frontend_files)
     if frontend_files:
         relative = [f[len("frontend/") :] for f in frontend_files]
@@ -958,6 +1015,7 @@ def full_steps() -> list[Step]:
         Step("lint", ["make", "lint"]),
         Step("typecheck", ["make", "typecheck"]),
         Step("frontend check", ["make", "frontend-check"]),
+        *_contract_and_rust_steps(eip=True, rust=True, service_contract=True),
         Step("python tests (all)", ["make", "test"]),
         Step("frontend tests", ["make", "frontend-test"]),
         Step("examples", ["make", "examples-check-all"]),

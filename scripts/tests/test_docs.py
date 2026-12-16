@@ -100,8 +100,9 @@ def test_harness_ui_documentation_stays_plain_markdown() -> None:
     assert not list((DOCS / "a13n-harness-ui").rglob("*.mdx"))
 
 
-def test_envd_client_reference_covers_every_generated_method() -> None:
-    text = (ROOT / "docs/a13n-envd/python-client.md").read_text(encoding="utf-8")
+@pytest.mark.parametrize("path", ("docs/a13n-envd/python-client.md", "docs/a13n-envd/python-client.zh-CN.md"))
+def test_envd_client_reference_covers_every_generated_method(path: str) -> None:
+    text = (ROOT / path).read_text(encoding="utf-8")
     documented = set(
         re.findall(r"^\|\s+`([a-z0-9_]+(?:\.[a-z0-9_]+)?)`\s+\|\s+`[a-z0-9_]+`\s+\|\s+`", text, re.MULTILINE)
     )

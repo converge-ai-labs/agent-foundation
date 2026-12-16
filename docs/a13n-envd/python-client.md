@@ -164,6 +164,18 @@ Supply the application's `output_reference` and `consume_bytes` in this fragment
 
 The reader checks reference identity, contiguous offsets, monotonic counters/completion, immutable preview prefixes and terminal byte counts. Invalid evidence fences the Session with a protocol error. EOF establishes producer completion and arrival at the retained end. To determine whether all produced bytes were retained, inspect `OutputInfo.content_complete` and the produced/retained counters.
 
+## Stream a display
+
+Use `session.open_screen_stream()` on a Session that advertises both screen-stream methods. The stream defaults to the primary display; pass `target_id` to select another. Iterate over `ScreenFrame` values to read each frame's `jpeg` bytes, `width`, `height`, `sequence`, and `captured_at_ms`. Exiting the context stops capture and releases the reader.
+
+```python
+async with session.open_screen_stream(max_dimension=1280, min_interval_ms=1000) as stream:
+    async for frame in stream:
+        print(frame.sequence, frame.width, frame.height)
+```
+
+By default, the stream skips unchanged captures between periodic refreshes. Pass `diff_skip=False` to emit every capture.
+
 ## Timeouts, cancellation, and receipts
 
 Give each logical operation an `EIPCallContext`. Its operation ID is 1–128 characters, separate from the JSON-RPC request ID; optional `timeout_ms` is a positive uint64. Retain the same operation identity when reconciling an operation under the method's receipt/replay rules.
@@ -200,73 +212,75 @@ Check the initialized descriptor before calling a method. Generated Python avail
 
 The native accessibility reads below use `active_only` replay. Native mutations use exact `computer.ax_*`, `computer.uia_*` and `computer.atspi_*` methods with typed parameters and `AccessibilityMutationResult`; all use `terminal_evidence`. The generated `METHODS` map lists every exact operation, including 19 AX, 32 UIA and 30 AT-SPI mutations. Check the negotiated method inventory before invocation.
 
-| EIP method                   | Python method                | Parameters                     | Result                         | Replay class        |
-| ---------------------------- | ---------------------------- | ------------------------------ | ------------------------------ | ------------------- |
-| `computer.a11y_describe`     | `computer_a11y_describe`     | `ComputerA11yDescribeParams`   | `AccessibilityDescription`     | `active_only`       |
-| `computer.a11y_find`         | `computer_a11y_find`         | `ComputerA11yFindParams`       | `AccessibilityTree`            | `active_only`       |
-| `computer.a11y_inspect`      | `computer_a11y_inspect`      | `ComputerA11yInspectParams`    | `AccessibilityTree`            | `active_only`       |
-| `computer.a11y_range`        | `computer_a11y_range`        | `ComputerA11yRangeParams`      | `AccessibilityRangeResult`     | `active_only`       |
-| `computer.a11y_range_read`   | `computer_a11y_range_read`   | `ComputerA11yRangeReadParams`  | `AccessibilityRangeResult`     | `active_only`       |
-| `computer.a11y_read`         | `computer_a11y_read`         | `ComputerA11yReadParams`       | `AccessibilityContent`         | `active_only`       |
-| `computer.a11y_roots`        | `computer_a11y_roots`        | `ComputerA11yRootsParams`      | `AccessibilityTree`            | `active_only`       |
-| `computer.read_clipboard`    | `computer_read_clipboard`    | `ComputerReadClipboardParams`  | `ComputerReadClipboardResult`  | `active_only`       |
-| `computer.write_clipboard`   | `computer_write_clipboard`   | `ComputerWriteClipboardParams` | `ComputerWriteClipboardResult` | `terminal_evidence` |
-| `computer.describe`          | `computer_describe`          | `ComputerDescribeParams`       | `ComputerDescribeResult`       | `active_only`       |
-| `computer.observe`           | `computer_observe`           | `ComputerObserveParams`        | `ComputerObserveResult`        | `active_only`       |
-| `computer.zoom`              | `computer_zoom`              | `ComputerZoomParams`           | `ComputerZoomResult`           | `active_only`       |
-| `computer.close_observation` | `computer_close_observation` | `FileReaderCloseParams`        | `FileReaderCloseResult`        | `active_only`       |
-| `computer.click`             | `computer_click`             | `ComputerClickParams`          | `ComputerActionResult`         | `terminal_evidence` |
-| `computer.move`              | `computer_move`              | `ComputerMoveParams`           | `ComputerActionResult`         | `terminal_evidence` |
-| `computer.drag`              | `computer_drag`              | `ComputerDragParams`           | `ComputerActionResult`         | `terminal_evidence` |
-| `computer.scroll`            | `computer_scroll`            | `ComputerScrollParams`         | `ComputerActionResult`         | `terminal_evidence` |
-| `computer.type_text`         | `computer_type_text`         | `ComputerTypeTextParams`       | `ComputerActionResult`         | `terminal_evidence` |
-| `computer.press_keys`        | `computer_press_keys`        | `ComputerPressKeysParams`      | `ComputerActionResult`         | `terminal_evidence` |
-| `device.describe`            | `device_describe`            | `DeviceDescribeParams`         | `DeviceDescribeResult`         | `ledger_external`   |
-| `device.metrics`             | `device_metrics`             | `DeviceMetricsParams`          | `DeviceMetricsResult`          | `ledger_external`   |
-| `directory.list`             | `directory_list`             | `DirectoryListParams`          | `DirectoryListResult`          | `ledger_external`   |
-| `egress.update`              | `egress_update`              | `EgressUpdateParams`           | `EgressUpdateResult`           | `ledger_external`   |
-| `environment.describe`       | `environment_describe`       | `EnvironmentDescribeParams`    | `EnvironmentDescribeResult`    | `active_only`       |
-| `environment.readiness`      | `environment_readiness`      | `EnvironmentReadinessParams`   | `EnvironmentReadinessResult`   | `active_only`       |
-| `file.abort_writer`          | `file_abort_writer`          | `FileWriterAbortParams`        | `FileWriterAbortResult`        | `active_only`       |
-| `file.close_reader`          | `file_close_reader`          | `FileReaderCloseParams`        | `FileReaderCloseResult`        | `active_only`       |
-| `file.commit_writer`         | `file_commit_writer`         | `FileWriterCommitParams`       | `FileWriterCommitResult`       | `terminal_evidence` |
-| `file.copy`                  | `file_copy`                  | `FileCopyParams`               | `FileCopyResult`               | `terminal_evidence` |
-| `file.discover_documents`    | `file_discover_documents`    | `FileDiscoverDocumentsParams`  | `FileDiscoverDocumentsResult`  | `active_only`       |
-| `file.find`                  | `file_find`                  | `FileFindParams`               | `FileFindResult`               | `active_only`       |
-| `file.list`                  | `file_list`                  | `FileListParams`               | `FileListResult`               | `active_only`       |
-| `file.mkdir`                 | `file_mkdir`                 | `FileMkdirParams`              | `FileMkdirResult`              | `terminal_evidence` |
-| `file.move`                  | `file_move`                  | `FileMoveParams`               | `FileMoveResult`               | `terminal_evidence` |
-| `file.open_reader`           | `file_open_reader`           | `FileReaderOpenParams`         | `FileReaderOpenResult`         | `active_only`       |
-| `file.open_writer`           | `file_open_writer`           | `FileWriterOpenParams`         | `FileWriterOpenResult`         | `active_only`       |
-| `file.patch_text`            | `file_patch_text`            | `FilePatchTextParams`          | `FilePatchTextResult`          | `terminal_evidence` |
-| `file.read_text`             | `file_read_text`             | `FileReadTextParams`           | `FileReadTextResult`           | `active_only`       |
-| `file.remove`                | `file_remove`                | `FileRemoveParams`             | `FileRemoveResult`             | `terminal_evidence` |
-| `file.search`                | `file_search`                | `FileSearchParams`             | `FileSearchResult`             | `active_only`       |
-| `file.stat`                  | `file_stat`                  | `FileStatParams`               | `FileStatResult`               | `active_only`       |
-| `file.tree`                  | `file_tree`                  | `FileTreeParams`               | `FileTreeResult`               | `active_only`       |
-| `file.write_text`            | `file_write_text`            | `FileWriteTextParams`          | `FileWriteTextResult`          | `terminal_evidence` |
-| `initialize`                 | `initialize`                 | `InitializeParams`             | `InitializeResult`             | `ledger_external`   |
-| `operation.cancel`           | `operation_cancel`           | `OperationCancelParams`        | `OperationCancelResult`        | `active_only`       |
-| `output.read`                | `output_read`                | `OutputReadParams`             | `OutputReadResult`             | `active_only`       |
-| `output.release`             | `output_release`             | `OutputReleaseParams`          | `OutputReleaseResult`          | `terminal_evidence` |
-| `port.inspect`               | `port_inspect`               | `PortInspectParams`            | `PortInspectResult`            | `active_only`       |
-| `port.wait`                  | `port_wait`                  | `PortWaitParams`               | `PortWaitResult`               | `active_only`       |
-| `process.close_stdin`        | `process_close_stdin`        | `ProcessCloseStdinParams`      | `ProcessCloseStdinResult`      | `terminal_evidence` |
-| `process.inspect`            | `process_inspect`            | `ProcessInspectParams`         | `ProcessInspectResult`         | `active_only`       |
-| `process.kill`               | `process_kill`               | `ProcessKillParams`            | `ProcessKillResult`            | `terminal_evidence` |
-| `process.release`            | `process_release`            | `ProcessReleaseParams`         | `ProcessReleaseResult`         | `terminal_evidence` |
-| `process.resolve_start`      | `process_resolve_start`      | `ProcessResolveStartParams`    | `ProcessStartResult`           | `active_only`       |
-| `process.signal`             | `process_signal`             | `ProcessSignalParams`          | `ProcessSignalResult`          | `terminal_evidence` |
-| `process.start`              | `process_start`              | `ProcessStartParams`           | `ProcessStartResult`           | `terminal_evidence` |
-| `process.wait`               | `process_wait`               | `ProcessWaitParams`            | `ProcessWaitResult`            | `active_only`       |
-| `process.write_stdin`        | `process_write_stdin`        | `ProcessWriteStdinParams`      | `ProcessWriteStdinResult`      | `terminal_evidence` |
-| `receipt.get`                | `receipt_get`                | `ReceiptGetParams`             | `ReceiptGetResult`             | `active_only`       |
-| `session.attach`             | `session_attach`             | `SessionAttachParams`          | `SessionOpenResult`            | `ledger_external`   |
-| `session.close`              | `session_close`              | `SessionCloseParams`           | `SessionCloseResult`           | `ledger_external`   |
-| `session.detach`             | `session_detach`             | `SessionDetachParams`          | `SessionDetachResult`          | `ledger_external`   |
-| `session.keepalive`          | `session_keepalive`          | `SessionKeepaliveParams`       | `SessionKeepaliveResult`       | `ledger_external`   |
-| `session.open`               | `session_open`               | `SessionOpenParams`            | `SessionOpenResult`            | `ledger_external`   |
-| `shell.exec`                 | `shell_exec`                 | `ShellExecParams`              | `ShellExecResult`              | `terminal_evidence` |
+| EIP method                     | Python method                  | Parameters                        | Result                            | Replay class        |
+| ------------------------------ | ------------------------------ | --------------------------------- | --------------------------------- | ------------------- |
+| `computer.a11y_describe`       | `computer_a11y_describe`       | `ComputerA11yDescribeParams`      | `AccessibilityDescription`        | `active_only`       |
+| `computer.a11y_find`           | `computer_a11y_find`           | `ComputerA11yFindParams`          | `AccessibilityTree`               | `active_only`       |
+| `computer.a11y_inspect`        | `computer_a11y_inspect`        | `ComputerA11yInspectParams`       | `AccessibilityTree`               | `active_only`       |
+| `computer.a11y_range`          | `computer_a11y_range`          | `ComputerA11yRangeParams`         | `AccessibilityRangeResult`        | `active_only`       |
+| `computer.a11y_range_read`     | `computer_a11y_range_read`     | `ComputerA11yRangeReadParams`     | `AccessibilityRangeResult`        | `active_only`       |
+| `computer.a11y_read`           | `computer_a11y_read`           | `ComputerA11yReadParams`          | `AccessibilityContent`            | `active_only`       |
+| `computer.a11y_roots`          | `computer_a11y_roots`          | `ComputerA11yRootsParams`         | `AccessibilityTree`               | `active_only`       |
+| `computer.read_clipboard`      | `computer_read_clipboard`      | `ComputerReadClipboardParams`     | `ComputerReadClipboardResult`     | `active_only`       |
+| `computer.write_clipboard`     | `computer_write_clipboard`     | `ComputerWriteClipboardParams`    | `ComputerWriteClipboardResult`    | `terminal_evidence` |
+| `computer.describe`            | `computer_describe`            | `ComputerDescribeParams`          | `ComputerDescribeResult`          | `active_only`       |
+| `computer.observe`             | `computer_observe`             | `ComputerObserveParams`           | `ComputerObserveResult`           | `active_only`       |
+| `computer.zoom`                | `computer_zoom`                | `ComputerZoomParams`              | `ComputerZoomResult`              | `active_only`       |
+| `computer.close_observation`   | `computer_close_observation`   | `FileReaderCloseParams`           | `FileReaderCloseResult`           | `active_only`       |
+| `computer.open_screen_stream`  | `computer_open_screen_stream`  | `ComputerOpenScreenStreamParams`  | `ComputerOpenScreenStreamResult`  | `active_only`       |
+| `computer.close_screen_stream` | `computer_close_screen_stream` | `ComputerCloseScreenStreamParams` | `ComputerCloseScreenStreamResult` | `active_only`       |
+| `computer.click`               | `computer_click`               | `ComputerClickParams`             | `ComputerActionResult`            | `terminal_evidence` |
+| `computer.move`                | `computer_move`                | `ComputerMoveParams`              | `ComputerActionResult`            | `terminal_evidence` |
+| `computer.drag`                | `computer_drag`                | `ComputerDragParams`              | `ComputerActionResult`            | `terminal_evidence` |
+| `computer.scroll`              | `computer_scroll`              | `ComputerScrollParams`            | `ComputerActionResult`            | `terminal_evidence` |
+| `computer.type_text`           | `computer_type_text`           | `ComputerTypeTextParams`          | `ComputerActionResult`            | `terminal_evidence` |
+| `computer.press_keys`          | `computer_press_keys`          | `ComputerPressKeysParams`         | `ComputerActionResult`            | `terminal_evidence` |
+| `device.describe`              | `device_describe`              | `DeviceDescribeParams`            | `DeviceDescribeResult`            | `ledger_external`   |
+| `device.metrics`               | `device_metrics`               | `DeviceMetricsParams`             | `DeviceMetricsResult`             | `ledger_external`   |
+| `directory.list`               | `directory_list`               | `DirectoryListParams`             | `DirectoryListResult`             | `ledger_external`   |
+| `egress.update`                | `egress_update`                | `EgressUpdateParams`              | `EgressUpdateResult`              | `ledger_external`   |
+| `environment.describe`         | `environment_describe`         | `EnvironmentDescribeParams`       | `EnvironmentDescribeResult`       | `active_only`       |
+| `environment.readiness`        | `environment_readiness`        | `EnvironmentReadinessParams`      | `EnvironmentReadinessResult`      | `active_only`       |
+| `file.abort_writer`            | `file_abort_writer`            | `FileWriterAbortParams`           | `FileWriterAbortResult`           | `active_only`       |
+| `file.close_reader`            | `file_close_reader`            | `FileReaderCloseParams`           | `FileReaderCloseResult`           | `active_only`       |
+| `file.commit_writer`           | `file_commit_writer`           | `FileWriterCommitParams`          | `FileWriterCommitResult`          | `terminal_evidence` |
+| `file.copy`                    | `file_copy`                    | `FileCopyParams`                  | `FileCopyResult`                  | `terminal_evidence` |
+| `file.discover_documents`      | `file_discover_documents`      | `FileDiscoverDocumentsParams`     | `FileDiscoverDocumentsResult`     | `active_only`       |
+| `file.find`                    | `file_find`                    | `FileFindParams`                  | `FileFindResult`                  | `active_only`       |
+| `file.list`                    | `file_list`                    | `FileListParams`                  | `FileListResult`                  | `active_only`       |
+| `file.mkdir`                   | `file_mkdir`                   | `FileMkdirParams`                 | `FileMkdirResult`                 | `terminal_evidence` |
+| `file.move`                    | `file_move`                    | `FileMoveParams`                  | `FileMoveResult`                  | `terminal_evidence` |
+| `file.open_reader`             | `file_open_reader`             | `FileReaderOpenParams`            | `FileReaderOpenResult`            | `active_only`       |
+| `file.open_writer`             | `file_open_writer`             | `FileWriterOpenParams`            | `FileWriterOpenResult`            | `active_only`       |
+| `file.patch_text`              | `file_patch_text`              | `FilePatchTextParams`             | `FilePatchTextResult`             | `terminal_evidence` |
+| `file.read_text`               | `file_read_text`               | `FileReadTextParams`              | `FileReadTextResult`              | `active_only`       |
+| `file.remove`                  | `file_remove`                  | `FileRemoveParams`                | `FileRemoveResult`                | `terminal_evidence` |
+| `file.search`                  | `file_search`                  | `FileSearchParams`                | `FileSearchResult`                | `active_only`       |
+| `file.stat`                    | `file_stat`                    | `FileStatParams`                  | `FileStatResult`                  | `active_only`       |
+| `file.tree`                    | `file_tree`                    | `FileTreeParams`                  | `FileTreeResult`                  | `active_only`       |
+| `file.write_text`              | `file_write_text`              | `FileWriteTextParams`             | `FileWriteTextResult`             | `terminal_evidence` |
+| `initialize`                   | `initialize`                   | `InitializeParams`                | `InitializeResult`                | `ledger_external`   |
+| `operation.cancel`             | `operation_cancel`             | `OperationCancelParams`           | `OperationCancelResult`           | `active_only`       |
+| `output.read`                  | `output_read`                  | `OutputReadParams`                | `OutputReadResult`                | `active_only`       |
+| `output.release`               | `output_release`               | `OutputReleaseParams`             | `OutputReleaseResult`             | `terminal_evidence` |
+| `port.inspect`                 | `port_inspect`                 | `PortInspectParams`               | `PortInspectResult`               | `active_only`       |
+| `port.wait`                    | `port_wait`                    | `PortWaitParams`                  | `PortWaitResult`                  | `active_only`       |
+| `process.close_stdin`          | `process_close_stdin`          | `ProcessCloseStdinParams`         | `ProcessCloseStdinResult`         | `terminal_evidence` |
+| `process.inspect`              | `process_inspect`              | `ProcessInspectParams`            | `ProcessInspectResult`            | `active_only`       |
+| `process.kill`                 | `process_kill`                 | `ProcessKillParams`               | `ProcessKillResult`               | `terminal_evidence` |
+| `process.release`              | `process_release`              | `ProcessReleaseParams`            | `ProcessReleaseResult`            | `terminal_evidence` |
+| `process.resolve_start`        | `process_resolve_start`        | `ProcessResolveStartParams`       | `ProcessStartResult`              | `active_only`       |
+| `process.signal`               | `process_signal`               | `ProcessSignalParams`             | `ProcessSignalResult`             | `terminal_evidence` |
+| `process.start`                | `process_start`                | `ProcessStartParams`              | `ProcessStartResult`              | `terminal_evidence` |
+| `process.wait`                 | `process_wait`                 | `ProcessWaitParams`               | `ProcessWaitResult`               | `active_only`       |
+| `process.write_stdin`          | `process_write_stdin`          | `ProcessWriteStdinParams`         | `ProcessWriteStdinResult`         | `terminal_evidence` |
+| `receipt.get`                  | `receipt_get`                  | `ReceiptGetParams`                | `ReceiptGetResult`                | `active_only`       |
+| `session.attach`               | `session_attach`               | `SessionAttachParams`             | `SessionOpenResult`               | `ledger_external`   |
+| `session.close`                | `session_close`                | `SessionCloseParams`              | `SessionCloseResult`              | `ledger_external`   |
+| `session.detach`               | `session_detach`               | `SessionDetachParams`             | `SessionDetachResult`             | `ledger_external`   |
+| `session.keepalive`            | `session_keepalive`            | `SessionKeepaliveParams`          | `SessionKeepaliveResult`          | `ledger_external`   |
+| `session.open`                 | `session_open`                 | `SessionOpenParams`               | `SessionOpenResult`               | `ledger_external`   |
+| `shell.exec`                   | `shell_exec`                   | `ShellExecParams`                 | `ShellExecResult`                 | `terminal_evidence` |
 
 Inspect a request model's schema for exact fields and validation constraints:
 
