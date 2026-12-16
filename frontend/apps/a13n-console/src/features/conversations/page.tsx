@@ -426,10 +426,9 @@ export function SessionLayout() {
     ...queries.run(candidateRunId ?? ""),
     enabled: !!candidateRunId,
   });
+  const desktopRun = isActiveRun(activeRun?.status) ? activeRun : undefined;
   const realtimeRun =
-    activeRun?.trigger === "realtime" && isActiveRun(activeRun.status)
-      ? activeRun
-      : undefined;
+    desktopRun?.trigger === "realtime" ? desktopRun : undefined;
   const canOpenDesktop =
     !!threadId &&
     target?.session_id === sessionId &&
@@ -686,7 +685,7 @@ export function SessionLayout() {
                   <ThreadDesktopPanel
                     key={`${workspace.id}:${threadId}`}
                     threadId={threadId}
-                    realtimeRun={realtimeRun}
+                    activeRun={desktopRun}
                     preferredMount={preferredDesktop?.name}
                     onClose={closeDesktop}
                   />

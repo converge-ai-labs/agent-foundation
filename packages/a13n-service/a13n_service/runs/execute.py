@@ -925,7 +925,7 @@ class _Attempt:
             resources(lease, self._open_resources(models, model_scope), mounts=self.plan.mounts) as host,
             AsyncExitStack() as stack,
         ):
-            desktop = capture = overlay = None
+            desktop = capture = None
             protocol = self.realtime_protocol
             provenance = (
                 Freshness(
@@ -950,12 +950,10 @@ class _Attempt:
             ):
                 mount, mode = selected
                 try:
-                    from a13n_harness.capabilities.overlay import OverlayCapability
                     from a13n_harness.live_desktop import LiveDesktopConfig
                 except ImportError:
                     logger.warning("Live desktop requires an updated Harness runtime")
                 else:
-                    overlay = OverlayCapability()
                     capture = Capture(host.environment_sources[mount.name], provenance)
                     desktop = LiveDesktopConfig(mode=mode, mount=mount.name, frame_delivery=capture.frame_delivery)
             executable = agent.build(
@@ -974,7 +972,6 @@ class _Attempt:
                             else []
                         ),
                         *host.capabilities(node, retain_tools=self.plan.retain_tools, desktop_freshness=provenance),
-                        *([overlay] if overlay is not None else []),
                         *(
                             [
                                 SpawnCapability(

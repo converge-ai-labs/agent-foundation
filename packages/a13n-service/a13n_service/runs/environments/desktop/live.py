@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import anyio
+from a13n_harness.environment.computer import COMPUTER_INPUT_ACTIONS
 from a13n_harness.environment.models import ACCESSIBILITY_MUTATION_ACTIONS, COMPUTER_ACTIONS, EnvironmentAction
 from a13n_harness.tools.identity import ToolIdentity
 from sqlalchemy import select
@@ -48,7 +49,12 @@ def select_desktop(
         tool_id.rsplit(".", 1)[-1] in enabled and permissions.resolve(ToolIdentity(tool_id)) != "deny"
         for tool_id in map(_tool_id, mutable)
     )
-    return mount, "control" if permitted_input else "guide"
+    permitted_batch = (
+        "batch" in enabled
+        and permissions.resolve(ToolIdentity("environment.computer.batch")) != "deny"
+        and not mutable.isdisjoint(COMPUTER_INPUT_ACTIONS.values())
+    )
+    return mount, "control" if permitted_input or permitted_batch else "guide"
 
 
 def _tool_id(action: EnvironmentAction) -> str:

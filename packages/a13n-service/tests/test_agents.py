@@ -1151,6 +1151,16 @@ async def test_heads_duplicate_archive_and_offer_toolsets(service) -> None:  # t
     view = next(tool for tool in files["tools"] if tool["key"] == "view")
     assert view["description"] == "Read file contents"
     assert view["model_name"] == "view"
+    computer = next(group for group in catalogue.json()["items"] if group["key"] == "computer")
+    computer_tools = {tool["key"]: tool for tool in computer["tools"]}
+    assert not computer["default_enabled"]
+    for key, execution_id, name in (
+        ("batch", "environment.computer.batch", "computer_batch"),
+        ("overlay", "a13n.overlay.set", "overlay_set"),
+    ):
+        assert computer_tools[key]["default_enabled"]
+        assert computer_tools[key]["execution_id"] == execution_id
+        assert computer_tools[key]["model_name"] == name
     assert [toolset["key"] for toolset in catalogue.json()["items"]] == [
         "browser",
         "files",
@@ -1395,6 +1405,9 @@ def test_computer_tools_require_explicit_enablement_and_preserve_per_tool_choice
     assert projected.computer_enabled
     assert "computer_observe" in projected.computer_tools
     assert "computer_zoom" in projected.computer_tools
+    assert "computer_batch" in projected.computer_tools
+    assert "overlay_set" not in projected.computer_tools
+    assert toolsets.discovery_members(selected.toolsets, ("computer",))["computer-overlay"] == {"overlay_set"}
     assert {
         "computer_accessibility_describe",
         "computer_accessibility_roots",

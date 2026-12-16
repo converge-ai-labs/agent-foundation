@@ -30,17 +30,17 @@ import { useSessionStream } from "../session-stream";
 import { useDesktopLeaseActivity } from "./use-desktop-lease-activity";
 import styles from "./environment-desktop.module.css";
 
-type LiveRun = Pick<Schema["RunView"], "id" | "environment_mounts">;
+type DesktopRun = Pick<Schema["RunView"], "id" | "environment_mounts">;
 
 /** The panel belongs to the Thread, independently of Run status. */
 export function ThreadDesktopPanel({
   threadId,
-  realtimeRun,
+  activeRun,
   preferredMount,
   onClose,
 }: {
   threadId: string;
-  realtimeRun?: LiveRun;
+  activeRun?: DesktopRun;
   preferredMount?: string;
   onClose: () => void;
 }) {
@@ -62,7 +62,7 @@ export function ThreadDesktopPanel({
       <div className="a13n-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
         <DesktopMounts
           threadId={threadId}
-          realtimeRun={realtimeRun}
+          activeRun={activeRun}
           preferredMount={preferredMount}
         />
       </div>
@@ -72,11 +72,11 @@ export function ThreadDesktopPanel({
 
 function DesktopMounts({
   threadId,
-  realtimeRun,
+  activeRun,
   preferredMount,
 }: {
   threadId: string;
-  realtimeRun?: LiveRun;
+  activeRun?: DesktopRun;
   preferredMount?: string;
 }) {
   const client = useClient(),
@@ -94,12 +94,12 @@ function DesktopMounts({
     candidates[0];
   const overlayRun =
     mount &&
-    realtimeRun?.environment_mounts.some(
+    activeRun?.environment_mounts.some(
       (frozen) =>
         frozen.name === mount.name &&
         frozen.environment_id === mount.environment_id,
     )
-      ? realtimeRun.id
+      ? activeRun.id
       : undefined;
   return (
     <div className={styles.panel}>
@@ -126,7 +126,7 @@ function DesktopMounts({
               key={`${workspace.id}:${threadId}:${mount.name}:${mount.environment_id}:${actorId}`}
               environmentId={mount.environment_id}
               mountName={mount.name}
-              realtimeRunId={overlayRun}
+              overlayRunId={overlayRun}
               threadId={threadId}
               actorId={actorId}
             />
@@ -321,13 +321,13 @@ export function EnvironmentDesktop({
   threadId,
   actorId,
   mountName,
-  realtimeRunId,
+  overlayRunId,
 }: {
   environmentId: string;
   threadId: string;
   actorId: string;
   mountName?: string;
-  realtimeRunId?: string;
+  overlayRunId?: string;
 }) {
   const { t } = useTranslation(),
     client = useClient(),
@@ -368,11 +368,11 @@ export function EnvironmentDesktop({
   const control = query.data?.value;
   const overlay = useDesktopOverlay(
     threadId,
-    realtimeRunId,
+    overlayRunId,
     mountName,
     !busy && !query.isError ? control : undefined,
   );
-  const canvasRect = useCanvasRect(screen, connected && !!realtimeRunId);
+  const canvasRect = useCanvasRect(screen, connected && !!overlayRunId);
   const authority = useRef(control);
   authority.current = query.isError ? undefined : control;
   const currentViewer = useRef(viewer);

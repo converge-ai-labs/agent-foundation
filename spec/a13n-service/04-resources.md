@@ -139,6 +139,8 @@ The plan belongs to the immutable Agent revision. Each inline or async child use
 
 ### Computer tool coordinates
 
+The `computer` toolset is off by default. When enabled, its `batch` (`computer_batch`) and `overlay` (`overlay_set`) tools are enabled by default and have independent enablement and permission settings. Agent revisions and per-Run `options.overrides.toolsets.computer` use the same catalog on [realtime](09-runtime.md#realtime-conversations) and [turn-based submissions](05-runs.md). Batch runs an ordered sequence against one observation under the selected mount's input ceiling. Overlay produces transient annotations without desktop input authority; disabling it or setting its permission to `deny` removes it from the model's tool list.
+
 Agent `toolsets.computer.config.coordinate_space` selects `pixels` (default) or `normalized_1000`. Service validates and preserves the setting in revisions and toolset overrides and projects it to the Harness dynamic Environment configuration. Historical selections with no setting retain pixel semantics. The Computer toolset catalog publishes the enum for configuration clients; the Environment Provider and template do not choose the model's coordinate convention. [Computer operations](../a13n-harness/08-environment-integration.md#model-facing-coordinate-space) owns conversion and bounds.
 
 ### Subagent policy

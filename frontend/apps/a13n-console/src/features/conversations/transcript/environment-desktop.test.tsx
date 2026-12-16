@@ -92,7 +92,7 @@ function grant(mode = "control", episode = 1, ttl = 60000) {
     viewer_id: mode === "view" ? "dview_stable" : null,
   };
 }
-function start(initial = human, strict = false, liveDesktop = false) {
+function start(initial = human, strict = false, withOverlay = false) {
   get.mockResolvedValue(reply(initial));
   post.mockImplementation(async (_path, { body }) =>
     reply(grant(body.mode, body.episode)),
@@ -107,8 +107,8 @@ function start(initial = human, strict = false, liveDesktop = false) {
         environmentId={id}
         threadId="thread"
         actorId="user"
-        mountName={liveDesktop ? "workspace" : undefined}
-        realtimeRunId={liveDesktop ? "run" : undefined}
+        mountName={withOverlay ? "workspace" : undefined}
+        overlayRunId={withOverlay ? "run" : undefined}
       />
     </QueryClientProvider>
   );
@@ -344,6 +344,25 @@ it("aligns transient overlays to the noVNC canvas and clears them at stream and 
   });
   await waitFor(() => expect(annotation()).toBeNull());
 });
+
+it.each(["draining", "human", "returning"] as const)(
+  "hides mount-scoped turn-based annotations during %s",
+  async (control) => {
+    const { cache, overlay } = await observeOverlays();
+    const turnBased = { epoch: 0, targetId: null };
+    overlay(turnBased);
+    expect(screen.queryByText("Review here")).not.toBeNull();
+
+    const updated = { ...human, control };
+    get.mockResolvedValue(reply(updated));
+    await act(async () => {
+      cache.setQueryData(key, { value: updated, etag: '\"control:3\"' });
+    });
+    overlay({ ...turnBased, label: "During takeover" });
+    expect(screen.queryByText("Review here")).toBeNull();
+    expect(screen.queryByText("During takeover")).toBeNull();
+  },
+);
 
 it("fences delayed overlays and clears after a share advances", async () => {
   const { overlay } = await observeOverlays();
