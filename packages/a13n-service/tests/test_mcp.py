@@ -36,7 +36,10 @@ async def test_management_fidelity_and_audit(service: SimpleNamespace) -> None:
         discovery = await rpc(http, "tools/list")
         assert discovery.status_code == 200, discovery.text
         tools = {tool["name"] for tool in discovery.json()["result"]["tools"]}
-        assert {"get_workspace_storage", "list_assets"} <= tools
+        assert {"get_workspace_storage", "list_assets", "list_budgets", "get_budget"} <= tools
+        assert {"create_budget", "update_budget", "reset_budget", "delete_budget"}.isdisjoint(tools)
+        budgets = await call(http, service, "GET", "/budgets")
+        assert budgets["status"] == 200 and budgets["body"]["items"] == []
         usage = await call(http, service, "GET", "/storage")
         assert usage["status"] == 200 and usage["body"]["total_bytes"] == 0
         files = await call(

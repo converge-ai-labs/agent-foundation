@@ -12,6 +12,7 @@ from sqlalchemy import ForeignKeyConstraint, String
 NOT_OBJECT_KEYED = {
     "app_databases",  # Deployment namespace ownership is keyed by the installed App ID.
     "browser_downloads",
+    "budget_usage",  # Budget, period, reset generation and stripe key the projection.
     "client_environment_settings",
     "environment_bootstrap_snapshots",
     "browser_tabs",
@@ -57,6 +58,12 @@ def test_rows_have_object_ids_unless_keyed_by_another_owner() -> None:
     assert list(metadata.tables["service_account_connections"].primary_key.columns.keys()) == [
         "account_id",
         "connection_id",
+    ]
+    assert list(metadata.tables["budget_usage"].primary_key.columns.keys()) == [
+        "budget_id",
+        "period_start",
+        "reset_seq",
+        "stripe",
     ]
     assert list(metadata.tables["realtime_calls"].primary_key.columns.keys()) == ["run_id"]
     assert list(metadata.tables["realtime_tickets"].primary_key.columns.keys()) == ["digest"]

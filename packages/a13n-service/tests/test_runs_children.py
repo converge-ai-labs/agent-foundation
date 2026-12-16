@@ -493,3 +493,32 @@ async def test_a_wait_for_children_ends_when_the_worker_drains(service, scripted
     assert (await runs_kit.get_run(service, run_id))["status"] == "accepted"
     attempts = (await service.client.get(f"{service.api}/runs/{run_id}/attempts")).json()["items"]
     assert [item["status"] for item in attempts] == ["yielded"]
+
+
+async def test_periodic_budget_keeps_child_result_pending_until_manual_reset(service, scripted_model, runs_kit):
+    from a13n_service.runs.accept import ThreadAdvancer
+
+    from .test_budgets import create_budget, path, tagged
+
+    await runs_kit.pause_sweeps(service)
+    coordinator = await runs_kit.delegating(service, scripted_model, "async")
+    scripted_model.call("delegate", DELEGATE, call_id="call_d", to="Role: coordinator")
+    scripted_model.say("Delegated", to="Role: coordinator")
+    parent = await runs_kit.start_thread(service, coordinator, "delegate")
+    await (await runs_kit.attempt(service))
+    assert (await runs_kit.sealed(service, parent["run"]["id"]))["status"] == "completed"
+    policy = await create_budget(service, scope="agent", agent_id=coordinator["id"], metric="tokens", limit_amount=1)
+    assert policy.status_code == 201 and policy.json()["blocking"], policy.text
+    scripted_model.say("Result", to="Role: worker")
+    await (await runs_kit.attempt(service))
+    assert len(await _deliver(service)) == 1
+    thread = parent["thread"]["id"]
+    [entry] = [item for item in await runs_kit.inbox(service, thread) if item["kind"] == "child_result"]
+    sweep = ThreadAdvancer(service.runtime, batch=20)
+    await sweep()
+    assert entry["status"] == "pending" and (await runs_kit.inbox(service, thread))[-1]["status"] == "pending"
+    reset = await service.client.post(f"{path(service, policy.json())}/reset", headers=tagged(policy))
+    assert reset.status_code == 200, reset.text
+    await sweep()
+    [continued] = [item for item in await runs_kit.inbox(service, thread) if item["kind"] == "child_result"]
+    assert continued["id"] == entry["id"] and continued["status"] == "assigned"

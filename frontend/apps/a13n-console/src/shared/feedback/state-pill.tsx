@@ -9,8 +9,10 @@ const variants: Record<string, StatusPillVariant> = {
   dead: "danger",
   enabled: "success",
   error: "danger",
+  exceeded: "danger",
   failed: "danger",
   interrupted: "danger",
+  normal: "success",
   online: "success",
   connecting: "info",
   pending: "warning",
@@ -24,6 +26,7 @@ const variants: Record<string, StatusPillVariant> = {
   succeeded: "success",
   upgrading: "info",
   waiting: "warning",
+  warning: "warning",
 };
 
 /** Maps a domain state to a semantic pill; the label always names the state. */

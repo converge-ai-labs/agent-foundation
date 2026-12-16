@@ -507,6 +507,20 @@ See [Schedule management](13-schedules.md#management-api) for preview, commands 
 
 A file `{path}` is the file's path in the memory, with its `/` separators. A file's ETag names its current version; creating a file takes no `If-Match`, and a restore takes one only when a file exists at the revision's path. A `{record}` is the backend's record ID, at most 256 characters; records carry no ETag.
 
+### Budgets
+
+| Path                         | Methods       | Authority                                                                          |
+| ---------------------------- | ------------- | ---------------------------------------------------------------------------------- |
+| `/budgets`                   | GET           | Workspace `read`, with `admin` for Service Account scope or principal filters      |
+| `/budgets`                   | POST          | Workspace `admin` (201 and a strong `ETag`)                                        |
+| `/budgets/{budget_id}`       | GET           | Workspace `read`; Service Account budgets are `not_found` without `admin`          |
+| `/budgets/{budget_id}`       | PATCH, DELETE | Workspace `admin`, strong `If-Match`; update returns an `ETag`, delete returns 204 |
+| `/budgets/{budget_id}/reset` | POST          | Workspace `admin`, strong `If-Match`; returns the reset view and `ETag`            |
+
+List filters are `scope`, `agent_id`, and `principal_id`. The keyset orders by scope (Workspace, Agent, Service Account), creation time, then ID. Service Account rows are excluded for non-admins before pagination, and a cursor is bound to its filters and authorization visibility. List and detail are admitted as read-only MCP operations.
+
+A budget view includes target identity, name and activity; policy and version; `period_start`, `period_end`, `effective_start`, `last_reset_at`, and `as_of`; decimal-string amounts; `requests`, `unpriced_requests`, unclipped `progress_percent`, `state` (`normal`, `warning`, `exceeded`, `disabled`), and `blocking`. The last field is true only for enabled block-mode budgets at or above their limit.
+
 ### Usage and traces
 
 | Path                                   | Methods | Owner                                                   |

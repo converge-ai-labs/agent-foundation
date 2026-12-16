@@ -1,0 +1,271 @@
+.budgets,
+.section {
+  display: grid;
+  min-width: 0;
+}
+
+.budgets {
+  gap: 32px;
+}
+
+.section {
+  gap: 16px;
+}
+
+.heading,
+.toolbar,
+.cardLabel,
+.cardActions,
+.targetFilter,
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.heading,
+.cardLabel,
+.targetFilter {
+  justify-content: space-between;
+}
+
+.heading,
+.toolbar,
+.targetFilter,
+.cardActions {
+  flex-wrap: wrap;
+}
+
+.toolbar {
+  gap: 8px;
+}
+
+.heading h2,
+.card h3 {
+  margin: 0;
+  font-size: var(--a13n-text-lg);
+  font-weight: 500;
+  letter-spacing: var(--a13n-tracking-heading);
+  line-height: 20px;
+}
+
+.heading p,
+.emptyCore,
+.notice span {
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-sm);
+  line-height: 20px;
+}
+
+.heading p {
+  margin: 2px 0 0;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 16px;
+}
+
+.card {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 16px;
+  padding: 18px 20px;
+  border: 1px solid var(--a13n-border);
+  border-radius: var(--a13n-radius-group);
+  background: var(--a13n-canvas);
+}
+
+.coreBudget {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  width: 100%;
+  padding-top: 14px;
+  border-top: 1px solid var(--a13n-border-soft);
+}
+
+.cardLabel {
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  font-weight: 500;
+}
+
+.cardActions {
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.emptyCore {
+  margin: 0;
+}
+
+.cell,
+.usage {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cell {
+  justify-items: start;
+}
+
+.cell > span,
+.cell > small {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.cell small,
+.usage small {
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  line-height: 16px;
+}
+
+.usage {
+  min-width: 152px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage:not([data-prominent]) {
+  text-align: right;
+}
+
+.figures {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.usage:not([data-prominent]) .figures {
+  justify-content: flex-end;
+}
+
+.figures strong {
+  color: var(--a13n-text);
+  font-weight: 500;
+}
+
+.figures span,
+.progressLine {
+  color: var(--a13n-secondary);
+}
+
+.usage[data-prominent] .figures strong {
+  font-size: var(--a13n-text-2xl);
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: var(--a13n-tracking-title);
+}
+
+.progressLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--a13n-text-xs);
+}
+
+.track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--a13n-surface);
+}
+
+.track > div {
+  height: 100%;
+  background: var(--a13n-success);
+  border-radius: inherit;
+}
+
+.usage[data-state="warning"] .track > div {
+  background: var(--a13n-warning);
+}
+
+.usage[data-state="exceeded"] .track > div {
+  background: var(--a13n-danger);
+}
+
+.usage[data-state="disabled"] .track > div {
+  background: var(--a13n-secondary);
+}
+
+.notice {
+  margin-bottom: 20px;
+  padding: 12px 16px;
+  border: 1px solid
+    color-mix(in srgb, var(--a13n-warning) 30%, var(--a13n-border));
+  border-radius: var(--a13n-radius-group);
+  background: color-mix(in srgb, var(--a13n-warning) 5%, var(--a13n-canvas));
+  flex-wrap: wrap;
+}
+
+.notice[data-state="exceeded"] {
+  border-color: color-mix(in srgb, var(--a13n-danger) 32%, var(--a13n-border));
+  background: color-mix(in srgb, var(--a13n-danger) 5%, var(--a13n-canvas));
+}
+
+.notice > svg {
+  flex-shrink: 0;
+  color: var(--a13n-warning);
+}
+
+.notice[data-state="exceeded"] > svg {
+  color: var(--a13n-danger);
+}
+
+.notice > div {
+  flex: 1;
+  min-width: min(192px, 100%);
+  display: grid;
+  gap: 2px;
+  font-size: var(--a13n-text-sm);
+}
+
+.notice > div > strong {
+  font-weight: 500;
+}
+
+.targetFilter {
+  padding: 10px 14px;
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: var(--a13n-radius-group);
+  background: var(--a13n-surface);
+  font-size: var(--a13n-text-sm);
+}
+
+.targetFilter strong {
+  font-weight: 500;
+  margin-inline-start: 6px;
+}
+
+.subject {
+  margin: 0;
+  font-size: var(--a13n-text-md);
+  font-weight: 500;
+}
+
+@container (width < 560px) {
+  .cell {
+    white-space: normal;
+  }
+
+  .usage:not([data-prominent]) {
+    min-width: 0;
+    width: 100%;
+    text-align: left;
+  }
+
+  .usage:not([data-prominent]) .figures {
+    justify-content: flex-start;
+  }
+}

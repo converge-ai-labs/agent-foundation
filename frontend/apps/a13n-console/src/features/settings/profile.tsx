@@ -24,11 +24,14 @@ export function Profile({
   target,
   editable = true,
   danger,
+  children,
 }: {
   target: ProfileTarget;
   editable?: boolean;
   /** Irreversible actions for this resource, shown in their own group. */
   danger?: ReactNode;
+  /** Additional settings sections rendered before the danger zone. */
+  children?: ReactNode;
 }) {
   const client = useClient();
   const [generation, setGeneration] = useState(0);
@@ -74,7 +77,9 @@ export function Profile({
         await query.refetch();
         setGeneration((value) => value + 1);
       }}
-    />
+    >
+      {children}
+    </ProfileForm>
   );
 }
 function ProfileForm({
@@ -82,12 +87,14 @@ function ProfileForm({
   target,
   editable,
   danger,
+  children,
   reload,
 }: {
   resource: ProfileRepresentation;
   target: ProfileTarget;
   editable: boolean;
   danger?: ReactNode;
+  children?: ReactNode;
   reload: () => Promise<void>;
 }) {
   const { t } = useTranslation(),
@@ -293,6 +300,7 @@ function ProfileForm({
         error={save.error ?? image.error}
         retry={() => void reload()}
       />
+      {children}
       {danger && (
         <SettingsSection
           variant="outlined"
