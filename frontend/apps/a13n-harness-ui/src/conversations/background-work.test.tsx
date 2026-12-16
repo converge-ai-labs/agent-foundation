@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -228,8 +229,7 @@ it("stays closed as work arrives, remembers open per Thread, and only exposes pe
   expect(screen.getByRole("region", { name: "Activity" })).toBeTruthy();
 });
 
-it("opens a linked worktree menu on hover and routes Files to its path", async () => {
-  const user = userEvent.setup();
+function setupWorktreeMenu() {
   const test = setup([]);
   test.query.setQueryData(["thread-links", "root"], {
     worktrees: [{ path: "/review/atlas", branch: "checkout", state: "ready" }],
@@ -237,16 +237,47 @@ it("opens a linked worktree menu on hover and routes Files to its path", async (
   });
   test.query.setQueryDefaults(["thread-links"], { staleTime: Infinity });
   render(test.view("root"));
+  return test;
+}
+
+it("opens a linked worktree menu on click, not hover, and routes Files to its path", async () => {
+  const user = userEvent.setup();
+  const test = setupWorktreeMenu();
   await user.click(screen.getByRole("button", { name: "Activity" }));
   const row = await screen.findByRole("button", { name: /atlas/ });
-  expect(screen.queryByRole("menu")).toBeNull();
-  await user.hover(row);
+  vi.useFakeTimers();
+  try {
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    fireEvent.mouseEnter(row);
+    fireEvent.mouseMove(row);
+    act(() => vi.advanceTimersByTime(250));
+    expect(screen.queryByRole("menu")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+  await user.click(row);
   const menu = within(await screen.findByRole("menu"));
   expect(menu.queryByRole("menuitem", { name: "Terminal" })).toBeNull();
   expect(menu.getByRole("menuitem", { name: "Unlink" })).toBeTruthy();
   await user.click(menu.getByRole("menuitem", { name: "Files" }));
   expect(test.openFiles).toHaveBeenCalledWith("/review/atlas");
 });
+
+it.each(["{Enter}", "[Space]", "{ArrowDown}"])(
+  "opens a linked worktree menu with %s and supports keyboard selection",
+  async (key) => {
+    const user = userEvent.setup();
+    const test = setupWorktreeMenu();
+    await user.click(screen.getByRole("button", { name: "Activity" }));
+    const row = await screen.findByRole("button", { name: /atlas/ });
+    row.focus();
+    await user.keyboard(key);
+    const files = await screen.findByRole("menuitem", { name: "Files" });
+    await waitFor(() => expect(document.activeElement).toBe(files));
+    await user.keyboard("{Enter}");
+    expect(test.openFiles).toHaveBeenCalledWith("/review/atlas");
+  },
+);
 
 it("offers full history only when the preview omits items", async () => {
   const user = userEvent.setup();

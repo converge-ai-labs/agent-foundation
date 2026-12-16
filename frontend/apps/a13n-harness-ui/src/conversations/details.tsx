@@ -1,4 +1,5 @@
 import { useTranslation } from "../i18n";
+import { ThreadBotNote } from "../bot-notes";
 import activityStyles from "./work-inspector.module.css";
 import { useThreadWork, workCaption } from "./work";
 import { TaskList, NoteList } from "./work-lists";
@@ -13,7 +14,7 @@ import {
   readContentParts,
 } from "a13n-ui";
 import { ApiError, result, type Schema } from "../transport/client";
-import { useTransport } from "../transport/context";
+import { useGuestAccess, useTransport } from "../transport/context";
 import { ErrorNotice } from "../shell/ui";
 import { ConversationConfiguration } from "./configuration";
 import { MessageText } from "./message-text";
@@ -120,7 +121,7 @@ export function ConversationDetails({
         />
       </TabsPanel>
       <TabsPanel value="context">
-        <ContextDetails threadId={threadId} />
+        <ContextDetails threadId={threadId} readOnly={readOnly} />
       </TabsPanel>
     </Tabs>
   );
@@ -554,8 +555,15 @@ function ChildPresentation({
     </div>
   );
 }
-function ContextDetails({ threadId }: { threadId: string }) {
+function ContextDetails({
+  threadId,
+  readOnly,
+}: {
+  threadId: string;
+  readOnly: boolean;
+}) {
   const { t } = useTranslation();
+  const guest = useGuestAccess();
   const work = useThreadWork(threadId, { tasks: true, notes: true });
   const tasks = { ...work.tasks, data: work.tasks.data?.tasks.page };
   const notes = { ...work.notes, data: work.notes.data?.notes.page };
@@ -629,6 +637,7 @@ function ContextDetails({ threadId }: { threadId: string }) {
         ) : (
           <NoteList page={notes.data} />
         )}
+        {!readOnly && !guest && <ThreadBotNote threadId={threadId} hideEmpty />}
       </section>
       <section>
         <h3>{t("Usage")}</h3>

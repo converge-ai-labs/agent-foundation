@@ -119,13 +119,14 @@
   color: var(--a13n-secondary);
 }
 .row {
+  --link-action-size: 32px;
   position: relative;
   display: flex;
   align-items: center;
   padding-inline: 4px 8px;
   border-radius: 8px;
 }
-.row:hover,
+.row:has(button, a):hover,
 .row:focus-within,
 .row:has([data-popup-open]) {
   background: var(--a13n-hover);
@@ -166,6 +167,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.externalTitle {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.externalTitle > svg {
+  flex: none;
+  color: var(--a13n-secondary);
 }
 a.item:hover .name {
   text-decoration: underline;
@@ -218,12 +231,20 @@ a.item:hover .name {
 .menuAction {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
   border-radius: 8px;
   color: var(--a13n-secondary);
   grid-column: 3;
   grid-row: 1 / 3;
+}
+.menuAction,
+.row > button[data-size="icon-sm"] {
+  width: var(--link-action-size);
+  height: var(--link-action-size);
+}
+@media (min-width: 640px) {
+  .row {
+    --link-action-size: 28px;
+  }
 }
 .row :is(.menuAction, button[data-size="icon-sm"]):hover {
   background: transparent;
@@ -240,7 +261,7 @@ a.item:hover .name {
   box-shadow: none;
 }
 .showMore {
-  margin: 4px 8px 8px;
+  margin: 2px 0 6px;
   padding-inline: 8px;
   color: var(--a13n-secondary);
 }
@@ -373,11 +394,6 @@ a.item:hover .name {
 }
 
 @media (pointer: coarse) {
-  .menuAction {
-    width: 44px;
-    height: 44px;
-    margin-block: -4px;
-  }
   .groupHeader button,
   .row {
     min-height: 44px;
@@ -429,10 +445,11 @@ a.item:hover .name {
   .row:not(:hover, :focus-within) .action button:not([data-loading]) {
     opacity: 0;
   }
-  .row:is(:hover, :focus-within) .action {
+  .row:is(:hover, :focus-within, :has(.action [role="alert"])) .action {
     pointer-events: auto;
   }
-  .row:has(.action button):is(:hover, :focus-within) .metadata {
+  .row:has(.action button):is(:hover, :focus-within) .metadata,
+  .row:has(.action :is([data-loading], [role="alert"])) .metadata {
     visibility: hidden;
     min-width: 28px;
   }

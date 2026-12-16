@@ -160,7 +160,6 @@ function WorktreeItems({
             menu={
               canOpen || !link.implicit ? (
                 <>
-                  {" "}
                   {openChanges && (
                     <MenuItem onClick={() => openChanges(link.path)}>
                       <GitDiff />
