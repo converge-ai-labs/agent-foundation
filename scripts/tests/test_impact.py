@@ -339,3 +339,34 @@ def test_recording_under_xdist_writes_a_map_without_group_suffixes(_xdist_record
     assert "plan" in document["funcmaps"]["scripts/verify.py"].values()
     assert reporting.split("::")[1] in document["tests"][reporting]["scripts/tests/test_ci_inputs.py"]
     assert document["ref"] == _git(root, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("side_branch", [False, True])
+def test_old_maps_are_not_loaded(repo, monkeypatch, side_branch):
+    base = _git(repo, "rev-parse", "HEAD")
+    if side_branch:
+        _git(repo, "branch", "mainline")
+    for _ in range(3):
+        _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "step", "--allow-empty")
+    if side_branch:
+        recorded = _git(repo, "rev-parse", "HEAD")
+        impact.map_path(PACKAGE, base).rename(impact.map_path(PACKAGE, recorded))
+        _git(repo, "switch", "mainline")
+    monkeypatch.setattr(impact, "SEARCH_COMMITS", 2)
+    monkeypatch.setattr(impact, "MAX_FALLBACK_COMMITS", 2)
+    assert impact.find_map(PACKAGE) is None
+
+
+def test_missing_map_object_is_ignored_without_stderr(repo, capfd):
+    base = _git(repo, "rev-parse", "HEAD")
+    impact.map_path(PACKAGE, base).rename(impact.map_path(PACKAGE, "0" * len(base)))
+    assert impact.find_map(PACKAGE) is None
+    assert not capfd.readouterr().err
+
+
+def test_unmapped_files_do_not_diff_against_the_recorded_commit(repo, monkeypatch):
+    def unexpected_diff(*args, **kwargs):
+        pytest.fail("No requested file appears in the impact map")
+
+    monkeypatch.setattr("tia.diff.changed_lines", unexpected_diff)
+    assert _select(repo, UNMEASURED, "README.md") == impact.Selection(unmapped={UNMEASURED})

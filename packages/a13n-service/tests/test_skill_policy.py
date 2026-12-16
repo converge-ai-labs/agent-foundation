@@ -6,6 +6,7 @@ from pathlib import Path
 import a13n_service
 import pytest
 from a13n_harness.capabilities import SkillGatePolicy, ToolTrigger
+from a13n_service.resources.agents import stored
 from a13n_service.resources.agents.schemas import (
     AgentConfig,
     AgentConfigurationChanges,
@@ -26,8 +27,11 @@ _LEGACY_AGENT = {
 
 
 def test_legacy_skill_and_agent_revision_digests() -> None:
-    # These are the digests emitted by the pre-policy schemas at the same inputs.
-    agent = AgentConfig.model_validate(_LEGACY_AGENT)
+    # Historical revisions have the catalog that was present when they were saved.
+    frozen = AgentConfig.model_validate(_LEGACY_AGENT).model_dump(mode="json")
+    for key in ("batch", "overlay"):
+        del frozen["toolsets"]["computer"]["tools"][key]
+    agent = stored.read(AgentConfig, frozen, kind="agent_revision", id="apr_legacy")
     assert (
         config_digest(agent.model_dump(mode="json"))
         == "ceebb8afe083821ee5f143f394683aac5ac59c7ac9c74c949d56eb7ddea13c53"
@@ -37,7 +41,9 @@ def test_legacy_skill_and_agent_revision_digests() -> None:
         "gate_mode": "reject_and_inline",
         "max_inline_bytes": 4096,
     }
-    configured = AgentConfig.model_validate({**_LEGACY_AGENT, "skill_policy": legacy_policy})
+    configured = stored.read(
+        AgentConfig, {**frozen, "skill_policy": legacy_policy}, kind="agent_revision", id="apr_legacy"
+    )
     value = configured.model_dump(mode="json")
     assert value["skill_policy"] == {**legacy_policy, "builtin_overrides": {}}
     assert config_digest(value) == "9a2cd8a7b5c9301cfadeca7ebbf8ea62e5cd528c82444a9770f0e8764d6822a2"

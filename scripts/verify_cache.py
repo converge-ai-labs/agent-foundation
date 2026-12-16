@@ -13,12 +13,19 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 from filelock import FileLock, Timeout
+
+# Shell bookkeeping and presentation settings do not affect the selected checks.
+VOLATILE_ENV = {"_", "SHLVL", "PWD", "OLDPWD", "TERM", "COLORTERM", "COLUMNS", "LINES", "LS_COLORS"}
+
+
+def _check_environment(env: Mapping[str, str]) -> dict[str, str]:
+    return {name: value for name, value in env.items() if name not in VOLATILE_ENV}
 
 
 @contextmanager
@@ -50,7 +57,7 @@ def environment(root: Path) -> str:
         if path.is_file():
             stat = path.stat()
             versions[str(path)] = (stat.st_size, stat.st_mtime_ns)
-    return digest((sys.version, sys.platform, dict(os.environ), versions))
+    return digest((sys.version, sys.platform, _check_environment(os.environ), versions))
 
 
 class Successes:
@@ -82,7 +89,7 @@ class Successes:
             for entry in self.entries
             if any(not path or fnmatchcase(entry[1], path) or entry[1].startswith(path + "/") for path in inputs)
         ]
-        return digest((command, str(cwd), self.context, env, selected))
+        return digest((command, str(cwd), self.context, _check_environment(env) if env is not None else None, selected))
 
     def save(self, name: str, signature: str | None) -> None:
         if signature is None:

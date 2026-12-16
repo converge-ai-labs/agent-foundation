@@ -133,7 +133,11 @@ TEST_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/check-a13n-harness-ui-distribution.py",
         "frontend/packages/a13n-ui/LICENSE.coss",
     ),
-    "test_service_contract.py": ("scripts/export-a13n-service-openapi.py",),
+    "test_service_contract.py": (
+        "scripts/export-a13n-service-openapi.py",
+        "frontend/generation-cache.mjs",
+        "frontend/apps/a13n-console/generate-service-client.mjs",
+    ),
     "test_install_envd.py": ("scripts/install-a13n-envd.sh",),
     "test_docs.py": ("scripts/docs/*.py", "scripts/docs/*.json", "docs/*"),
     "provider_smoke/test_composio.py": ("scripts/provider-smoke/composio.py", "scripts/provider-smoke/common.py"),

@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   useContext,
+  useCallback,
   useEffect,
   useMemo,
   useEffectEvent,
@@ -24,6 +25,8 @@ export interface SessionStream {
   error?: unknown;
   /** Open a closed stream again. */
   reconnect: () => void;
+  /** Subscribe to raw frames without retaining transient events in the display. */
+  onEvent: (listener: (event: SessionEvent) => void) => () => void;
 }
 
 const Context = createContext<SessionStream | undefined>(undefined);
@@ -54,7 +57,20 @@ export function SessionStreamProvider({
     Pick<SessionStream, "state" | "error">
   >({ state: "connecting" });
   const [generation, setGeneration] = useState(0);
-  const received = useEffectEvent((event: SessionEvent) => onEvent?.(event));
+  const [listeners] = useState(() => new Set<(event: SessionEvent) => void>());
+  const subscribe = useCallback(
+    (listener: (event: SessionEvent) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    [listeners],
+  );
+  const received = useEffectEvent((event: SessionEvent) => {
+    onEvent?.(event);
+    for (const listener of listeners) listener(event);
+  });
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController(),
@@ -114,8 +130,9 @@ export function SessionStreamProvider({
       interactions,
       ...connection,
       reconnect: () => setGeneration((value) => value + 1),
+      onEvent: subscribe,
     }),
-    [displays, interactions, connection],
+    [displays, interactions, connection, subscribe],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

@@ -373,6 +373,13 @@ _TOOLSETS: tuple[_Toolset, ...] = (
                 description="Press a desktop key combination",
             ),
             _Tool(
+                "batch",
+                "Batch input",
+                "environment.computer.batch",
+                "computer_batch",
+                description="Execute an ordered sequence of desktop inputs",
+            ),
+            _Tool(
                 "read_clipboard",
                 "Read clipboard",
                 "environment.computer.read_clipboard",
@@ -455,6 +462,14 @@ _TOOLSETS: tuple[_Toolset, ...] = (
                 "environment.computer.atspi",
                 "computer_atspi",
                 description="Execute one explicitly permitted Linux AT-SPI operation",
+            ),
+            _Tool(
+                "overlay",
+                "Annotate desktop",
+                "a13n.overlay.set",
+                "overlay_set",
+                source="computer-overlay",
+                description="Draw transient visual annotations over the observed desktop",
             ),
             _Tool(
                 "notify",

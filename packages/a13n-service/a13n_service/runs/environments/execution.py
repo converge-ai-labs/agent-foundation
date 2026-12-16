@@ -111,6 +111,7 @@ class Source:
     captures: dict[tuple[str, ...], BootstrapCapture] = field(default_factory=dict)
     observation: tuple[int, datetime, EnvironmentBootstrapSnapshot] | None = None
     skill_materializer: Callable[..., Awaitable[None]] | None = None
+    desktop_blocked: Callable[[], None] | None = None
 
     @property
     def state(self) -> EnvironmentState | None:
@@ -242,8 +243,13 @@ class Source:
 
     @asynccontextmanager
     async def computer_guard(self, call: ComputerCall) -> AsyncGenerator[None]:
-        async with desktop_admission.operation(self.runtime, self.lease, self.mount, self.management_state, call):
-            yield
+        try:
+            async with desktop_admission.operation(self.runtime, self.lease, self.mount, self.management_state, call):
+                yield
+        except EnvironmentError as error:
+            if self.desktop_blocked is not None and (error.details or {}).get("reason") == "desktop_human_control":
+                self.desktop_blocked()
+            raise
 
     async def ensure_ready(self) -> EnvironmentConnector:
         seconds = self.runtime.settings.environments.wait_seconds

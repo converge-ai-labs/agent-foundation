@@ -9,7 +9,7 @@ from a13n_harness.providers.model.credentials import ApiKeyCredential
 from anyio import to_thread
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.xai import XaiProvider
-from pydantic_ai.realtime import RealtimeModel
+from pydantic_ai.realtime import RealtimeModel, RealtimeModelSettings
 from pydantic_ai.realtime.azure import AzureRealtimeModel, AzureRealtimeModelProfile
 from pydantic_ai.realtime.google import GoogleRealtimeModel
 from pydantic_ai.realtime.xai import XaiRealtimeModel
@@ -17,7 +17,7 @@ from pydantic_ai.realtime.xai import XaiRealtimeModel
 from a13n_service.infra.crypto import KeyRing
 from a13n_service.infra.errors import invalid
 from a13n_service.infra.outbound import open_http, validate_ws_endpoint
-from a13n_service.providers.realtime import PROTOCOLS
+from a13n_service.providers.realtime import PROTOCOLS, google_profile
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.models.service import ResolvedModel
 from a13n_service.settings import Providers
@@ -25,7 +25,13 @@ from a13n_service.settings import Providers
 
 @asynccontextmanager
 async def open_realtime_model(
-    model: ResolvedModel, *, registry: Registry, keys: KeyRing, policy: EndpointPolicy, settings: Providers
+    model: ResolvedModel,
+    *,
+    registry: Registry,
+    keys: KeyRing,
+    policy: EndpointPolicy,
+    settings: Providers,
+    model_settings: RealtimeModelSettings | None = None,
 ) -> AsyncIterator[RealtimeModel]:
     """Resolve the adapter from the selected Model's API and use its Provider credential."""
     api = model.config.model_api
@@ -83,6 +89,6 @@ async def open_realtime_model(
         elif issubclass(adapter, GoogleRealtimeModel):
             assert isinstance(provider, GoogleProvider)
             async with provider.client.aio:
-                yield adapter(model_name, provider=provider)
+                yield adapter(model_name, provider=provider, profile=google_profile(model_name, model_settings))
         else:
             yield adapter(model_name, provider=provider)

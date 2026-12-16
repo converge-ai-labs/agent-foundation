@@ -8,14 +8,16 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { SessionEvent } from "../../../service-client";
 import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
 import type { Schema } from "../../../shared/api";
 import { EnvironmentDesktop, ThreadDesktopPanel } from "./environment-desktop";
 
-const { get, post, viewers, translation } = vi.hoisted(() => ({
+const { get, post, viewers, translation, subscribe } = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  subscribe: vi.fn(),
   translation: { t: (key: string) => key },
   viewers: [] as Array<
     EventTarget & { viewOnly: boolean; disconnect: ReturnType<typeof vi.fn> }
@@ -35,14 +37,20 @@ vi.mock("react-i18next", () => ({
     i18n: { resolvedLanguage: "en" },
   }),
 }));
+vi.mock("../session-stream", () => ({
+  useSessionStream: () => ({ state: "live", onEvent: subscribe }),
+}));
 vi.mock("@novnc/novnc/lib/rfb", () => ({
   default: {
     default: class extends EventTarget {
       viewOnly = false;
       scaleViewport = false;
       disconnect = vi.fn(() => this.dispatchEvent(new Event("disconnect")));
-      constructor() {
+      constructor(host: HTMLElement) {
         super();
+        const canvas = document.createElement("canvas");
+        canvas.getBoundingClientRect = () => new DOMRect(24, 18, 640, 400);
+        host.append(canvas);
         viewers.push(this);
       }
     },
@@ -84,7 +92,7 @@ function grant(mode = "control", episode = 1, ttl = 60000) {
     viewer_id: mode === "view" ? "dview_stable" : null,
   };
 }
-function start(initial = human, strict = false) {
+function start(initial = human, strict = false, withOverlay = false) {
   get.mockResolvedValue(reply(initial));
   post.mockImplementation(async (_path, { body }) =>
     reply(grant(body.mode, body.episode)),
@@ -99,6 +107,8 @@ function start(initial = human, strict = false) {
         environmentId={id}
         threadId="thread"
         actorId="user"
+        mountName={withOverlay ? "workspace" : undefined}
+        overlayRunId={withOverlay ? "run" : undefined}
       />
     </QueryClientProvider>
   );
@@ -129,6 +139,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
   viewers.length = 0;
   translation.t = (key: string) => key;
@@ -230,6 +241,148 @@ it("opens read-only automatically and unmounting only disconnects locally", asyn
   unmount();
   expect(viewers[0].disconnect).toHaveBeenCalled();
   expect(post).toHaveBeenCalledTimes(1);
+});
+
+async function observeOverlays() {
+  const listeners = new Set<(event: SessionEvent) => void>();
+  subscribe.mockImplementation((listen: (event: SessionEvent) => void) => {
+    listeners.add(listen);
+    return () => listeners.delete(listen);
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const { cache, container } = start(automated, false, true);
+  await observing();
+  const dispatch = (event: unknown) =>
+    act(() => {
+      for (const listen of listeners) listen(event as SessionEvent);
+    });
+  let nextRevision = 0;
+  const overlay = ({
+    mount = "workspace",
+    epoch = 1,
+    revision = ++nextRevision,
+    targetId = "display",
+    label = "Review here",
+    ttl = null,
+  }: {
+    mount?: string;
+    epoch?: number;
+    revision?: number;
+    targetId?: string | null;
+    label?: string | null;
+    ttl?: number | null;
+  } = {}) =>
+    dispatch({
+      type: "delta",
+      data: {
+        thread_id: "thread",
+        run_id: "run",
+        item: null,
+        event: {
+          type: "CUSTOM",
+          name: "a13n.desktop.overlay",
+          value: {
+            event: {
+              payload: {
+                revision,
+                target: { mount, target_id: targetId, share_epoch: epoch },
+                items:
+                  label === null
+                    ? []
+                    : [
+                        {
+                          id: "review",
+                          kind: "label",
+                          x: 220,
+                          y: 420,
+                          text: label,
+                        },
+                      ],
+                ttl_ms: ttl,
+              },
+            },
+          },
+        },
+      },
+    });
+  return { cache, container, dispatch, overlay };
+}
+
+it("aligns transient overlays to the noVNC canvas and clears them at stream and control cuts", async () => {
+  const { cache, container, dispatch, overlay } = await observeOverlays();
+  const annotation = () => screen.queryByText("Review here");
+  overlay({ mount: "other" });
+  expect(annotation()).toBeNull();
+  overlay();
+  expect(annotation()?.textContent).toBe("Review here");
+  const placement = container.querySelector('svg[viewBox="0 0 1000 1000"]')
+    ?.parentElement?.parentElement as HTMLElement | undefined;
+  expect(placement?.style.cssText).toBe(
+    "left: 24px; top: 18px; width: 640px; height: 400px;",
+  );
+  overlay({ label: null });
+  expect(annotation()).toBeNull();
+  overlay();
+  dispatch({ type: "gap", data: { run_id: "run" } });
+  expect(annotation()).toBeNull();
+  vi.useFakeTimers();
+  overlay({ ttl: 80 });
+  expect(annotation()).not.toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(80));
+  expect(annotation()).toBeNull();
+  vi.useRealTimers();
+  overlay();
+  get.mockResolvedValue(reply(human));
+  await act(async () => {
+    cache.setQueryData(key, { value: human, etag: '"control:3"' });
+  });
+  await waitFor(() => expect(annotation()).toBeNull());
+});
+
+it.each(["draining", "human", "returning"] as const)(
+  "hides mount-scoped turn-based annotations during %s",
+  async (control) => {
+    const { cache, overlay } = await observeOverlays();
+    const turnBased = { epoch: 0, targetId: null };
+    overlay(turnBased);
+    expect(screen.queryByText("Review here")).not.toBeNull();
+
+    const updated = { ...human, control };
+    get.mockResolvedValue(reply(updated));
+    await act(async () => {
+      cache.setQueryData(key, { value: updated, etag: '\"control:3\"' });
+    });
+    overlay({ ...turnBased, label: "During takeover" });
+    expect(screen.queryByText("Review here")).toBeNull();
+    expect(screen.queryByText("During takeover")).toBeNull();
+  },
+);
+
+it("fences delayed overlays and clears after a share advances", async () => {
+  const { overlay } = await observeOverlays();
+  overlay({ epoch: 1, revision: 1, label: "Old share" });
+  expect(screen.queryByText("Old share")).not.toBeNull();
+  overlay({ epoch: 2, revision: 2, targetId: null, label: null });
+  overlay({ epoch: 1, revision: 100, label: "Stale snapshot" });
+  expect(screen.queryByText("Old share")).toBeNull();
+  expect(screen.queryByText("Stale snapshot")).toBeNull();
+
+  overlay({ epoch: 2, revision: 3, label: "New share" });
+  overlay({ epoch: 1, revision: 101, label: null });
+  overlay({ epoch: 2, revision: 4, targetId: "wrong-display", label: null });
+  overlay({ epoch: 2, revision: 2, label: null });
+  expect(screen.queryByText("New share")).not.toBeNull();
+
+  overlay({ epoch: 2, revision: 4, label: null });
+  overlay({ epoch: 2, revision: 3, label: "Stale snapshot" });
+  expect(screen.queryByText("New share")).toBeNull();
+  expect(screen.queryByText("Stale snapshot")).toBeNull();
 });
 
 it("opens a viewer after StrictMode replays setup with cached authority", async () => {
