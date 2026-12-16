@@ -762,7 +762,14 @@ export function NativeWorkspace({
     if (search === location.search) return;
     const next = { pathname: location.pathname, search, hash: location.hash };
     if (!target) appTabRemoval.current = next;
-    void navigate(next, { replace: true });
+    // Replacing a supporting deep link creates a new Router key, not a new draft.
+    const state = isNew
+      ? {
+          ...location.state,
+          draftEntryKey: location.state?.draftEntryKey ?? location.key,
+        }
+      : location.state;
+    void navigate(next, { replace: true, state });
   }
   const navigateTab = (content: TabContent) => {
     if (appLink && content.kind !== "app") updateAppTabUrl();
