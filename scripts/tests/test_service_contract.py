@@ -2,8 +2,12 @@
 
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
 from importlib.metadata import version
 from pathlib import Path
+from sys import executable
 
 import pytest
 from a13n_service.infra import http
@@ -11,7 +15,8 @@ from a13n_service.resources.agents.schemas import AgentConfig
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("service_contract", ROOT / "scripts/export-a13n-service-openapi.py")
+EXPORTER = ROOT / "scripts/export-a13n-service-openapi.py"
+SPEC = importlib.util.spec_from_file_location("service_contract", EXPORTER)
 assert SPEC and SPEC.loader
 contract = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(contract)
@@ -24,6 +29,9 @@ def test_export_matches_service_http_and_existing_wire_models(monkeypatch: pytes
         pytest.fail("Core artifact exports must not discover local App packages")
 
     monkeypatch.setattr(app, "discover_apps", unexpected_discovery)
+    for key in tuple(os.environ):
+        if key.startswith("A13N_"):
+            monkeypatch.delenv(key)
     exported = contract.documents()
     contract.check_documents(
         exported | {contract.SKILL_SCHEMA: AgentConfig.model_json_schema()}, validate_sdk_overlay=True
@@ -360,3 +368,86 @@ def test_bundled_skill_schema_is_current_and_can_be_built_independently(tmp_path
     with pytest.raises(SystemExit, match="1"):
         contract.main()
     assert target.read_text() == "{}"
+
+
+def test_export_rewrites_only_changed_documents(tmp_path):
+    same, changed = tmp_path / "same.json", tmp_path / "nested/changed.json"
+    contract.write_documents({same: {"a": 1}, changed: {"a": 1}})
+    os.utime(same, (30, 30))
+    os.utime(changed, (30, 30))
+    contract.write_documents({same: {"a": 1}, changed: {"a": 2}})
+    assert same.stat().st_mtime == 30
+    assert changed.stat().st_mtime != 30
+    assert json.loads(changed.read_text()) == {"a": 2}
+
+
+def test_export_cli_can_ignore_agent_session_settings():
+    result = subprocess.run(
+        [executable, str(EXPORTER), "--check", "--clean-env"],
+        cwd=ROOT,
+        env={**os.environ, "A13N_HARNESS_UI_API_KEY": "synthetic-agent-value"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_console_generation_stamp_tracks_input_output_and_dependency_lock(tmp_path):
+    if not (node := shutil.which("node")):
+        pytest.skip("Node.js is required to exercise Console code generation")
+    generator = "frontend/apps/a13n-console/generate-service-client.mjs"
+    lock = tmp_path / "frontend/pnpm-lock.yaml"
+    source = tmp_path / "proto/a13n-service/openapi.json"
+    schema = tmp_path / "frontend/apps/a13n-console/src/service-client/schema.ts"
+    schema.parent.mkdir(parents=True)
+    source.parent.mkdir(parents=True)
+    source.write_text('{"tag":"initial"}')
+    lock.write_text("lockfile: original")
+    for relative in (generator, "frontend/generation-cache.mjs"):
+        shutil.copy2(ROOT / relative, tmp_path / relative)
+    # Exercise the actual JS entry point without a pnpm install or real schema
+    # compilation. If a warm path even imports a compiler dependency it fails.
+    for name, exports in {
+        "openapi-typescript": (
+            'import { readFileSync } from "node:fs"; '
+            "export default (input) => JSON.parse(readFileSync(input)).tag; "
+            "export const astToString = (text) => text;"
+        ),
+        "prettier": "export default {format: (text) => text};",
+        "typescript": "export default {};",
+    }.items():
+        dep = schema.parents[2] / "node_modules" / name
+        dep.mkdir(parents=True)
+        (dep / "package.json").write_text('{"type":"module","exports":"./index.js"}')
+        (dep / "index.js").write_text('if (process.env.FORBID_CODEGEN) throw Error("compiler imported");\n' + exports)
+
+    def run(*flags, warm=False):
+        return subprocess.run(
+            [node, generator, *flags],
+            cwd=tmp_path,
+            check=False,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "FORBID_CODEGEN": "1" if warm else ""},
+        )
+
+    def success(result):
+        assert result.returncode == 0, result.stderr
+
+    success(run())
+    success(run("--check", warm=True))
+    success(run(warm=True))
+    assert "compiler imported" in run("--force", "--check", warm=True).stderr
+    schema.write_text("edited generated file")
+    assert "Console Service types changed" in run("--check").stderr
+    assert schema.read_text() == "edited generated file"
+    success(run())
+    source.write_text('{"tag":"next"}')
+    assert "Console Service types changed" in run("--check").stderr
+    success(run())
+    assert schema.read_text().startswith("next")
+    lock.write_text("lockfile: updated")
+    assert "compiler imported" in run("--check", warm=True).stderr
+    success(run("--check"))
+    success(run("--check", warm=True))

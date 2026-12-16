@@ -234,9 +234,16 @@ def test_logging_and_service_build_targets_publish_only_their_own_package(compon
     [
         ("packages/a13n-service/tests/test_foundation.py", False),
         ("packages/a13n-harness/tests/test_agent.py", False),
+        ("packages/a13n-harness-ui/a13n_harness_ui/app.py", False),
+        ("packages/a13n-harness-ui/pyproject.toml", False),
+        ("packages/a13n-harness/a13n_harness/builder.py", True),
+        ("packages/a13n-envd-client/pyproject.toml", True),
+        ("packages/a13n-stream-protocol/pyproject.toml", True),
+        ("packages/a13n-logging/pyproject.toml", True),
         ("packages/a13n-service/a13n_service/app.py", True),
         ("packages/a13n-service/pyproject.toml", True),
         ("scripts/export-a13n-service-openapi.py", True),
+        ("frontend/generation-cache.mjs", True),
         ("uv.lock", True),
     ],
 )
@@ -275,3 +282,45 @@ def test_windows_shard_paths_match_portable_duration_keys(test_workspace, tmp_pa
     durations.write_text(json.dumps({files[0]: 20.0, files[1]: 2.0}))
     assert main(["--workers", "2", "--shard", "1", "2", "--durations", str(durations), UI]) == 0
     assert test_workspace[0][7:] == [files[0]]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX Make recipe fixture")
+@pytest.mark.parametrize("marker", ["missing", "stale", "filtered", "current"])
+def test_contract_recipe_installs_frontend_only_when_needed(tmp_path, monkeypatch, marker):
+    shutil.copy2(REPOSITORY_ROOT / "Makefile", tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("uv", "pnpm"):
+        command = bin_dir / tool
+        command.write_text(f'#!/bin/sh\nprintf "%s\\n" "{tool} $*" >> calls\n')
+        command.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    modules = tmp_path / "frontend/node_modules/.modules.yaml"
+    modules.parent.mkdir(parents=True)
+    lock = tmp_path / "frontend/pnpm-lock.yaml"
+    lock.touch()
+    os.utime(lock, (30, 30))
+    if marker != "missing":
+        modules.touch()
+        timestamp = 20 if marker == "stale" else 40
+        os.utime(modules, (timestamp, timestamp))
+    for relative in (
+        "frontend/apps/a13n-console/node_modules/openapi-typescript",
+        "frontend/apps/a13n-console/node_modules/typescript",
+        "frontend/node_modules/prettier",
+    ):
+        dependency = tmp_path / relative
+        if marker == "filtered" and dependency.name == "openapi-typescript":
+            continue
+        installed = modules.parent / ".pnpm" / dependency.name
+        installed.mkdir(parents=True)
+        dependency.parent.mkdir(parents=True, exist_ok=True)
+        dependency.symlink_to(installed, target_is_directory=True)
+
+    subprocess.run(["make", "service-contract-generate"], cwd=tmp_path, check=True)
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls == [
+        *(["pnpm --dir frontend install --frozen-lockfile"] if marker != "current" else []),
+        "uv run --locked --package a13n-service python scripts/export-a13n-service-openapi.py --clean-env",
+        "pnpm --dir frontend --filter a13n-console run generate",
+    ]
