@@ -93,6 +93,8 @@ type AguiEventProcessor = Callable[[HarnessStreamEvent[Any], Event], Event | Non
 
 
 TOOL_PROGRESS_EVENT = "a13n.harness.tool_progress"
+DESKTOP_OVERLAY_EVENT = "a13n.desktop.overlay"
+TRANSIENT_EVENT_NAMES = frozenset({TOOL_PROGRESS_EVENT, DESKTOP_OVERLAY_EVENT})
 
 
 class AguiObservationError(ValueError):
@@ -214,25 +216,23 @@ class HarnessAguiObserver:
             processed.append(validated)
 
         # Visibility decisions operate on complete domain events, independently of size.
-        framed = [
-            frame
-            for index, event in enumerate(processed)
-            for frame in (
+        framed: list[Event] = []
+        retained: list[Event] = []
+        for index, event in enumerate(processed):
+            transient = isinstance(event, CustomEvent) and event.name in TRANSIENT_EVENT_NAMES
+            frames = (
                 fragment_custom_event(event, identity=f"{item.thread_id}:{item.run_id}:{item.sequence}:{index}")
                 if isinstance(event, CustomEvent)
                 else [event]
             )
-        ]
-        stored = _copy_events(framed)
+            framed.extend(frames)
+            if self._retain_events and not transient:
+                retained.extend(frames)
         self._thread_id = self._thread_id or item.thread_id
         self._run_id = self._run_id or item.run_id
         self._state = staged_state
-        if self._retain_events:
-            self._events.extend(
-                event for event in stored if not (isinstance(event, CustomEvent) and event.name == TOOL_PROGRESS_EVENT)
-            )
-            return _copy_events(stored)
-        return stored
+        self._events.extend(_copy_events(retained))
+        return _copy_events(framed)
 
     @property
     def event_count(self) -> int:

@@ -59,11 +59,12 @@ class BoundEIP:
         pass
 
 
-def runtime(tmp_path, *, discovery=True):
+def runtime(tmp_path, *, discovery=True, macos_event_user_data=None):
     return LocalEnvdProviderRuntime(
         executable=tmp_path / "a13n-envd",
         allocate_private_runtime=TemporaryLocalEnvdRuntimeAllocator(parent=tmp_path),
         configuration=LocalEnvdLaunchConfiguration(default_working_directory=tmp_path, directory_discovery=discovery),
+        macos_event_user_data=macos_event_user_data,
     )
 
 
@@ -86,9 +87,10 @@ def owners(monkeypatch):
             self.closed = False
             owners.append(self)
 
-        async def launch(self, executable, allocator, configuration, *, device_id):
+        async def launch(self, executable, allocator, configuration, *, device_id, macos_event_user_data):
             await asyncio.sleep(0)
             self.configuration = configuration
+            self.macos_event_user_data = macos_event_user_data
             self.device = SimpleNamespace(
                 descriptor=SimpleNamespace(
                     device_id=device_id,
@@ -123,12 +125,13 @@ def scopes(monkeypatch):
 
 
 async def test_local_adapters_share_device_but_own_distinct_scopes(tmp_path, owners, scopes):
-    owner = runtime(tmp_path)
+    owner = runtime(tmp_path, macos_event_user_data=91)
     first = environment(owner, tmp_path)
     second = environment(owner, tmp_path)
     assert owners == []
     first, second = await asyncio.gather(first.open(), second.open())
     assert len(owners) == 1
+    assert owners[0].macos_event_user_data == 91
     assert first.descriptor.generation != second.descriptor.generation
     assert first.descriptor.backing_identity == second.descriptor.backing_identity
     assert first.state is None
