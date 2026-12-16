@@ -248,6 +248,22 @@ it("opens a linked worktree menu on hover and routes Files to its path", async (
   expect(test.openFiles).toHaveBeenCalledWith("/review/atlas");
 });
 
+it("offers full history only when the preview omits items", async () => {
+  const user = userEvent.setup();
+  const test = setup([
+    child("one"),
+    child("two"),
+    child("three"),
+    child("four"),
+  ]);
+  render(test.view("root"));
+  await user.click(screen.getByRole("button", { name: "Activity" }));
+  await user.click(await screen.findByRole("button", { name: "View all" }));
+  expect(test.open).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "subagents", threadId: "root" }),
+  );
+});
+
 it("collapses Activity groups independently without opening a resource", async () => {
   const user = userEvent.setup();
   const test = setup(
@@ -269,6 +285,7 @@ it("collapses Activity groups independently without opening a resource", async (
     expanded: true,
   });
   expect(screen.getByRole("button", { name: /Agent one/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View all" })).toBeNull();
   await user.click(agents);
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: /Agent one/ })).toBeNull(),

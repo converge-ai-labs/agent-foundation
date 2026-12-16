@@ -216,13 +216,32 @@ a.item:hover .name {
   font-variant-numeric: tabular-nums;
 }
 .menuAction {
-  margin-block: -4px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--a13n-secondary);
   grid-column: 3;
   grid-row: 1 / 3;
 }
+.row :is(.menuAction, button[data-size="icon-sm"]):hover {
+  background: transparent;
+  color: var(--a13n-text);
+}
+.row :is(.menuAction, button[data-size="icon-sm"]):hover svg {
+  opacity: 1;
+}
+.row :focus-visible,
+.groupHeader button:focus-visible,
+.showMore:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  box-shadow: none;
+}
 .showMore {
-  margin: 4px 16px 8px;
-  padding-inline: 0;
+  margin: 4px 8px 8px;
+  padding-inline: 8px;
   color: var(--a13n-secondary);
 }
 .showMore:hover {
@@ -354,6 +373,11 @@ a.item:hover .name {
 }
 
 @media (pointer: coarse) {
+  .menuAction {
+    width: 44px;
+    height: 44px;
+    margin-block: -4px;
+  }
   .groupHeader button,
   .row {
     min-height: 44px;

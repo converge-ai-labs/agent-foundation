@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { DotsThree } from "@phosphor-icons/react";
-import { Button, Menu, MenuPopup, MenuTrigger } from "a13n-ui";
+import { Menu, MenuPopup, MenuTrigger } from "a13n-ui";
 import styles from "./background.module.css";
 
 type ActivityRowProps = {
@@ -10,7 +10,11 @@ type ActivityRowProps = {
   description?: ReactNode;
   metadata?: ReactNode;
   action?: ReactNode;
-} & ({ onOpen: () => void } | { href: string } | { menu: ReactNode });
+} & (
+  | { onOpen: () => void }
+  | { href: string }
+  | { menu: ReactNode; open: boolean; onOpenChange: (open: boolean) => void }
+);
 
 export function ActivityRow(props: ActivityRowProps) {
   const { icon, title, tooltip, description, metadata, action } = props;
@@ -40,7 +44,7 @@ export function ActivityRow(props: ActivityRowProps) {
           {content}
         </a>
       ) : props.menu ? (
-        <Menu modal={false}>
+        <Menu modal={false} open={props.open} onOpenChange={props.onOpenChange}>
           <MenuTrigger
             className={styles.item}
             openOnHover
@@ -48,18 +52,11 @@ export function ActivityRow(props: ActivityRowProps) {
             closeDelay={150}
           >
             {content}
-            <Button
-              render={<span />}
-              variant="ghost"
-              size="icon-sm"
-              className={styles.menuAction}
-            >
-              <DotsThree aria-hidden />
-            </Button>
+            <span className={styles.menuAction} aria-hidden="true">
+              <DotsThree size={16} />
+            </span>
           </MenuTrigger>
-          <MenuPopup side="left" align="start">
-            {props.menu}
-          </MenuPopup>
+          <MenuPopup align="end">{props.menu}</MenuPopup>
         </Menu>
       ) : (
         <div className={styles.item}>{content}</div>

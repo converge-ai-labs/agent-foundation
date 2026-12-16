@@ -32,6 +32,7 @@ import {
   backgroundKey,
   glyphIdentity,
   SECTION_LABELS,
+  sectionTarget,
   type BackgroundItem,
   type BackgroundSection,
 } from "./background-work";
@@ -265,22 +266,29 @@ export function BackgroundList({
       )}
       {groups.map((group) => {
         const title = t(SECTION_LABELS[group.section]);
+        const limit = Math.max(
+          3,
+          group.items.findLastIndex((item) => item.running) + 1,
+        );
         return compact ? (
           <ActivityGroup
             key={group.section}
             title={title}
             count={group.items.length}
           >
-            <BackgroundRows
-              items={group.items.slice(
-                0,
-                Math.max(
-                  3,
-                  group.items.findLastIndex((item) => item.running) + 1,
-                ),
-              )}
-              now={now}
-            />
+            <BackgroundRows items={group.items.slice(0, limit)} now={now} />
+            {(group.items.length > limit || bg.more[group.section]) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className={styles.showMore}
+                onClick={() =>
+                  bg.open(sectionTarget(group.section, bg.threadId, t))
+                }
+              >
+                {t("View all")}
+              </Button>
+            )}
           </ActivityGroup>
         ) : (
           <section key={group.section} aria-label={title}>

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Folder,
@@ -123,6 +124,7 @@ function WorktreeItems({
   onUnlink: (path: string) => void;
 }) {
   const { t } = useTranslation();
+  const [openPath, setOpenPath] = useState<string | null>(null);
   return (
     <ul>
       {items.map((link) => {
@@ -135,6 +137,12 @@ function WorktreeItems({
         return (
           <ActivityRow
             key={link.path}
+            open={openPath === link.path}
+            onOpenChange={(open) =>
+              setOpenPath((current) =>
+                open ? link.path : current === link.path ? null : current,
+              )
+            }
             icon={<GitBranch aria-hidden />}
             title={link.label ? `${link.label} · ${name}` : name}
             tooltip={link.path}
