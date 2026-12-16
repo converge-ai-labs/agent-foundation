@@ -5741,6 +5741,7 @@ class HarnessUiApp:
             return False
         if previous is not None and (
             (previous.document.webui.computer.enabled and not source.document.webui.computer.enabled)
+            or previous.document.webui.computer.native_overlay != source.document.webui.computer.native_overlay
             or previous.document.envd != source.document.envd
         ):
             self.computer.revoke()

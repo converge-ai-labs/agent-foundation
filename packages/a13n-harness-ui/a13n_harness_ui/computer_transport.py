@@ -58,7 +58,7 @@ async def _run_commands(
             command = _COMMAND.validate_json(message)
             if isinstance(command, ComputerSwitch):
                 await run.configure(command)
-                await run.publish_state(output.send_json)
+                await output.send_json(run.state())
             elif isinstance(command, Text):
                 if command.text.strip():
                     await run.send_text(command.text)
@@ -69,7 +69,7 @@ async def _run_commands(
                 await output.send_json({"type": "interrupted"})
             elif command.type == "yield":
                 await run.yield_control()
-                await run.publish_state(output.send_json)
+                await output.send_json(run.state())
             else:
                 await run.stream.close()
                 return
@@ -104,12 +104,11 @@ async def _run(session: ComputerRun, messages: AsyncIterator[str | bytes], outpu
             if await session.handle_native_event(overlay, event):
                 if event == "stop":
                     return
-                await session.publish_state(output.send_json)
+                await output.send_json(session.state())
 
     async with create_task_group() as group:
-        await session.publish_state(output.send_json)
+        await output.send_json(session.state())
         group.start_soon(_run_commands, session, messages, output, pending_audio)
-        group.start_soon(session.preview, output.send_json)
         group.start_soon(native)
         if session.audio_output:
             group.start_soon(audio)

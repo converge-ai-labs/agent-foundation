@@ -25,7 +25,7 @@ Guests, read-only viewers, and archived chats never receive these controls or qu
 
 ## Live Computer
 
-The enabled **Computer** entry follows **Schedules**. The workbench groups display and mode selection with audio, overlay, Start and Stop above the collapsible desktop preview. The standard transcript and text composer remain below it. [Live Computer](../17-live-computer.md) owns readiness, session, and authority semantics.
+The enabled **Computer** entry follows **Schedules**. The workbench groups display and mode selection with audio, Yield control, Start, and Stop. The standard transcript fills the space between the toolbar and the bottom composer. [Live Computer](../17-live-computer.md) owns readiness, session, and authority semantics.
 
 ## App Window
 

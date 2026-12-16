@@ -21,8 +21,23 @@ import { createTransport } from "./transport/client";
 import { TransportContext } from "./transport/context";
 
 vi.mock("./conversations/conversation", () => ({
-  Conversation: ({ publication }: { publication: { composer: ReactNode } }) =>
-    publication.composer,
+  Conversation: ({
+    publication,
+  }: {
+    publication: {
+      composer: ReactNode;
+      liveBlocks: { id: string; text: string; name?: string }[];
+    };
+  }) => (
+    <>
+      <section aria-label="Transcript">
+        {publication.liveBlocks.map(({ id, text, name }) => (
+          <p key={id}>{name ?? text}</p>
+        ))}
+      </section>
+      {publication.composer}
+    </>
+  ),
 }));
 vi.mock("./conversations/composer", () => ({
   Composer: ({
@@ -69,7 +84,6 @@ const state = {
   share_epoch: 0,
   yielded: false,
   native_overlay: false,
-  native_requested: false,
   input_rate: 16000,
   output_rate: 24000,
   audio_output: true,
@@ -177,7 +191,7 @@ function mount(path: string, view: ReactNode) {
   return client;
 }
 
-it("unlocks Guide without input permission and starts text-first with a live overlay", async () => {
+it("unlocks Guide without input permission and starts text-first into the transcript", async () => {
   mount(
     "/computer",
     <>
@@ -215,33 +229,42 @@ it("unlocks Guide without input permission and starts text-first with a live ove
       type: "start",
       target_id: "display-1",
       mode: "guide",
-      native_overlay: false,
     },
   ]);
   act(() => {
     prompt.insert(prompt.length, " Unsaved edit.");
-    socket.receive({ ...state, yielded: true, native_requested: true });
-    socket.receive({ ...state, yielded: true, native_requested: true });
+    socket.receive({ ...state, yielded: true });
+    socket.receive({ ...state, yielded: true });
+    const timing = {
+      started_at: "2026-12-16T02:30:00Z",
+      first_stream_id: "1-1",
+      last_stream_id: "1-1",
+    };
     socket.receive({
-      type: "preview",
-      target_id: target.target_id,
-      share_epoch: 0,
-      frame: { ...target, share_epoch: 0, jpeg: "AAAA" },
-    });
-    socket.receive({
-      type: "overlay",
-      snapshot: {
-        target: { target_id: target.target_id, share_epoch: 0 },
-        items: [
-          {
-            id: "hint",
-            kind: "label",
-            x: 100,
-            y: 200,
-            text: "Select this panel",
+      type: "display",
+      reset: false,
+      items: [
+        {
+          ...timing,
+          id: "turn",
+          ordinal: 1,
+          kind: "text_message",
+          state: "completed",
+          content: { role: "assistant", text: "The chart is on the right." },
+        },
+        {
+          ...timing,
+          id: "tool",
+          ordinal: 2,
+          kind: "tool_call",
+          state: "completed",
+          content: {
+            toolCallName: "computer_zoom",
+            arguments: "{}",
+            result: "Completed",
           },
-        ],
-      },
+        },
+      ],
     });
   });
   expect(screen.getByText("Yielded")).toBeTruthy();
@@ -250,16 +273,14 @@ it("unlocks Guide without input permission and starts text-first with a live ove
     .filter((message) => message.type === "text");
   expect(textFrames).toEqual([{ type: "text", text: "Point out the chart." }]);
   expect(prompt.toString()).toBe(" Unsaved edit.");
-  expect(screen.getByAltText("Live desktop frame")).toBeTruthy();
-  expect(screen.getByText("Select this panel")).toBeTruthy();
+  const transcript = within(screen.getByRole("region", { name: "Transcript" }));
+  expect(transcript.getByText("The chart is on the right.")).toBeTruthy();
+  expect(transcript.getByText("computer_zoom")).toBeTruthy();
+  expect(screen.queryByText("Desktop preview")).toBeNull();
+  expect(screen.queryByText("Native overlay active")).toBeNull();
   expect(
     screen.getByRole("button", { name: "Mic" }).getAttribute("aria-pressed"),
   ).toBe("false");
-  expect(screen.getByText("Unavailable")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Native overlay" }));
-  expect(socket.send).toHaveBeenLastCalledWith(
-    '{"type":"switch","native_overlay":false}',
-  );
   fireEvent.change(screen.getByLabelText("Display"), {
     target: { value: secondTarget.target_id },
   });
@@ -306,7 +327,8 @@ it("keeps the draft after a failed start and does not replay it after a manual r
   expect(prompt.toString()).toBe("");
 });
 
-it("drops preview and nested overlay frames from earlier shares of the same display", async () => {
+it("shows a read-only native indicator only while the local helper is active", async () => {
+  inputReady = true;
   mount(
     "/computer",
     <ComputerPage
@@ -318,57 +340,23 @@ it("drops preview and nested overlay frames from earlier shares of the same disp
     name: "Start",
   });
   await waitFor(() => expect(start.disabled).toBe(false));
+  expect(screen.queryByText("Native overlay active")).toBeNull();
   fireEvent.click(start);
   const socket = Socket.current!;
-  const preview = (epoch: number, jpeg: string) => ({
-    type: "preview",
-    target_id: target.target_id,
-    share_epoch: epoch,
-    frame: { ...target, share_epoch: epoch, jpeg },
-  });
-  const overlay = (
-    epoch: number,
-    text: string,
-    target_id = target.target_id,
-  ) => ({
-    type: "overlay",
-    snapshot: {
-      target: { target_id, share_epoch: epoch },
-      items: [{ id: "mark", kind: "label", x: 100, y: 200, text }],
-    },
-  });
   act(() => {
     socket.onopen?.();
-    socket.receive(state);
-    socket.receive(preview(0, "AAAA"));
-    socket.receive(overlay(0, "First share"));
+    socket.receive({ ...state, mode: "control", native_overlay: true });
   });
-  expect(screen.getByText("First share")).toBeTruthy();
-  act(() => {
-    socket.receive({
-      ...state,
-      target_id: secondTarget.target_id,
-      share_epoch: 1,
-    });
-    socket.receive({ ...state, share_epoch: 2 });
-    socket.receive(preview(2, "BBBB"));
-    socket.receive(overlay(2, "Current share"));
-    socket.receive(preview(0, "AAAA"));
-    socket.receive({ ...preview(2, "AAAA"), frame: preview(0, "AAAA").frame });
-    socket.receive(overlay(0, "Stale overlay"));
-    socket.receive(overlay(2, "Wrong display", secondTarget.target_id));
-    socket.receive({
-      type: "preview",
-      ...{ target_id: target.target_id, share_epoch: 0 },
-      frame: null,
-    });
-  });
-  expect(screen.getByAltText("Live desktop frame").getAttribute("src")).toBe(
-    "data:image/jpeg;base64,BBBB",
+  const toolbar = within(
+    screen.getByRole("group", { name: "Desktop controls" }),
   );
-  expect(screen.getByText("Current share")).toBeTruthy();
-  expect(screen.queryByText("Stale overlay")).toBeNull();
-  expect(screen.queryByText("Wrong display")).toBeNull();
+  expect(toolbar.getByText("Native overlay active")).toBeTruthy();
+  expect(toolbar.queryByRole("button", { name: /native overlay/i })).toBeNull();
+  fireEvent.click(toolbar.getByRole("button", { name: "Yield control" }));
+  expect(socket.send).toHaveBeenLastCalledWith('{"type":"yield"}');
+  act(() => socket.receive({ ...state, yielded: true }));
+  expect(toolbar.getByText("Yielded")).toBeTruthy();
+  expect(toolbar.queryByText("Native overlay active")).toBeNull();
 });
 
 it("does not start the workbench on an unavailable Harness, even when desktop permissions are ready", async () => {
