@@ -14,7 +14,8 @@ import {
   type WorkSection,
 } from "./background-work";
 import { TaskIcon, orderedTasks } from "./work-lists";
-import { ActivitySectionHeading } from "./activity-section-heading";
+import { ActivityGroup } from "./activity-group";
+import { ActivityRow } from "./activity-row";
 import { useThreadWork, workCaption } from "./work";
 import { MessageText } from "./message-text";
 import { DebugId } from "../shell/debug";
@@ -76,12 +77,7 @@ export function WorkPreview({
   return sections.map(({ section, rows, omitted, query }) => {
     const target = sectionTarget(section, bg.threadId, t);
     return (
-      <section key={section} aria-label={target.title}>
-        <ActivitySectionHeading
-          title={target.title}
-          count={rows.length}
-          onOpen={() => bg.open(target)}
-        />
+      <ActivityGroup key={section} title={target.title} count={rows.length}>
         <ErrorNotice
           inline
           error={query.error}
@@ -95,15 +91,12 @@ export function WorkPreview({
         {rows.length > 0 && (
           <ul>
             {rows.map((row) => (
-              <li className={styles.row} key={row.id}>
-                <button
-                  className={styles.item}
-                  onClick={() => bg.open({ ...target, selection: row.id })}
-                >
-                  <span className={styles.icon}>{row.icon}</span>
-                  <span className={styles.name}>{row.label}</span>
-                </button>
-              </li>
+              <ActivityRow
+                key={row.id}
+                icon={row.icon}
+                title={row.label}
+                onOpen={() => bg.open({ ...target, selection: row.id })}
+              />
             ))}
           </ul>
         )}
@@ -112,7 +105,7 @@ export function WorkPreview({
             {omittedWork(t, section, omitted)}
           </p>
         )}
-      </section>
+      </ActivityGroup>
     );
   });
 }

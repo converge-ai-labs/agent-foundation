@@ -71,32 +71,39 @@
   padding: 0 8px 8px;
 }
 .groupHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 12px 8px 4px;
-  min-height: 28px;
-}
-.groupHeader h3 {
-  margin: 0;
-  color: var(--a13n-secondary);
+  margin: 8px 0 0;
   font-size: inherit;
   font-weight: 400;
 }
+.groupHeader button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 28px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  color: var(--a13n-secondary);
+  cursor: pointer;
+}
+.groupHeader button:hover {
+  background: var(--a13n-hover);
+  color: var(--a13n-text);
+}
+.groupHeader button[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
 .groupCount {
-  margin-inline-start: 6px;
   color: var(--a13n-tertiary);
   font-size: var(--a13n-text-sm);
   font-variant-numeric: tabular-nums;
-}
-.groupHeader button {
-  color: var(--a13n-secondary);
 }
 .cardBody section:first-of-type .groupHeader {
   margin-top: 0;
 }
 .card ul,
-.historyBody ul {
+.historyBody ul,
+.workBody ul {
   padding: 0;
   margin: 0;
   list-style: none;
@@ -112,13 +119,15 @@
   color: var(--a13n-secondary);
 }
 .row {
+  position: relative;
   display: flex;
   align-items: center;
-  padding-inline: 4px;
+  padding-inline: 4px 8px;
   border-radius: 8px;
 }
 .row:hover,
-.row:focus-within {
+.row:focus-within,
+.row:has([data-popup-open]) {
   background: var(--a13n-hover);
 }
 .item {
@@ -129,9 +138,10 @@
   align-items: center;
   flex: 1;
   min-width: 0;
-  padding: 6px 0 6px 4px;
+  min-height: 32px;
+  padding: 4px 0 4px 4px;
   border-radius: 8px;
-  text-align: left;
+  text-align: start;
   background: none;
   color: inherit;
 }
@@ -153,11 +163,30 @@
   grid-column: 2;
   grid-row: 1;
   min-width: 0;
-}
-.name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+a.item:hover .name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.detail > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.detail {
+  grid-column: 2;
+  grid-row: 2;
+  line-height: calc(var(--a13n-text-sm) * 18 / 13);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-sm);
 }
 .command {
   font-family: var(--a13n-mono);
@@ -186,27 +215,10 @@
 .metadata time {
   font-variant-numeric: tabular-nums;
 }
-.action {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 28px;
-  align-self: flex-start;
-  padding-top: 2px;
-}
-.action button {
-  width: 28px;
-  height: 28px;
-  padding: 4px;
-  opacity: 0;
-  background: transparent !important;
-}
-.row:is(:hover, :focus-within) .action button {
-  opacity: 1;
-}
-.action svg {
-  width: 14px;
-  height: 14px;
+.menuAction {
+  margin-block: -4px;
+  grid-column: 3;
+  grid-row: 1 / 3;
 }
 .showMore {
   margin: 4px 16px 8px;
@@ -220,11 +232,6 @@
 @media (max-width: 760px) {
   .card {
     --card-inset: 36px;
-  }
-}
-@media (hover: none), (pointer: coarse) {
-  .action button {
-    opacity: 1;
   }
 }
 .glyph {
@@ -346,19 +353,13 @@
   color: var(--a13n-secondary);
 }
 
-.action button[data-loading] {
-  opacity: 1;
-}
 @media (pointer: coarse) {
+  .groupHeader button,
   .row {
     min-height: 44px;
   }
   .item {
     min-height: 44px;
-  }
-  .action {
-    align-self: center;
-    padding-top: 0;
   }
 }
 
@@ -391,23 +392,18 @@
   font-variant-numeric: tabular-nums;
 }
 
-.card .row {
-  padding-inline-end: 8px;
-}
-.row {
-  position: relative;
-}
 .action:empty {
   display: none;
 }
 @media (hover: hover) and (pointer: fine) {
   .action {
     position: absolute;
-    right: 2px;
-    top: 50%;
-    transform: translateY(-50%);
-    padding: 0;
+    inset-inline-end: 8px;
+    display: flex;
     pointer-events: none;
+  }
+  .row:not(:hover, :focus-within) .action button:not([data-loading]) {
+    opacity: 0;
   }
   .row:is(:hover, :focus-within) .action {
     pointer-events: auto;

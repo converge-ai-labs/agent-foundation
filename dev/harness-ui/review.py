@@ -556,6 +556,20 @@ async def model(messages, info) -> AsyncIterator[str | dict[int, DeltaToolCall] 
                 )
             }
             return
+        if not any(part.tool_name == "task_create" for part in returns):
+            yield {
+                0: DeltaToolCall(
+                    name="task_create",
+                    json_args=json.dumps(
+                        {"subject": "Verify checkout retries", "description": "Test a slow payment response."}
+                    ),
+                ),
+                1: DeltaToolCall(
+                    name="note_write",
+                    json_args=json.dumps({"key": "Checkout handoff", "value": "Reuse the order identifier on retry."}),
+                ),
+            }
+            return
         yield "The checkout review is underway. Two specialists are still checking edge cases, and the watch command is running in the background. Open Background work to inspect their records."
         return
     turn = messages[last_input:]
@@ -930,6 +944,12 @@ async def serve(root: Path, port: int):
                 (completed.execution_id,),
             )
             await app.wait_root_operation(packet.receipt_id, timeout_seconds=30)
+            await app._thread_links.link(
+                background.thread_id, "worktree", str(root / "workspace"), "Atlas", allow_host_git=True
+            )
+            await app._thread_links.link(
+                background.thread_id, "url", "https://example.com/checkout", "Checkout preview", allow_host_git=False
+            )
             print(f"  Background work: /threads/{background.thread_id}", flush=True)
             print(f"Review API: http://127.0.0.1:{port} (key: test-only-key)", flush=True)
             print(
