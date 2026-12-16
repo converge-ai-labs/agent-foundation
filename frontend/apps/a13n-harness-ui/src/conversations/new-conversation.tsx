@@ -101,9 +101,12 @@ export function NewConversationPage(props: {
   const scope = setup.data?.draft_scope ?? undefined;
   const location = useLocation();
   const routeDraftId = useMatch("/drafts/:draftId")?.params.draftId;
-  const intent = (location.state as { newDraftIntent?: string } | null)
-    ?.newDraftIntent;
-  const localId = useMemo(() => newDraftId(), [location.key]);
+  const state = location.state as {
+    newDraftIntent?: string;
+    draftEntryKey?: string;
+  } | null;
+  const entryKey = state?.draftEntryKey ?? location.key;
+  const localId = useMemo(() => newDraftId(), [entryKey]);
   const entry = useRef<{ key: string; draftId: string }>(undefined);
   // A recovered setup request must not replace an editor already opened after
   // the first failed read. The verified scope governs subsequent persistence.
@@ -111,13 +114,13 @@ export function NewConversationPage(props: {
     setup.isPending && !setup.isFetched && setup.fetchStatus !== "idle";
   const draftId =
     routeDraftId ??
-    intent ??
-    (entry.current?.key === location.key ? entry.current.draftId : undefined) ??
-    offlineDraftForEntry(scope, location.key) ??
+    state?.newDraftIntent ??
+    (entry.current?.key === entryKey ? entry.current.draftId : undefined) ??
+    offlineDraftForEntry(scope, entryKey) ??
     localId;
   useLayoutEffect(() => {
-    if (!awaitingScope) entry.current = { key: location.key, draftId };
-  }, [awaitingScope, location.key, draftId]);
+    if (!awaitingScope) entry.current = { key: entryKey, draftId };
+  }, [awaitingScope, entryKey, draftId]);
   const search = new URLSearchParams(location.search);
   if (!isNewDraftId(draftId)) return <MissingDraft />;
   if (awaitingScope)
@@ -131,6 +134,7 @@ export function NewConversationPage(props: {
   return (
     <NewConversation
       key={draftId}
+      entryKey={entryKey}
       draftId={draftId}
       opened={!!routeDraftId}
       scope={scope}
@@ -160,6 +164,7 @@ function MissingDraft() {
 
 function NewConversation({
   draftId: threadId,
+  entryKey,
   opened,
   scope,
   requestedProject,
@@ -171,6 +176,7 @@ function NewConversation({
   preserveHomeUrl = false,
 }: {
   draftId: string;
+  entryKey: string;
   opened: boolean;
   scope?: string;
   requestedProject: string | null;
@@ -213,7 +219,7 @@ function NewConversation({
     draftId: threadId,
     composer: composerDraft,
     store: drafts,
-    entryKey: location.key,
+    entryKey,
     opened,
     offline,
     scope,
