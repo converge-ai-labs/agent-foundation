@@ -565,6 +565,19 @@ async def test_local_mcp_invocation_retains_client_after_foreground_run_close():
     assert await runtime.close() == ()
 
 
+@pytest.mark.parametrize("prefix", [True, False, "docs"])
+def test_custom_mcp_projection_cannot_be_combined_with_tool_prefix(prefix) -> None:
+    async def prepare(_ctx):
+        pytest.fail("Definition validation must not start the server")
+
+    def project(_toolset):
+        pytest.fail("Definition validation must not project tools")
+
+    with pytest.raises(DefinitionError, match="Cannot combine a custom MCP projection with tool_prefix") as error:
+        mcp.MCPServer(id="docs", prepare=prepare, project=project, tool_prefix=prefix)
+    assert error.value.code == "mcp_definition_invalid"
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "projection", ["default", "legacy", "nested-legacy", "custom-dispatch", "overridden-legacy", "already-scoped"]

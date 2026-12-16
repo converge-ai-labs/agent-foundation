@@ -8,11 +8,13 @@ from io import StringIO
 from pathlib import Path
 
 import yaml
+from a13n_harness.tools.prefix import ToolPrefix
 from anyio import fail_after
 from fastmcp import Client
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 from pydantic_ai.messages import Authority
 from ruamel.yaml import YAML
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from a13n_harness_ui.composition.models import ResolvedMcpRecipe
 from a13n_harness_ui.errors import ConfigurationError
@@ -32,12 +34,14 @@ class McpToolSelection(BaseModel):
     resource_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     tools: list[McpToolName] | None = Field(max_length=1024)
     authority: Authority = "operator"
+    tool_prefix: ToolPrefix | StrictBool = True
 
 
 class McpToolSettings(McpToolSelection):
     server_id: str
     name: str
     oauth: bool = False
+    default_tool_prefix: str
 
 
 class McpToolDescriptor(BaseModel):
@@ -101,6 +105,8 @@ def tool_settings(
         resource_digest=_resource_digest(raw, key),
         tools=list(resource.tools) if resource.tools is not None else None,
         authority=resource.authority,
+        tool_prefix=resource.tool_prefix,
+        default_tool_prefix=resource.default_tool_prefix,
     )
 
 
@@ -118,7 +124,11 @@ def selection_mutation(
     authority_changed = "authority" in request.model_fields_set and request.authority != selected.get(
         "authority", "operator"
     )
-    if not tools_changed and not authority_changed:
+    prefix_changed = "tool_prefix" in request.model_fields_set and (
+        request.tool_prefix != selected.get("tool_prefix", True)
+        or (request.tool_prefix is True and "tool_prefix" in selected)
+    )
+    if not tools_changed and not authority_changed and not prefix_changed:
         return document.relative_path, ResourceMutationRequest(content=content.decode())
     formatter = YAML()
     formatter.preserve_quotes = True
@@ -137,6 +147,14 @@ def selection_mutation(
             selected.pop("authority", None)
         else:
             selected["authority"] = request.authority
+    if prefix_changed:
+        if request.tool_prefix is True:
+            selected.pop("tool_prefix", None)
+        elif target.suffix != ".json" and isinstance(request.tool_prefix, str):
+            # PyYAML also treats bare yes/no and on/off as booleans.
+            selected["tool_prefix"] = DoubleQuotedScalarString(request.tool_prefix)
+        else:
+            selected["tool_prefix"] = request.tool_prefix
     if target.suffix == ".json":
         updated = json.dumps(raw, indent=2) + "\n"
     else:

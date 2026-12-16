@@ -6875,6 +6875,34 @@
             "title": "Permissions",
             "type": "object"
           },
+          "tool_prefix": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Prefix"
+          },
+          "tool_prefix_explicit": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Prefix Explicit"
+          },
           "tools": {
             "anyOf": [
               {
@@ -7248,6 +7276,21 @@
             },
             "title": "Setup",
             "type": "object"
+          },
+          "tool_prefix": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "default": true,
+            "title": "Tool Prefix"
           }
         },
         "required": [
@@ -9914,6 +9957,21 @@
       "DiscoverySource": {
         "additionalProperties": false,
         "properties": {
+          "default_tool_prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "const": false,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Tool Prefix"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -9921,6 +9979,17 @@
           "display_name": {
             "title": "Display Name",
             "type": "string"
+          },
+          "fallback_group_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Group Name"
           },
           "group_name": {
             "anyOf": [
@@ -15988,6 +16057,21 @@
           "on_error": {
             "$ref": "#/components/schemas/StartupErrorPolicy",
             "default": "raise"
+          },
+          "tool_prefix": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "default": true,
+            "title": "Tool Prefix"
           },
           "tools": {
             "anyOf": [

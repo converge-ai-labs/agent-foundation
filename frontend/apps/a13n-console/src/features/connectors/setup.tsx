@@ -20,6 +20,7 @@ import { startBrowserAuthorization } from "../connections/authorization-context"
 import styles from "../../shared/shared.module.css";
 import local from "./connectors.module.css";
 import { jsonObject, validateSettings } from "../../shared/forms";
+import { ToolPrefixField, validToolPrefix } from "../connections/tool-prefix";
 import { ConnectorToolPicker, MAX_TOOLS } from "./tool-picker";
 
 type SetupTarget =
@@ -43,6 +44,7 @@ export function ConnectionSetup({
     { t } = useTranslation();
   const created = useRef(connection);
   const [events, setEvents] = useState<EventSelection[]>([]);
+  const [toolPrefix, setToolPrefix] = useState<string | boolean>(true);
   const saved =
     connection && "app" in connection.config ? connection.config : undefined;
   const [name, setName] = useState(connection?.name ?? connector?.name ?? ""),
@@ -107,6 +109,7 @@ export function ConnectionSetup({
         app,
         actions: tools,
         setup: jsonObject(JSON.stringify(configured)),
+        ...(toolPrefix === true ? {} : { tool_prefix: toolPrefix }),
       };
       let target = created.current;
       if (!target) {
@@ -137,7 +140,9 @@ export function ConnectionSetup({
             .PATCH("/api/v1/connections/{connection_id}", {
               params: { path: { connection_id: current.id } },
               headers: ifMatch(rowTag(current)),
-              body: { config },
+              body: {
+                config: { ...config, tool_prefix: current.config.tool_prefix },
+              },
             }),
         );
         created.current = target;
@@ -197,7 +202,7 @@ export function ConnectionSetup({
           className={styles.form}
           onSubmit={(event) => {
             event.preventDefault();
-            launch.mutate();
+            if (validToolPrefix(toolPrefix)) launch.mutate();
           }}
         >
           {!connection && (
@@ -210,6 +215,13 @@ export function ConnectionSetup({
                 onChange={(event) => setName(event.target.value)}
               />
             </FormField>
+          )}
+          {!connection && (
+            <ToolPrefixField
+              value={toolPrefix}
+              onChange={setToolPrefix}
+              disabled={!!created.current || launch.isPending}
+            />
           )}
           {!definition.data.unavailable_reason && (
             <>

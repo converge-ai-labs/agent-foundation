@@ -15,6 +15,7 @@ from a13n_harness.plugin_factories import HarnessPluginFactoryCatalog, HarnessPl
 from a13n_harness.tools import ToolPermissions, ToolPermissionSetting, source_tool_id, source_tool_prefix
 from a13n_harness.tools.client import ClientToolsetDefinition
 from a13n_harness.tools.client_output import client_output_tool
+from a13n_harness.tools.prefix import normalize_prefix_key
 from a13n_harness.toolsets.interaction import ASK_USER_QUESTION_ASYNC_TOOL_NAME
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.output import ToolOutput
@@ -35,6 +36,7 @@ from a13n_service.resources.agents.schemas import (
     ToolSearch,
     ToolSearchGroup,
 )
+from a13n_service.resources.connections.schemas import ConnectionSelection
 
 CLIENT_TOOLSET_ID = "a13n-service-client"
 QUESTION_TOOL = "ask_user_question"
@@ -218,6 +220,86 @@ def discovered_connections(config: AgentConfig) -> frozenset[str]:
     return selected.connection_ids & active
 
 
+def _proxy_connection_group(config: AgentConfig, selection: ConnectionSelection) -> str | None:
+    search = config.tool_search
+    if not isinstance(search, ToolSearch) or selection.tools == ():
+        return None
+    if (automatic := search.automatic) is not None:
+        if automatic.connections and selection.connection_id not in automatic.exclude_connections:
+            return toolsets.connection_group_name(selection.connection_id, selection.tool_prefix)
+        return None
+    return next((name for name, group in search.groups.items() if selection.connection_id in group.connections), None)
+
+
+def _local_connection_prefix(config: AgentConfig, selection: ConnectionSelection, group: str | None) -> str | None:
+    prefix = selection.tool_prefix
+    if not isinstance(prefix, str):
+        return None
+    if group is None:
+        return prefix
+    if (
+        (isinstance(config.tool_search, ToolSearch) and config.tool_search.automatic is not None)
+        or selection.tool_prefix_explicit is False
+        or normalize_prefix_key(prefix) == normalize_prefix_key(group)
+    ):
+        return None
+    return prefix
+
+
+def connection_tool_prefixes(config: AgentConfig) -> dict[str, str]:
+    """The local prefix for each selected source before any proxy grouping."""
+    return {
+        selection.connection_id: prefix
+        for selection in config.connection_tools
+        if (prefix := _local_connection_prefix(config, selection, _proxy_connection_group(config, selection)))
+        is not None
+    }
+
+
+def _automatic_builtin_groups(
+    config: AgentConfig, automatic: toolsets.AutomaticToolSearch
+) -> dict[str, ToolSearchGroup]:
+    groups: dict[str, ToolSearchGroup] = {}
+    for source in toolsets.discovery_sources({}):
+        if source.group_name is None:
+            continue
+        if source.kind == "capabilities" and source.id in automatic.capabilities:
+            groups[source.group_name] = ToolSearchGroup(description=source.description, capabilities=(source.id,))
+        elif source.kind == "platform" and not automatic.exclude_platform:
+            platform_group = cast(PlatformGroup, source.id)
+            if toolsets.enabled_tools(config.toolsets, platform_group):
+                groups[source.group_name] = ToolSearchGroup(
+                    description=source.description, platform_groups=(platform_group,)
+                )
+    return groups
+
+
+def validate_connection_tool_prefixes(config: AgentConfig) -> None:
+    search = config.tool_search
+    automatic = search.automatic if isinstance(search, ToolSearch) else None
+    automatic_groups = (
+        {normalize_prefix_key(name): name for name in _automatic_builtin_groups(config, automatic)}
+        if automatic is not None
+        else {}
+    )
+    prefixed: dict[tuple[str | None, str], str] = {}
+    for index, selection in enumerate(config.connection_tools):
+        if selection.tools == ():
+            continue
+        field = f"connection_tools.{index}.tool_prefix"
+        group = _proxy_connection_group(config, selection)
+        if automatic is not None and group is not None:
+            key = normalize_prefix_key(group)
+            if key in automatic_groups:
+                raise invalid(field, f"Tool Search group {group!r} conflicts with {automatic_groups[key]!r}")
+            automatic_groups[key] = selection.connection_id
+        if (prefix := _local_connection_prefix(config, selection, group)) is not None:
+            namespace = group, normalize_prefix_key(prefix)
+            if namespace in prefixed:
+                raise invalid(field, f"Tool prefix {prefix!r} conflicts with {prefixed[namespace]!r}")
+            prefixed[namespace] = selection.connection_id
+
+
 def tool_search(
     config: AgentConfig,
     sources: Mapping[str, AbstractCapability[AgentContext]],
@@ -229,26 +311,12 @@ def tool_search(
         return None
     groups = selected.groups
     if (automatic := selected.automatic) is not None:
-        groups = {}
-        active_connections = {item.connection_id for item in config.connection_tools if item.tools != ()}
-        for source in toolsets.discovery_sources(connections):
-            if source.group_name is None:
-                continue
-            if source.kind == "capabilities" and source.id in automatic.capabilities:
-                groups[source.group_name] = ToolSearchGroup(description=source.description, capabilities=(source.id,))
-            elif source.kind == "platform" and not automatic.exclude_platform:
-                platform_group = cast(PlatformGroup, source.id)
-                if toolsets.enabled_tools(config.toolsets, platform_group):
-                    groups[source.group_name] = ToolSearchGroup(
-                        description=source.description, platform_groups=(platform_group,)
-                    )
-            elif (
-                source.kind == "connections"
-                and automatic.connections
-                and source.id in active_connections
-                and source.id not in automatic.exclude_connections
-            ):
-                groups[source.group_name] = ToolSearchGroup(description=source.description, connections=(source.id,))
+        groups = _automatic_builtin_groups(config, automatic)
+        for selection in config.connection_tools:
+            if (group := _proxy_connection_group(config, selection)) is not None:
+                source_id = selection.connection_id
+                source = toolsets.connection_discovery(source_id, connections[source_id].name)
+                groups[group] = ToolSearchGroup(description=source.description, connections=(source_id,))
     return ToolSearchPlan(
         config=selected.config,
         groups={name: _search_selection(config, group, sources) for name, group in groups.items()},

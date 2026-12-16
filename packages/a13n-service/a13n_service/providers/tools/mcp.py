@@ -25,6 +25,7 @@ from a13n_harness.mcp_tasks import (
     task_server_id,
 )
 from a13n_harness.providers.connector.bounds import DISCOVERY_MAX_TOOLS
+from a13n_harness.tools.prefix import BoundedPrefixToolset, ToolPrefix
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.client.transports.base import SessionKwargs, TransportOptions
@@ -32,7 +33,7 @@ from mcp import ClientSession
 from mcp.client.extension import advertise
 from mcp.server.apps import APP_MIME_TYPE, EXTENSION_ID
 from mcp.types import CallToolRequest
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP
 from pydantic_ai.exceptions import ToolFailed
@@ -123,6 +124,7 @@ class McpConfig(BaseModel):
     )
     on_error: StartupErrorPolicy = "raise"
     authority: Authority = "operator"
+    tool_prefix: ToolPrefix | StrictBool = True
 
     url: str = Field(min_length=1, max_length=2048)
     durable_tasks: bool = False
@@ -305,6 +307,7 @@ def mcp_capability(
     authority: Authority = "operator",
     durable_tasks: bool = False,
     max_tools: int = MAX_TOOLS,
+    effective_prefix: str | None = None,
 ) -> MCPServer:
     """Fresh native projections borrow one entered client from the worker attempt.
 
@@ -343,10 +346,15 @@ def mcp_capability(
         from a13n_harness.capabilities.object_store import ObjectRefToolset
 
         references = ObjectRefToolset(listed, object_ref_tools=object_ref_tools or {})
+        local: AbstractToolset[AgentContext] = DispatchToolset(
+            references, connection_id, None, check, max_tools=max_tools
+        )
+        if effective_prefix is not None:
+            local = BoundedPrefixToolset(local, effective_prefix)
         return AppMCP(
             id=connection_id,
             # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
-            local=DispatchToolset(references, connection_id, None, check, max_tools=max_tools),  # ty: ignore[invalid-argument-type]
+            local=local,  # ty: ignore[invalid-argument-type]
             defer_loading=False,
         )
 

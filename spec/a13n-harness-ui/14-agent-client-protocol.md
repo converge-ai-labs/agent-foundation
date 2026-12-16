@@ -81,7 +81,7 @@ Interactive sessions advertise `/status`, `/context`, `/usage [all|root|subagent
 
 ## MCP and unattended operation
 
-Standard `mcpServers` accepts stdio entries for `session/new`, `session/resume`, and `session/load`. Entries have unique, nonblank wire names without NUL characters. Names matching `[A-Za-z0-9_.-]{1,64}` retain their `session-mcp.<name>` permission identity; other names use a separate deterministic identifier. Environment keys are nonempty and unique, with no `=` or NUL characters. Environment values exclude NUL characters.
+Standard `mcpServers` accepts stdio entries for `session/new`, `session/resume`, and `session/load`. Entries have unique, nonblank wire names without NUL characters. Names matching `[A-Za-z0-9_.-]{1,64}` retain their `session-mcp.<name>` permission identity; other names use a separate deterministic identifier. The wire names also supply default prefixes for model-visible tool names, disambiguated across sibling session sources and the Host's flat MCP sources without changing permission identities. Environment keys are nonempty and unique, with no `=` or NUL characters. Environment values exclude NUL characters.
 
 Entries belong to the connection's session, start on demand for a Run, and are not persisted. Commands use the session directory as their working directory. Send the entries again when reopening a session.
 

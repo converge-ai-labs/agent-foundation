@@ -72,29 +72,46 @@ export function searchSources(
               (item) => item.connection_id === source.id,
             )),
       )
-      .map((source) => ({
-        kind: source.kind,
-        id: source.id,
-        label: source.display_name,
-        description: source.description,
-        groupName: source.group_name!,
-        defaultDiscovery:
-          source.kind === "capabilities"
-            ? catalog.discovery_defaults.capabilities?.includes(
-                source.id as Capability,
-              ) === true
-            : source.kind === "platform"
-              ? catalog.discovery_defaults.exclude_platform === false
-              : catalog.discovery_defaults.connections === true,
-        available:
+      .map((source) => {
+        const prefix =
           source.kind === "connections"
-            ? config.connection_tools?.find(
+            ? (config.connection_tools?.find(
                 (item) => item.connection_id === source.id,
-              )?.tools?.length !== 0
-            : catalog.items.some(
-                (group) => group.key === source.id && enabled(group),
-              ),
-      })),
+              )?.tool_prefix ?? false)
+            : undefined;
+        const effectivePrefix =
+          typeof prefix === "string" || prefix === false
+            ? prefix
+            : source.default_tool_prefix;
+        return {
+          kind: source.kind,
+          id: source.id,
+          label: source.display_name,
+          description: source.description,
+          groupName:
+            typeof effectivePrefix === "string"
+              ? effectivePrefix
+              : effectivePrefix === false
+                ? (source.fallback_group_name ?? source.group_name!)
+                : source.group_name!,
+          defaultDiscovery:
+            source.kind === "capabilities"
+              ? catalog.discovery_defaults.capabilities?.includes(
+                  source.id as Capability,
+                ) === true
+              : source.kind === "platform"
+                ? catalog.discovery_defaults.exclude_platform === false
+                : catalog.discovery_defaults.connections === true,
+          available:
+            source.kind === "connections"
+              ? config.connection_tools?.find(
+                  (item) => item.connection_id === source.id,
+                )?.tools?.length !== 0
+              : catalog.items.some(
+                  (group) => group.key === source.id && enabled(group),
+                ),
+        };
+      }),
     ...(config.plugins ?? []).map((plugin) => ({
       kind: "plugins" as const,
       id: plugin.instance_name,

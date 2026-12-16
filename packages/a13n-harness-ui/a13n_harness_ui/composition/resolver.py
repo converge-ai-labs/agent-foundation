@@ -68,6 +68,7 @@ from a13n_harness_ui.prompts import BOT_INSTRUCTIONS, DEFAULT_SYSTEM_PROMPT
 from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration, Thread
 from a13n_harness_ui.surfaces import RunModelOverrides
 
+from .mcp_presentation import validate_mcp_prefixes
 from .models import (
     AgentCreationChoice,
     DependencyProvenance,
@@ -238,6 +239,8 @@ class AgentCompositionResolver:
                 on_error=source.mcp_servers[item].on_error,
                 authority=source.mcp_servers[item].authority,
                 tools=source.mcp_servers[item].tools,
+                tool_prefix=source.mcp_servers[item].resolved_tool_prefix,
+                tool_prefix_explicit=isinstance(source.mcp_servers[item].tool_prefix, str),
                 object_ref_tools=source.mcp_servers[item].object_ref_tools,
                 apps_enabled=self._host_mode == "webui" and apps.enabled and item in apps.servers,
                 generic_selected=item in generic_ids,
@@ -315,7 +318,7 @@ class AgentCompositionResolver:
             model = dynamic_node.model
             if selection.default_model_id is not None:
                 model = self.model_recipe(source.models[selection.default_model_id], source)
-            return dynamic_node.model_copy(
+            node = dynamic_node.model_copy(
                 update={
                     "model": model,
                     "global_guidance": source.global_guidance,
@@ -328,6 +331,8 @@ class AgentCompositionResolver:
                     "mcp_servers": self._mcp_recipes(source, selection.mcp_server_ids),
                 }
             )
+            validate_mcp_prefixes(node)
+            return node
         if selection.agent_source_kind == "app":
             raise CompositionError("Use the App model profile to resolve this Thread.", code="app_profile_required")
         if selection.agent_source_kind == "live":
@@ -485,6 +490,7 @@ class AgentCompositionResolver:
                 mcp_servers=self._mcp_recipes(source, selection.mcp_server_ids),
                 shell_review=shell_review,
             )
+            validate_mcp_prefixes(root)
         else:
             root = self.resolve_agent(
                 source,
@@ -739,6 +745,7 @@ class AgentCompositionResolver:
             ),
             children=(),
         )
+        validate_mcp_prefixes(provisional)
         edges = list(agent.subagents)
         if included_subagents:
             explicit_markdown = {edge.markdown for edge in edges if isinstance(edge, MarkdownSubagentSelection)}
@@ -834,7 +841,7 @@ class AgentCompositionResolver:
                 },
             )
             capabilities = tuple(item.model_copy(update={"guardian_credits": False}) for item in capabilities)
-        return ResolvedAgentNode(
+        node = ResolvedAgentNode(
             source_kind="markdown",
             source_id=child.id,
             roster_name=child.name,
@@ -862,6 +869,9 @@ class AgentCompositionResolver:
             ),
             children=(),
         )
+
+        validate_mcp_prefixes(node)
+        return node
 
     def _bot_node(
         self, source: LoadedHarnessUiConfiguration, *, model_overrides: RunModelOverrides | None = None

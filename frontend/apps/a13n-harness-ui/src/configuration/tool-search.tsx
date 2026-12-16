@@ -46,7 +46,8 @@ export function selectSearchServer(
   } else if (
     !Object.values(groups).some((group) => group.mcp_servers?.includes(id))
   ) {
-    const base = id.replace(/[^a-zA-Z0-9-]/g, "-").slice(0, 26);
+    const slug = id.replace(/^mcp-/, "").replace(/[^a-zA-Z0-9-]/g, "-");
+    const base = (/^[a-z]/i.test(slug) ? slug : `mcp-${slug}`).slice(0, 26);
     let key = base;
     let index = 1;
     while (groups[key] && hasSources(groups[key])) key = `${base}-${index++}`;

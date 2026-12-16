@@ -479,7 +479,7 @@ async def test_service_retains_real_mcp_call_after_run_seals(service, scripted_m
         return "retained answer"
 
     async with serve(server.http_app(path="/mcp")) as url:
-        connection = await create(service, {"config": {"url": url + "/mcp"}})
+        connection = await create(service, {"name": "Docs", "config": {"url": url + "/mcp"}})
         agent = await runs_kit.create_agent(
             service,
             scripted_model,
@@ -512,7 +512,7 @@ async def test_service_retains_real_mcp_call_after_run_seals(service, scripted_m
                     }
                 },
             )
-            scripted_model.call("slow", {}, call_id="call-retained")
+            scripted_model.call("docs_slow", {}, call_id="call-retained")
             scripted_model.say("Working in the background")
             (lease,) = await claim(runtime, worker_id="worker-a", worker_build="test", limit=1)
             running = asyncio.create_task(execute(runtime, lease, AttemptControl()))
@@ -603,7 +603,7 @@ async def test_whole_codeact_continues_nested_dispatch_after_origin_seals(
                 wrapped=toolset,
                 policy=CodeActToolPolicy(
                     tools={
-                        "slow": True,
+                        "docs_slow": True,
                         "memory_file_create": True,
                         read_name: True,
                         "store": True,
@@ -634,7 +634,7 @@ async def test_whole_codeact_continues_nested_dispatch_after_origin_seals(
         return "original invocation"
 
     async with serve(server.http_app(path="/mcp")) as url, listen(service.app) as control_url:
-        connection = await create(service, {"config": {"url": url + "/mcp"}})
+        connection = await create(service, {"name": "Docs", "config": {"url": url + "/mcp"}})
         agent = await runs_kit.create_agent(
             service,
             scripted_model,
@@ -642,7 +642,7 @@ async def test_whole_codeact_continues_nested_dispatch_after_origin_seals(
             toolsets={"memory": {"enabled": True}, "agents": {"enabled": True}},
         )
         code = (
-            "first = await slow()\n"
+            "first = await docs_slow()\n"
             "saved = await memory_file_create(memory='team', path='late.md', content='After the Run')\n"
             f"agents = await {read_name}()\n"
             "await store(key='late', value={'first': first, 'saved': saved, 'agents': agents})\n"
@@ -825,7 +825,7 @@ async def test_takeover_restores_original_execution_without_repeating_effects(
         return "executed once"
 
     async with serve(server.http_app(path="/mcp")) as url:
-        connection = await create(service, {"config": {"url": url + "/mcp"}})
+        connection = await create(service, {"name": "Docs", "config": {"url": url + "/mcp"}})
         agent = await runs_kit.create_agent(
             service,
             scripted_model,
@@ -834,7 +834,7 @@ async def test_takeover_restores_original_execution_without_repeating_effects(
             ],
         )
         await runs_kit.start_thread(service, agent, "perform once")
-        scripted_model.call("slow", {}, call_id="retained-original")
+        scripted_model.call("docs_slow", {}, call_id="retained-original")
         (lease,) = await claim(service.runtime, worker_id="worker-a", worker_build="test", limit=1)
         running = asyncio.create_task(execute(service.runtime, lease, AttemptControl()))
         try:
@@ -1279,6 +1279,7 @@ async def test_durable_mcp_task_hands_off_to_control_over_http(service, scripted
         connection = await create(
             service,
             {
+                "name": "Docs",
                 "config": {"url": url + "/mcp", "durable_tasks": True, "headers": ["x-origin-test"]},
                 "auth": "headers",
                 "credential": {"headers": {"x-origin-test": "frozen"}},
@@ -1304,7 +1305,7 @@ async def test_durable_mcp_task_hands_off_to_control_over_http(service, scripted
                     "execution": {"tools": {"mode": "auto", "foreground_wait_seconds": 0.10}},
                 },
             )
-            scripted_model.call("slow", {}, call_id="call-task")
+            scripted_model.call("docs_slow", {}, call_id="call-task")
             scripted_model.say("The task will continue")
             (lease,) = await claim(runtime, worker_id="worker-mcp", worker_build="test", limit=1)
             await asyncio.wait_for(execute(runtime, lease, AttemptControl()), 10)

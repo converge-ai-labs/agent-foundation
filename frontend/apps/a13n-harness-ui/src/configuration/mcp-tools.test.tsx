@@ -32,6 +32,7 @@ function setup(drafts = new Map(), selected: string[] | null = ["search"]) {
       name: "One",
       resource_digest: "a".repeat(64),
       tools: selected,
+      default_tool_prefix: "one",
     },
   });
   api.POST.mockResolvedValue({ data: tools });
@@ -90,6 +91,29 @@ it("saves instruction trust without discovering tools or replacing the connectio
         resource_digest: "a".repeat(64),
         tools: ["search"],
         authority: "none",
+      },
+    }),
+  );
+  expect(api.POST).not.toHaveBeenCalled();
+});
+
+it("previews the automatic prefix and saves raw naming without discovery", async () => {
+  setup();
+  const user = userEvent.setup();
+  const prefix = await screen.findByRole("combobox", { name: "Tool prefix" });
+  expect(prefix.textContent).toContain("Automatic (one_*)");
+  await user.click(prefix);
+  await user.click(
+    await screen.findByRole("option", { name: "None (raw names)" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(api.PUT).toHaveBeenCalledWith("/api/mcp/{server_id}/tools", {
+      params: { path: { server_id: "mcp-one" } },
+      body: {
+        resource_digest: "a".repeat(64),
+        tools: ["search"],
+        tool_prefix: false,
       },
     }),
   );

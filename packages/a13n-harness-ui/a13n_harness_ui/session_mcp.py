@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from hashlib import sha256
+from hashlib import blake2s, sha256
 from pathlib import Path
 from typing import Any
 
@@ -13,13 +13,14 @@ from a13n_harness.acp.profile import PROFILE as PROFILE
 from a13n_harness.acp.profile import PROFILE_VERSION as PROFILE_VERSION
 from a13n_harness.context import AgentContext
 from a13n_harness.mcp import InitializationRetryClient, MCPServer, ToolsetFactory
+from a13n_harness.tools.prefix import MAX_TOOL_PREFIX_LENGTH, derive_tool_prefix, normalize_prefix_key
 from a13n_logging import get_logger
 from acp import RequestError
 from acp.schema import McpServerStdio
 from fastmcp.client.elicitation import ElicitResult
 from fastmcp.client.transports import StdioTransport
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import MCP
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.mcp import MCPToolset
 
 
@@ -31,13 +32,23 @@ class SessionMcpServer:
     cwd: Path
     env: tuple[tuple[str, str], ...] = field(repr=False)
 
-    def capability(self) -> MCPServer:
+    @property
+    def capability_id(self) -> str:
         # A separate namespace prevents an encoded name from aliasing a legacy permission ID.
-        capability_id = (
+        return (
             f"session-mcp.{self.name}"
             if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", self.name)
             else f"session-mcp-encoded.{sha256(self.name.encode('utf-8', errors='surrogatepass')).hexdigest()}"
         )
+
+    @property
+    def default_prefix(self) -> str:
+        if self.name == "harness-host":
+            return "mcp_harness-host"
+        return derive_tool_prefix(self.name, stable_key=self.capability_id)
+
+    def capability(self) -> MCPServer:
+        capability_id = self.capability_id
 
         async def prepare(ctx: RunContext[AgentContext]) -> ToolsetFactory:
             async def start() -> MCPToolset[AgentContext]:
@@ -54,12 +65,53 @@ class SessionMcpServer:
 
             return start
 
-        def project(toolset: MCPToolset[AgentContext]) -> MCP[AgentContext]:
-            # The connecting Harness UI and this agent can both offer the same native tool.
-            prefix = "mcp_harness-host" if self.name == "harness-host" else None
-            return MCP(id=capability_id, native=False, local=toolset, tool_prefix=prefix)
+        return MCPServer(id=capability_id, prepare=prepare, on_error="raise", tool_prefix=self.default_prefix)
 
-        return MCPServer(id=capability_id, prepare=prepare, project=project, on_error="raise")
+
+def disambiguate_session_mcp_prefixes(
+    capabilities: Sequence[AbstractCapability[Any]], flat_host_prefixes: Iterable[str]
+) -> tuple[AbstractCapability[Any], ...]:
+    """Compose the inbound session sources into the Root Run's flat MCP namespace."""
+    seen = {normalize_prefix_key(prefix) for prefix in flat_host_prefixes}
+    session_prefixes: dict[str, str] = {}
+    for capability in capabilities:
+        if not isinstance(capability, MCPServer) or capability.id is None or capability.local_tool_prefix is None:
+            continue
+        if (
+            capability.id.startswith(("session-mcp.", "session-mcp-encoded."))
+            and capability.id != "session-mcp.harness-host"
+        ):
+            session_prefixes[capability.id] = capability.local_tool_prefix
+        else:
+            # The ACP Harness bridge retains its established spelling.
+            seen.add(normalize_prefix_key(capability.local_tool_prefix))
+
+    # Reserve unsuffixed names before deriving alternates so a suffix cannot
+    # displace an unrelated server's default prefix.
+    occupied = seen | {normalize_prefix_key(prefix) for prefix in session_prefixes.values()}
+    result: list[AbstractCapability[Any]] = []
+    for capability in capabilities:
+        if (
+            isinstance(capability, MCPServer)
+            and (stable_key := capability.id) is not None
+            and (prefix := session_prefixes.get(stable_key)) is not None
+        ):
+            key = normalize_prefix_key(prefix)
+            if key in seen:
+                stem = prefix[: MAX_TOOL_PREFIX_LENGTH - 7].rstrip("_-")
+                attempt = 0
+                while True:
+                    salt = f"{stable_key}\0{attempt}" if attempt else stable_key
+                    prefix = f"{stem}_{blake2s(salt.encode(), digest_size=3).hexdigest()}"
+                    key = normalize_prefix_key(prefix)
+                    if key not in occupied:
+                        occupied.add(key)
+                        break
+                    attempt += 1
+                capability = capability.with_tool_prefix(prefix)
+            seen.add(key)
+        result.append(capability)
+    return tuple(result)
 
 
 async def _decline_elicitation(*_: object) -> ElicitResult:

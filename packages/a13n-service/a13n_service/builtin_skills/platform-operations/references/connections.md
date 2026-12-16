@@ -18,6 +18,8 @@ MCP `configuration.authority` controls server instructions in subsequent Attempt
 
 `test_connection` can call an external service and requires write-effect review. Unknown outcomes must be reconciled, not automatically repeated. Saved `forward_context_headers` controls the connection's ordinary context forwarding together with deployment policy; it never overrides configured credentials or permits secret input.
 
+Use `configuration.tool_prefix` in Connection creation and `tool_prefix` in updates. `true` derives a saved prefix from the Connection name, a string fixes a prefix, and `false` exposes the original names. Tool selection continues to use the native names listed by the Connection.
+
 ## Connector events
 
 Connector events are built into Service. Users can select and configure events during connection setup, including without tools; authorization completes before subscriptions are created. Direct users to the Connection's **Events** tab for shared callback setup and subscription management; no App installation is needed. An administrator configures the Provider callback and can select a service account and Agent, plus an existing Session (`new_thread` with `session_id`) or Thread (`thread` with `thread_id`). New Threads share the selected Session; fixed Threads queue events for subsequent Runs and retain their history. Keep signing keys and Provider credentials out of model arguments.

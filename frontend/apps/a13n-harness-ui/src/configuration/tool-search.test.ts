@@ -21,6 +21,10 @@ it("changes only the selected server and preserves custom groups and proxy setti
   });
   expect(original.groups.knowledge.mcp_servers).toEqual(["mcp-one", "mcp-two"]);
 });
+it("omits the MCP resource kind from new group names", () => {
+  const state = selectSearchServer({}, "mcp-openviking", "OpenViking", true);
+  expect(Object.keys(state.groups!)).toEqual(["openviking"]);
+});
 it("uses stable distinct group names when server identifiers have the same prefix", () => {
   const prefix = "mcp-" + "x".repeat(30);
   const first = selectSearchServer({}, prefix + "one", "One", true);

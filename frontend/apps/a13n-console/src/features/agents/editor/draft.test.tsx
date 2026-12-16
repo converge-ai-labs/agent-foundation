@@ -46,6 +46,35 @@ function draftFor(
   return renderHook(() => useAgentDraft(initial, definitions)).result;
 }
 
+it.each([undefined, null])(
+  "preserves raw names for a historical revision with tool_prefix %s without starting dirty",
+  (tool_prefix) => {
+    const draft = draftFor({
+      connection_tools: [
+        {
+          connection_id: "conn_000000000000000000000001",
+          tools: null,
+          tool_prefix,
+        },
+      ],
+    });
+    expect(draft.current.dirty).toBe(false);
+    act(() => draft.current.setInstructions("An unrelated edit."));
+    expect(draft.current.dirty).toBe(true);
+    expect(buildDraftConfig(draft.current, undefined, asIs)).toMatchObject({
+      ok: true,
+      config: {
+        connection_tools: [
+          {
+            connection_id: "conn_000000000000000000000001",
+            tool_prefix: false,
+          },
+        ],
+      },
+    });
+  },
+);
+
 it("keeps absent Session defaults distinct from clearing and preserves unrelated settings", () => {
   const draft = draftFor();
   const initial = buildDraftConfig(draft.current, undefined, asIs);

@@ -3,7 +3,8 @@
 from typing import Annotated, Literal, Self
 
 from a13n_harness.providers.connector.contracts import ConnectorKey
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from a13n_harness.tools.prefix import ToolPrefix
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import ObjectId
@@ -26,6 +27,7 @@ class ConnectorChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     app: ConnectorKey
     actions: tuple[ActionName, ...] = Field(max_length=MAX_TOOLS)
+    tool_prefix: ToolPrefix | StrictBool = True
 
 
 class ConnectionCreation(BaseModel):
@@ -41,7 +43,7 @@ class ConnectionCreation(BaseModel):
     def request(self) -> ConnectionCreate:
         config = self.configuration
         if isinstance(config, ConnectorChoice):
-            config = ConnectorConfig(app=config.app, actions=config.actions)
+            config = ConnectorConfig(app=config.app, actions=config.actions, tool_prefix=config.tool_prefix)
         return ConnectionCreate(
             type=self.type,
             name=self.name,
@@ -64,6 +66,7 @@ class ConnectionChanges(BaseModel):
     header_names: Annotated[tuple[HeaderName, ...], Field(max_length=MAX_HEADERS)] | None = None
     oauth: OAuthSettings | None = None
     forward_context_headers: bool | None = None
+    tool_prefix: ToolPrefix | StrictBool | None = None
     app: ConnectorKey | None = None
     actions: tuple[ActionName, ...] | None = Field(default=None, max_length=MAX_TOOLS)
 
@@ -79,7 +82,16 @@ def apply_changes(current: Connection, changes: ConnectionChanges, expected_vers
     require_match(expected_version, current.id, current.version)
     supplied = changes.model_fields_set
     result = {name: getattr(changes, name) for name in supplied & {"name", "enabled", "archived", "auth"}}
-    configuration_fields = {"url", "tools", "header_names", "oauth", "forward_context_headers", "app", "actions"}
+    configuration_fields = {
+        "url",
+        "tools",
+        "header_names",
+        "oauth",
+        "forward_context_headers",
+        "app",
+        "actions",
+        "tool_prefix",
+    }
     if supplied & configuration_fields:
         config = dict(current.config)
         for name in supplied & configuration_fields:
@@ -113,7 +125,11 @@ class SafeConnection(BaseModel):
 
 def safe_connection(value: Connection) -> SafeConnection:
     config: ConnectionConfig = value.config
-    configuration = config if isinstance(config, McpConfig) else ConnectorChoice(app=config.app, actions=config.actions)
+    configuration = (
+        config
+        if isinstance(config, McpConfig)
+        else ConnectorChoice(app=config.app, actions=config.actions, tool_prefix=config.tool_prefix)
+    )
     return SafeConnection(
         id=value.id,
         name=value.name,

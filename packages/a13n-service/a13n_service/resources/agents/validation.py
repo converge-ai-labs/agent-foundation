@@ -25,7 +25,8 @@ from a13n_service.resources.agents import definition, stored, toolsets
 from a13n_service.resources.agents.schemas import AgentConfig, PluginSelection, SkillSelection, SubagentSelection
 from a13n_service.resources.agents.tables import AgentRevisionRow, AgentRow
 from a13n_service.resources.agents.toolsets import ScrapeConfiguration, SearchConfiguration
-from a13n_service.resources.connections.service import validate_selection
+from a13n_service.resources.connections.schemas import ConnectionSelection, connection_tool_prefix
+from a13n_service.resources.connections.service import parse_config, validate_selection
 from a13n_service.resources.connections.tables import ConnectionRow
 from a13n_service.resources.egress_credentials.service import validate_references
 from a13n_service.resources.environment_instances.access import lock_environments
@@ -65,6 +66,7 @@ async def validate_config(
     verb: Verb = "read",
     authority: ExecutionAuthority | None = None,
     held: AgentConfig | None = None,
+    pin_connection_tools: bool = True,
 ) -> AgentConfig:
     """`config` of agent `agent_id`, None for an agent not created yet, with its plugins normalized and its edges
     pinned, once every rule holds.
@@ -159,11 +161,14 @@ async def validate_config(
             )
             model_settings(media.config, media.provider, {}, registry=registry, field=f"media_understanding.{kind}")
     types: dict[str, str] = {}
+    selected: list[ConnectionSelection] = []
     for index, selection in enumerate(config.connection_tools):
         with at_field(f"connection_tools.{index}"):
-            types[selection.connection_id] = await validate_selection(
-                session, actor, scope, selection, registry=registry
-            )
+            connection = await validate_selection(session, actor, scope, selection, registry=registry)
+            types[selection.connection_id] = connection.type
+            selected.append(_pin_connection_tool_prefix(selection, connection) if pin_connection_tools else selection)
+    config = config.model_copy(update={"connection_tools": tuple(selected)})
+    definition.validate_connection_tool_prefixes(config)
     try:
         definition.tool_permissions(config, types)
     except ValidationError:
@@ -400,6 +405,18 @@ def _pin(edge: SubagentSelection) -> tuple[str, str | None]:
     return edge.agent_id, edge.revision_id
 
 
+def _pin_connection_tool_prefix(selection: ConnectionSelection, row: ConnectionRow) -> ConnectionSelection:
+    prefix = selection.tool_prefix
+    explicit = None
+    if prefix is True or prefix is None:
+        prefix = connection_tool_prefix(parse_config(row.type, row.config), row.name, row.id)
+        if isinstance(prefix, str):
+            explicit = False
+    elif isinstance(prefix, str):
+        explicit = selection.tool_prefix_explicit is not False
+    return selection.model_copy(update={"tool_prefix": prefix, "tool_prefix_explicit": explicit})
+
+
 async def connection_info(
     session: AsyncSession, workspace_id: str, connection_ids: Sequence[str]
 ) -> dict[str, toolsets.ConnectionInfo]:
@@ -409,7 +426,7 @@ async def connection_info(
     rows = (
         (
             await session.execute(
-                select(ConnectionRow.id, ConnectionRow.name, ConnectionRow.type).where(
+                select(ConnectionRow.id, ConnectionRow.name, ConnectionRow.type, ConnectionRow.config).where(
                     ConnectionRow.workspace_id == workspace_id, ConnectionRow.id.in_(connection_ids)
                 )
             )
@@ -417,7 +434,12 @@ async def connection_info(
         .tuples()
         .all()
     )
-    found = {id: toolsets.ConnectionInfo(name=name, type=kind) for id, name, kind in rows}
+    found = {
+        id: toolsets.ConnectionInfo(
+            name=name, type=kind, tool_prefix=connection_tool_prefix(parse_config(kind, config), name, id)
+        )
+        for id, name, kind, config in rows
+    }
     for connection_id in connection_ids:
         if connection_id not in found:
             raise not_found(ConnectionRow.KIND, connection_id)

@@ -55,6 +55,24 @@ async def test_selection_preserves_private_connection_and_siblings(tmp_path: Pat
             assert source.mcp_servers["mcp-two"].transport.command == "python"
 
 
+@pytest.mark.parametrize("suffix", ["yaml", "json"])
+@pytest.mark.parametrize("prefix", ["off", "on", "no", "yes"])
+async def test_tool_prefix_strings_that_look_like_booleans_round_trip(tmp_path: Path, suffix: str, prefix: str):
+    root, _ = _source(tmp_path, {"mcpServers": {"one": {"command": "python"}}}, suffix=suffix)
+    source = await load_harness_ui_configuration(root)
+    settings = tool_settings(root, source, "mcp-one")
+    path, mutation = selection_mutation(
+        root,
+        source,
+        "mcp-one",
+        McpToolSelection(resource_digest=settings.resource_digest, tools=None, tool_prefix=prefix),
+    )
+    await mutate_configuration_source(root, path, mutation)
+    loaded = await load_harness_ui_configuration(root)
+    assert loaded.mcp_servers["mcp-one"].tool_prefix == prefix
+    assert tool_settings(root, loaded, "mcp-one").tool_prefix == prefix
+
+
 async def test_instruction_authority_patch_keeps_credential_and_tool_settings(tmp_path: Path):
     source_document = {
         "schema_version": "2",
@@ -322,3 +340,30 @@ async def test_json_noop_preserves_bytes_and_changed_selection_normalizes_indent
         root, source, "mcp-one", McpToolSelection(resource_digest=settings.resource_digest, tools=[])
     )
     assert changed.content == json.dumps(json.loads(changed.content), indent=2) + "\n"
+
+
+async def test_prefix_mutation_preserves_bundle_version_and_siblings(tmp_path):
+    path, _ = _source(
+        tmp_path,
+        {
+            "mcpServers": {
+                "openviking": {"url": "https://one.example/mcp"},
+                "other": {"command": "python", "tool_prefix": "unique"},
+            }
+        },
+    )
+    for requested in ("viking", False, True):
+        source = await load_harness_ui_configuration(path)
+        settings = tool_settings(path, source, "mcp-openviking")
+        assert settings.default_tool_prefix == "openviking"
+        target, update = selection_mutation(
+            path,
+            source,
+            "mcp-openviking",
+            McpToolSelection(resource_digest=settings.resource_digest, tools=None, tool_prefix=requested),
+        )
+        assert '"schema_version"' not in update.content
+        assert json.loads(update.content)["mcpServers"]["other"]["tool_prefix"] == "unique"
+        await mutate_configuration_source(path, target, update)
+        current = await load_harness_ui_configuration(path)
+        assert current.mcp_servers["mcp-openviking"].tool_prefix == requested

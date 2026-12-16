@@ -1,4 +1,12 @@
 {
+  "Tool prefix": "Tool prefix",
+  "Tool names": "Tool names",
+  "Custom prefix": "Custom prefix",
+  "None (raw names)": "None (raw names)",
+  "Use 1–20 lowercase letters, digits, hyphens, or underscores. Start with a letter and separate words with single separators.": "Use 1–20 lowercase letters, digits, hyphens, or underscores. Start with a letter and separate words with single separators.",
+  "Automatic uses the connection name when you save.": "Automatic uses the connection name when you save.",
+  "Connection default": "Connection default",
+  "Connection default ({{prefix}}_*)": "Connection default ({{prefix}}_*)",
   "Credential synchronization": "Credential synchronization",
   "Binding status": "Binding status",
   "Binding versions": "Binding versions",

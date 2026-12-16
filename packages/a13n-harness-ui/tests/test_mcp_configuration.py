@@ -477,6 +477,11 @@ async def test_historical_mcp_recipe_and_empty_policy_keep_canonical_payload(tmp
     assert await store.read(envelope.ref) == envelope
 
 
+def test_mcp_tool_prefix_does_not_change_binding_key():
+    recipe = ResolvedMcpRecipe(server_id="mcp-docs", transport=McpRemoteTransport(url="https://example.test/mcp"))
+    assert recipe.binding_key() == recipe.model_copy(update={"tool_prefix": "docs"}).binding_key()
+
+
 @pytest.mark.parametrize("bundle", [False])
 @pytest.mark.parametrize("on_error", [None, "skip", "raise"])
 async def test_mcp_startup_error_policy_is_normalized_and_captured(tmp_path, bundle, on_error):

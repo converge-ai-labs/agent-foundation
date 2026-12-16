@@ -23,6 +23,7 @@ from pydantic_ai.capabilities import AbstractCapability, CombinedCapability
 from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, UnexpectedModelBehavior
 from pydantic_ai.messages import InstructionPart, ToolCallPart
 from pydantic_ai.tool_manager import ToolManager
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset
 from pydantic_ai.toolsets.prepared import PreparedToolset
 from pydantic_core import to_jsonable_python
@@ -38,6 +39,7 @@ from a13n_harness.model_context import (
     ModelContextRequestKind,
     _project_model_context,
 )
+from a13n_harness.tools.prefix import MAX_ACP_EXPORT_TOOL_NAME_LENGTH, compact_tool_name
 
 from .transport import AcpError
 
@@ -147,16 +149,26 @@ class AcpHostToolScope:
     async def _manager(self) -> ToolManager[AgentContext]:
         return await ToolManager(self.toolset, root_capability=self.capability).for_run_step(self.context)
 
+    @staticmethod
+    def _wire_tools(manager: ToolManager[AgentContext]) -> dict[str, ToolDefinition]:
+        tools: dict[str, ToolDefinition] = {}
+        for tool in manager.tool_defs:
+            if tool.kind != "function":
+                continue
+            name = compact_tool_name(tool.name, max_length=MAX_ACP_EXPORT_TOOL_NAME_LENGTH)
+            if name in tools:
+                raise AcpError("acp_tool_name_conflict", f"Conflicting ACP host tool name {name!r}.")
+            tools[name] = tool
+        return tools
+
     async def _describe_tools(self) -> list[dict[str, Any]]:
-        manager = await self._manager()
         return [
             {
-                "name": tool.name,
+                "name": name,
                 "inputSchema": tool.parameters_json_schema,
                 **({"description": tool.description} if tool.description else {}),
             }
-            for tool in manager.tool_defs
-            if tool.kind == "function"
+            for name, tool in self._wire_tools(await self._manager()).items()
         ]
 
     async def _call(
@@ -166,7 +178,7 @@ class AcpHostToolScope:
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RequestError.invalid_params()
-        tool = next((tool for tool in manager.tool_defs if tool.name == name and tool.kind == "function"), None)
+        tool = self._wire_tools(manager).get(name)
         if tool is None:
             raise RequestError.invalid_params({"code": "acp_tool_unavailable"})
         self._bridge._tool_call_started = True
@@ -185,7 +197,7 @@ class AcpHostToolScope:
         token = _ACP_EXTERNAL_CALL.set((display_id, verified) if external else None)
         try:
             result = await manager.handle_call(
-                ToolCallPart(name, arguments, tool_call_id=call_id),
+                ToolCallPart(tool.name, arguments, tool_call_id=call_id),
                 wrap_validation_errors=False,
             )
         except (ModelRetry, ToolFailed, ValidationError) as exc:

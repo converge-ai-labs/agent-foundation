@@ -1,4 +1,12 @@
 {
+  "Tool prefix": "टूल उपसर्ग",
+  "Tool names": "टूल के नाम",
+  "Custom prefix": "कस्टम उपसर्ग",
+  "None (raw names)": "कोई नहीं (मूल नाम)",
+  "Use 1–20 lowercase letters, digits, hyphens, or underscores. Start with a letter and separate words with single separators.": "1–20 छोटे अंग्रेज़ी अक्षर, अंक, हाइफ़न या अंडरस्कोर इस्तेमाल करें। अक्षर से शुरू करें और शब्दों के बीच एक ही विभाजक रखें।",
+  "Automatic uses the connection name when you save.": "सहेजते समय स्वचालित मोड कनेक्शन नाम का इस्तेमाल करता है।",
+  "Connection default": "कनेक्शन का डिफ़ॉल्ट",
+  "Connection default ({{prefix}}_*)": "कनेक्शन का डिफ़ॉल्ट ({{prefix}}_*)",
   "Credential synchronization": "क्रेडेंशियल सिंक",
   "Binding status": "बाइंडिंग की स्थिति",
   "Binding versions": "बाइंडिंग संस्करण",

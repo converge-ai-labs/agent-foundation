@@ -55,6 +55,7 @@ from a13n_harness.events import (
 from a13n_harness.guidance import guidance_hint, retry_guidance_page
 from a13n_harness.tool_execution import _OWNED_TOOL_EXECUTION
 from a13n_harness.tools._deferred_dispatch import FORWARDED_TOOL_KEY, ToolCallForwarder
+from a13n_harness.tools.prefix import BoundedPrefixToolset, PreparedSourceTool
 from a13n_harness.tools.tool_search import ProxyLookupUnavailableError, proxy_control, proxy_membership
 
 from ._instructions import tool_instruction
@@ -90,11 +91,6 @@ class CodeActToolPolicy:
 class CodeActEligibilityCarrier(Protocol):
     owner_local_name: str
     codeact_eligible: bool
-
-
-@runtime_checkable
-class CodeActSourceToolCarrier(Protocol):
-    source_tool: ToolsetTool[Any]
 
 
 @runtime_checkable
@@ -166,19 +162,24 @@ def resolve_codeact_eligibility(name: str, tool: ToolsetTool[Any]) -> bool:
     while True:
         if isinstance(current, CodeActEligibilityCarrier):
             return current.codeact_eligible
-        if not isinstance(current, CodeActSourceToolCarrier) or id(current) in seen:
+        if not isinstance(current, PreparedSourceTool) or id(current) in seen:
             break
         seen.add(id(current))
         current = current.source_tool
 
-    owner_name = name
-    owner: AbstractToolset[Any] = tool.toolset
-    while isinstance(owner, PrefixedToolset):
-        prefix = owner.prefix + "_"
-        if not owner_name.startswith(prefix):
-            return False
-        owner_name = owner_name.removeprefix(prefix)
-        owner = owner.wrapped
+    owner_name = current.tool_def.name if current is not tool else name
+    owner: AbstractToolset[Any] = current.toolset
+    while isinstance(owner, PrefixedToolset | BoundedPrefixToolset):
+        if isinstance(owner, BoundedPrefixToolset):
+            current = owner.source_tool(current)
+            owner_name = current.tool_def.name
+            owner = current.toolset
+        else:
+            prefix = owner.prefix + "_"
+            if not owner_name.startswith(prefix):
+                return False
+            owner_name = owner_name.removeprefix(prefix)
+            owner = owner.wrapped
     if not isinstance(owner, CodeActPolicyProvider):
         return False
     return owner.codeact_policy.allows(owner_name)

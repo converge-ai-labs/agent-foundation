@@ -179,6 +179,7 @@ async def derive(
         verb="run",
         authority=authority,
         held=parent,
+        pin_connection_tools=False,
     )
 
 

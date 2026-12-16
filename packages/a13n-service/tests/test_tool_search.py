@@ -40,6 +40,31 @@ def selection(**changes: Any) -> AgentConfig:
     )
 
 
+@pytest.mark.parametrize("search", [None, {"mode": "native"}, {"automatic": {}}])
+async def test_agent_validation_rejects_normalized_connection_prefix_conflicts(
+    service, scripted_model, runs_kit, search
+):
+    ids = []
+    for prefix in ("foo-bar", "foo_bar"):
+        response = await service.client.post(
+            f"{service.api}/connections",
+            json={"name": prefix, "type": "mcp", "config": {"url": "https://example.test/mcp", "tool_prefix": prefix}},
+            headers=runs_kit.fresh_key(),
+        )
+        assert response.status_code == 201, response.text
+        ids.append(response.json()["id"])
+    model = await runs_kit.create_model(service, scripted_model)
+    response = await service.client.post(
+        f"{service.api}/agents/validate",
+        json={
+            "config": {"model": model, "connection_tools": [{"connection_id": id} for id in ids], "tool_search": search}
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert "invalid_argument" in response.text
+    assert "connection_tools.1.tool_prefix" in response.text
+
+
 def test_configuration_preserves_defaults_and_validates_membership() -> None:
     assert "tool_search" not in config().model_dump(mode="json")
     selected = selection()
@@ -77,12 +102,14 @@ def test_discovery_rejects_removed_environment_selector() -> None:
         config(tool_search={"groups": {"tools": {"description": "Tools", "capabilities": ["environment"]}}})
 
 
-def test_automatic_groups_follow_selections_and_preserve_exclusions() -> None:
+@pytest.mark.parametrize("prefix", [None, "docs"])
+def test_automatic_groups_follow_selections_and_preserve_exclusions(prefix: str | None) -> None:
     added = new_object_id("con")
     source = Capability(tools=[lambda: "source"], id="environment")
     platform = Capability(id=toolsets.PLATFORM_SOURCE)
+    chosen = {"connection_id": added, "tool_prefix": prefix}
     selected = config(
-        connection_tools=[{"connection_id": CONNECTION}, {"connection_id": added}],
+        connection_tools=[{"connection_id": CONNECTION}, chosen],
         tool_search={"automatic": {"exclude_connections": [CONNECTION], "capabilities": ["computer", "browser"]}},
         plugins=[{"instance_name": "audit", "plugin_key": "test.audit"}],
         toolsets={
@@ -102,10 +129,10 @@ def test_automatic_groups_follow_selections_and_preserve_exclusions() -> None:
     }
     connections = {
         CONNECTION: toolsets.ConnectionInfo(name="Knowledge", type="mcp"),
-        added: toolsets.ConnectionInfo(name="Docs", type="mcp"),
+        added: toolsets.ConnectionInfo(name="Docs", type="mcp", tool_prefix="new_default"),
     }
     plan = definition.tool_search(selected, sources, connections)
-    group = toolsets.connection_discovery(added, "Docs").group_name
+    group = prefix or toolsets.connection_group_name(added)
     assert plan is not None
     assert set(plan.groups) == {group, "computer", "browser", "agents", "models"}
     for name, sample in (("agents", "list_agents"), ("models", "list_models")):
@@ -117,11 +144,13 @@ def test_automatic_groups_follow_selections_and_preserve_exclusions() -> None:
     assert agents.isdisjoint(plan.groups["models"].tools[toolsets.PLATFORM_SOURCE])
     assert plan.groups[group].capabilities == (source,)
     assert plan.groups[group].description == "Tools from Docs."
-    for selections in ([{"connection_id": added}, {"connection_id": CONNECTION}], [{"connection_id": added}]):
+    for selections in ([chosen, {"connection_id": CONNECTION}], [chosen]):
         reordered = apply_override(selected, AgentOverride.model_validate({"connection_tools": selections}))
         next_plan = definition.tool_search(reordered, sources, connections)
         assert next_plan is not None and next_plan.groups[group] == plan.groups[group]
-    assert toolsets.connection_discovery(added, "Renamed").group_name == group
+    renamed = {**connections, added: toolsets.ConnectionInfo(name="Renamed", type="mcp", tool_prefix="renamed")}
+    renamed_plan = definition.tool_search(selected, sources, renamed)
+    assert renamed_plan is not None and renamed_plan.groups[group].description == "Tools from Renamed."
     assert all(not group.plugins for group in plan.groups.values())
     changed = apply_override(selected, AgentOverride.model_validate({"connection_tools": []}))
     overlay = Capability(id="overlay")
@@ -423,8 +452,8 @@ async def test_proxy_discovery_restores_history_and_keeps_connection_permissions
     assert effects == ([] if permission == "deny" else [4])
 
 
-@pytest.mark.parametrize("native", [False, True])
-async def test_revision_and_host_mcp_keep_dispatch_and_live_connection_checks(service, native: bool) -> None:
+@pytest.mark.parametrize("mode", ["direct", "proxy", "native"])
+async def test_revision_and_host_mcp_keep_dispatch_and_live_connection_checks(service, mode: str) -> None:
     from a13n_service.infra.db import short_session
     from a13n_service.providers.tools import ToolDispatch
     from a13n_service.resources.connections.runtime import open_connections
@@ -448,18 +477,22 @@ async def test_revision_and_host_mcp_keep_dispatch_and_live_connection_checks(se
         catalog_response = await service.client.get(f"{service.api}/toolsets", params={"connection_ids": connection_id})
         assert catalog_response.status_code == 200, catalog_response.text
         descriptor = next(item for item in catalog_response.json()["discovery_sources"] if item["id"] == connection_id)
-        assert descriptor == toolsets.connection_discovery(connection_id, connection["name"]).model_dump()
+        assert (
+            descriptor == toolsets.connection_discovery(connection_id, connection["name"], prefix="remote").model_dump()
+        )
         missing = await service.client.get(f"{service.api}/toolsets", params={"connection_ids": new_object_id("conn")})
         assert missing.status_code == 404
         model_key = await create_model(service)
         agent = await create_agent(
             service,
-            "Proxy search",
+            f"{mode.title()} tools",
             model_key,
             toolsets={},
             connection_tools=[{"connection_id": connection_id, "permission": "allow"}],
-            tool_search={"mode": "native"}
-            if native
+            tool_search=None
+            if mode == "direct"
+            else {"mode": "native"}
+            if mode == "native"
             else {
                 "config": {"mode": "proxy"},
                 "groups": {
@@ -511,20 +544,30 @@ async def test_revision_and_host_mcp_keep_dispatch_and_live_connection_checks(se
             async def stream(messages, info):
                 nonlocal called
                 tools = {tool.name: tool for tool in info.function_tools}
-                if native:
+                if mode == "direct":
+                    assert "remote_echo" in tools and "call_tool" not in tools and "search_tools" not in tools
+                    if not called and phase == "invoke":
+                        called = True
+                        yield {
+                            0: DeltaToolCall(name="remote_echo", json_args='{"text":"hello"}', tool_call_id="invoke")
+                        }
+                    else:
+                        yield "found" if phase == "discover" else "done"
+                    return
+                if mode == "native":
                     assert "search_tools" in tools and "call_tool" not in tools
                     if not called:
                         called = True
                         if phase == "discover":
-                            assert "echo" not in tools
+                            assert "remote_echo" not in tools
                             yield {
                                 0: DeltaToolCall(
                                     name="search_tools", json_args='{"queries":["echo"]}', tool_call_id="search"
                                 )
                             }
                         else:
-                            assert "echo" in tools
-                            name = "echo"
+                            assert "remote_echo" in tools
+                            name = "remote_echo"
                             yield {0: DeltaToolCall(name=name, json_args='{"text":"hello"}', tool_call_id="invoke")}
                     else:
                         yield "found" if phase == "discover" else "done"
@@ -927,11 +970,7 @@ async def test_large_mcp_catalog_requires_tool_search_and_isolates_inline_agents
                     settings=runtime.settings.providers,
                 ) as child_caps,
             ):
-                group = (
-                    toolsets.connection_discovery(connection_id, "Remote").group_name
-                    if mode == "proxy_automatic"
-                    else "catalog"
-                )
+                group = "remote" if mode == "proxy_automatic" else "catalog"
                 step = 0
 
                 async def stream(messages, info, _mode=mode, _group=group):
@@ -940,15 +979,15 @@ async def test_large_mcp_catalog_requires_tool_search_and_isolates_inline_agents
                     tools = {tool.name: tool for tool in info.function_tools}
                     if _mode == "native":
                         if step == 1:
-                            assert "search_tools" in tools and "tool_144" not in tools
+                            assert "search_tools" in tools and "remote_tool_144" not in tools
                             yield {
                                 0: DeltaToolCall(
                                     name="search_tools", json_args='{"queries":["tool_144"]}', tool_call_id="search"
                                 )
                             }
                         elif step == 2:
-                            assert "tool_144" in tools
-                            yield {0: DeltaToolCall(name="tool_144", json_args="{}", tool_call_id="invoke")}
+                            assert "remote_tool_144" in tools
+                            yield {0: DeltaToolCall(name="remote_tool_144", json_args="{}", tool_call_id="invoke")}
                         else:
                             yield "done"
                     elif _mode in {"proxy_group", "proxy_automatic"}:

@@ -620,6 +620,7 @@ export function ConnectionsSection({
                       {
                         connection_id: id,
                         tools: null,
+                        tool_prefix: true,
                       },
                     ]
                   : previous.filter((item) => item.connection_id !== id),

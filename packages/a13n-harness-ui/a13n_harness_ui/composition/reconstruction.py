@@ -51,7 +51,6 @@ from a13n_harness.token_pricing import TokenPricingCapability
 from a13n_harness.tools import HARNESS_TOOL_METADATA_KEY, ToolPermissionsCapability
 from a13n_harness.tools.metadata import normalize_harness_tool_metadata
 from a13n_harness.tools.permissions import ToolPermissions
-from a13n_harness.tools.tool_search import grouped_tool_name
 from a13n_harness.toolsets.computer import ComputerToolset
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from a13n_harness.toolsets.files import FileToolset
@@ -83,6 +82,7 @@ from a13n_harness_ui.memory import MemoryOrganizationRun, bind_memory
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
 from a13n_harness_ui.model_context import CurrentAgentContextCapability
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver, SubscriptionSource, model_recipe_id
+from a13n_harness_ui.session_mcp import disambiguate_session_mcp_prefixes
 
 if TYPE_CHECKING:
     from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
@@ -101,6 +101,7 @@ from a13n_harness_ui.configuration.models import (
 
 from .app_attachments import reconstruct_app_attachments
 from .auxiliary import capability_configuration
+from .mcp_presentation import McpPresentation, mcp_presentation
 from .models import (
     ResolvedAcpNode,
     ResolvedAgentNode,
@@ -232,24 +233,24 @@ class _ToolAllowlistCapability(AbstractCapability[AgentContext]):
         names: frozenset[str],
         *,
         optional_controls: frozenset[str] = frozenset(),
-        mcp_groups: Mapping[str, str] | None = None,
+        mcp_sources: Mapping[str, McpPresentation] | None = None,
     ) -> None:
         self.names = names
         self.optional_controls = optional_controls
-        self.mcp_groups = dict(mcp_groups or {})
+        self.mcp_sources = dict(mcp_sources or {})
 
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(position="innermost")
 
     def get_wrapper_toolset(self, toolset: AbstractToolset[AgentContext]) -> AbstractToolset[AgentContext]:
-        return _ToolAllowlistToolset(toolset, self.names, self.optional_controls, self.mcp_groups)
+        return _ToolAllowlistToolset(toolset, self.names, self.optional_controls, self.mcp_sources)
 
 
 @dataclass
 class _ToolAllowlistToolset(WrapperToolset[AgentContext]):
     names: frozenset[str]
     optional_controls: frozenset[str] = frozenset()
-    mcp_groups: Mapping[str, str] = field(default_factory=dict)
+    mcp_sources: Mapping[str, McpPresentation] = field(default_factory=dict)
 
     async def get_tools(self, ctx: RunContext[AgentContext]) -> dict[str, ToolsetTool[AgentContext]]:
         tools = await self.wrapped.get_tools(ctx)
@@ -261,15 +262,11 @@ class _ToolAllowlistToolset(WrapperToolset[AgentContext]):
                 # An unrestricted missing inventory cannot establish whether a
                 # name is unknown. Defer that check until a healthy Run; the
                 # returned callable surface still intersects the exact allowlist.
-                group = self.mcp_groups.get(toolset.id) if toolset.id is not None else None
+                presentation = self.mcp_sources.get(toolset.id or "", McpPresentation())
                 if toolset.selected_tools is not None:
-                    missing -= {
-                        grouped_tool_name(group, name) if group is not None else name for name in toolset.selected_tools
-                    }
-                elif group is not None:
-                    missing = {name for name in missing if not name.startswith(grouped_tool_name(group, ""))}
+                    missing -= {presentation.canonical_name(name) for name in toolset.selected_tools}
                 else:
-                    missing = set()
+                    missing = {name for name in missing if not name.startswith(presentation.namespace)}
 
         if missing:
             self.wrapped.apply(omit_unavailable)
@@ -382,7 +379,9 @@ class AgentReconstructor:
             acp_turn.capabilities = (
                 CurrentAgentContextCapability(model_name_provider=lambda: acp_turn.current_model_id),
                 *((ToolExecutionCapability(composition.tool_execution),) if acp_turn.device_aliases else ()),
-                *root_capabilities,
+                *disambiguate_session_mcp_prefixes(
+                    root_capabilities, (item.tool_prefix for item in composition.root.mcp_servers if item.tool_prefix)
+                ),
                 *((memory,) if memory is not None else ()),
                 *(self._mcp_capability(item) for item in composition.root.mcp_servers),
             )
@@ -570,13 +569,14 @@ class AgentReconstructor:
             },
         )
 
-    def _mcp_capability(self, item: ResolvedMcpRecipe) -> HarnessUiMCP:
+    def _mcp_capability(self, item: ResolvedMcpRecipe, presentation: McpPresentation | None = None) -> HarnessUiMCP:
         return HarnessUiMCP(
             item,
             configuration_root=self._configuration_root,
             oauth=self._mcp_oauth,
             apps=self._mcp_apps if item.apps_enabled else None,
             connections=self._mcp_connections,
+            presentation=presentation,
         ).with_authority(item.authority)
 
     def _reconstruct_memory(
@@ -618,7 +618,7 @@ class AgentReconstructor:
             output_type=str,
             plugins=reconstruct_app_attachments(self._app_plugins, composition),
             capabilities=(
-                *root_capabilities,
+                *disambiguate_session_mcp_prefixes(root_capabilities, ()),
                 memory,
                 CurrentAgentContextCapability(),
                 resolver.pricing(pricing_catalog),
@@ -696,7 +696,10 @@ class AgentReconstructor:
             local_sources[recipe.capability] = capability
         if node.global_guidance is not None:
             capabilities.append(_GlobalGuidanceCapability(node.global_guidance))
-        mcp_sources = {item.server_id: self._mcp_capability(item) for item in node.mcp_servers}
+        presentations = {item.server_id: mcp_presentation(node, item) for item in node.mcp_servers}
+        mcp_sources = {
+            item.server_id: self._mcp_capability(item, presentations[item.server_id]) for item in node.mcp_servers
+        }
         capabilities.extend(mcp_sources.values())
         selected_tools = node.tools
         if selected_tools is not None and question_mode == "async" and ASK_USER_QUESTION_TOOL_NAME in selected_tools:
@@ -792,20 +795,18 @@ class AgentReconstructor:
                 _ToolAllowlistCapability(
                     names=frozenset(allowed),
                     optional_controls=controls,
-                    mcp_groups={
-                        source.id: name
-                        for name, group in tool_search.groups.items()
-                        for source in group.capabilities
-                        if isinstance(source, HarnessUiMCP) and source.id is not None
-                    }
-                    if tool_search is not None
-                    else None,
+                    mcp_sources=presentations,
                 )
             )
         elif native_default_tools:
             capabilities.append(_NativeDefaultToolsCapability())
         if root:
-            capabilities.extend(root_capabilities)
+            capabilities.extend(
+                disambiguate_session_mcp_prefixes(
+                    root_capabilities,
+                    (item.prefix for item in presentations.values() if item.group is None and item.prefix is not None),
+                )
+            )
 
         plugins = tuple(
             plugin_catalog.plugin_source(

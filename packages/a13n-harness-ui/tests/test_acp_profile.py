@@ -527,8 +527,8 @@ async def test_truncated_tool_result_hydrates_redacted_pages_in_its_session(tmp_
         ):
             yield "read"
             return
-        assert "large_result" in {tool.name for tool in info.function_tools}
-        yield {0: DeltaToolCall(name="large_result", json_args="{}", tool_call_id="large-call")}
+        assert "fixture_large_result" in {tool.name for tool in info.function_tools}
+        yield {0: DeltaToolCall(name="fixture_large_result", json_args="{}", tool_call_id="large-call")}
 
     async with _in_process_agent(
         path, tmp_path, monkeypatch, model_factory=lambda *a, **k: FunctionModel(stream_function=stream)

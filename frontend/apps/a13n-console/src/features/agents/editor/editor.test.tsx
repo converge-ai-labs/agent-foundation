@@ -8,10 +8,14 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import type { Schema } from "../../../shared/api";
 import { initialConfig } from "../configuration";
 import { AgentEditor } from "./editor";
 
-const http = vi.hoisted(() => ({ GET: vi.fn() }));
+const { http, availableConnections } = vi.hoisted(() => ({
+  http: { GET: vi.fn() },
+  availableConnections: [] as Schema["Connection"][],
+}));
 vi.mock("../../../auth/context", () => ({
   useClient: () => ({ http, workspace: () => http }),
 }));
@@ -30,15 +34,24 @@ vi.mock("../toolsets", () => ({
 vi.mock("../choices", () => ({
   useAgentChoices: () => ({
     isPending: false,
-    data: { models: [], providers: [], skills: [], mcp: [], connectors: [] },
+    data: {
+      models: [],
+      providers: [],
+      skills: [],
+      connections: availableConnections,
+    },
   }),
 }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: Record<string, unknown>) =>
+      key.replace("{{prefix}}", String(values?.prefix ?? "{{prefix}}")),
+  }),
 }));
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  availableConnections.length = 0;
 });
 
 it("points a refused creation at the missing name, then the missing model", () => {
@@ -81,6 +94,90 @@ it("points a refused creation at the missing name, then the missing model", () =
       ?.textContent,
   ).toBe("Model");
   expect(submit).not.toHaveBeenCalled();
+});
+
+it("shows historical attachments as raw and attaches new connections with their default prefix", () => {
+  const connection: Schema["Connection"] = {
+    id: "conn_000000000000000000000001",
+    organization_id: "org_test",
+    workspace_id: "ws_test",
+    name: "GitHub",
+    type: "mcp",
+    auth: "none",
+    config: { url: "https://example.test/mcp", tool_prefix: "github" },
+    status: "ready",
+    enabled: true,
+    archived: false,
+    version: 1,
+    credential_configured: false,
+    authorization_pending: false,
+    client_secret_configured: false,
+    connector_provider_id: null,
+    failure: null,
+    last_test: null,
+    created_at: "2026-11-20T00:00:00Z",
+    updated_at: "2026-11-20T00:00:00Z",
+    created_by_id: "usr_test",
+    updated_by_id: "usr_test",
+  };
+  availableConnections.push(connection, {
+    ...connection,
+    id: "conn_000000000000000000000002",
+    name: "OpenViking",
+    config: { url: "https://example.test/mcp", tool_prefix: "openviking" },
+  });
+  http.GET.mockResolvedValue({
+    data: { items: [], next_cursor: null },
+    response: new Response(null, { status: 200 }),
+  });
+  const submit = vi.fn();
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  for (const item of availableConnections) {
+    cache.setQueryData(["connection-tool-catalog", item.id, item.version], []);
+  }
+  render(
+    <QueryClientProvider client={cache}>
+      <MemoryRouter>
+        <AgentEditor
+          id="connection-form"
+          initial={{
+            ...initialConfig(),
+            model: "test-model",
+            connection_tools: [{ connection_id: connection.id, tools: null }],
+          }}
+          pending={false}
+          error={undefined}
+          submit={submit}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const github = screen.getByRole("button", { name: /^GitHub/ });
+  fireEvent.click(github);
+  expect(
+    screen.getByRole("combobox", { name: "Tool prefix" }).textContent,
+  ).toBe("None (raw names)");
+  fireEvent.click(github);
+  fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /OpenViking/ }));
+  fireEvent.keyDown(
+    screen.getByRole("searchbox", { name: "Search connections" }),
+    { key: "Escape" },
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^OpenViking/ }));
+  expect(
+    screen.getByRole("combobox", { name: "Tool prefix" }).textContent,
+  ).toBe("Connection default (openviking_*)");
+  fireEvent.submit(document.getElementById("connection-form")!);
+  expect(submit.mock.calls[0]?.[0]).toMatchObject({
+    connection_tools: [
+      { connection_id: "conn_000000000000000000000001", tool_prefix: false },
+      { connection_id: "conn_000000000000000000000002", tool_prefix: true },
+    ],
+  });
+  cache.clear();
 });
 
 it("keeps execution edits across disclosure toggles and opens invalid JSON on save", () => {

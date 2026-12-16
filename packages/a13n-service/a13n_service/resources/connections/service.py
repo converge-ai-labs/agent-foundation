@@ -39,6 +39,7 @@ from a13n_service.resources.connections.schemas import (
     ConnectorConfig,
     EnteredCredential,
     HeadersCredential,
+    connection_tool_prefix,
     exposed_tools,
 )
 from a13n_service.resources.connections.tables import ConnectionAuth, ConnectionRow, ConnectionStatus
@@ -99,8 +100,10 @@ async def create_connection(
             session, actor, scope, body.type, body.connector_provider_id, body.config, registry=registry, policy=policy
         )
         _check_auth(body.type, body.auth, config, body.credential, body.client_secret, replaces_credential=True)
+        connection_id = new_object_id("conn")
+        config = config.model_copy(update={"tool_prefix": connection_tool_prefix(config, body.name, connection_id)})
         row = ConnectionRow(
-            id=new_object_id("conn"),
+            id=connection_id,
             organization_id=scope.organization_id,
             workspace_id=scope.workspace_id,
             type=body.type,
@@ -197,6 +200,8 @@ async def update_connection(
                 registry=registry,
                 policy=policy,
             )
+            name = row.name if body.name is MISSING else body.name
+            config = config.model_copy(update={"tool_prefix": connection_tool_prefix(config, name, row.id)})
         auth = row.auth if body.auth is MISSING else body.auth
         _check_auth(row.type, auth, config, credential, client_secret, replaces_credential=replaces_credential)
         rebound = _identity(row.auth, stored) != _identity(auth, config)
@@ -204,7 +209,11 @@ async def update_connection(
             auth, config
         )
         changed = assign(
-            row, {**given(body, "name", "auth", "enabled", "archived"), "config": config.model_dump(mode="json")}
+            row,
+            {
+                **given(body, "name", "auth", "enabled", "archived"),
+                "config": row.config if body.config is MISSING else config.model_dump(mode="json"),
+            },
         )
         if replaces_credential and (credential is not None or row.credential is not None):
             changed.append("credential")
@@ -265,8 +274,8 @@ async def validate_selection(
     *,
     registry: Registry | None = None,
     activation: AppActivation | None = None,
-) -> str:
-    """The type of a connection an agent revision of the workspace may select with these tools.
+) -> ConnectionRow:
+    """The connection an agent revision of the workspace may select with these tools.
 
     The connection must be enabled.
     """
@@ -280,7 +289,7 @@ async def validate_selection(
     exposed = exposed_tools(parse_config(row.type, row.config))
     if selection.tools is not None and exposed is not None and not set(selection.tools) <= set(exposed):
         raise invalid("connections", f"{row.id} does not expose every selected tool")
-    return row.type
+    return row
 
 
 async def _validated_config(

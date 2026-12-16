@@ -621,6 +621,7 @@ async def set_default(
             registry=registry,
             plugins=plugins,
             max_agent_skills=max_agent_skills,
+            pin_connection_tools=False,
         )
         if revisions.set_default(head, revision, actor=actor):
             audit_row(session, actor, head, "revision.set_default", {"revision_id": revision.id})
@@ -750,5 +751,6 @@ async def validate_override(
         verb="run",
         authority=authority,
         held=revision.config,
+        pin_connection_tools=override.connection_tools is not None,
     )
     return freeze_override(override, validated)

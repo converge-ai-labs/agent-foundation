@@ -163,7 +163,8 @@ async def test_app_root_execution_uses_host_store_and_preserves_it_on_restart(tm
         ("apps", {"*": True}, True),
     ],
 )
-async def test_mcp_object_ref_rules_apply_across_client_lifetimes(tmp_path, rules, enabled, lifetime):
+@pytest.mark.parametrize("tool_prefix", [None, "media"])
+async def test_mcp_object_ref_rules_apply_across_client_lifetimes(tmp_path, rules, enabled, lifetime, tool_prefix):
     import base64
     import json
 
@@ -187,16 +188,14 @@ async def test_mcp_object_ref_rules_apply_across_client_lifetimes(tmp_path, rule
     store = ThreadObjectStore(tmp_path, "thread_one")
     item = await store.put(b"\x00real MCP payload\xff", media_type="image/png")
     step = 0
+    name = "media_image_upload" if tool_prefix else "image_upload"
 
     async def model(messages, info):
         nonlocal step
         step += 1
         if step == 1:
-            yield {
-                0: DeltaToolCall(
-                    name="image_upload", json_args=json.dumps({"data_base64": item.ref}), tool_call_id="send"
-                )
-            }
+            assert name in {tool.name for tool in info.function_tools}
+            yield {0: DeltaToolCall(name=name, json_args=json.dumps({"data_base64": item.ref}), tool_call_id="send")}
         else:
             yield "done"
 
@@ -215,6 +214,7 @@ async def test_mcp_object_ref_rules_apply_across_client_lifetimes(tmp_path, rule
                 server_id=resource.id,
                 transport=resource.transport,
                 object_ref_tools=resource.object_ref_tools,
+                tool_prefix=tool_prefix,
                 on_error="raise",
                 host_owned=lifetime == "host",
                 apps_enabled=lifetime == "apps",

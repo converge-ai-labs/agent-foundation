@@ -571,7 +571,9 @@ async def test_app_operations_do_not_invoke_custom_run_reviewers(apps, monkeypat
 async def test_child_message_is_attributed_to_root_and_rechecks_route_before_submission(apps) -> None:
     operations, _ = apps
     child_source = operations.configuration_root / "subagents/explorer.md"
-    child_source.write_text(child_source.read_text().replace("tools: [glob, grep]", "tools: [glob, grep, counter]"))
+    child_source.write_text(
+        child_source.read_text().replace("tools: [glob, grep]", "tools: [glob, grep, docs_counter]")
+    )
     await _accept(operations)
     edge = await _child(operations)
     owner = await operations.owners.resolve("child")

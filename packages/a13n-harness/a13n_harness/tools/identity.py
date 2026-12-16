@@ -16,6 +16,7 @@ from a13n_harness._mcp_types import is_mcp_toolset
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
 from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY, normalize_harness_tool_metadata
+from a13n_harness.tools.prefix import BoundedPrefixToolset
 
 TOOL_IDENTITY_KEY = "a13n.harness.tool-identity"
 type ToolPermissionMode = Literal["allow", "deny", "ask", "review"]
@@ -66,9 +67,15 @@ def identify_tool(tool: ToolsetTool[AgentContext]) -> ToolsetTool[AgentContext]:
         managed = normalize_harness_tool_metadata(metadata[HARNESS_TOOL_METADATA_KEY])
         identity = ToolIdentity(managed.tool_id)
     else:
-        source = tool.toolset
+        current = tool
+        source = current.toolset
         name = tool.tool_def.name
         while isinstance(source, WrapperToolset):
+            if isinstance(source, BoundedPrefixToolset):
+                current = source.source_tool(current)
+                name = current.tool_def.name
+                source = current.toolset
+                continue
             if isinstance(source, PrefixedToolset):
                 name = name.removeprefix(source.prefix + "_")
             elif isinstance(source, RenamedToolset):

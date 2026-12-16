@@ -97,6 +97,35 @@ const catalog: Schema["ToolsetCatalog"] = {
     exclude_platform: false,
   },
 };
+it("previews automatic names after applying Agent overrides to catalog defaults", () => {
+  const connections = ["con_a", "con_b", "con_raw", "con_legacy"].map((id) => ({
+    kind: "connections" as const,
+    id,
+    display_name: id,
+    description: "Connection tools.",
+    group_name: `fallback-${id}`,
+    fallback_group_name: `fallback-${id}`,
+    default_tool_prefix: "git",
+  }));
+  const preview = searchSources(
+    {
+      connection_tools: [
+        { connection_id: "con_a", tool_prefix: true },
+        { connection_id: "con_b", tool_prefix: "second" },
+        { connection_id: "con_legacy" },
+        { connection_id: "con_raw", tool_prefix: false },
+      ],
+    },
+    { ...catalog, discovery_sources: connections },
+  );
+  expect(preview.map(({ groupName }) => groupName)).toEqual([
+    "git",
+    "second",
+    "fallback-con_raw",
+    "fallback-con_legacy",
+  ]);
+});
+
 const sources = searchSources({}, catalog);
 const findSource = (id: string) => sources.find((source) => source.id === id)!;
 const connection = (id: string): SearchSource => ({

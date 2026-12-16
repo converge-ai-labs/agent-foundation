@@ -64,6 +64,14 @@ export function useAgentDraft(
   initial: AgentConfig,
   catalog?: readonly Schema["ToolsetDefinition"][],
 ) {
+  // Historical revisions with no pinned prefix run with raw names. Keep the
+  // editor baseline and the save payload aligned with that behavior.
+  const initialConnections = (initial.connection_tools ?? []).map(
+    (selection) => ({
+      ...selection,
+      tool_prefix: selection.tool_prefix ?? false,
+    }),
+  );
   const initialSettings = initial.model_settings ?? {};
   const {
     thinking: initialThinking,
@@ -100,7 +108,10 @@ export function useAgentDraft(
     [skillPolicy, setSkillPolicy] = useState<SkillPolicy>(
       initial.skill_policy ?? {},
     ),
-    [connections, setConnections] = useState(initial.connection_tools ?? []),
+    [connections, setConnections] =
+      useState<NonNullable<AgentConfig["connection_tools"]>>(
+        initialConnections,
+      ),
     [subagents, setSubagents] = useState(initial.subagents?.named ?? {}),
     [subagentMode, setSubagentMode] = useState(
       initial.subagents?.mode ?? "async",
@@ -163,8 +174,7 @@ export function useAgentDraft(
       ) ||
     JSON.stringify([...builtinSkills].sort()) !==
       JSON.stringify([...(initial.builtin_skills ?? [])].sort()) ||
-    JSON.stringify(connections) !==
-      JSON.stringify(initial.connection_tools ?? []) ||
+    JSON.stringify(connections) !== JSON.stringify(initialConnections) ||
     JSON.stringify(memory) !== JSON.stringify(initial.memory ?? {}) ||
     JSON.stringify(memoryMounts) !==
       JSON.stringify(initial.memory_mounts ?? []);

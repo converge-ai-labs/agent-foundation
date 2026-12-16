@@ -159,6 +159,7 @@ async def resolve_host(
                 run.mcp_headers,
                 authority=authority,
                 discovered=definition.discovered_connections(config),
+                tool_prefixes=definition.connection_tool_prefixes(config),
                 registry=registry,
                 activation=activation,
             ),

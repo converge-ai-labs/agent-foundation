@@ -21,6 +21,7 @@ from a13n_harness.providers.connector.definition import ConnectorProviderDefinit
 from a13n_harness.providers.connector.http import ConnectorHttpClient
 from a13n_harness.providers.connector.tool_errors import rejected_tool_outcome
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_harness.tools.prefix import BoundedPrefixToolset
 from pydantic import JsonValue
 from pydantic_ai import RunContext, Tool
 from pydantic_ai.exceptions import ToolFailed
@@ -82,15 +83,17 @@ def connector_toolset(
     check: DispatchCheck,
     timeout: float,
     max_tools: int = MAX_TOOLS,
+    effective_prefix: str | None = None,
 ) -> AbstractToolset[AgentContext]:
     functions = [_tool(connection_id, account, tool) for tool in tools]
-    return CheckedToolset(
+    checked = CheckedToolset(
         FunctionToolset[AgentContext](functions, max_retries=0, timeout=timeout, id=connection_id),
         connection_id,
         provider_id,
         check,
         max_tools=max_tools,
     )
+    return BoundedPrefixToolset(checked, effective_prefix) if effective_prefix is not None else checked
 
 
 async def execute_connector_tool(

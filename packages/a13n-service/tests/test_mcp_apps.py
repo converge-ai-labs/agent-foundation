@@ -51,7 +51,7 @@ async def test_app_ready_waits_for_commit_and_opens_before_run_ends(
         return "<p>Ready</p>"
 
     async with serve(server.http_app(path="/mcp")) as mcp_url, listen(service.app) as base:
-        connection = await create(service, {"config": {"url": mcp_url + "/mcp"}})
+        connection = await create(service, {"config": {"url": mcp_url + "/mcp", "tool_prefix": "gallery"}})
         agent = await runs_kit.create_agent(
             service,
             scripted_model,
@@ -66,7 +66,7 @@ async def test_app_ready_waits_for_commit_and_opens_before_run_ends(
             with monkeypatch.context() as patch:
                 if lost_boundary:
                     patch.setattr(ThreadStream, "boundary", lambda *args, **kwargs: None)
-                scripted_model.call("show_ready", {}, call_id="call_ready")
+                scripted_model.call("gallery_show_ready", {}, call_id="call_ready")
                 scripted_model.say("Finished", gate=finish)
                 submitted = await runs_kit.start_thread(service, agent, "Show the App")
                 run_id = submitted["run"]["id"]
@@ -221,14 +221,14 @@ async def app_run(service, scripted_model, runs_kit, request, monkeypatch):
     calls = SimpleNamespace(show=0, increment=0, resource=0, html="<p>First version</p>", blocked=None, failed=False)
     _APP_COUNTER_STATE = SimpleNamespace(calls=calls, is_error=mode is True)
     try:
-        connection = await create(service, {"config": {"url": mcp_url + "/mcp"}})
+        connection = await create(service, {"config": {"url": mcp_url + "/mcp", "tool_prefix": "gallery"}})
         agent = await runs_kit.create_agent(
             service,
             scripted_model,
             connection_tools=[{"connection_id": connection["id"], "permissions": {"reset": "ask"}}],
             toolsets={"files": {"enabled": False}, "shell": {"enabled": False}},
         )
-        scripted_model.call("show_counter", {"label": "Counter"}, call_id="call_show")
+        scripted_model.call("gallery_show_counter", {"label": "Counter"}, call_id="call_show")
         scripted_model.say("Opened")
         submitted = await runs_kit.start_thread(service, agent, "Show the counter")
         runtime = service.runtime

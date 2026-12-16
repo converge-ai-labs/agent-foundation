@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 import anyio
 import httpx2
 import pytest
-from a13n_harness import AgentSpec, DefinitionError, HarnessBuilder, RunBindings
+from a13n_harness import AgentContext, AgentSpec, DefinitionError, HarnessBuilder, RunBindings
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
@@ -330,7 +330,9 @@ def calling(tool: str, arguments: dict, seen: dict[str, list[str]]) -> FunctionM
     return FunctionModel(stream_function=stream)
 
 
-async def run_tool(capabilities: Sequence[AbstractCapability], tool: str, arguments: dict) -> dict[str, list[str]]:
+async def run_tool(
+    capabilities: Sequence[AbstractCapability[AgentContext]], tool: str, arguments: dict
+) -> dict[str, list[str]]:
     seen: dict[str, list[str]] = {}
     executable = HarnessBuilder().build(
         AgentSpec(), output_type=str, model=calling(tool, arguments, seen), capabilities=tuple(capabilities)
@@ -538,7 +540,9 @@ async def test_caller_headers_and_selections_name_usable_connections(connection_
     async with short_session(connection_http.runtime.storage) as session:
         await validate_caller_headers(session, workspace_id, {connection_id: {"x-trace": "t1"}})
         selected = ConnectionSelection(connection_id=connection_id)
-        assert await validate_selection(session, admin(connection_http), scope(connection_http), selected) == "mcp"
+        assert (
+            await validate_selection(session, admin(connection_http), scope(connection_http), selected)
+        ).type == "mcp"
         refusals: list[tuple[str, Any]] = [
             ("collide", validate_caller_headers(session, workspace_id, {connection_id: {"x-api-key": "other"}})),
             ("not an enabled", validate_caller_headers(session, workspace_id, {"conn_missing": {"x-trace": "1"}})),
@@ -1747,6 +1751,71 @@ async def test_composio_account_is_set_up_through_hosted_flow_and_runs_its_pinne
         revoked = await post(service, item + "/revoke", **{"If-Match": etag(connection)})
         assert revoked["status"] == "pending" and revoked["remote_revocation"] == "revoked"
         assert composio.revoked == ["ca_1", "ca_2"]
+
+
+async def test_two_github_connections_dispatch_the_same_native_action_by_prefix(service, monkeypatch) -> None:
+    from a13n_service.resources.agents.definition import connection_tool_prefixes
+    from a13n_service.resources.agents.schemas import AgentConfig
+
+    from .test_agents import create_agent, create_model, revision_config
+
+    async with composio_connection(service, monkeypatch) as (composio, personal):
+        work = await post(
+            service,
+            "/connections",
+            {
+                "type": "composio",
+                "name": "GitHub work",
+                "connector_provider_id": personal["connector_provider_id"],
+                "auth": "account",
+                "config": personal["config"],
+            },
+            status=201,
+        )
+        for connection in (personal, work):
+            await post(service, f"/connections/{connection['id']}/authorize", {}, **{"If-Match": etag(connection)})
+            assert (await complete_account(service, composio))["status"] == "ready"
+        agent = await create_agent(
+            service,
+            "GitHub tools",
+            await create_model(service),
+            connection_tools=[{"connection_id": personal["id"]}, {"connection_id": work["id"], "tool_prefix": "work"}],
+        )
+        config = AgentConfig.model_validate(await revision_config(service, agent))
+        actor, workspace = admin(service), scope(service)
+        async with short_session(service.runtime.storage) as session:
+            selected = await resolve_connections(
+                session,
+                actor,
+                workspace,
+                config.connection_tools,
+                {},
+                tool_prefixes=connection_tool_prefixes(config),
+                authority=execution_authority(actor, workspace),
+            )
+        dispatches: list[ToolDispatch] = []
+
+        async def check(dispatch: ToolDispatch) -> None:
+            dispatches.append(dispatch)
+
+        runtime = service.runtime
+        async with open_connections(
+            selected,
+            check,
+            storage=runtime.storage,
+            redis=runtime.redis,
+            keys=runtime.keys,
+            registry=runtime.registry,
+            policy=runtime.endpoint_policy,
+            settings=runtime.settings.providers,
+        ) as capabilities:
+            for prefix in ("github", "work"):
+                result = await run_tool(capabilities, f"{prefix}_GITHUB_CREATE", {"title": prefix})
+                assert result["tools"] == ["github_GITHUB_CREATE", "work_GITHUB_CREATE"]
+                assert "7" in result["results"][0]
+        assert [dispatch.tool_name for dispatch in dispatches] == ["GITHUB_CREATE", "GITHUB_CREATE"]
+        assert [dispatch.connection_id for dispatch in dispatches] == [personal["id"], work["id"]]
+        assert [call["connected_account_id"] for call in composio.executed] == ["ca_1", "ca_2"]
 
 
 async def test_mcp_native_runs_have_independent_authenticated_client_lifetimes(connection_http) -> None:  # type: ignore[no-untyped-def]
