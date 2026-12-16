@@ -41,7 +41,7 @@ repos:
         entry: make service-contract-generate
         exclude: ^packages/(a13n-harness-ui/|[^/]+/tests/)
         language: system
-        files: ^(packages/|scripts/export-a13n-service-openapi\.py$|proto/a13n-service/|frontend/apps/a13n-console/(generate-service-client\.mjs|package\.json)$|frontend/pnpm-lock\.yaml$|uv\.lock$)
+        files: ^(packages/|scripts/export-a13n-service-openapi\.py$|proto/a13n-service/|frontend/apps/a13n-console/(generate-service-client\.mjs|package\.json)$|frontend/generation-cache\.mjs$|frontend/pnpm-lock\.yaml$|uv\.lock$)
         pass_filenames: false
 
       - id: root-rustfmt

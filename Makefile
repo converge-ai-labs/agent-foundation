@@ -503,7 +503,11 @@ rust-check-all: rust-check rust-test rust-build rust-package ## Run the complete
 
 .PHONY: service-contract-generate
 service-contract-generate: ## Export the Service contract and regenerate Console types
-	@if [ ! -f frontend/node_modules/.modules.yaml ] || [ frontend/node_modules/.modules.yaml -ot frontend/pnpm-lock.yaml ]; then \
+	@if [ ! -f frontend/node_modules/.modules.yaml ] || \
+		[ frontend/node_modules/.modules.yaml -ot frontend/pnpm-lock.yaml ] || \
+		[ ! -e frontend/apps/a13n-console/node_modules/openapi-typescript ] || \
+		[ ! -e frontend/apps/a13n-console/node_modules/typescript ] || \
+		[ ! -e frontend/node_modules/prettier ]; then \
 		pnpm --dir frontend install --frozen-lockfile; \
 	fi
 	@uv run --locked --package a13n-service python scripts/export-a13n-service-openapi.py --clean-env

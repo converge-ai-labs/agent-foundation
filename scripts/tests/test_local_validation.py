@@ -243,6 +243,7 @@ def test_logging_and_service_build_targets_publish_only_their_own_package(compon
         ("packages/a13n-service/a13n_service/app.py", True),
         ("packages/a13n-service/pyproject.toml", True),
         ("scripts/export-a13n-service-openapi.py", True),
+        ("frontend/generation-cache.mjs", True),
         ("uv.lock", True),
     ],
 )
@@ -284,7 +285,7 @@ def test_windows_shard_paths_match_portable_duration_keys(test_workspace, tmp_pa
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX Make recipe fixture")
-@pytest.mark.parametrize("marker", ["missing", "stale", "current"])
+@pytest.mark.parametrize("marker", ["missing", "stale", "filtered", "current"])
 def test_contract_recipe_installs_frontend_only_when_needed(tmp_path, monkeypatch, marker):
     shutil.copy2(REPOSITORY_ROOT / "Makefile", tmp_path)
     bin_dir = tmp_path / "bin"
@@ -303,6 +304,19 @@ def test_contract_recipe_installs_frontend_only_when_needed(tmp_path, monkeypatc
         modules.touch()
         timestamp = 20 if marker == "stale" else 40
         os.utime(modules, (timestamp, timestamp))
+    for relative in (
+        "frontend/apps/a13n-console/node_modules/openapi-typescript",
+        "frontend/apps/a13n-console/node_modules/typescript",
+        "frontend/node_modules/prettier",
+    ):
+        dependency = tmp_path / relative
+        if marker == "filtered" and dependency.name == "openapi-typescript":
+            continue
+        installed = modules.parent / ".pnpm" / dependency.name
+        installed.mkdir(parents=True)
+        dependency.parent.mkdir(parents=True, exist_ok=True)
+        dependency.symlink_to(installed, target_is_directory=True)
+
     subprocess.run(["make", "service-contract-generate"], cwd=tmp_path, check=True)
     calls = (tmp_path / "calls").read_text().splitlines()
     assert calls == [
