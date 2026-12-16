@@ -86,7 +86,7 @@ async def test_retained_call_completes_between_voice_sessions(executing, runs_ki
         return "completed between conversations"
 
     async with serve_mcp(server.http_app(path="/mcp")) as mcp, serve_http(service.app, lifespan="off") as url:
-        connection = await create(service, {"config": {"url": mcp + "/mcp"}})
+        connection = await create(service, {"name": "Docs", "config": {"url": mcp + "/mcp"}})
         parent = await runs_kit.add_agent(
             service,
             "Voice worker",
@@ -97,7 +97,7 @@ async def test_retained_call_completes_between_voice_sessions(executing, runs_ki
         async with asyncio.timeout(45):
             try:
                 async with call(service, url, parent) as (_, first):
-                    receipt = await invoke(provider, "slow", {"name": "first"})
+                    receipt = await invoke(provider, "docs_slow", {"name": "first"})
                     await first_started.wait()
                     (record,) = await service.runtime.executions.summarize(first["thread_id"])
                     assert record.status == "running" and record.execution_id in str(receipt)
@@ -144,7 +144,9 @@ async def test_retained_call_completes_between_voice_sessions(executing, runs_ki
                     assert "A retained tool execution ended." in str(provider.messages)
                     assert record.execution_id in str(provider.messages)
                     await provider.connection.incoming.put(
-                        ToolCall("third_work", tool_name="slow", args='{"name":"third"}', response_usage_follows=True)
+                        ToolCall(
+                            "third_work", tool_name="docs_slow", args='{"name":"third"}', response_usage_follows=True
+                        )
                     )
                     await provider.connection.incoming.put(ResponseDone())
                     while not isinstance(frame := await provider.connection.outgoing.get(), ToolResult):
@@ -182,7 +184,7 @@ async def test_voice_spawn_uses_text_child_approval_and_budget(executing, runs_k
         return "reviewed"
 
     async with serve_mcp(server.http_app(path="/mcp")) as mcp, serve_http(service.app, lifespan="off") as url:
-        connection = await create(service, {"config": {"url": mcp + "/mcp"}})
+        connection = await create(service, {"name": "Docs", "config": {"url": mcp + "/mcp"}})
         for permission in ("allow", "ask"):
             provider = ScriptedRealtimeProvider()
             monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
@@ -200,10 +202,10 @@ async def test_voice_spawn_uses_text_child_approval_and_budget(executing, runs_k
                 connection_tools=[{"connection_id": connection["id"], "permission": permission}],
             )
             if permission == "ask":
-                scripted_model.call("review", {}, call_id="child_call")
+                scripted_model.call("docs_review", {}, call_id="child_call")
             else:
                 for index in range(budget):
-                    scripted_model.call("review", {}, call_id=f"child_{index}")
+                    scripted_model.call("docs_review", {}, call_id=f"child_{index}")
             async with asyncio.timeout(45), call(service, url, parent, max_usage={"requests": budget}):
                 receipt = await invoke(
                     provider, "spawn_subagent", {"name": "worker", "instructions": "Review.", "prompt": "Work"}
