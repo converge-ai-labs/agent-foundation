@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -505,3 +507,78 @@ def test_lock_consumers_include_tooling_importers(workspace: Path, monkeypatch) 
         "packages/a13n-app/tests/test_service.py",
         "scripts/tests/test_tool.py",
     }
+
+
+def test_verify_reuses_plan_graph_for_package_test_inputs(workspace, monkeypatch):
+    graph_type = verify.PythonGraph
+    constructed = []
+
+    def graph(root=None):
+        constructed.append(root)
+        return graph_type(root)
+
+    monkeypatch.setattr(verify, "PythonGraph", graph)
+    assert verify.main(["--dry-run", "packages/a13n-core/a13n_core/models.py"]) == 0
+    assert len(constructed) == 1
+
+
+def test_import_cache_reuses_bytes_across_git_worktrees_and_resolves_relative_imports(workspace, monkeypatch):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=workspace, check=True, capture_output=True)
+
+    git("init", "-q")
+    source = "packages/a13n-core/a13n_core/models.py"
+    paths = [f"packages/{name}/tests/test_relative.py" for name in ("a13n-core", "a13n-app")]
+    for relative in paths:
+        (workspace / relative).write_text("from . import support\n")
+        support = (workspace / relative).with_name("support.py")
+        if not support.is_file():
+            support.write_text("from a13n_app.service import models\n")
+    git("add", "--all")
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "fixture")
+    first = verify.PythonGraph(workspace)
+    expected = {path.relative_to(workspace).as_posix() for path in first.affected_tests([workspace / source])}
+    assert set(paths) <= expected
+    fresh = workspace.parent / "fresh"
+    git("worktree", "add", "--detach", str(fresh), "HEAD")
+    assert not verify._git_path("a13n-verify-stat.json", root=fresh).exists()
+    parsed = []
+    parse = verify._parse_imports
+
+    def track(data, path):
+        parsed.append(path)
+        return parse(data, path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(verify, "_parse_imports", track)
+        fresh_graph = verify.PythonGraph(fresh)
+        assert not parsed
+        assert {path.relative_to(fresh).as_posix() for path in fresh_graph.affected_tests([fresh / source])} == expected
+
+        read_bytes = Path.read_bytes
+
+        def no_python_source_reads(path):
+            assert path.suffix != ".py", path
+            return read_bytes(path)
+
+        with monkeypatch.context() as warm:
+            warm.setattr(Path, "read_bytes", no_python_source_reads)
+            verify.PythonGraph(fresh)
+        assert not parsed
+
+        modified = fresh / paths[1]
+        modified.write_text("import json\n")
+        assert modified not in verify.PythonGraph(fresh).affected_tests([fresh / source])
+        assert parsed == [modified]
+        modified.unlink()
+        verify.PythonGraph(fresh)
+        stat = json.loads(verify._git_path("a13n-verify-stat.json", root=fresh).read_text())
+        assert paths[1] not in stat["entries"]
+
+
+def test_import_cache_skips_disk_without_git(workspace, monkeypatch):
+    def unexpected_git(*args, **kwargs):
+        pytest.fail("A synthetic workspace has no Git cache")
+
+    monkeypatch.setattr(verify, "_git", unexpected_git)
+    verify.PythonGraph(workspace)

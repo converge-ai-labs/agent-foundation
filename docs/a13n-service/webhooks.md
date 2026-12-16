@@ -52,6 +52,10 @@ For schedules, distinguish [scheduling from execution completion](schedules.md#r
 
 `PATCH /api/v1/subscriptions/{id}` changes the name, URL, kinds, filter, `enabled` or `signing_secret`; `DELETE` removes the subscription. Both require its current `If-Match`. A workspace supports up to `control.subscriptions` subscriptions, 32 by default.
 
+### Budget alerts
+
+In **Settings → Webhooks**, add **Budget warning** (`budget.warning`), **Budget exceeded** (`budget.exceeded`), or both to the selected events. If one accounting update moves usage straight past both thresholds, Service sends the exceeded event only. The payload identifies the budget and reset window and includes the observed amount and unpriced-request count. Leave the Agent filter empty to include Workspace and Service Account alerts. See [recurring budgets](monitoring.md#set-a-recurring-budget) for setup.
+
 ### Payload and signature
 
 Every notification is a JSON `POST`. A run event has this shape; IDs below are placeholders:

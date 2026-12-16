@@ -64,6 +64,7 @@ export function SettingsNavigation({
           icon: ChatCircle,
         },
         { path: "/settings/bot", label: t("Bot"), icon: Robot },
+        { path: "/settings/computer", label: t("Computer"), icon: Monitor },
         { path: "/settings/memory", label: t("Memory"), icon: Brain },
       ],
     },

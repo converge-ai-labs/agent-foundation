@@ -149,6 +149,7 @@ def handbacks(runtime: Runtime) -> Handler:
             if not await settle(session, claimed, "delivered"):
                 return
             entry = await inbox.append_desktop_handback(session, thread, origin, payload)
+            runtime.mailbox.notify(session, entry)
             registration.entry_id = entry.id
             thread_id = thread.id
         from a13n_service.runs.accept import advance

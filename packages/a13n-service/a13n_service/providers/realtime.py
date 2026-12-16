@@ -60,6 +60,14 @@ class Protocol:
         return self.model_profile(self.profile_name).get("supports_interruption", False)
 
 
+def google_profile(model_name: str, settings: RealtimeModelSettings | None = None) -> RealtimeModelProfile:
+    try:
+        from a13n_harness.providers.model.realtime import google_live_profile
+    except ImportError:
+        return google_realtime_model_profile(model_name)
+    return google_live_profile(model_name, settings)
+
+
 PROTOCOLS = {
     "openai.realtime": Protocol(
         "openai",
@@ -107,7 +115,7 @@ PROTOCOLS = {
         "https://generativelanguage.googleapis.com",
         GoogleRealtimeModelSettings,
         GoogleRealtimeModel,
-        google_realtime_model_profile,
+        google_profile,
         "gemini-3.1-flash-live-preview",
         "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
         native_image_types=("image/jpeg",),

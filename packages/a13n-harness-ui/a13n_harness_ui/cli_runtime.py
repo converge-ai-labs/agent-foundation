@@ -55,7 +55,7 @@ async def _run(request: CliRequest) -> int:
             configuration_error=source.candidate_error,
             host_mode="webui" if request.command == "webui" else "local",
             app_host="webui" if request.command == "webui" else "acp_stdio" if request.command == "acp" else "cli",
-            share_computer=request.command == "webui" and request.share_computer,
+            share_computer=request.share_computer if request.command == "webui" else None,
             unattended=request.unattended or request.command == "run",
             browser_no_sandbox=request.browser_no_sandbox,
             codex_login=(

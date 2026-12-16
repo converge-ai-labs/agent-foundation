@@ -7,18 +7,28 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Link, MemoryRouter, Route, Routes, useNavigate } from "react-router";
+import {
+  Link,
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import { validLimit } from "./budget-dialog";
+import { budgetFilters, budgetPath } from "./navigation";
 import { UsagePage } from "./page";
 import type { Schema } from "../../shared/api";
 
-const http = vi.hoisted(() => ({ GET: vi.fn(), admin: false }));
+const http = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn(), admin: false }));
 vi.mock("../../auth/context", () => ({
   useClient: () => ({ workspace: () => http }),
 }));
 vi.mock("../../layout/workspace", () => ({
   useWorkspace: () => ({
     workspace: { id: "ws_usage" },
+    basePath: "/workspace/ws_usage",
     can: (verb: string) => verb === "admin" && http.admin,
   }),
 }));
@@ -51,7 +61,7 @@ const overview: Schema["UsageOverview"] = {
   runs: { runs: 1, average_duration_seconds: 10 },
   daily: [{ date: "2026-09-28", usage: metrics }],
 };
-function mount() {
+function mount(url = "/workspace/ws_usage/usage") {
   Element.prototype.scrollIntoView = vi.fn();
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -59,7 +69,7 @@ function mount() {
   caches.push(cache);
   render(
     <QueryClientProvider client={cache}>
-      <MemoryRouter initialEntries={["/workspace/ws_usage/usage"]}>
+      <MemoryRouter initialEntries={[url]}>
         <HistoryForward />
         <Routes>
           <Route path="/workspace/:workspaceId/usage" element={<UsagePage />} />
@@ -74,7 +84,13 @@ function mount() {
 }
 function HistoryForward() {
   const navigate = useNavigate();
-  return <button onClick={() => void navigate(1)}>Browser Forward</button>;
+  const { search } = useLocation();
+  return (
+    <>
+      <output aria-label="URL search">{search}</output>
+      <button onClick={() => void navigate(1)}>Browser Forward</button>
+    </>
+  );
 }
 function SessionDestination() {
   const navigate = useNavigate();
@@ -86,74 +102,83 @@ function SessionDestination() {
     </>
   );
 }
-function setup() {
+function setup(budgets: Schema["Budget"][] = []) {
   http.GET.mockImplementation(async (path, options) => ({
     response: new Response(),
     data: path.endsWith("overview")
       ? overview
-      : path === "/api/v1/models"
+      : path === "/api/v1/budgets"
         ? {
-            items: [
-              {
-                key: "anthropic-claude-opus-5.5",
-                name: "NexusHub Claude Opus 5.5",
-                config: { model_name: "claude-opus-5.5" },
-                catalog_ref: {
-                  provider: "anthropic",
-                  model: "claude-opus-5.5",
-                },
-              },
-            ],
+            items: budgets.filter(
+              (budget) =>
+                !options?.params.query.scope ||
+                options.params.query.scope === budget.scope,
+            ),
             next_cursor: null,
           }
-        : {
-            items: path.endsWith("members")
-              ? [
-                  {
-                    principal_id: "usr_alice",
-                    name: "Alice",
-                    kind: "user",
-                    status: "active",
-                    usage: metrics,
-                    runs: overview.runs,
+        : path === "/api/v1/models"
+          ? {
+              items: [
+                {
+                  key: "anthropic-claude-opus-5.5",
+                  name: "NexusHub Claude Opus 5.5",
+                  config: { model_name: "claude-opus-5.5" },
+                  catalog_ref: {
+                    provider: "anthropic",
+                    model: "claude-opus-5.5",
                   },
-                  {
-                    principal_id: "sa_bot",
-                    name: "Shared bot",
-                    kind: "service_account",
-                    status: "disabled",
-                    usage: metrics,
-                    runs: overview.runs,
-                  },
-                ]
-              : path.endsWith("models")
+                },
+              ],
+              next_cursor: null,
+            }
+          : {
+              items: path.endsWith("members")
                 ? [
                     {
-                      model: "anthropic-claude-opus-5.5",
-                      name: "NexusHub Claude Opus 5.5",
-                      usage: metrics,
-                    },
-                    {
-                      model: "unknown",
-                      name: "Unpriced model",
-                      usage: { ...metrics, cost: null },
-                    },
-                  ]
-                : [
-                    {
-                      agent_id: "agent_one",
-                      name: options.params.query.cursor
-                        ? "Second page"
-                        : "Support assistant",
+                      principal_id: "usr_alice",
+                      name: "Alice",
+                      kind: "user",
+                      status: "active",
                       usage: metrics,
                       runs: overview.runs,
                     },
-                  ],
-            next_cursor:
-              path.endsWith("agents") && !options.params.query.cursor
-                ? "cursor_next"
-                : null,
-          },
+                    {
+                      principal_id: "sa_bot",
+                      name: "Shared bot",
+                      kind: "service_account",
+                      status: "disabled",
+                      usage: metrics,
+                      runs: overview.runs,
+                    },
+                  ]
+                : path.endsWith("models")
+                  ? [
+                      {
+                        model: "anthropic-claude-opus-5.5",
+                        name: "NexusHub Claude Opus 5.5",
+                        usage: metrics,
+                      },
+                      {
+                        model: "unknown",
+                        name: "Unpriced model",
+                        usage: { ...metrics, cost: null },
+                      },
+                    ]
+                  : [
+                      {
+                        agent_id: "agent_one",
+                        name: options.params.query.cursor
+                          ? "Second page"
+                          : "Support assistant",
+                        usage: metrics,
+                        runs: overview.runs,
+                      },
+                    ],
+              next_cursor:
+                path.endsWith("agents") && !options.params.query.cursor
+                  ? "cursor_next"
+                  : null,
+            },
   }));
 }
 it("loads summaries, switches dimensions, pages, and requests ranked series for chart metrics", async () => {
@@ -567,4 +592,181 @@ it("drops restored member filters and their cursors when admin access is lost", 
     expect(options.params.query.principal_id).toBeUndefined();
     expect(options.params.query.cursor).toBeUndefined();
   }
+});
+
+const dailyBudget: Schema["Budget"] = {
+  id: "bgt_daily",
+  workspace_id: "ws_usage",
+  organization_id: "org_usage",
+  scope: "workspace",
+  agent_id: null,
+  principal_id: null,
+  target_name: "Workspace Alpha",
+  target_active: true,
+  period: "day",
+  timezone: "UTC",
+  reset_day: null,
+  reset_hour: 0,
+  metric: "tokens",
+  mode: "block",
+  warning_percent: 80,
+  enabled: true,
+  period_start: "2026-12-15T00:00:00Z",
+  period_end: "2026-12-16T00:00:00Z",
+  effective_start: "2026-12-15T00:00:00Z",
+  last_reset_at: null,
+  as_of: "2026-12-15T11:00:00Z",
+  spent_amount: "125",
+  limit_amount: "100.000000",
+  state: "exceeded",
+  blocking: true,
+  unpriced_requests: 2,
+  requests: 4,
+  progress_percent: 125,
+  version: 7,
+  created_by_id: "usr_admin",
+  updated_by_id: "usr_admin",
+  created_at: "2026-12-15T10:00:00Z",
+  updated_at: "2026-12-15T10:00:00Z",
+};
+
+it("opens the Budgets tab from a visible alert and preserves the full overshoot", async () => {
+  setup([dailyBudget]);
+  mount();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Open budgets" }));
+  expect(
+    await screen.findByRole("heading", { name: "Daily workspace budgets" }),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getAllByRole("progressbar", { name: "Budget used" })
+      .map((element) => element.getAttribute("aria-valuetext")),
+  ).toEqual(["125%", "125%"]);
+  expect(screen.getAllByText("2 unpriced requests")).toHaveLength(2);
+  expect(
+    screen.getByRole("status", { name: "URL search" }).textContent,
+  ).toContain("tab=budgets");
+  expect(screen.queryByRole("button", { name: "New budget" })).toBeNull();
+});
+
+it("redacts a Service Account deep link for non-admins before querying", async () => {
+  setup([dailyBudget]);
+  mount(
+    budgetPath("/workspace/ws_usage", {
+      scope: "service_account",
+      principal_id: "sa_private",
+    }),
+  );
+  await screen.findByRole("table", { name: "All budgets" });
+  expect(screen.getByRole("status", { name: "URL search" }).textContent).toBe(
+    "?tab=budgets",
+  );
+  const budgetCalls = http.GET.mock.calls.filter(
+    ([url]) => url === "/api/v1/budgets",
+  );
+  expect(budgetCalls.length).toBeGreaterThan(0);
+  budgetCalls.forEach(([, options]) => {
+    expect(options.params.query.principal_id).toBeUndefined();
+    expect(options.params.query.scope).not.toBe("service_account");
+  });
+});
+
+it("pre-seeds a deep-linked Agent in the shared creation dialog", async () => {
+  http.admin = true;
+  setup();
+  mount(
+    budgetPath("/workspace/ws_usage", {
+      scope: "agent",
+      agent_id: "ap_target",
+    }),
+  );
+  const user = userEvent.setup();
+  expect(http.GET).toHaveBeenCalledWith(
+    "/api/v1/budgets",
+    expect.objectContaining({
+      params: {
+        query: expect.objectContaining({
+          scope: "agent",
+          agent_id: "ap_target",
+        }),
+      },
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "New budget" }));
+  const dialog = screen.getByRole("dialog", { name: "New budget" });
+  expect(
+    within(dialog).getByRole("group", { name: "Agent" }).textContent,
+  ).toContain("ap_target");
+  await user.click(
+    within(dialog).getByRole("button", { name: "Create budget" }),
+  );
+  expect(
+    within(dialog).getByText(
+      "Enter a positive USD amount with up to six decimals.",
+    ),
+  ).toBeTruthy();
+  expect(http.POST).not.toHaveBeenCalled();
+  http.POST.mockResolvedValue({ response: new Response(), data: dailyBudget });
+  await user.type(
+    within(dialog).getByRole("textbox", { name: "Limit amount" }),
+    "0.000001",
+  );
+  await user.click(
+    within(dialog).getByRole("button", { name: "Create budget" }),
+  );
+  await waitFor(() =>
+    expect(http.POST).toHaveBeenCalledWith(
+      "/api/v1/budgets",
+      expect.objectContaining({
+        body: expect.objectContaining({
+          scope: "agent",
+          agent_id: "ap_target",
+          limit_amount: "0.000001",
+          warning_percent: 80,
+        }),
+      }),
+    ),
+  );
+});
+
+it("asks for confirmation and sends the displayed budget version when resetting", async () => {
+  http.admin = true;
+  setup([dailyBudget]);
+  http.POST.mockResolvedValue({
+    response: new Response(),
+    data: { ...dailyBudget, spent_amount: "0", state: "normal" },
+  });
+  mount(budgetPath("/workspace/ws_usage"));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Reset period" }));
+  const dialog = screen.getByRole("dialog", { name: "Reset current period" });
+  expect(
+    within(dialog).getByText(
+      /Usage history and the next scheduled reset stay the same/,
+    ),
+  ).toBeTruthy();
+  expect(http.POST).not.toHaveBeenCalled();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Reset current period" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(http.POST).toHaveBeenCalledWith("/api/v1/budgets/{budget_id}/reset", {
+    params: { path: { budget_id: "bgt_daily" } },
+    headers: { "If-Match": '"bgt_daily:7"' },
+  });
+});
+
+it("round-trips targeted budget URLs and accepts exact boundary amounts", () => {
+  const url = budgetPath("/workspace/ws_usage", {
+    scope: "agent",
+    agent_id: "ap_target",
+  });
+  expect(
+    budgetFilters(new URL(url, "http://localhost").searchParams, false),
+  ).toEqual({ scope: "agent", agent_id: "ap_target" });
+  expect(validLimit("0.000001", "usd")).toBe(true);
+  expect(validLimit("0.0000001", "usd")).toBe(false);
+  expect(validLimit("1.25", "tokens")).toBe(false);
+  expect(validLimit("0", "tokens")).toBe(false);
 });

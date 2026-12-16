@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
+import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -64,6 +67,7 @@ class Plan:
     notes: list[str] = field(default_factory=list)
     # Recorded serial time of the Python selection, None when some selected test was never measured.
     python_seconds: float | None = None
+    _graph: PythonGraph | None = field(default=None, repr=False, compare=False)
 
     @property
     def frontend_projects(self) -> set[str]:
@@ -73,15 +77,18 @@ class Plan:
 # --------------------------------------------------------------------------- change discovery
 
 
-def _git(*args: str, env: dict[str, str] | None = None) -> str:
-    result = subprocess.run(["git", *args], cwd=REPOSITORY_ROOT, capture_output=True, text=True, env=env, check=False)
+def _git(*args: str, env: dict[str, str] | None = None, root: Path | None = None) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=root or REPOSITORY_ROOT, capture_output=True, text=True, env=env, check=False
+    )
     if result.returncode:
         raise SystemExit(f"git {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout
 
 
-def _git_path(name: str) -> Path:
-    return REPOSITORY_ROOT / _git("rev-parse", "--git-path", name).strip()
+def _git_path(name: str, *, root: Path | None = None) -> Path:
+    root = root or REPOSITORY_ROOT
+    return root / _git("rev-parse", "--git-path", name, root=root).strip()
 
 
 def changed_files(base: str) -> list[str]:
@@ -142,11 +149,125 @@ class Module:
     distribution: str | None  # packages/<distribution>, None for scripts
 
 
+# Relative import levels must stay unresolved in the content cache: files with
+# identical bytes can live under different package names.
+type RawImports = list[tuple[int, str, list[tuple[str, str]]]]
+IMPORT_CACHE_VERSION = [1, *sys.version_info[:2]]
+
+
+def _cache_entries(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if isinstance(data, dict) and data.get("version") == IMPORT_CACHE_VERSION:
+        if isinstance(entries := data.get("entries"), dict):
+            return entries
+    return {}
+
+
+def _save_cache(path: Path, entries: dict) -> None:
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(
+                {"version": IMPORT_CACHE_VERSION, "entries": entries}, handle, separators=(",", ":"), sort_keys=True
+            )
+        temporary.replace(path)
+    except OSError:
+        # These records are only an optimization; concurrent dry runs and
+        # read-only worktrees can always reconstruct them from source.
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+class ImportCache:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.stat_path: Path | None = None
+        self.content_path: Path | None = None
+        self.stats: dict = {}
+        self.content: dict = {}
+        self.updated_stats: dict = {}
+        self.updated_content: dict[str, RawImports] = {}
+        if not (root / ".git").exists():
+            return
+        try:
+            stat_path = _git_path("a13n-verify-stat.json", root=root)
+            content_path = root / _git("rev-parse", "--git-common-dir", root=root).strip() / "a13n-verify-imports.json"
+        except (OSError, SystemExit):
+            return
+        self.stat_path, self.content_path = stat_path, content_path
+        self.stats = _cache_entries(stat_path)
+        self.content = _cache_entries(content_path)
+
+    def imports(self, path: Path) -> RawImports:
+        if self.stat_path is None:
+            return _parse_imports(path.read_bytes(), path)
+        relative = path.relative_to(self.root).as_posix()
+        stat = path.stat()
+        current = [stat.st_mtime_ns, stat.st_size]
+        previous = self.stats.get(relative)
+        if (
+            isinstance(previous, list)
+            and len(previous) == 3
+            and previous[:2] == current
+            and isinstance(previous[2], str)
+        ):
+            if isinstance(names := self.content.get(previous[2]), list):
+                self.updated_stats[relative] = previous
+                return names
+        source = path.read_bytes()
+        key = hashlib.blake2b(source, digest_size=20).hexdigest()
+        self.updated_stats[relative] = [*current, key]
+        if isinstance(names := self.content.get(key), list):
+            return names
+        if key not in self.updated_content:
+            self.updated_content[key] = _parse_imports(source, path)
+        return self.updated_content[key]
+
+    def save(self) -> None:
+        if self.content_path is not None and self.updated_content:
+            # Retain other worktrees' entries when possible. A concurrent replacement
+            # may lose a cache hit but never changes how an import is interpreted.
+            _save_cache(self.content_path, _cache_entries(self.content_path) | self.updated_content)
+        if self.stat_path is not None and self.updated_stats != self.stats:
+            _save_cache(self.stat_path, self.updated_stats)
+
+
+def _parse_imports(source: bytes, path: Path) -> RawImports:
+    imports: RawImports = []
+    if b"import" not in source:
+        return imports
+    try:
+        tree = ast.parse(source.decode("utf-8"), filename=str(path))
+    except (SyntaxError, UnicodeDecodeError):
+        return imports
+    statements: deque[ast.AST] = deque(tree.body)
+    while statements:
+        node = statements.popleft()
+        if isinstance(node, ast.Import):
+            imports.extend((0, alias.name, []) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imports.append(
+                (node.level, node.module or "", [(alias.name, alias.asname or alias.name) for alias in node.names])
+            )
+        else:
+            # Imports are statements. Expressions (e.g. large literal tables) cannot contain them.
+            statements.extend(
+                child
+                for child in ast.iter_child_nodes(node)
+                if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case))
+            )
+    return imports
+
+
 class PythonGraph:
     """Reverse import graph over workspace packages, their tests and scripts."""
 
-    def __init__(self, root: Path = REPOSITORY_ROOT) -> None:
-        self.root = root
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = root or REPOSITORY_ROOT
         self.modules: dict[Path, Module] = {}
         self._by_name: dict[tuple[str | None, str], Path] = {}
         self._importers: dict[Path, set[Path]] = defaultdict(set)
@@ -159,6 +280,9 @@ class PythonGraph:
             for test in verify_dependencies.tests_for(source.relative_to(self.root).as_posix(), self.root):
                 if test.suffix == ".py":
                     self._importers[source].add(test)
+        cache = ImportCache(self.root)
+        self._raw_imports = {path: cache.imports(path) for path in self.modules}
+        cache.save()
         for path, module in self.modules.items():
             for target in self._imports(path, module):
                 self._importers[target].add(path)
@@ -208,35 +332,13 @@ class PythonGraph:
             return self._imports_cache[path]
         imports: list[tuple[str, list[tuple[str, str]]]] = []
         self._imports_cache[path] = imports
-        try:
-            source = path.read_text(encoding="utf-8")
-            if "import" not in source:
-                return imports
-            tree = ast.parse(source, filename=str(path))
-        except (SyntaxError, UnicodeDecodeError):
-            return imports
         package = module.name if path.name == "__init__.py" else module.name.rpartition(".")[0]
-        statements: deque[ast.AST] = deque(tree.body)
-        while statements:
-            node = statements.popleft()
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    imports.append((alias.name, []))
-            elif isinstance(node, ast.ImportFrom):
-                if node.level:
-                    base_parts = package.split(".") if package else []
-                    base = ".".join(base_parts[: len(base_parts) - node.level + 1])
-                    prefix = f"{base}.{node.module}" if node.module else base
-                else:
-                    prefix = node.module or ""
-                imports.append((prefix, [(alias.name, alias.asname or alias.name) for alias in node.names]))
-            else:
-                # Imports are statements. Expressions (e.g. large literal tables) cannot contain them.
-                statements.extend(
-                    child
-                    for child in ast.iter_child_nodes(node)
-                    if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case))
-                )
+        for level, prefix, aliases in self._raw_imports[path]:
+            if level:
+                base_parts = package.split(".") if package else []
+                base = ".".join(base_parts[: len(base_parts) - level + 1])
+                prefix = f"{base}.{prefix}" if prefix else base
+            imports.append((prefix, aliases))
         return imports
 
     def _reexports(self, init: Path) -> dict[str, Path]:
@@ -574,6 +676,7 @@ def plan(
         sources.update(result.frontend_tests.pop(project, ()))
     _collapse_python_selection(result)
     result.python_seconds = _recorded_seconds(result.python_tests, maps)
+    result._graph = graph
     return result
 
 
@@ -689,7 +792,7 @@ def _python_inputs(owner: str, graph: PythonGraph) -> tuple[str, ...]:
     return (*common, *(f"packages/{name}" for name in sorted(packages)), *sorted(declared))
 
 
-def steps_for(result: Plan) -> list[Step]:
+def steps_for(result: Plan, graph: PythonGraph | None = None) -> list[Step]:
     steps: list[Step] = []
     static_commands = {
         "ruff": ["uv", "run", "--locked", "ruff", "check", "--no-fix", "packages", "scripts"],
@@ -762,7 +865,8 @@ def steps_for(result: Plan) -> list[Step]:
             for entry in sorted(result.python_tests):
                 owner = entry.split("/")[1] if entry.startswith("packages/") else "scripts"
                 by_owner[owner].append(entry)
-            graph = PythonGraph(REPOSITORY_ROOT) if any(owner != "scripts" for owner in by_owner) else None
+            if graph is None and any(owner != "scripts" for owner in by_owner):
+                graph = PythonGraph(REPOSITORY_ROOT)
             for owner, entries in by_owner.items():
                 if any("::" in entry for entry in entries):
                     # Node ids may contain spaces and brackets, so the runner reads them from a file.
@@ -974,7 +1078,7 @@ def verify_changes(args: argparse.Namespace, tree: str | None) -> int:
             else f"{len(result.frontend_related.get(project, ()))} related source(s), {len(result.frontend_tests.get(project, ()))} explicit test file(s)"
         )
         print(f"  selected: {project} ({scope})")
-    steps = steps_for(result)
+    steps = steps_for(result, graph=result._graph)
     if not steps:
         print("changes touch no verifiable inputs")
         return 0

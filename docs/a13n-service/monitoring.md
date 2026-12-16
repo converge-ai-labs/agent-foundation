@@ -80,4 +80,14 @@ curl --get "${A13N_SERVICE_URL%/}/api/v1/usage/overview" \
 
 Paginated breakdowns are available at `/api/v1/usage/agents`, `/api/v1/usage/models`, and `/api/v1/usage/members` (requires `admin`), plus per-run/thread/session summaries at `GET /api/v1/usage` ([inspect runs](inspect-runs.md#usage)).
 
+### Set a recurring budget
+
+In **Insights → Usage → Budgets**, a Workspace administrator can select **New budget**, choose a Workspace, Agent, or Service Account, and set a USD or token limit. Choose a daily or monthly schedule, time zone, and reset hour. A monthly reset can fall on the first through the twenty-eighth day of the month.
+
+Choose **Notify only** to keep accepting work at the limit, or **Block and notify** to stop new execution when the recorded total reaches it. The early-warning threshold is optional. Use [budget Webhooks](webhooks.md#budget-alerts) to send notifications to an external endpoint. A USD budget counts known model costs; requests without a price remain eligible and appear separately in the budget view.
+
+The budget shows the exact next automatic reset in your local time. To unblock immediately, raise the limit or select **Reset current period**. A manual reset starts the counter at zero and preserves the usage history and next reset time. Work admitted concurrently can take the counter over its limit; use the displayed progress to see the actual usage.
+
+The HTTP API exposes budgets at `/api/v1/budgets`. Read a budget's `ETag` before sending a change, delete, or reset with `If-Match`. Workspace admins can read Service Account budgets and manage all budget types.
+
 <span id="bind-and-verify-an-environment"></span> <span id="system-information-and-resource-monitoring"></span>

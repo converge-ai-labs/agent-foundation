@@ -6,6 +6,7 @@
 )]
 
 use super::*;
+use crate::config::MACOS_EVENT_USER_DATA_ENV;
 use image::DynamicImage;
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
@@ -64,7 +65,20 @@ impl Backend {
         max_dimension: u32,
         zoom: Option<(&Basis, &ComputerRegion)>,
     ) -> Result<Capture, EIPError> {
-        capture(target, max_dimension, zoom)
+        let (image, geometry) = self.capture_raw(target)?;
+        encode_capture(image, geometry, max_dimension, zoom)
+    }
+    pub(super) fn screen_geometry(&self, target: Option<&str>) -> Result<Geometry, EIPError> {
+        if !CGPreflightScreenCaptureAccess() {
+            return Err(denied());
+        }
+        geometry(&select(target)?)
+    }
+    pub(super) fn capture_raw(
+        &self,
+        target: Option<&str>,
+    ) -> Result<(DynamicImage, Geometry), EIPError> {
+        capture_raw(target)
     }
     pub(super) fn execute(
         &self,
@@ -157,11 +171,7 @@ pub(super) fn describe() -> Result<ComputerDescribeResult, EIPError> {
     })
 }
 
-pub(super) fn capture(
-    target: Option<&str>,
-    max_dimension: u32,
-    zoom: Option<(&Basis, &ComputerRegion)>,
-) -> Result<Capture, EIPError> {
+fn capture_raw(target: Option<&str>) -> Result<(DynamicImage, Geometry), EIPError> {
     if !CGPreflightScreenCaptureAccess() {
         return Err(denied());
     }
@@ -177,7 +187,7 @@ pub(super) fn capture(
             "display layout changed during capture",
         ));
     }
-    encode_capture(DynamicImage::ImageRgba8(image), before, max_dimension, zoom)
+    Ok((DynamicImage::ImageRgba8(image), before))
 }
 
 struct Input {
@@ -199,6 +209,14 @@ impl Input {
     fn post(&mut self, event: &CGEvent) -> Result<(), ()> {
         if !CGPreflightPostEventAccess() {
             return Err(());
+        }
+        static EVENT_USER_DATA: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+        if let Some(tag) = *EVENT_USER_DATA.get_or_init(|| {
+            std::env::var(MACOS_EVENT_USER_DATA_ENV)
+                .ok()
+                .and_then(|value| value.parse().ok())
+        }) {
+            CGEvent::set_integer_value_field(Some(event), CGEventField::EventSourceUserData, tag);
         }
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event));
         self.posted += 1;

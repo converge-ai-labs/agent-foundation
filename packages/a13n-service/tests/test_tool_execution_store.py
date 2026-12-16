@@ -613,8 +613,8 @@ async def test_whole_codeact_continues_nested_dispatch_after_origin_seals(
                 ),
             )
 
-    def with_codeact(self, agent, *, retain_tools=False):
-        return capabilities(self, agent, retain_tools=retain_tools) + (
+    def with_codeact(self, agent, *, retain_tools=False, **kwargs):
+        return capabilities(self, agent, retain_tools=retain_tools, **kwargs) + (
             [ProgramTools(), CodeActCapability()] if retain_tools else []
         )
 
@@ -1172,10 +1172,12 @@ async def test_durable_mcp_task_hands_off_to_control_over_http(service, scripted
     from mcp.types import INVALID_PARAMS, REQUEST_TIMEOUT, RequestParams
     from pydantic import BaseModel, Field
 
+    from .test_budgets import create_budget
     from .test_connections import create, serve
 
     scenario = ""
     calls = 0
+    polls = 0
     allow_finish = False
     waiting = False
     prompt_message = "Choose"
@@ -1200,6 +1202,8 @@ async def test_durable_mcp_task_hands_off_to_control_over_http(service, scripted
         inputRequests: dict[str, Any] | None = None
 
     async def get_task(context, params):
+        nonlocal polls
+        polls += 1
         assert params.task_id == "task-original"
         assert context.request.headers["mcp-name"] == params.task_id
         assert context.request.headers["x-origin-test"] == "frozen"
@@ -1284,7 +1288,7 @@ async def test_durable_mcp_task_hands_off_to_control_over_http(service, scripted
             service, scripted_model, connection_tools=[{"connection_id": connection["id"], "permission": "allow"}]
         )
         runtime = service.runtime
-        for current in ("answer", "scheduled", "rejected", "unconfirmed", "interrupted"):
+        for current in ("answer", "scheduled", "rejected", "unconfirmed", "interrupted", "budget"):
             scenario = current
             calls = 0
             allow_finish = False
@@ -1318,6 +1322,17 @@ async def test_durable_mcp_task_hands_off_to_control_over_http(service, scripted
                     .where(ToolExecutionRow.id == record.execution_id)
                     .values(mcp_poll_at=func.clock_timestamp())
                 )
+            if scenario == "budget":
+                budget = await create_budget(
+                    service, scope="agent", agent_id=agent["id"], metric="tokens", limit_amount=1
+                )
+                assert budget.status_code == 201 and budget.json()["blocking"], budget.text
+                before = polls
+                assert await poll_mcp_tasks(replace(runtime), limit=1) == 1
+                refused = await Store(runtime).get(lease.thread_id, record.execution_id)
+                assert refused.record.status == "failed", refused.record.error
+                assert polls == before and calls == 1
+                continue
             with monkeypatch.context() as scenario_patch:
                 if scenario == "scheduled":
                     original_binding = mcp_runtime._binding

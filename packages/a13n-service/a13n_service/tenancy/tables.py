@@ -65,6 +65,7 @@ class PrincipalRow(Stamped, Base):
         UniqueConstraint("oidc_issuer", "oidc_subject"),
         CheckConstraint("(kind = 'service_account') = (home_workspace_id IS NOT NULL)", name="account_home"),
         CheckConstraint("(kind = 'service_account') = (description IS NOT NULL)", name="account_description"),
+        UniqueConstraint("home_workspace_id", "id", name="uq_principals_home_workspace_id_id"),
         Index("ix_principals_home_workspace_id", "home_workspace_id"),
         rules(_GUARD_PRINCIPAL, trigger("principals", "guard_principal")),
     )

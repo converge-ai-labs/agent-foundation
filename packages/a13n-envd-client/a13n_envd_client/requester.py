@@ -55,7 +55,15 @@ _RESPONSE_TYPE = cast(
 )
 # These calls must progress even when ordinary work has filled its allowance.
 _RELEASE_METHODS = frozenset(
-    {"operation.cancel", "output.release", "process.kill", "process.release", "file.close_reader", "file.abort_writer"}
+    {
+        "operation.cancel",
+        "output.release",
+        "process.kill",
+        "process.release",
+        "file.close_reader",
+        "file.abort_writer",
+        "computer.close_screen_stream",
+    }
 )
 
 
@@ -602,6 +610,10 @@ class SessionRequester(EIPRequester):
         for name, admission in self._lifecycle.items():
             if name not in {"session.close", "session.detach"}:
                 admission.fail(error)
+
+    @property
+    def is_finished(self) -> bool:
+        return self._finished
 
     async def wait_finished(self) -> BaseException | None:
         await self._finished_event.wait()

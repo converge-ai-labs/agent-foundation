@@ -5,12 +5,19 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import shlex
+import signal
+import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from textwrap import dedent
 
+import httpx2
 import pytest
+from a13n_harness_ui.configuration.models import ApiKeyAuthentication
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
 from a13n_harness_ui.settings_loader import load_harness_ui_settings
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
@@ -24,7 +31,8 @@ def _background_model_url(request: pytest.FixtureRequest):
     """Boot dev.fixtures.model in a background thread so startup overlaps with earlier tests."""
     module_path = Path(__file__).resolve()
     needed = any(
-        Path(item.path).resolve() == module_path
+        isinstance(item, pytest.Function)
+        and Path(item.path).resolve() == module_path
         and item.originalname == "test_copied_model_and_key_complete_a_real_app_turn"
         for item in request.session.items
     )
@@ -116,7 +124,123 @@ async def test_design_review_configuration_disables_host_browser(tmp_path: Path)
     configuration = review.configuration(tmp_path)
     loaded = await load_harness_ui_settings(configuration)
     assert loaded.candidate_error is None
+    assert loaded.configuration is not None
     assert loaded.configuration.document.browser.mode == "disabled"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Vite co-launch uses POSIX process groups")
+def test_minimal_review_publishes_ready_state_and_stops_api_and_vite(tmp_path, monkeypatch) -> None:
+    root = Path(__file__).resolve().parents[2]
+    # Use an HTTP-serving grandchild, so this verifies process-group cleanup without a Node dependency in Python CI.
+    fake_vite = tmp_path / "vite.py"
+    fake_vite.write_text(
+        dedent("""\
+        import json
+        import os
+        import sys
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        argv = sys.argv[1:]
+        host = argv[argv.index('--host') + 1]
+        port = int(argv[argv.index('--port') + 1])
+        info = {
+            'argv': argv,
+            'env': {key: value for key, value in os.environ.items() if key.startswith('A13N_')},
+            'home': os.environ['HOME'],
+        }
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(info).encode())
+
+        with HTTPServer((host, port), Handler) as server:
+            print(f'➜  Local:   http://{host}:{server.server_port}/', flush=True)
+            server.serve_forever()
+        """),
+        encoding="utf-8",
+    )
+    pnpm = tmp_path / "pnpm"
+    pnpm.write_text(f'#!/bin/sh\n{shlex.quote(sys.executable)} {shlex.quote(str(fake_vite))} "$@" &\nwait\n')
+    pnpm.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("A13N_HARNESS_UI_API_KEY", "ignored-ambient-key")
+    monkeypatch.setenv("A13N_HARNESS_UI_URL", "http://127.0.0.1:1")
+    state_file = tmp_path / "state.json"
+    stderr = tmp_path / "review.log"
+    with stderr.open("wb") as log:
+        launcher_process = subprocess.Popen(
+            [
+                sys.executable,
+                "dev/harness-ui/review.py",
+                "--seed",
+                "minimal",
+                "--webui",
+                "--state-file",
+                str(state_file),
+            ],
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=log,
+            text=True,
+        )
+    try:
+        deadline = time.monotonic() + 45
+        while not state_file.exists() and launcher_process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert state_file.exists(), stderr.read_text(encoding="utf-8")
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        assert state["seed"] == "minimal"
+        assert state["pid"] == launcher_process.pid
+        assert state["api_key"] == "test-only-key"
+        api, vite = state["api_url"], state["url"]
+        assert api != vite and all(
+            url.startswith("http://127.0.0.1:") and not url.endswith(":0") for url in (api, vite)
+        )
+        with httpx2.Client(trust_env=False, timeout=3) as client:
+            assert client.get(api + "/readyz").status_code == 200
+            assert client.get(api + "/api/threads").status_code == 401
+            headers = {"Authorization": f"Bearer {state['api_key']}"}
+            projects = client.get(api + "/api/projects", headers=headers).raise_for_status().json()
+            assert {project["project_id"] for project in projects} == {"project-atlas", "project-research"}
+            threads = client.get(api + "/api/threads", headers=headers).raise_for_status().json()["threads"]
+            assert [thread["title"] for thread in threads] == ["Atlas storefront"]
+            assert threads[0]["completion"] is not None
+            inbox = client.get(api + "/api/inbox", headers=headers).raise_for_status().json()
+            assert not inbox["items"]
+            fixture = client.get(vite).raise_for_status().json()
+            assert fixture["argv"] == [
+                "--dir",
+                "frontend",
+                "--filter",
+                "a13n-harness-ui-webui",
+                "exec",
+                "vite",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--strictPort",
+            ]
+            assert fixture["env"] == {"A13N_HARNESS_UI_URL": api}
+            assert fixture["home"] == os.environ["HOME"]
+    finally:
+        if launcher_process.poll() is None:
+            launcher_process.send_signal(signal.SIGTERM)
+        try:
+            stdout, _ = launcher_process.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            launcher_process.kill()
+            launcher_process.communicate()
+            raise
+    assert launcher_process.returncode == 0, stderr.read_text(encoding="utf-8")
+    assert json.loads(stdout) == state
+    assert all(not Path(path).exists() for project in projects for path in project["roots"])
+    with httpx2.Client(trust_env=False, timeout=2) as client:
+        for url in (api, vite):
+            with pytest.raises(httpx2.ConnectError):
+                client.get(url)
 
 
 @pytest.mark.anyio
@@ -161,13 +285,16 @@ async def test_first_launch_reuses_models_keys_and_guidance_but_not_history(
     assert requests[0].no_update_check
     loaded = await load_harness_ui_settings(development)
     assert loaded.candidate_error is None
+    assert loaded.configuration is not None
     assert loaded.configuration.document.defaults.agent == "agent-existing"
     assert loaded.configuration.agents["agent-existing"].model == "model-existing"
     assert loaded.configuration.devices["device-existing"].device_id == "native-existing"
     assert (development.parent / "devices/existing.yaml").read_bytes() == (
         source.parent / "devices/existing.yaml"
     ).read_bytes()
-    assert loaded.configuration.models["model-existing"].authentication.credential_ref == "key-existing"
+    authentication = loaded.configuration.models["model-existing"].authentication
+    assert isinstance(authentication, ApiKeyAuthentication)
+    assert authentication.credential_ref == "key-existing"
     assert await ApiKeyStore(development.parent / "data/auth.json").load("key-existing") == "fictional-api-key"
     assert (development.parent / "AGENTS.md").read_bytes() == (source.parent / "AGENTS.md").read_bytes()
     for name in ignored:

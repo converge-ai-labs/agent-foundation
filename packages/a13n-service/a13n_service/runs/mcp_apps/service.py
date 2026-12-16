@@ -30,6 +30,7 @@ from a13n_service.resources.connections.service import check_caller_headers
 from a13n_service.resources.connections.tables import ConnectionRow
 from a13n_service.runs import checkpoints, runs
 from a13n_service.runs.admission import AppCallContext
+from a13n_service.runs.budgets.admission import require_within_budget
 from a13n_service.runs.contents import MAX_APP_BYTES, ContentObject, decode
 from a13n_service.runs.mcp_apps.schemas import (
     AppBinding,
@@ -92,6 +93,7 @@ class _Connection:
     connection: McpConnection
     headers: dict[str, str]
     policy: EndpointPolicy
+    agent_id: str
 
 
 async def _resolve(
@@ -119,7 +121,7 @@ async def _resolve(
         configuration = (
             stored.require(RunOptions, run.options, kind="run", id=run.id).configuration or RunConfiguration()
         )
-    return _Connection(connection, headers, runtime.endpoint_policy.for_run(configuration))
+    return _Connection(connection, headers, runtime.endpoint_policy.for_run(configuration), run.agent_id)
 
 
 @asynccontextmanager
@@ -223,6 +225,9 @@ async def call_tool(
                 raise not_found("connection", connection.id)
             if version != connection.version:
                 raise conflict("connection", connection.id, "connection_changed")
+            await require_within_budget(
+                session, workspace_id=workspace_id, agent_id=resolved.agent_id, principal_id=actor.id
+            )
             if runtime.admission is not None:
                 admit = getattr(runtime.admission, "proceed_app", None)
                 if admit is None:

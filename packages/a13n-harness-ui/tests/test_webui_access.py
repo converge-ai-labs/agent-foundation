@@ -61,7 +61,7 @@ async def webui(
         yield server, opened
 
 
-async def test_bot_deep_link_serves_the_same_shell_without_swallowing_api_errors(tmp_path: Path) -> None:
+async def test_spa_deep_links_serve_the_same_shell_without_swallowing_api_errors(tmp_path: Path) -> None:
     assets = tmp_path / "assets"
     assets.mkdir()
     (assets / "index.html").write_text('<!doctype html><div id="root"></div>')
@@ -71,6 +71,8 @@ async def test_bot_deep_link_serves_the_same_shell_without_swallowing_api_errors
                 "/",
                 "/bot",
                 "/bot?refresh=1",
+                "/computer",
+                "/settings/computer",
                 "/settings/diagnostics",
                 "/threads/thread-example",
                 "/share/share-example",

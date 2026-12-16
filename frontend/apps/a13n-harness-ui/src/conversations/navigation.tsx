@@ -95,6 +95,7 @@ import {
 } from "./navigation-observations";
 import { InboxNavigation } from "../inbox";
 import { ScheduleNavigation } from "../schedules/pages";
+import { ComputerNavigation } from "../computer";
 import { DraftsNavigation } from "./drafts-page";
 import { BotNavigation } from "../bot";
 import { ChatSearch } from "./chat-search";
@@ -501,6 +502,7 @@ export function ConversationNavigation({
             />
             <InboxNavigation />
             <ScheduleNavigation />
+            <ComputerNavigation />
             <DraftsNavigation />
             <BotNavigation />
             <AppSidebarItems />

@@ -1,4 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/typecheck.tsbuildinfo"
+  },
   "include": ["src", "vite.config.ts", "novnc-license.ts"]
 }

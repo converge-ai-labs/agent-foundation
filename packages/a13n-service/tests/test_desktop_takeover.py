@@ -261,8 +261,8 @@ async def test_human_control_allows_real_files_shell_and_new_codeact_scripts(
 
     capabilities = Host.capabilities
 
-    def with_codeact(self, agent, *, retain_tools=False):
-        return [*capabilities(self, agent, retain_tools=retain_tools), ProgramTools(), CodeActCapability()]
+    def with_codeact(self, agent, **kwargs):
+        return [*capabilities(self, agent, **kwargs), ProgramTools(), CodeActCapability()]
 
     monkeypatch.setattr(Host, "capabilities", with_codeact)
     # The real local facets represent this fixture's managed e2b target, including

@@ -49,10 +49,12 @@ from a13n_harness_ui.storage import (
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import publish_continuation, read_continuation
 from a13n_harness_ui.storage.contracts import (
+    COMPUTER_THREAD_ID,
     DIRECTORY_FIELDS,
     AcpAgentSource,
     AppAgentSource,
     BotAgentSource,
+    ComputerAgentSource,
     LiveAgentSource,
     MemoryAgentSource,
     ResolvedThreadConfiguration,
@@ -288,6 +290,27 @@ class ThreadService:
                 ),
                 title="Bot",
                 thread_id=BOT_THREAD_ID,
+            )
+
+    async def computer_thread(self) -> Thread:
+        if self._configuration_root is None:
+            raise ThreadError("Live Computer needs a configuration directory.", code="configuration_missing")
+        workspace = self._configuration_root.resolve() / "computer"
+        await to_thread.run_sync(lambda: workspace.mkdir(parents=True, exist_ok=True))
+        async with AsyncFileLock(self._store.layout.root / ".computer-thread.lock"):
+            existing = await self._store.threads.get(COMPUTER_THREAD_ID)
+            if existing is not None:
+                return existing
+            return await self._create(
+                configuration=ThreadConfiguration(
+                    version=1,
+                    agent_source=ComputerAgentSource(),
+                    local_roots=(str(workspace),),
+                    environment_profile_id="environment-desktop",
+                ),
+                title="Live Computer",
+                thread_id=COMPUTER_THREAD_ID,
+                hidden=True,
             )
 
     async def live_thread(self, *, configuration_root: Path) -> Thread:
@@ -1128,6 +1151,8 @@ class ThreadService:
             raise ThreadError("Bot is retained for the instance.", code="bot_thread_reserved")
         if thread.parent_thread_id is not None:
             raise ThreadError("Delete subagent history with its parent chat.", code="child_thread_scoped")
+        if thread.configuration.agent_source.kind == "computer":
+            raise ThreadError("The Live Computer Thread is reserved.", code="computer_thread_reserved")
         if thread.configuration.agent_source.kind == "live":
             raise ThreadError("The Live Thread stays available for voice sessions.", code="live_thread_reserved")
         return thread
@@ -1220,6 +1245,8 @@ class ThreadService:
             patch.archived or "title" in patch.model_fields_set or "pinned" in patch.model_fields_set
         ):
             raise ThreadError("Bot keeps its global identity and remains available.", code="bot_thread_reserved")
+        if thread.configuration.agent_source.kind == "computer":
+            raise ThreadError("The Live Computer Thread is reserved.", code="computer_thread_reserved")
         if thread.configuration.agent_source.kind == "live" and (patch.archived or "pinned" in patch.model_fields_set):
             raise ThreadError("The Live Thread stays available for voice sessions.", code="live_thread_reserved")
         if "starred" in patch.model_fields_set and await self._store.threads.worker_owners((thread_id,)):
@@ -1300,7 +1327,7 @@ def apply_configuration_mutation(
     """Validate the next configuration without persisting it."""
     if thread.app_id is not None:
         raise ThreadError("Configure the App executor in App Plugins settings.", code="app_thread_reserved")
-    if thread.configuration.agent_source.kind in {"live", "bot"}:
+    if thread.configuration.agent_source.kind in {"live", "computer", "bot"}:
         kind = thread.configuration.agent_source.kind
         raise ThreadError(
             f"Configure the built-in executor in {kind.title()} settings.", code=f"{kind}_thread_reserved"

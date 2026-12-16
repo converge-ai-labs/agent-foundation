@@ -37,6 +37,7 @@ from a13n_service.runs.accept import (
     snapshot_options,
 )
 from a13n_service.runs.attachments import asset_fields, require_readable
+from a13n_service.runs.budgets.admission import require_within_budget
 from a13n_service.runs.environments.mounts import PRIMARY, mount_environments, shared_mounts, thread_has_primary
 from a13n_service.runs.environments.schemas import MountCreate
 from a13n_service.runs.inbox import (
@@ -204,6 +205,9 @@ async def prepare_message(
         message,
         authority=authority,
         initial_environments=initial_environments,
+    )
+    await require_within_budget(
+        session, workspace_id=scope.workspace_id, agent_id=revision.agent_id, principal_id=actor.id
     )
     entry = await append_message(
         session,

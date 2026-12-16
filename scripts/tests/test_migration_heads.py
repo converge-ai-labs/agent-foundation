@@ -5,7 +5,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
-from scripts.check_migration_heads import check_graphs, main
+from scripts.check_migration_heads import check_graphs, main, repository_graphs
 
 ROOT = Path(__file__).parents[2]
 
@@ -38,6 +38,17 @@ def test_repository_graphs_do_not_open_database(monkeypatch):
     monkeypatch.setattr("sqlalchemy.create_engine", forbidden)
     monkeypatch.setattr("a13n_harness_ui.storage.migration.create_engine", forbidden)
     monkeypatch.setattr("a13n_service.migrations.runner.create_engine", forbidden)
+    from a13n_harness_ui.storage.migration import MIGRATIONS_PATH
+    from a13n_service.distribution import OSS, Distribution
+
+    def no_metadata(*args, **kwargs):
+        raise AssertionError("Migration graph checks must not construct database metadata")
+
+    monkeypatch.setattr(Distribution, "metadata", no_metadata)
+    monkeypatch.setattr(Distribution, "table_rules", no_metadata)
+    locations = {name: Path(graph.versions) for name, graph in repository_graphs()}
+    assert locations == {"Harness UI": MIGRATIONS_PATH / "versions", "Service OSS": OSS.migrations[0]}
+    assert OSS.migrations == (locations["Service OSS"],)
     assert main() == 0
 
 

@@ -27,7 +27,8 @@ MAP_VARIABLE = "A13N_IMPACT_MAP"
 COVERAGE_VARIABLE = "A13N_IMPACT_COVERAGE"
 NODEID_PROPERTY = "a13n-impact-nodeid"
 KEEP_MAPS = 5
-SEARCH_COMMITS = 500
+SEARCH_COMMITS = 200
+MAX_FALLBACK_COMMITS = 100
 STALE_COMMITS = 50
 
 
@@ -95,9 +96,8 @@ def load_map(path: Path, package: str, distance: int) -> ImpactMap:
 def find_map(package: str) -> ImpactMap | None:
     """The map recorded at the nearest ancestor of HEAD; the diff base is that commit.
 
-    After a rebase no map is an ancestor, so the newest map whose commit still exists is used
-    instead (distance -1): diffing against it also covers the upstream changes, which over-selects
-    rather than misses.
+    After a rebase, fall back to the newest surviving map close to HEAD (distance -1).
+    Diffing against it also covers upstream changes. Older maps leave selection to imports.
     """
     directory = cache_dir() / package
     if not directory.is_dir():
@@ -107,23 +107,33 @@ def find_map(package: str) -> ImpactMap | None:
         if path.exists():
             return load_map(path, package, distance)
     for path in sorted(directory.glob("*.json.gz"), key=lambda p: p.stat().st_mtime, reverse=True):
+        commit = path.name.removesuffix(".json.gz")
         exists = subprocess.run(
-            ["git", "cat-file", "-e", f"{path.name.split('.')[0]}^{{commit}}"], cwd=REPOSITORY_ROOT, check=False
+            ["git", "cat-file", "-e", f"{commit}^{{commit}}"],
+            cwd=REPOSITORY_ROOT,
+            stderr=subprocess.DEVNULL,
+            check=False,
         )
-        if exists.returncode == 0:
+        if exists.returncode:
+            continue
+        divergence = _git("rev-list", "--count", f"--max-count={MAX_FALLBACK_COMMITS + 1}", f"{commit}...HEAD")
+        if int(divergence) <= MAX_FALLBACK_COMMITS:
             return load_map(path, package, -1)
     return None
 
 
 def select(impact: ImpactMap, files: Iterable[str]) -> Selection:
     """Tests affected by the changed Python files, without count-based widening."""
-    from tia import diff, resolve, semantic
-    from tia import select as tia_select
-
     result = Selection()
     wanted = {path for path in files if path.endswith(".py")}
     result.unmapped = {path for path in wanted if path not in impact.funcmaps}
     mapped = wanted - result.unmapped
+    if not mapped:
+        return result
+
+    from tia import diff, resolve, semantic
+    from tia import select as tia_select
+
     deleted = {path for path in mapped if not (REPOSITORY_ROOT / path).is_file()}
     since_map = diff.changed_lines(impact.commit, cwd=str(REPOSITORY_ROOT))
     changed = {p: k for p, k in since_map.items() if p in mapped and p not in deleted}

@@ -23,6 +23,10 @@ Owner chats keep the collapsed composer bar clean and display quota inside the *
 
 Guests, read-only viewers, and archived chats never receive these controls or quota requests.
 
+## Live Computer
+
+The enabled **Computer** entry follows **Schedules**. The workbench groups display and mode selection with audio, Yield control, Start, and Stop. The standard transcript fills the space between the toolbar and the bottom composer. [Live Computer](../17-live-computer.md) owns readiness, session, and authority semantics.
+
 ## App Window
 
 A native shell opts into a custom titlebar by setting `window.a13nDesktop.titlebar` before startup. A shell that omits it keeps the standard browser layout. The optional `titlebar.layout` selects how the workbench places the navigation toggle and browser Back and Forward controls:

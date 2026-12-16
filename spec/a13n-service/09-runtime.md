@@ -218,6 +218,12 @@ Stage files through `/api/v1/uploads` and create assets through `/api/v1/assets`
 
 The Worker uses the Run's principal and Workspace to read active image assets, bounded to 4 MiB each. OpenAI and Azure Realtime accept up to four PNG or JPEG images; Gemini Live accepts one JPEG frame per input. GPT-Live and Grok Voice do not accept Service image input. The control relay carries only the text and asset IDs; the Worker reads the image bytes directly from the asset store. The Session display and saved transcript group the input text and asset references in one user message. Raw images do not accumulate in the Service Live checkpoint. Invalid in-call assets receive `error` with `code: "invalid_argument"` and `recoverable: true`; the connection stays open and the input is not delivered. An invalid opening asset is rejected when requesting the ticket, or fails startup if the asset becomes unavailable after ticket issuance.
 
+Gemini Live resolves the native profile using the Run's thinking settings. Gemini 4 Live uses the base profile for `MINIMAL` and asynchronous tools without response scheduling for `LOW`, `MEDIUM`, and `HIGH`.
+
+A realtime root with Computer tools selects its first mount that permits observation, preferring `workspace`. The share uses Control when both the mount and the Agent permit a Computer mutation, including an enabled and non-denied batch with at least one supported input action in the mount ceiling. Otherwise it uses Guide. Overlay is available in both modes. Providers that support silent video receive desktop frames without starting a response or retaining raw frames in the checkpoint. For native targets, the Worker closes capture during human control, registers for handback, and restarts capture when automation resumes. [Computer control](06a-environment-management.md#computer-only-desktop-control) owns admission and post-handback evidence.
+
+Desktop annotations are full transient snapshots. A turn-based Run starts with the first mount that permits observation, preferring `workspace`, as its overlay target (`target_id=null`, `share_epoch=0`). A realtime root updates the target with the active share. The Worker publishes a `CUSTOM` event named `a13n.desktop.overlay` on the live Session and Thread SSE streams; realtime clients can also receive `desktop_overlay` on `a13n.realtime.v1`. Annotations are absent from persisted display items and history. [Desktop viewers](06a-environment-management.md#computer-only-desktop-control) own presentation during handoff.
+
 Service checks both the HTTP endpoint and the derived WebSocket destination against its outbound EndpointPolicy. Realtime accepts no custom gateway, Provider headers, or session-affinity header. The upstream realtime WebSocket clients do not expose authorization of redirects before following them.
 
 #### Tool approvals
@@ -289,6 +295,10 @@ Redis accelerates work and coordinates ephemeral observations; it grants no doma
 [Environment monitoring](13-environment-monitoring.md#proxy-collection-and-temporary-history) also uses Redis for temporary collection-owner tokens and bounded cross-replica request/reply routing. Coordination loss discards or interrupts temporary observations without affecting Runs, lifecycle operations, native export or external history queries. Its bounded collector, ownership renewal, query router and export worker are control-role lifespan services; their history remains process-local.
 
 Retained shell routing uses deployment-trusted channels with bounded concurrency, request expiry and reply size. Caller identifiers carry routing and eligibility context, not an additional authentication exchange; deployments control access to this transport. A caller subscribes before publishing once; Redis transport retries are disabled for this path. PostgreSQL supplies owner identity and both caller and owner authority. The original worker retains the native handle; a lost reply never permits a replacement invocation. Retained owner heartbeats are independent of Attempt slots. When renewal cannot be confirmed and less than a third of the owner lease remains, the worker requests local cancellation; unfinished work at expiry forces process exit before another process reconciles it.
+
+## Budget maintenance
+
+The `control` and `all` roles evaluate enabled budgets in bounded batches at the control scan cadence. A threshold record and its webhook deliveries commit atomically. Admission reads the projection directly and takes effect independently of the alert sweep. The periodic retention sweep deletes old projection rows in bounded batches; it does not delete raw usage or alert records.
 
 ## Sweeps
 

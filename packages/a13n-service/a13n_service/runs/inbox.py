@@ -365,7 +365,7 @@ async def reorder(session: AsyncSession, thread: ThreadRow, entry_ids: Sequence[
     await session.flush()
 
 
-BACKGROUND_NOTICES = frozenset({"tool_result", "child_result", "child_message"})
+BACKGROUND_NOTICES = frozenset({"tool_result", "child_result", "child_message", "desktop_handback"})
 
 
 def auto_startable():
@@ -485,7 +485,8 @@ def steers_into(entry: InboxEntryRow, run: RunRow, origin: RunRow | None) -> boo
                     for item in origin.frozen_browser_bindings
                 )
                 if entry.kind == "browser_handback"
-                else entry.input["mount"] in origin.environment_mounts
+                else (origin.trigger == "realtime") == (run.trigger == "realtime")
+                and entry.input["mount"] in origin.environment_mounts
                 and entry.input["mount"] in run.environment_mounts
             )
         )

@@ -2727,7 +2727,7 @@ def _initial_child_configuration(composition: ResolvedRunComposition) -> ThreadC
 
 def _selection(thread_id: str, configuration: ThreadConfiguration) -> ThreadCompositionSelection:
     source = configuration.agent_source
-    assert source.kind != "memory"
+    assert source.kind not in ("memory", "computer")
     return ThreadCompositionSelection(
         thread_id=thread_id,
         version=configuration.version,

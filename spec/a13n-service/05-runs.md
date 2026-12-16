@@ -118,6 +118,14 @@ A steer may omit configuration or match the active Run’s frozen value. `next_r
 
 Service compiles [Skill catalog policy](04-resources.md#skill-catalog-policy) from each Run's effective Agent configuration. A Run override replaces the `skill_policy` section as a whole. Root Runs, named child Runs, and inline children each use their own effective Skill selection and policy. A dynamic child inherits the parent's policy with overrides restricted to its selected Skills. Catalog visibility resolves independently of materialization; a gate that inlines a Skill reads it through its bound file route, including the builtin text-only Host mount.
 
+### Periodic budget enforcement
+
+For new execution, Service reads the committed totals of matching, enabled `block` budgets for the Workspace, Agent, and executing principal. `spent >= limit_amount` refuses admission. The check reads a snapshot without acquiring a projection lock and does not reserve future usage: concurrent admitted work can exceed the limit. The refusal is `409 conflict` with `kind: budget`, `reason: budget_exceeded`, and the earliest matching `resets_at`. Service Account scope and spending details stay private.
+
+Submission checks follow idempotency lookup, including for busy Threads. A background advance that encounters a budget refusal leaves the Inbox entry pending for a later scan. Explicit refusals roll back input acceptance. A rejected schedule occurrence fails without pausing its Schedule; a connector event records the refusal and remains eligible for manual retry.
+
+Model dispatch, compaction, and paid MCP dispatch or poll check again before I/O. Refused model calls release the request-budget reservation and do not occupy a model dispatch. MCP cleanup and cancellation remain available. MCP App calls check the origin Run's Agent and the acting principal; refusal does not change the sealed Run. Realtime checks on ticket creation, redemption, and after flushing completed-turn accounting; a running connection ends at the turn boundary with `usage_limit_exceeded`.
+
 ### Execution policy
 
 Agent `config.execution`, Thread `execution`, and message `options.execution` share optional command `environment` defaults and three independently optional control leaves: `tools.mode` (`inline` or `auto`), `tools.foreground_wait_seconds` (0–300 seconds), and `steering` (`boundary` or `immediate`). Each leaf resolves at acceptance in order: message override, Thread override, selected Agent revision, Host default. Service defaults are `auto`, the deployment's `tool_executions.foreground_wait_seconds` (5 seconds by default), and `immediate`.

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from collections import Counter
 from importlib import import_module
 from pathlib import Path
@@ -190,9 +191,19 @@ def check_documents(outputs: dict, *, validate_sdk_overlay: bool) -> None:
         raise ValueError(f"Service contract changed: {', '.join(changed)}. Run make service-contract-generate.")
 
 
+def write_documents(outputs: dict[Path, object]) -> None:
+    for target, schema in outputs.items():
+        content = (json.dumps(schema, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        if target.is_file() and target.read_bytes() == content:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--clean-env", action="store_true", help="Ignore ambient A13N_* runtime settings")
     parser.add_argument("--skills-only", action="store_true", help="Prepare only release-bundled Skill schemas")
     parser.add_argument(
         "--distribution",
@@ -200,6 +211,10 @@ def main() -> None:
         help="Fixed artifact Distribution as module:attribute or zero-argument factory",
     )
     args = parser.parse_args()
+    if args.clean_env:
+        for key in tuple(os.environ):
+            if key.startswith("A13N_"):
+                del os.environ[key]
     distribution = load_distribution(args.distribution)
     outputs = {} if args.skills_only else documents(distribution)
     outputs[SKILL_SCHEMA] = AgentConfig.model_json_schema()
@@ -209,9 +224,7 @@ def main() -> None:
         except ValueError as error:
             parser.exit(1, f"{error}\n")
     else:
-        for target, schema in outputs.items():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(json.dumps(schema, indent=2, sort_keys=True) + "\n")
+        write_documents(outputs)
 
 
 if __name__ == "__main__":

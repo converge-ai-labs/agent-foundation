@@ -725,7 +725,7 @@ class ThreadConfigurationRecord(Base):
             name="working_directory_mode",
         ),
         CheckConstraint(
-            "agent_source_kind IN ('agent', 'markdown', 'memory', 'live', 'bot', 'dynamic', 'acp_agent', 'app')",
+            "agent_source_kind IN ('agent', 'markdown', 'memory', 'live', 'bot', 'dynamic', 'acp_agent', 'app', 'computer')",
             name="agent_source_kind",
         ),
     )

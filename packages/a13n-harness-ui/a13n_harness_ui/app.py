@@ -106,6 +106,16 @@ from a13n_harness_ui.composition import (
     ThreadCompositionSelection,
 )
 from a13n_harness_ui.composition.models import ResolvedMcpRecipe, ResolvedModelRecipe
+from a13n_harness_ui.computer import ComputerService
+from a13n_harness_ui.computer_models import (
+    QUICK_MODEL_NAME,
+    QUICK_MODEL_ROUTE,
+    ComputerModelChoice,
+    ComputerQuickModelRequest,
+    computer_api_key,
+    computer_model_choice,
+    google_key_source,
+)
 from a13n_harness_ui.configuration import (
     ConfigurationMutationResult,
     ExternalSubagentImportCandidate,
@@ -133,10 +143,12 @@ from a13n_harness_ui.configuration.mcp_tools import (
 )
 from a13n_harness_ui.configuration.models import (
     AcpAgentResource,
+    ApiKeyAuthentication,
     BrowserConfiguration,
     ComposerSendShortcut,
     DeviceResource,
     McpRemoteTransport,
+    ModelResource,
     PairedDeviceAuthentication,
     ProjectResource,
     WebUiShortcutsConfiguration,
@@ -188,7 +200,6 @@ from a13n_harness_ui.environment_runtime import (
 from a13n_harness_ui.errors import (
     AppStateError,
     ConfigurationError,
-    EnvironmentLifecycleError,
     HarnessUiError,
     LivePresentationError,
     RunCoordinationError,
@@ -799,6 +810,14 @@ class HarnessUiApp:
         self._rediscover_accounts = rediscover_accounts
         self._resolve_sandbox_executable = resolve_sandbox_executable
         self._envd = envd
+        self.computer = ComputerService(
+            store,
+            threads,
+            envd,
+            self._api_keys,
+            self._configurations.current,
+            configuration_path.expanduser().resolve().parent if configuration_path is not None else None,
+        )
         self._devices = devices
         self._environment_monitoring = environment_monitoring
         self._device_pairings = DevicePairings()
@@ -1511,6 +1530,12 @@ class HarnessUiApp:
         async with self._operation():
             return source_view(await self._configurations.current(), self._require_configuration_path(), relative_path)
 
+    def _validate_configuration_edit(self, candidate: LoadedHarnessUiConfiguration, *, relative_path: str) -> None:
+        self._configurations.validate(candidate)
+        # The source validator permits only the root file or an immediate resource path.
+        if "/" not in relative_path:
+            self.computer.validate_configuration(candidate.document.webui.computer)
+
     async def validate_configuration(
         self, *, relative_path: str, request: ResourceMutationRequest
     ) -> ConfigurationValidation:
@@ -1519,7 +1544,7 @@ class HarnessUiApp:
                 self._require_configuration_path(),
                 relative_path,
                 request,
-                validate_candidate=self._configurations.validate,
+                validate_candidate=partial(self._validate_configuration_edit, relative_path=relative_path),
                 content_plugin_root=self._content_plugin_root,
             )
             return ConfigurationValidation(candidate_digest=candidate.source_digest)
@@ -1536,7 +1561,7 @@ class HarnessUiApp:
                 path,
                 relative_path,
                 request,
-                validate_candidate=self._configurations.validate,
+                validate_candidate=partial(self._validate_configuration_edit, relative_path=relative_path),
                 content_plugin_root=self._content_plugin_root,
             )
             return await self._accept_mutation(result)
@@ -5311,28 +5336,95 @@ class HarnessUiApp:
             await self._accept_mutation(result)
         return readiness
 
+    async def add_computer_model(self, request: ComputerQuickModelRequest) -> ComputerModelChoice:
+        import yaml
+
+        async with self._operation(), self._configuration_lock:
+            path = self._require_configuration_path()
+            await self._reload_configuration_from_path()
+            source = await self._configurations.current()
+            if source is None:
+                raise ConfigurationError("Initialize the configuration first.", code="configuration_missing")
+            if request.api_key is not None and request.credential_ref is not None:
+                raise ConfigurationError("Choose one credential source.", code="computer_credential_conflict")
+            if request.api_key is None:
+                for model in source.models.values():
+                    if (
+                        model.route == QUICK_MODEL_ROUTE
+                        and isinstance(model.authentication, ApiKeyAuthentication)
+                        and (
+                            request.credential_ref is None
+                            or model.authentication.credential_ref == request.credential_ref
+                        )
+                        and await computer_api_key(model.authentication, self._api_keys)
+                    ):
+                        choice = computer_model_choice(model)
+                        assert choice is not None
+                        return choice
+            model_id = "model-gemini-4-live"
+            suffix = 1
+            while model_id in source.models or (path.parent / "models" / f"{model_id}.yaml").exists():
+                suffix += 1
+                model_id = f"model-gemini-4-live-{suffix}"
+            relative_path = f"models/{model_id}.yaml"
+            if request.api_key is not None:
+                credential = f"credential-gemini-live-{uuid4().hex[:16]}"
+                await self._api_keys.put(ApiKeyInput(credential_ref=credential, key=request.api_key))
+                authentication = ApiKeyAuthentication(kind="api_key", credential_ref=credential)
+            elif request.credential_ref is not None:
+                authentication = ApiKeyAuthentication(kind="api_key", credential_ref=request.credential_ref)
+                if not await computer_api_key(authentication, self._api_keys):
+                    raise ConfigurationError("The selected API key is unavailable.", code="model_credential_missing")
+            elif env := google_key_source():
+                authentication = ApiKeyAuthentication(kind="api_key", env=env)
+            else:
+                for model in source.models.values():
+                    if (
+                        model.route.split(":", 1)[0] in {"google-gemini", "google", "google-gla"}
+                        and isinstance(model.authentication, ApiKeyAuthentication)
+                        and await computer_api_key(model.authentication, self._api_keys)
+                    ):
+                        authentication = model.authentication
+                        break
+                else:
+                    raise ConfigurationError(
+                        "Enter a Gemini API key to add this Model.", code="model_credential_missing"
+                    )
+            resource = ModelResource(
+                schema_version="1",
+                kind="model",
+                id=model_id,
+                name=QUICK_MODEL_NAME,
+                route=QUICK_MODEL_ROUTE,
+                authentication=authentication,
+            )
+            result = await mutate_configuration_source(
+                path,
+                relative_path,
+                ResourceMutationRequest(content=yaml.safe_dump(resource.model_dump(mode="json", exclude_none=True))),
+                validate_candidate=self._configurations.validate,
+                content_plugin_root=self._content_plugin_root,
+            )
+            await self._accept_mutation(result)
+            choice = computer_model_choice(resource)
+            assert choice is not None
+            return choice
+
     async def envd_runtime_status(self) -> EnvdStatus:
         async with self._operation():
-            status = await self._envd.status()
-            configuration = await self._configurations.current()
-            desired = None if configuration is None else configuration.document.envd
-            return status.model_copy(update={"restart_required": desired != self._envd.configuration})
+            return await self._envd.status()
 
     async def start_envd(self, *, computer_use: bool = False) -> EnvironmentReadiness:
         async with self._operation():
+            if computer_use:
+                self._envd.require_computer_use()
             return await self._envd.start(
                 "environment-desktop" if computer_use else "environment-envd", self._store.layout.staging
             )
 
     async def restart_envd(self, *, reinstall: bool = False) -> EnvironmentReadiness:
         async with self._operation():
-            configuration = await self._configurations.current()
-            desired = None if configuration is None else configuration.document.envd
-            if desired != self._envd.configuration:
-                raise EnvironmentLifecycleError(
-                    "Restart Harness UI to apply saved Runtime configuration first.",
-                    code="envd_configuration_pending",
-                )
+            self.computer.revoke()
             self._sandbox_ready_paths.clear()
             return await self._envd.start(
                 "environment-envd", self._store.layout.staging, restart=True, reinstall=reinstall
@@ -5340,6 +5432,7 @@ class HarnessUiApp:
 
     async def stop_envd(self) -> None:
         async with self._operation():
+            self.computer.revoke()
             await self._envd.stop()
             self._sandbox_ready_paths.clear()
 
@@ -5351,6 +5444,7 @@ class HarnessUiApp:
             if profile_id == "environment-desktop":
                 self._envd.require_computer_use()
             self._sandbox_ready_paths.discard(path)
+            revision = self._envd.readiness_revision
             result = await preflight_environment(
                 profile_id,
                 path,
@@ -5362,10 +5456,11 @@ class HarnessUiApp:
                 # Projectless setup probes only its exact Host-owned staging directory.
                 owned_probe_root=self._store.layout.staging if path == self._store.layout.staging else None,
             )
-            if profile_id != "environment-native" and project_path is None:
-                self._envd.record_readiness(result)
-            if profile_id == "environment-sandbox" and result.ready:
-                self._sandbox_ready_paths.add(path)
+            if revision == self._envd.readiness_revision:
+                if profile_id != "environment-native" and project_path is None:
+                    self._envd.record_readiness(result)
+                if profile_id == "environment-sandbox" and result.ready:
+                    self._sandbox_ready_paths.add(path)
             return result
 
     @staticmethod
@@ -5644,6 +5739,15 @@ class HarnessUiApp:
         previous = self._applied_configuration
         if previous is not None and previous.source_digest == source.source_digest:
             return False
+        if previous is not None and (
+            (previous.document.webui.computer.enabled and not source.document.webui.computer.enabled)
+            or previous.document.webui.computer.native_overlay != source.document.webui.computer.native_overlay
+            or previous.document.envd != source.document.envd
+        ):
+            self.computer.revoke()
+        if await self._envd.apply_configuration(source.document.envd):
+            self._sandbox_ready_paths.clear()
+            self._environment_monitoring.set_poll_interval(self._envd.monitoring_interval_seconds)
         await self._acp_sessions.clear_previews()
         if previous is None or previous.acp_agents != source.acp_agents:
             self._acp_usage_cache.invalidate()
@@ -6012,7 +6116,7 @@ async def open_harness_ui_app(
     app_host: AppHost | None = None,
     mcp_input_enabled: bool = False,
     unattended: bool = False,
-    share_computer: bool = False,
+    share_computer: bool | None = None,
     browser_no_sandbox: bool = False,
     configuration_error: ConfigurationError | None = None,
     codex_login: CodexLoginCallback | None = None,
@@ -6132,6 +6236,7 @@ async def open_harness_ui_app(
             envd = EnvdRuntimeManager(
                 settings=settings.envd_runtime,
                 configuration=None if runtime_configuration is None else runtime_configuration.document.envd,
+                computer_use_allowed=share_computer is not False,
                 runtime_parent=store.layout.runtimes,
                 protected_roots=(
                     store.layout.root,
@@ -6340,7 +6445,7 @@ async def open_harness_ui_app(
 
             browsers = HostBrowsers(
                 root=settings.storage.data_root / "browsers",
-                available=not unattended and host_mode == "webui" and share_computer,
+                available=not unattended and host_mode == "webui" and share_computer is True,
                 authorize=authorize_browser,
                 no_sandbox=browser_no_sandbox,
                 configuration=None if runtime_configuration is None else runtime_configuration.document.browser,
@@ -6488,7 +6593,7 @@ async def open_harness_ui_app(
                 active_thread_ids=root_runs.active_thread_ids,
                 is_waiting_goal=root_runs.is_waiting_goal,
             )
-            host_git = HostGit(enabled=share_computer)
+            host_git = HostGit(enabled=share_computer is True)
             thread_links = ThreadLinks(
                 store.threads,
                 host_git,
@@ -6583,7 +6688,7 @@ async def open_harness_ui_app(
                 subscription_sources=subscription_sources,
                 candidate_error=candidate_error,
                 browsers=browsers,
-                share_computer=share_computer,
+                share_computer=share_computer is True,
                 web_push=web_push,
                 compaction=compaction,
                 memory_organizer=memory_organizer,
