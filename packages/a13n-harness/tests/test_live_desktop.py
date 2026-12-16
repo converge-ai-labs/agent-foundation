@@ -9,7 +9,13 @@ from typing import cast
 
 import pytest
 from a13n_harness import AgentDefinition, AgentSpec, HarnessBuilder, HarnessEvent, LiveDesktopConfig, OverlayCapability
-from a13n_harness.capabilities.overlay import OVERLAY_CAPABILITY_ID, OverlayItem, _OverlayRunCapability
+from a13n_harness.capabilities.overlay import (
+    OVERLAY_CAPABILITY_ID,
+    DesktopOverlayEvent,
+    OverlayItem,
+    OverlayTarget,
+    _OverlayRunCapability,
+)
 from a13n_harness.environment import EnvironmentMount, dynamic
 from a13n_harness.environment.computer import (
     ComputerClickStep,
@@ -34,6 +40,7 @@ from pydantic import TypeAdapter
 from pydantic_ai import BinaryImage, ToolReturn
 from pydantic_ai.capabilities import HandleDeferredToolCalls
 from pydantic_ai.messages import CapabilityEvent
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.xai import XaiProvider
@@ -175,104 +182,6 @@ async def test_1200_silent_frames_preserve_all_observation_slots_and_compact_sta
     assert computer.close_count == 1
 
 
-async def test_wait_for_preview_coalesces_frames_without_sending_model_images():
-    computer = _ScreenComputer("desktop")
-    model = _Model(supports_image_input=False)
-    stream = _executable().live(
-        model=model,
-        environments={"desktop": computer.mount()},
-        desktop=LiveDesktopConfig(mount="desktop", preview=True),
-    )
-    async with stream, asyncio.timeout(5):
-        desktop = stream.desktop
-        assert desktop is not None
-        computer.frames.put_nowait((b"first", (640, 480)))
-        first = await desktop.wait_for_preview(None)
-        assert first is not None
-        assert (first.target_id, first.jpeg, first.width, first.height) == ("display-one", b"first", 640, 480)
-        assert desktop.target_id == first.target_id
-        assert desktop.share_epoch == first.share_epoch
-        computer.frames.put_nowait((b"skipped", (640, 480)))
-        computer.frames.put_nowait((b"latest", (800, 600)))
-        latest = await desktop.wait_for_preview(first)
-        assert latest is not None and latest is not first
-        assert (latest.jpeg, latest.width, latest.height) == (b"latest", 800, 600)
-        assert latest.share_epoch == first.share_epoch
-        assert computer.observations == 0
-        assert not (await stream.export_state()).message_history
-        sent = model.connection.sent
-        assert not any(isinstance(sent.get_nowait(), BinaryImage) for _ in range(sent.qsize()))
-
-        await desktop.switch(LiveDesktopConfig(mount="desktop", target_id="display-two", preview=True))
-        assert desktop.target_id == "display-two"
-        assert desktop.share_epoch > latest.share_epoch
-        await desktop.switch(LiveDesktopConfig(mount="desktop", preview=True))
-        assert await desktop.wait_for_preview(latest) is None
-        computer.frames.put_nowait((b"reselected", (640, 480)))
-        reselected = await desktop.wait_for_preview(None)
-        assert reselected is not None
-        assert reselected.target_id == first.target_id == desktop.target_id
-        assert reselected.share_epoch == desktop.share_epoch > first.share_epoch + 1
-        await desktop.pause()
-        assert await desktop.wait_for_preview(reselected) is None
-        assert desktop.share_epoch > reselected.share_epoch
-        closed = asyncio.create_task(desktop.wait_for_preview(None))
-        await _finish(stream)
-        assert await closed is None
-    assert computer.close_count == 2
-
-
-async def test_wait_for_preview_raises_capture_error_before_first_frame(monkeypatch):
-    computer = _ScreenComputer("desktop")
-    original_open = computer.open_screen_stream
-    opening = asyncio.Event()
-    fail = asyncio.Event()
-    error = EnvironmentError("Cannot capture desktop", code="capture_failed")
-
-    @asynccontextmanager
-    async def open_screen_stream(**kwargs):
-        if not fail.is_set():
-            opening.set()
-            await fail.wait()
-            raise error
-        async with original_open(**kwargs) as capture:
-            yield capture
-
-    monkeypatch.setattr(computer, "open_screen_stream", open_screen_stream)
-    stream = _executable().live(
-        model=_Model(),
-        environments={"desktop": computer.mount()},
-        desktop=LiveDesktopConfig(mount="desktop", preview=True),
-    )
-    async with stream, asyncio.timeout(3):
-        desktop = stream.desktop
-        assert desktop is not None
-        await opening.wait()
-        waiting = asyncio.Event()
-
-        async def preview():
-            waiting.set()
-            return await desktop.wait_for_preview(None)
-
-        pending = asyncio.create_task(preview())
-        await waiting.wait()
-        assert not pending.done()
-        fail.set()
-        with pytest.raises(EnvironmentError) as failed:
-            await pending
-        assert failed.value is error
-        with pytest.raises(EnvironmentError) as failed:
-            await desktop.wait_for_preview(None)
-        assert failed.value is error
-
-        await desktop.pause()
-        await desktop.resume()
-        computer.frames.put_nowait((b"recovered", (640, 480)))
-        recovered = await desktop.wait_for_preview(None)
-        assert recovered is not None and recovered.jpeg == b"recovered"
-        await _finish(stream)
-
-
 async def test_frame_delivery_scope_distinguishes_skipped_sent_and_failed_frames(monkeypatch):
     computer = _ScreenComputer("desktop")
     model = _Model(supports_image_input=True)
@@ -310,7 +219,7 @@ async def test_frame_delivery_scope_distinguishes_skipped_sent_and_failed_frames
     stream = _executable().live(
         model=model,
         environments={"desktop": computer.mount()},
-        desktop=LiveDesktopConfig(mount="desktop", preview=True, frame_delivery=frame_delivery),
+        desktop=LiveDesktopConfig(mount="desktop", frame_delivery=frame_delivery),
     )
     async with stream, asyncio.timeout(3):
         desktop = stream.desktop
@@ -334,12 +243,14 @@ async def test_frame_delivery_scope_distinguishes_skipped_sent_and_failed_frames
         assert await completed.get() is True
         assert (await _image(model)).data == b"sent"
         assert desktop._binding.dimensions == (640, 480)
-        latest = desktop.latest_preview
+        pump = desktop._pump
+        assert pump is not None
         computer.frames.put_nowait((b"failed", (640, 480)))
         assert await entered.get() is True
         assert await sending.get() == b"failed"
-        with pytest.raises(EnvironmentError, match="Send failed"):
-            await desktop.wait_for_preview(latest)
+        await pump
+        assert desktop.error is not None and desktop.error.code == "send_failed"
+        assert desktop._binding.dimensions is None
         assert completed.empty()
         await _finish(stream)
 
@@ -697,6 +608,40 @@ async def test_control_without_media_keeps_explicit_observations_and_targetless_
         assert not other.inputs and not computer.open_targets
         await stream.close()
         await asyncio.wait_for(consume, 3)
+
+
+async def test_ordinary_overlay_emits_initial_mount_target():
+    calls = 0
+
+    async def respond(messages, info):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            assert "overlay_set" in {tool.name for tool in info.function_tools}
+            yield {
+                0: DeltaToolCall(
+                    name="overlay_set", json_args='{"upsert":[{"id":"point","kind":"point","x":100,"y":200}]}'
+                )
+            }
+        else:
+            yield "Done"
+
+    target = OverlayTarget("desktop", None, 0)
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        model=FunctionModel(stream_function=respond),
+        output_type=str,
+        capabilities=[OverlayCapability(default_target=target)],
+    )
+    async with executable.stream("Annotate the desktop") as stream:
+        snapshots = [
+            item.event.payload
+            async for item in stream
+            if isinstance(item, HarnessEvent) and isinstance(item.event, DesktopOverlayEvent)
+        ]
+    assert len(snapshots) == 1
+    assert snapshots[0].target == target
+    assert [item.id for item in snapshots[0].items] == ["point"]
 
 
 async def test_overlay_emits_replacement_state_and_pointer_cursor():
