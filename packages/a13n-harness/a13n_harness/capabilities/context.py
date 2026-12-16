@@ -1163,7 +1163,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             if cutoff == 0:
                 return request
             prefix = ctx.messages[:cutoff]
-            summary_messages = _project_compaction_video(ctx, prefix, request.model)
+            summary_messages = _project_compaction_media(ctx, prefix, request.model)
             for capability in ctx.capabilities.values():
                 if isinstance(capability, ImageFilterCapability):
                     # Background evaluation calls the resolved model directly; it has no attempt hooks.
@@ -1497,14 +1497,16 @@ def is_compaction_summary(ctx: RunContext[AgentContext]) -> bool:
     return ctx.deps._compacting or (isinstance(compaction, CompactionCapability) and compaction.generating_summary)
 
 
-def _project_compaction_video(
+def _project_compaction_media(
     ctx: RunContext[AgentContext], messages: list[ModelMessage], model: Model
 ) -> list[ModelMessage]:
     from a13n_harness.capabilities.video_url import VIDEO_URL_CAPABILITY_ID, VideoUrlCapability
 
     capability = ctx.capabilities.get(VIDEO_URL_CAPABILITY_ID)
     if isinstance(capability, VideoUrlCapability):
-        return capability.project_for_model(messages, model, ctx.deps.model_characteristics)
+        return capability.project_for_model(
+            messages, model, ctx.deps.model_characteristics, allow_file_understanding=False
+        )
     return messages
 
 

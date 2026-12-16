@@ -5,8 +5,10 @@ from unittest.mock import patch
 
 import httpx2
 import pytest
+from a13n_harness.media_profile import explicitly_unsupported
 from a13n_harness.models.google_ai_plan import GoogleAIPlanModel
 from a13n_harness.providers.authentication import Authentication, AuthenticationCase, CredentialMode
+from a13n_harness.providers.model.apis import MODEL_APIS
 from a13n_harness.providers.model.builtins import BUILT_IN_MODEL_PROVIDERS
 from google.auth.credentials import AnonymousCredentials
 from pydantic import BaseModel
@@ -368,3 +370,55 @@ async def test_media_profile_preserves_azure_client_document_limit():
         )
         async with native:
             assert "application/pdf" not in native.profile["supported_document_media_types"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "provider_type,model_api,name",
+    [
+        ("minimax", "openai.chat_completions", "MiniMax-M3.1-Flash"),
+        ("typesafe", "typesafe.system_one", "jev-1.13"),
+        ("google_ai_plan", "google.interactions", "gemini-4-neon"),
+        ("aws_bedrock", "bedrock_mantle.responses", "openai.gpt-5.6-sol"),
+        *(
+            (provider, "openai.chat_completions", "provider/model")
+            for provider in (
+                "fireworks",
+                "together",
+                "cerebras",
+                "sambanova",
+                "vercel",
+                "deepseek",
+                "moonshot",
+                "zhipu",
+            )
+        ),
+    ],
+)
+async def test_static_and_runtime_transport_media_profiles_match(provider_type, model_api, name):
+    definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == provider_type)
+    static_provider = definition.model_profile(name) if definition.model_profile else None
+    static = MODEL_APIS[model_api].transport_media_profile({}, provider_profile=static_provider)
+    configurations = {"aws_bedrock": {"region": "us-east-1"}}
+    credentials = {
+        "aws_bedrock": {"aws_access_key_id": "access", "aws_secret_access_key": "secret"},
+        "google_ai_plan": None,
+    }
+    async with httpx2.AsyncClient() as client:
+        model = await definition.build(
+            name,
+            configuration=configurations.get(provider_type, {}),
+            credential=credentials.get(provider_type, {"api_key": "offline-test"}),
+            credential_source=UnusedGoogleOAuthSource() if provider_type == "google_ai_plan" else None,
+            model_api=model_api,
+            http_client=client,
+            endpoint_policy=AllowEndpoints(),
+        )
+        async with model:
+            runtime = model.profile
+            for mime in ("audio/wav", "audio/mpeg", "audio/aac"):
+                assert explicitly_unsupported(static, "audio", mime) == explicitly_unsupported(runtime, "audio", mime)
+            if provider_type in {"minimax", "typesafe", "google_ai_plan", "aws_bedrock"}:
+                assert static["supports_audio_file_input"] is runtime["supports_audio_file_input"] is False
+            if provider_type in {"typesafe", "google_ai_plan"}:
+                assert static["supports_video_input"] is runtime["supports_video_input"] is False

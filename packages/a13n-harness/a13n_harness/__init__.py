@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     from a13n_harness.result import HarnessRunResult, SafeFailure
     from a13n_harness.spec import (
         AgentSpec,
+        AudioInputPolicy,
         FileUnderstandingPolicy,
         HarnessModelCharacteristics,
         ImageInputPolicy,
@@ -206,6 +207,7 @@ _EXPORTS = {
     "a13n_harness.media_profile": ("MediaProfileOverride",),
     "a13n_harness.spec": (
         "AgentSpec",
+        "AudioInputPolicy",
         "HarnessModelCharacteristics",
         "FileUnderstandingPolicy",
         "ImageInputPolicy",

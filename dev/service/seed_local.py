@@ -72,7 +72,10 @@ def seed_local(api: Api, model_url: str) -> Local:
 
 
 def _model(api: Api, provider: Json, key: str, name: str, understands: tuple[str, ...]) -> Json:
-    characteristics = {"capabilities": [f"{kind}_understanding" for kind in understands]}
+    characteristics: Json = {"capabilities": [f"{kind}_understanding" for kind in understands]}
+    if "audio" in understands:
+        # The local endpoint accepts audio regardless of the OpenAI model-name profile.
+        characteristics["media_profile"] = {"supports_audio_file_input": True}
     config = {"model_name": key, "model_api": "openai.chat_completions", "characteristics": characteristics}
     body = {"provider_id": provider["id"], "key": key, "name": name, "config": config}
     return api.post("/api/v1/models", {**body, "pricing": PRICING})

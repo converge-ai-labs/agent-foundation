@@ -540,6 +540,7 @@ def _characteristics(agent: ResolvedAgent) -> HarnessModelCharacteristics:
         image_input=declared.image_input,
         media_profile=declared.media_profile,
         video_input=declared.video_input,
+        audio_input=declared.audio_input,
         context_window_tokens=policy.context_window_tokens or declared.context_window_tokens,
         proactive_context_management_threshold=policy.proactive_context_management_threshold,
         compact_threshold=policy.compact_threshold,

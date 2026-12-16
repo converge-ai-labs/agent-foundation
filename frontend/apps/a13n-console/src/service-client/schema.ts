@@ -7360,6 +7360,18 @@ export interface components {
       /** Items */
       items: components["schemas"]["AttemptView"][];
     };
+    /**
+     * AudioInputPolicy
+     * @description Base64-after byte budget for one audio file and all inline audio in a request.
+     */
+    AudioInputPolicy: {
+      /**
+       * Max Audio Bytes
+       * @description Maximum Base64-encoded bytes per audio file and in aggregate per model request.
+       * @default 10485760
+       */
+      max_audio_bytes?: number;
+    };
     /** AuditEvent */
     AuditEvent: {
       /** Action */
@@ -11432,6 +11444,7 @@ export interface components {
      * @description Resolved Harness characteristics of the active Agent model.
      */
     "HarnessModelCharacteristics-Input": {
+      audio_input?: components["schemas"]["AudioInputPolicy"];
       /** Capabilities */
       capabilities?: components["schemas"]["ModelCapability"][];
       /**
@@ -11459,6 +11472,7 @@ export interface components {
      * @description Resolved Harness characteristics of the active Agent model.
      */
     "HarnessModelCharacteristics-Output": {
+      audio_input?: components["schemas"]["AudioInputPolicy"];
       /** Capabilities */
       capabilities?: string[];
       /**

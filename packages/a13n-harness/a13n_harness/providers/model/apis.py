@@ -30,17 +30,35 @@ class ModelApi:
     def _model_type(self) -> Any:
         return getattr(import_module(self.model_module), self.model_name)
 
-    def transport_media_profile(self, profile: ModelProfile) -> ModelProfile:
-        """Apply the pinned adapter's file mapping limits without opening a model or provider."""
+    def transport_media_profile(
+        self, profile: ModelProfile, *, provider_profile: ModelProfile | None = None
+    ) -> ModelProfile:
+        """Resolve native audio/video profile fields and adapter file limits without opening a provider."""
         from pydantic_ai.models import _narrowed_file_input
 
+        resolved: ModelProfile = {}
+        if provider_profile is not None:
+            if "supported_audio_media_types" in provider_profile:
+                resolved["supported_audio_media_types"] = provider_profile["supported_audio_media_types"]
+            if "supports_audio_file_input" in provider_profile:
+                resolved["supports_audio_file_input"] = provider_profile["supports_audio_file_input"]
+            if "supports_video_input" in provider_profile:
+                resolved["supports_video_input"] = provider_profile["supports_video_input"]
+        if self.key in {"openai.responses", "bedrock_mantle.responses"}:
+            resolved["supports_audio_file_input"] = bool(
+                (provider_profile or {}).get("openai_responses_supports_audio_input", False)
+            )
+        resolved.update(profile)
+        if self.key == "typesafe.system_one":
+            # DecisionModel's runtime profile rejects these inputs even with overrides.
+            resolved.update(supports_audio_file_input=False, supports_video_input=False)
+
         adapter: type[Model[Any]] = self._model_type
-        if not (adapter._unsupported_file_inputs or adapter._supported_media_types):
-            return profile
-        return {
-            **profile,
-            **_narrowed_file_input(profile, adapter._unsupported_file_inputs, adapter._supported_media_types),
-        }
+        if adapter._unsupported_file_inputs or adapter._supported_media_types:
+            resolved.update(
+                _narrowed_file_input(resolved, adapter._unsupported_file_inputs, adapter._supported_media_types)
+            )
+        return resolved
 
     def build(self, model_name: str, provider: Provider[Any], *, profile: ModelProfileSpec | None = None) -> Model[Any]:
         constructor = self._model_type

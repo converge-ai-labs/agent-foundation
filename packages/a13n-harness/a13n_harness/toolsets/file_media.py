@@ -17,7 +17,7 @@ from pydantic_ai import Agent, BinaryContent, ModelRetry, UserContent
 from pydantic_ai.agent import AgentRunResult
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior, UsageLimitExceeded
-from pydantic_ai.models import Model
+from pydantic_ai.models import AbstractModel, Model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
 
@@ -84,7 +84,7 @@ def media_source_byte_limit(kind: NativeInputMediaKind) -> int:
 type _ModelIdentity = tuple[str, str, bytes | None]
 
 
-def media_model_identity(model: Model) -> _ModelIdentity:
+def media_model_identity(model: AbstractModel) -> _ModelIdentity:
     """Distinguish equal deployment names on different endpoints without carrying the URL in the request."""
     endpoint = model.base_url
     return model.system, model.model_name, hashlib.sha256(endpoint.encode()).digest() if endpoint is not None else None

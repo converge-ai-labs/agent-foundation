@@ -343,3 +343,45 @@ async def test_timeout_retains_snapshot_and_releases_attempt(monkeypatch):
     assert _official_data.current_official_data() is previous
     assert not updates._state.active
     assert updates._state.next_attempt == 160
+
+
+@pytest.mark.parametrize(
+    "model,context,capabilities,budget",
+    [
+        *(
+            (
+                f"google-gla:{model}",
+                1048576,
+                {"image_understanding", "audio_understanding", "video_understanding"},
+                None,
+            )
+            for model in (
+                "gemini-3.1-flash-lite",
+                "gemini-3-flash-preview",
+                "gemini-2.5-flash-lite",
+                "gemini-4-carbon",
+                "gemini-4-hydrogen",
+                "gemini-4-neon",
+            )
+        ),
+        ("openai:gpt-audio-1.5", 128000, {"audio_understanding"}, None),
+        *(
+            (
+                f"{provider}:qwen3.8-omni-flash",
+                1000000,
+                {"image_understanding", "audio_understanding", "video_understanding"},
+                9999996,
+            )
+            for provider in ("alibaba", "alibaba-cn")
+        ),
+    ],
+)
+def test_official_audio_model_facts(model, context, capabilities, budget):
+    entry = get_official_model_catalog()[model]
+    assert entry.source_url is not None and entry.source_url.scheme == "https"
+    facts = entry.characteristics
+    assert facts.context_window_tokens == context
+    assert facts.capabilities == capabilities
+    assert not facts.url_input.video
+    if budget is not None:
+        assert facts.audio_input.max_audio_bytes == budget

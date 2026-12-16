@@ -217,6 +217,8 @@
   "URL subtypes consumed natively by the selected transport.": "所选传输原生支持的 URL 子类型。",
   "Base64-after byte budget for both one video and all inline videos in a request.": "Base64 编码后的字节预算，同时限制单个视频和一次请求中的全部内联视频。",
   "Maximum Base64-encoded bytes per video and in aggregate per model request.": "每个视频及每次模型请求中全部视频经过 Base64 编码后的最大字节数。",
+  "Base64-after byte budget for one audio file and all inline audio in a request.": "Base64 编码后的字节预算，同时限制单个音频文件和一次请求中的全部内联音频。",
+  "Maximum Base64-encoded bytes per audio file and in aggregate per model request.": "单个音频文件及每次模型请求中全部内联音频经过 Base64 编码后的最大字节数。",
   "Image preparation policy; omitted uses native defaults, null disables automatic preparation.": "图像预处理策略；省略时使用原生默认值，null 禁用自动预处理。",
   "Maximum retained images; zero removes all image input.": "保留图像的数量上限；零表示移除所有图像输入。",
   "Fraction of max_images retained at the first overflow; one evicts only the excess images.": "首次超限后保留的图像数量占 max_images 的比例；设为 1 时仅移除超限的图像。",

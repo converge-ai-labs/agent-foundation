@@ -83,7 +83,7 @@ class Understanding:
         return MediaUnderstandingResult(text="media understood")
 
 
-def context(*, native: str | None = None):
+def context(*, native: str | None = None, model=None):
     return cast(
         Any,
         SimpleNamespace(
@@ -96,6 +96,7 @@ def context(*, native: str | None = None):
                 usage_attribution=ModelUsageBinding.standalone(source="test").ledger,
             ),
             tool_call_id="media-view",
+            model=model,
         ),
     )
 
@@ -342,3 +343,43 @@ async def test_view_keeps_source_raster_until_the_model_attempt(
     assert isinstance(source, BinaryContent) and source.data == original and source.media_type == media_type
     assert delivered_images(result.all_messages()) == [source]
     assert (tmp_path / name).read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "extension,mime",
+    [("aac", "audio/aac"), ("aif", "audio/aiff"), ("aiff", "audio/aiff"), ("oga", "audio/ogg"), ("weba", "audio/webm")],
+)
+async def test_audio_view_routes_by_format_before_applying_native_raw_limit(tmp_path, extension, mime):
+    from a13n_harness import AudioInputPolicy
+    from a13n_harness.toolsets.file_media import media_model_identity
+    from pydantic_ai.profiles import ModelProfile
+
+    filename = f"/clip.{extension}"
+    (tmp_path / filename[1:]).write_bytes(b"1234567")
+    commands = Commands(tmp_path)
+    provider = Understanding(commands)
+    toolset = FileToolset(cast(Any, GuestFiles(commands)), media_understanding=provider)
+    traits = HarnessModelCharacteristics(
+        capabilities={ModelCapability.AUDIO_UNDERSTANDING}, audio_input=AudioInputPolicy(max_audio_bytes=8)
+    )
+    accepted = context(
+        model=FunctionModel(lambda *_: None, profile=ModelProfile(supported_audio_media_types=frozenset({mime})))
+    )
+    accepted.deps.model_characteristics = traits
+    rejected = context(
+        model=FunctionModel(lambda *_: None, profile=ModelProfile(supported_audio_media_types=frozenset({"audio/wav"})))
+    )
+    rejected.deps.model_characteristics = traits
+
+    refused = await toolset.view(accepted, filename)
+    assert refused["error"]["code"] == "environment_too_large"
+    assert "6 source bytes" in repr(refused) and "If shell or media tools are available" in repr(refused)
+    assert not provider.requests
+    fallback = await toolset.view(rejected, filename)
+    assert fallback.return_value == "media understood"
+    [request] = provider.requests
+    assert request.media_type == mime and request.source_bytes == b"1234567"
+    assert request.serving_model == media_model_identity(rejected.model)
+    (tmp_path / filename[1:]).write_bytes(b"123456")
+    attached = await toolset.view(accepted, filename)
+    assert attached.content[0].media_type == mime and attached.content[0].data == b"123456"

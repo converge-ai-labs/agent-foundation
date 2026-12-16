@@ -91,6 +91,7 @@ authentication:
 | `capabilities`                           | `[]`       | 二进制输入声明：`image_understanding`、`audio_understanding`、`video_understanding`、`document_understanding` |
 | `image_input`                            | 默认策略   | 图片限制（`max_images`、`image_retention_ratio`、`max_image_bytes`、`support_gif`）；`null` 表示禁用          |
 | `video_input.max_video_bytes`            | `10485760` | 单个视频及单次请求的 Base64 编码体积上限                                                                      |
+| `audio_input.max_audio_bytes`            | `10485760` | 单个音频文件及单次请求的 Base64 编码体积上限                                                                  |
 
 ## 原生请求参数与连接配置
 
