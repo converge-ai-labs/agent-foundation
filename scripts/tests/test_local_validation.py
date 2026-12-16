@@ -254,6 +254,100 @@ def test_service_contract_hook_skips_package_tests_but_keeps_contract_inputs(pat
     assert bool(selected) is regenerates
 
 
+def test_makefile_exports_service_contract_without_ambient_settings() -> None:
+    makefile = (REPOSITORY_ROOT / "Makefile").read_text()
+    invocations = re.findall(r"^\t.*scripts/export-a13n-service-openapi\.py.*$", makefile, re.MULTILINE)
+    assert len(invocations) >= 3
+    assert all("--clean-env" in line.split() for line in invocations), invocations
+
+
+@pytest.mark.parametrize(
+    "targets,hygiene_sync_count,workspace_sync_count",
+    [
+        (["check"], 0, 1),
+        (["check", "LINT_BASE=HEAD"], 1, 1),
+        (["lint-hygiene", "LINT_BASE=HEAD"], 1, 0),
+        (["-j4", "lint", "typecheck", "LINT_BASE=HEAD"], 1, 1),
+    ],
+)
+def test_validation_shares_dependency_sync_across_checks(
+    targets: list[str], hygiene_sync_count: int, workspace_sync_count: int
+) -> None:
+    result = subprocess.run(
+        ["make", "--dry-run", *targets], cwd=REPOSITORY_ROOT, capture_output=True, text=True, check=True
+    )
+    hygiene_sync = "uv sync --quiet --locked\n"
+    workspace_sync = "uv sync --quiet --locked --all-packages\n"
+    assert result.stdout.count(hygiene_sync) == hygiene_sync_count
+    assert result.stdout.count(workspace_sync) == workspace_sync_count
+    if hygiene_sync_count and workspace_sync_count:
+        assert result.stdout.index(hygiene_sync) < result.stdout.index(workspace_sync)
+    if targets[0] == "check":
+        assert result.stdout.count("pnpm --dir frontend install --frozen-lockfile\n") == 1
+        assert "cargo clippy --workspace" in result.stdout
+        assert "scripts/export-a13n-service-openapi.py --check --clean-env" in result.stdout
+    if "LINT_BASE=HEAD" in targets:
+        assert "uv lock --check" not in result.stdout.splitlines()
+        assert 'git diff --name-only -z --no-renames --diff-filter=ACMRT "$LINT_BASE" HEAD' in result.stdout
+        assert "--from-ref" not in result.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX Make recipe fixture")
+@pytest.mark.parametrize("kept", [None, "space and\nnewline.md"])
+@pytest.mark.parametrize("pr_scope", [False, True])
+def test_file_hooks_only_receive_existing_nonignored_files(tmp_path, monkeypatch, kept, pr_scope) -> None:
+    shutil.copy2(REPOSITORY_ROOT / "Makefile", tmp_path)
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args], cwd=tmp_path, check=True
+        )
+
+    git("init", "-q")
+    (tmp_path / ".git/info/exclude").write_text("/Makefile\n/bin/\n/calls\n/ignored.md\n")
+    deleted = tmp_path / "deleted.md"
+    deleted.touch()
+    files = [kept] if kept is not None else []
+    if pr_scope:
+        git("commit", "-qm", "base", "--allow-empty")
+        if kept is not None:
+            files.append("changed.json")
+    for name in files:
+        (tmp_path / name).touch()
+    git("add", "--", deleted.name, *(files if pr_scope else []))
+    if pr_scope:
+        git("commit", "-qm", "change")
+        (tmp_path / "outside.md").touch()
+    deleted.unlink()
+    (tmp_path / "ignored.md").touch()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("uv", "pnpm", "cargo"):
+        command = bin_dir / tool
+        command.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "with open('calls', 'a') as log:\n"
+            f"    log.write(json.dumps([{tool!r}, *sys.argv[1:]]) + '\\n')\n"
+        )
+        command.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("LINT_BASE", raising=False)
+
+    targets = ["lint-hygiene", "LINT_BASE=HEAD^"] if pr_scope else ["format", "lint-hygiene"]
+    subprocess.run(["make", *targets], cwd=tmp_path, capture_output=True, text=True, check=True)
+
+    calls = [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()]
+    hooks = [call for call in calls if "pre-commit" in call]
+    markdown = [call for call in calls if "mdformat" in call and "pre-commit" not in call]
+    if kept is None:
+        assert not hooks and not markdown
+    else:
+        assert len(hooks) == (6 if pr_scope else 10)
+        assert all(call[call.index("--files") + 1 :] == sorted(files) for call in hooks)
+        assert markdown == [["uv", "run", "--no-sync", "mdformat", "--check", "--number", kept]]
+
+
 def test_automation_ci_covers_markdown_hook_configuration() -> None:
     workflow = yaml.safe_load((REPOSITORY_ROOT / ".github/workflows/ci-automation.yml").read_text())
     for event in ("pull_request", "push"):

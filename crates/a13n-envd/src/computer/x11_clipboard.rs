@@ -255,7 +255,7 @@ impl State {
         if !pairs.len().is_multiple_of(2) {
             return Err(unavailable());
         }
-        for pair in pairs.chunks_exact_mut(2) {
+        for pair in pairs.as_chunks_mut::<2>().0 {
             if pair[0] == self.multiple
                 || pair[1] == property
                 || self.convert(window, pair[0], pair[1]).is_err()
@@ -441,8 +441,11 @@ impl State {
                 return Err(unavailable());
             }
             let offered: Vec<u32> = bytes
-                .chunks_exact(4)
-                .map(|b| u32::from_ne_bytes(b.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_ne_bytes)
                 .collect();
             [self.utf8, self.plain, AtomEnum::STRING.into()]
                 .into_iter()

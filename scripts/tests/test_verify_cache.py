@@ -310,6 +310,34 @@ def test_dry_run_does_not_acquire_worktree_lock(repository: Path, monkeypatch):
     assert verify.main(["--dry-run", "--no-cache", "README.md"]) == 0
 
 
+def test_passed_baseline_expires_when_gate_coverage_changes(repository, monkeypatch):
+    tree = verify.snapshot()
+    verify.record_passed(tree, consumers=False)
+    assert verify.passed_tree(consumers=False) == tree
+    monkeypatch.setattr(verify_cache, "CACHE_VERSION", verify_cache.CACHE_VERSION + 1)
+    assert verify.passed_tree(consumers=False) is None
+
+
+def test_environment_tracks_selected_rust_compiler(repository, monkeypatch):
+    real_run = subprocess.run
+    real_which = verify_cache.shutil.which
+    version = "rustc 1.96.0"
+
+    def which(tool):
+        return "/mock/rustc" if tool == "rustc" else real_which(tool)
+
+    def run(command, **kwargs):
+        if command == ["/mock/rustc", "--version"]:
+            return subprocess.CompletedProcess(command, 0, stdout=version, stderr="")
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(verify_cache.shutil, "which", which)
+    monkeypatch.setattr(subprocess, "run", run)
+    baseline = verify_cache.environment(repository)
+    version = "rustc 1.100.1"
+    assert verify_cache.environment(repository) != baseline
+
+
 def test_environment_ignores_shell_bookkeeping_but_tracks_check_inputs(repository, monkeypatch):
     initial = verify_cache.environment(repository)
     volatile = ("_", "SHLVL", "PWD", "OLDPWD", "TERM", "COLORTERM", "COLUMNS", "LINES", "LS_COLORS")

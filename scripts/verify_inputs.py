@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tomllib
 from collections import defaultdict
@@ -36,6 +37,23 @@ NODE_METADATA = {
     "bugs",
     "keywords",
 }
+
+
+def service_contract_changed(root: Path, files: list[str]) -> bool:
+    """Use the regeneration hook's path scope, plus the checked Console outputs."""
+    console = "frontend/apps/a13n-console/src/service-client"
+    if any(path in {f"{console}/schema.ts", f"{console}/composer-tools.json"} for path in files):
+        return True
+    config = root / ".pre-commit-config.yaml"
+    if not config.is_file():
+        return False
+    for repository in yaml.safe_load(config.read_text(encoding="utf-8"))["repos"]:
+        for hook in repository["hooks"]:
+            if hook["id"] == "service-contract-generate":
+                included = re.compile(hook.get("files", ""))
+                excluded = re.compile(hook.get("exclude", "^$"))
+                return any(included.search(path) and not excluded.search(path) for path in files)
+    return False
 
 
 def documents(root: Path, path: str, base: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
