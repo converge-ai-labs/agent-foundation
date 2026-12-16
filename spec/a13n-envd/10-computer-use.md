@@ -14,7 +14,7 @@ Trusted startup must explicitly enable `computer_use` (default `false`). The nat
 
 With `computer_use` enabled, startup verifies desktop readiness before opening any EIP transport, bounded by `computer_use_permission_timeout_ms` (`A13N_ENVD_COMPUTER_USE_PERMISSION_TIMEOUT_MS`, default `120000`); timeout or failure exits without starting a carrier:
 
-- **macOS:** Checks Screen Recording and Accessibility (triggering native prompts if missing; stderr lists missing permissions and System Settings path). Runtime calls recheck permissions on each operation.
+- **macOS:** Checks Screen Recording and Accessibility (triggering native prompts if missing; stderr lists missing permissions and System Settings path). Runtime calls recheck permissions on each operation. A trusted launcher may set `A13N_ENVD_MACOS_EVENT_USER_DATA` to a signed 64-bit integer; Envd writes that value to `CGEventSourceUserData` on its synthetic input events.
 - **Linux X11:** Connects to inherited `DISPLAY`/`XAUTHORITY` requiring RandR 1.5, XKB, and XTEST (rejects Wayland/XWayland). Each Session holds one X connection; server loss requires a fresh Session.
 - **Windows:** Requires an active, signed-in, unlocked nonzero Windows session whose desktop accepts input (rechecked on capture/input; never elevates or requests UIAccess).
 
@@ -33,6 +33,29 @@ The native implementation produces JPEG images bounded to 4 MiB. Images travel o
 Observation geometry records the selected display's native origin and size and the returned image dimensions. Pointer coordinates are nonnegative image pixels with `x < width` and `y < height`; the daemon converts them through this recorded geometry. An unknown, expired or evicted reference, a missing display, or a changed display layout fails before input dispatch. References remain bounded (16 per Session, 120-second lifetime) and do not survive Session replacement.
 
 A reference is not a pixel-freshness guarantee. An application, focus or window may change without changing display geometry. There is no desktop-wide effect counter. The agent must observe again when it needs current content; repeated observation does not eliminate shared-desktop races.
+
+## Live Screen Streams
+
+`computer.open_screen_stream` selects one display under the same authority as `computer.observe`. It returns the bound `reader`, `target_id`, initial native `display_width` and `display_height`, and `mime_type: "image/jpeg"`. Omit `target_id` to select the primary display. The reader follows that target for its lifetime; losing the target ends the stream. `max_dimension` bounds each encoded image (256–2048 pixels, default 1280), and `min_interval_ms` paces captures (100–10000 ms, default 1000).
+
+With `diff_skip` enabled (the default), captures whose sampled pixels and geometry are unchanged emit no bytes and skip resize and JPEG encoding. An unchanged capture becomes eligible for a refresh five seconds after the last emitted frame. Frame dimensions in the record follow capture geometry. These views create neither pointer observations nor per-frame operation records; use `computer.observe` when input requires a coordinate basis.
+
+Attachment starts capture. The daemon captures again only when pacing allows it and the previous frame has drained its chunk credit. Missed capture ticks are discarded. The producer holds at most one encoded frame, with no pending frame history. Each Session admits one live screen reader, and each capture process admits up to eight. Screen readers count against the existing Session and Device transfer quotas and follow their transfer deadlines. Quiet diff-suppressed intervals with no outstanding credit do not exhaust the transfer idle budget. Session keepalive is independent of the screen stream.
+
+`computer.close_screen_stream` or transfer RESET stops capture and releases the reader, waiting for any native capture already in progress. Session detach, close, expiry, or attachment loss also stop capture. Reattachment opens a new reader. Capture failures after attachment terminate the data stream. The Python client exposes `async with session.open_screen_stream(...) as stream` and iterates decoded `ScreenFrame` values; context exit releases the reader.
+
+### Screen Frame Record
+
+A record has a 32-byte network-byte-order header followed by exactly `payload_len` JPEG bytes. Records concatenate across data chunks and HTTP body boundaries. Sequence values start at one and advance per emitted record. The payload is bounded to 4 MiB; no per-frame digest is sent.
+
+| Field         | Width | Value                             |
+| ------------- | ----: | --------------------------------- |
+| Magic         |     4 | ASCII `ESF1`                      |
+| Sequence      |     8 | Unsigned frame sequence           |
+| Capture time  |     8 | Signed Unix milliseconds          |
+| Width         |     4 | Unsigned encoded width in pixels  |
+| Height        |     4 | Unsigned encoded height in pixels |
+| `payload_len` |     4 | Unsigned JPEG byte count          |
 
 ## Regional Detail
 

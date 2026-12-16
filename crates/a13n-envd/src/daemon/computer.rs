@@ -4,7 +4,10 @@
     reason = "generated EIP errors are the public contract"
 )]
 use super::*;
-use crate::{computer::Action, resource::map_path_error};
+use crate::{
+    computer::{Action, screen::ScreenCapture},
+    resource::map_path_error,
+};
 
 impl Session {
     pub(super) async fn read_computer_clipboard(
@@ -195,6 +198,71 @@ impl Session {
                 size_bytes,
                 expires_at,
             };
+            operation.finish(&result, None).map_err(map_ledger_error)?;
+            Ok(result)
+        });
+        drop(work);
+        self.await_owned_operation(&id, owned).await
+    }
+
+    pub(super) async fn open_screen_stream(
+        &self,
+        params: eip::ComputerOpenScreenStreamParams,
+    ) -> Result<eip::ComputerOpenScreenStreamResult, EIPError> {
+        let (work, admitted) =
+            self.admit_owned_record("computer.open_screen_stream", &params.context, &params)?;
+        let operation = match admitted {
+            BeginOutcome::New(operation) => operation,
+            BeginOutcome::Replay(value) => return self.decode_replay(value),
+            BeginOutcome::ReplayFailure(error) => return Err(*error),
+        };
+        let id = params.context.operation_id.clone();
+        let computer = self.computer.clone();
+        let transfers = self.transfers.clone();
+        let owned = self.operations.spawn_owned(id.clone(), async move {
+            let (capture, target) =
+                tokio::task::spawn_blocking(move || ScreenCapture::open(computer, &params))
+                    .await
+                    .map_err(|_| {
+                        protocol_error(ErrorType::InternalError, "screen stream worker failed")
+                    })??;
+            let reader = transfers
+                .open_screen_stream(capture)
+                .await
+                .map_err(map_transfer_error)?;
+            let result = eip::ComputerOpenScreenStreamResult {
+                reader,
+                target_id: target.target_id,
+                display_width: target.width,
+                display_height: target.height,
+                mime_type: "image/jpeg".into(),
+            };
+            operation.finish(&result, None).map_err(map_ledger_error)?;
+            Ok(result)
+        });
+        drop(work);
+        self.await_owned_operation(&id, owned).await
+    }
+
+    pub(super) async fn close_screen_stream(
+        &self,
+        params: eip::ComputerCloseScreenStreamParams,
+    ) -> Result<eip::ComputerCloseScreenStreamResult, EIPError> {
+        let (work, admitted) =
+            self.admit_owned_record("computer.close_screen_stream", &params.context, &params)?;
+        let operation = match admitted {
+            BeginOutcome::New(operation) => operation,
+            BeginOutcome::Replay(value) => return self.decode_replay(value),
+            BeginOutcome::ReplayFailure(error) => return Err(*error),
+        };
+        let id = params.context.operation_id.clone();
+        let transfers = self.transfers.clone();
+        let owned = self.operations.spawn_owned(id.clone(), async move {
+            transfers
+                .close_screen_stream(&params.reader)
+                .await
+                .map_err(map_transfer_error)?;
+            let result = eip::ComputerCloseScreenStreamResult { closed: true };
             operation.finish(&result, None).map_err(map_ledger_error)?;
             Ok(result)
         });

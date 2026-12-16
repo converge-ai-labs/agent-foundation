@@ -11,11 +11,12 @@ use std::{
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::{Mutex, Notify, mpsc, watch},
+    sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, SemaphorePermit, mpsc, watch},
 };
 
 use crate::{
     capacity::{ResourceCapacity, ResourcePermit},
+    computer::screen::ScreenCapture,
     eip::{
         ContentDigest, DataFrame, DataFrameKind, DataResetStatus, EIPPath, FileInfo, FileKind,
         FileReadCompletion, FileReaderCloseResult, FileReaderHandle, FileReaderOpenParams,
@@ -45,6 +46,7 @@ struct TransferInner {
     max_duration: Duration,
     max_operation_duration: Duration,
     selector_ids: ShortIdAllocator,
+    screen_stream_slot: Arc<Semaphore>,
     active_producers: AtomicUsize,
     producers_idle: Notify,
 }
@@ -86,6 +88,16 @@ enum TransferRecord {
 enum ReaderSource {
     File(std::fs::File),
     Bytes(std::io::Cursor<Vec<u8>>, StagingReservation),
+    Screen(ScreenSource),
+}
+
+// Isolated workers also reserve from the parent Device's shared transfer capacity.
+static SCREEN_STREAM_SLOTS: Semaphore = Semaphore::const_new(8);
+
+struct ScreenSource {
+    capture: ScreenCapture,
+    _instance_slot: SemaphorePermit<'static>,
+    _session_slot: OwnedSemaphorePermit,
 }
 
 struct ReaderRecord {
@@ -95,6 +107,8 @@ struct ReaderRecord {
     file: Option<ReaderSource>,
     start_offset: u64,
     max_bytes: u64,
+    is_screen_stream: bool,
+    attached: bool,
     phase: ReaderPhase,
     produced: u64,
     outstanding: VecDeque<u64>,
@@ -104,6 +118,20 @@ struct ReaderRecord {
     last_progress: Instant,
     cancellation: watch::Sender<bool>,
     close_result: Option<FileReaderCloseResult>,
+}
+
+impl ReaderRecord {
+    fn expired(&self, idle_ttl: Duration) -> bool {
+        if self.is_screen_stream
+            && self.phase == ReaderPhase::Streaming
+            && self.outstanding.is_empty()
+        {
+            // Diff suppression pauses the byte stream with no outstanding credit.
+            self.expires_at <= chrono::Utc::now()
+        } else {
+            expired(self.expires_at, self.last_progress, idle_ttl)
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -261,6 +289,7 @@ impl TransferRegistry {
                     config.limits.max_operation_duration_ms,
                 ),
                 selector_ids,
+                screen_stream_slot: Arc::new(Semaphore::new(1)),
                 active_producers: AtomicUsize::new(0),
                 producers_idle: Notify::new(),
             }),
@@ -330,8 +359,10 @@ impl TransferRegistry {
             producing: Arc::new(AtomicBool::new(false)),
             handle: handle.clone(),
             file: Some(ReaderSource::File(opened.file)),
+            is_screen_stream: false,
             start_offset,
             max_bytes,
+            attached: false,
             phase: ReaderPhase::Open,
             produced: 0,
             outstanding: VecDeque::new(),
@@ -377,7 +408,9 @@ impl TransferRegistry {
             handle: handle.clone(),
             max_bytes: bytes.len() as u64,
             file: Some(ReaderSource::Bytes(std::io::Cursor::new(bytes), staging)),
+            is_screen_stream: false,
             start_offset: 0,
+            attached: false,
             phase: ReaderPhase::Open,
             produced: 0,
             outstanding: VecDeque::new(),
@@ -392,6 +425,87 @@ impl TransferRegistry {
         Ok((FileReaderHandle(handle), expires_at))
     }
 
+    pub(crate) async fn open_screen_stream(
+        &self,
+        capture: ScreenCapture,
+    ) -> Result<FileReaderHandle, TransferError> {
+        self.expire().await;
+        let session_slot = self
+            .inner
+            .screen_stream_slot
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| TransferError::Busy)?;
+        let instance_slot = SCREEN_STREAM_SLOTS
+            .try_acquire()
+            .map_err(|_| TransferError::Busy)?;
+        let reservation = self.reserve_record()?;
+        let expires_at = self.transfer_expiry(None)?;
+        let handle = self
+            .inner
+            .selector_ids
+            .next("screen-stream")
+            .map_err(map_ledger_error)?;
+        let (cancellation, _) = watch::channel(false);
+        let reader = ReaderRecord {
+            capacity: None,
+            producing: Arc::new(AtomicBool::new(false)),
+            handle: handle.clone(),
+            file: Some(ReaderSource::Screen(ScreenSource {
+                capture,
+                _instance_slot: instance_slot,
+                _session_slot: session_slot,
+            })),
+            start_offset: 0,
+            max_bytes: self.inner.max_transfer_bytes,
+            is_screen_stream: true,
+            attached: false,
+            phase: ReaderPhase::Open,
+            produced: 0,
+            outstanding: VecDeque::new(),
+            credit_changed: Arc::new(Notify::new()),
+            digest: None,
+            expires_at,
+            last_progress: Instant::now(),
+            cancellation,
+            close_result: None,
+        };
+        reservation.insert(
+            handle.clone(),
+            TransferRecord::Reader(Arc::new(Mutex::new(reader))),
+        )?;
+        Ok(FileReaderHandle(handle))
+    }
+
+    pub(crate) async fn close_screen_stream(
+        &self,
+        handle: &FileReaderHandle,
+    ) -> Result<(), TransferError> {
+        let TransferRecord::Reader(reader) = self.record(&handle.0)? else {
+            return Err(TransferError::WrongKind);
+        };
+        let mut state = reader.lock().await;
+        if !state.is_screen_stream {
+            return Err(TransferError::WrongKind);
+        }
+        if !state.attached {
+            // No consumer can accept a RESET, even if this open reader expired.
+            state.phase = ReaderPhase::Closed;
+            state.cancellation.send_replace(true);
+            let producing = state.producing.clone();
+            drop(state);
+            self.wait_for_reader(&producing).await;
+            self.finalize_reader(&reader).await;
+            return Ok(());
+        }
+        drop(state);
+        self.handle_reader_frame(
+            reader,
+            DataFrame::cancel_transfer(self.inner.session_id.clone(), handle.0.clone()),
+        )
+        .await
+    }
+
     pub(crate) async fn close_reader(
         &self,
         handle: &FileReaderHandle,
@@ -401,10 +515,13 @@ impl TransferRegistry {
             TransferRecord::Writer(_) => return Err(TransferError::WrongKind),
         };
         let mut reader = record.lock().await;
+        if reader.is_screen_stream {
+            return Err(TransferError::WrongKind);
+        }
         if let Some(result) = &reader.close_result {
             return Ok(result.clone());
         }
-        if expired(reader.expires_at, reader.last_progress, self.inner.idle_ttl) {
+        if reader.expired(self.inner.idle_ttl) {
             reader.cancellation.send_replace(true);
             if !matches!(reader.phase, ReaderPhase::Reset | ReaderPhase::Closed) {
                 reader.phase = ReaderPhase::Expired;
@@ -758,11 +875,12 @@ impl TransferRegistry {
                 if reader.phase != ReaderPhase::Open || frame.offset != 0 {
                     return Err(TransferError::Protocol);
                 }
-                if expired(reader.expires_at, reader.last_progress, self.inner.idle_ttl) {
+                if reader.expired(self.inner.idle_ttl) {
                     reader.phase = ReaderPhase::Reset;
                     return Err(TransferError::Expired);
                 }
                 let file = reader.file.take().ok_or(TransferError::Internal)?;
+                reader.attached = true;
                 reader.phase = ReaderPhase::Streaming;
                 reader.last_progress = Instant::now();
                 let handle = reader.handle.clone();
@@ -870,17 +988,13 @@ impl TransferRegistry {
                 bytes.set_position(start_offset);
                 Box::new(bytes)
             }
+            ReaderSource::Screen(source) => {
+                return self
+                    .produce_screen_stream(&record, source, &handle, cancellation)
+                    .await;
+            }
         };
-        let payload_limit = self
-            .inner
-            .max_frame_bytes
-            .saturating_sub(
-                crate::eip::EIP_DATA_FRAME_HEADER_BYTES
-                    + handle.len()
-                    + self.inner.session_id.len(),
-            )
-            .max(1);
-        let mut buffer = vec![0_u8; payload_limit.min(64 * 1024)];
+        let mut buffer = vec![0_u8; self.reader_chunk_size(&handle)];
         let mut offset = 0_u64;
         let mut hasher = Sha256::new();
         while offset < max_bytes {
@@ -896,36 +1010,16 @@ impl TransferRegistry {
                 }
                 Ok(read) => read,
             };
-            // Reserve before publication: credit may return before send completes.
-            {
-                let mut reader = record.lock().await;
-                reader.outstanding.push_back(offset + read as u64);
-            }
-            let frame = DataFrame {
-                session_id: self.inner.session_id.clone(),
-                kind: DataFrameKind::Chunk,
-                handle: handle.clone(),
+            self.send_reader_chunk(
+                &record,
+                &handle,
+                cancellation,
                 offset,
-                payload: buffer[..read].to_vec(),
-                reset_status: None,
-            };
-            tokio::select! {
-                biased;
-                changed = cancellation.changed() => {
-                    let _ = changed;
-                    return Err(DataResetStatus::Cancelled);
-                }
-                result = self.send(frame) => {
-                    if result.is_err() {
-                        return Err(DataResetStatus::Internal);
-                    }
-                }
-            }
+                buffer[..read].to_vec(),
+            )
+            .await?;
             hasher.update(&buffer[..read]);
             offset += read as u64;
-            let mut reader = record.lock().await;
-            reader.produced = offset;
-            reader.last_progress = Instant::now();
         }
         if let Err(error) = self.wait_reader_credit(&record, cancellation, true).await {
             return Err(reset_status(error));
@@ -960,6 +1054,111 @@ impl TransferRegistry {
         }
     }
 
+    fn reader_chunk_size(&self, handle: &str) -> usize {
+        self.inner
+            .max_frame_bytes
+            .saturating_sub(
+                crate::eip::EIP_DATA_FRAME_HEADER_BYTES
+                    + handle.len()
+                    + self.inner.session_id.len(),
+            )
+            .clamp(1, 64 * 1024)
+    }
+
+    async fn send_reader_chunk(
+        &self,
+        record: &Mutex<ReaderRecord>,
+        handle: &str,
+        cancellation: &mut watch::Receiver<bool>,
+        offset: u64,
+        payload: Vec<u8>,
+    ) -> Result<(), DataResetStatus> {
+        let end = offset + payload.len() as u64;
+        // Reserve before publication: credit may return before send completes.
+        record.lock().await.outstanding.push_back(end);
+        let frame = DataFrame {
+            session_id: self.inner.session_id.clone(),
+            kind: DataFrameKind::Chunk,
+            handle: handle.to_owned(),
+            offset,
+            payload,
+            reset_status: None,
+        };
+        tokio::select! {
+            biased;
+            _ = cancellation.changed() => return Err(DataResetStatus::Cancelled),
+            result = self.send(frame) => result.map_err(|_| DataResetStatus::Internal)?,
+        }
+        let mut reader = record.lock().await;
+        reader.produced = end;
+        reader.last_progress = Instant::now();
+        Ok(())
+    }
+
+    async fn produce_screen_stream(
+        &self,
+        record: &Arc<Mutex<ReaderRecord>>,
+        mut source: ScreenSource,
+        handle: &str,
+        cancellation: &mut watch::Receiver<bool>,
+    ) -> Result<(), DataResetStatus> {
+        let mut sequence = 1u64;
+        let mut offset = 0;
+        let mut next_capture = tokio::time::Instant::now();
+        let interval = source.capture.interval;
+        let chunk_size = self.reader_chunk_size(handle);
+        loop {
+            // A slow recipient holds credit on the last frame. Start the next
+            // capture only after it drains; skipped ticks do not accumulate.
+            self.wait_reader_credit(record, cancellation, true)
+                .await
+                .map_err(reset_status)?;
+            tokio::select! {
+                biased;
+                _ = cancellation.changed() => return Err(DataResetStatus::Cancelled),
+                () = tokio::time::sleep_until(next_capture) => {},
+            }
+            next_capture = tokio::time::Instant::now() + interval;
+            // Join the in-flight native call on teardown so its capture buffers
+            // and permits cannot outlive the transfer's cancellation barrier.
+            let (returned, frame) = tokio::task::spawn_blocking(move || {
+                let frame = source.capture.capture(sequence);
+                (source, frame)
+            })
+            .await
+            .map_err(|_| DataResetStatus::Internal)?;
+            source = returned;
+            // Check cancellation and expiry again before publishing any bytes.
+            self.wait_reader_credit(record, cancellation, false)
+                .await
+                .map_err(reset_status)?;
+            let Some(frame) = frame.map_err(|_| DataResetStatus::Source)? else {
+                continue;
+            };
+            let size = frame.header.len() + frame.jpeg.len();
+            if size as u64 > self.inner.max_transfer_bytes {
+                return Err(DataResetStatus::Limit);
+            }
+            let mut bytes = Read::chain(frame.header.as_slice(), frame.jpeg.as_slice());
+            let mut remaining = size;
+            while remaining > 0 {
+                self.wait_reader_credit(record, cancellation, false)
+                    .await
+                    .map_err(reset_status)?;
+                let mut chunk = vec![0; remaining.min(chunk_size)];
+                bytes
+                    .read_exact(&mut chunk)
+                    .map_err(|_| DataResetStatus::Internal)?;
+                let len = chunk.len();
+                self.send_reader_chunk(record, handle, cancellation, offset, chunk)
+                    .await?;
+                remaining -= len;
+                offset += len as u64;
+            }
+            sequence += 1;
+        }
+    }
+
     async fn wait_reader_credit(
         &self,
         record: &Arc<Mutex<ReaderRecord>>,
@@ -971,7 +1170,7 @@ impl TransferRegistry {
             if *cancellation.borrow() || reader.phase != ReaderPhase::Streaming {
                 return Err(TransferError::Cancelled);
             }
-            if expired(reader.expires_at, reader.last_progress, self.inner.idle_ttl) {
+            if reader.expired(self.inner.idle_ttl) {
                 return Err(TransferError::Expired);
             }
             let blocked = if drained {
@@ -1296,11 +1495,7 @@ impl TransferRegistry {
                         };
                         if matches!(reader.phase, ReaderPhase::Closed | ReaderPhase::Reset) {
                             Some(reader.handle.clone())
-                        } else if !expired(
-                            reader.expires_at,
-                            reader.last_progress,
-                            self.inner.idle_ttl,
-                        ) {
+                        } else if !reader.expired(self.inner.idle_ttl) {
                             None
                         } else {
                             reader.cancellation.send_replace(true);

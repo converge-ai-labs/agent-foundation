@@ -263,6 +263,16 @@ impl Backend {
         max_dimension: u32,
         zoom: Option<(&Basis, &ComputerRegion)>,
     ) -> Result<Capture, EIPError> {
+        let (image, geometry) = self.capture_raw(target)?;
+        encode_capture(image, geometry, max_dimension, zoom)
+    }
+    pub(super) fn screen_geometry(&self, target: Option<&str>) -> Result<Geometry, EIPError> {
+        self.desktop()?.select(target)
+    }
+    pub(super) fn capture_raw(
+        &self,
+        target: Option<&str>,
+    ) -> Result<(DynamicImage, Geometry), EIPError> {
         let desktop = self.desktop()?;
         let geometry = desktop.select(target)?;
         let width = geometry.width as u16;
@@ -321,7 +331,7 @@ impl Backend {
                 "display layout changed during capture",
             ));
         }
-        encode_capture(DynamicImage::ImageRgb8(rgb), geometry, max_dimension, zoom)
+        Ok((DynamicImage::ImageRgb8(rgb), geometry))
     }
     pub(super) fn execute(
         &self,

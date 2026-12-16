@@ -418,9 +418,16 @@ impl Daemon {
         if let (Some(request), Some(session)) = (&request, &session) {
             let lane = match request.method.as_str() {
                 "session.keepalive" => Some(&session.keepalive_capacity),
-                "session.attach" | "session.detach" | "session.close" | "operation.cancel"
-                | "process.kill" | "process.release" | "output.release" | "file.abort_writer"
-                | "file.close_reader" => Some(&session.cleanup_capacity),
+                "session.attach"
+                | "session.detach"
+                | "session.close"
+                | "operation.cancel"
+                | "process.kill"
+                | "process.release"
+                | "output.release"
+                | "file.abort_writer"
+                | "file.close_reader"
+                | "computer.close_screen_stream" => Some(&session.cleanup_capacity),
                 _ => None,
             };
             if let Some(lane) = lane {
@@ -573,12 +580,24 @@ impl Daemon {
         }
     }
 
+    pub(crate) fn subscribe_transfer_route(
+        &self,
+        carrier: &Carrier,
+        id: &str,
+    ) -> Result<watch::Receiver<()>, TransferError> {
+        let session = self.lookup(id).map_err(|_| TransferError::Protocol)?;
+        let changed = session.transfer_route_changed.subscribe();
+        self.validate_data_session(carrier, id)?;
+        Ok(changed)
+    }
+
     pub(crate) fn fail_data_session(&self, carrier: &Carrier, id: &str) {
         if let Ok(session) = self.lookup(id) {
             let mut state = session.session.state();
             if state.owner == Some(carrier.id) {
                 state.lifecycle = SessionState::Closed;
                 session.closed.send_replace(true);
+                session.transfer_route_changed.send_replace(());
                 session.operations.begin_drain();
                 session.transfers.begin_session_close();
             }
@@ -840,6 +859,7 @@ impl Daemon {
                 | "shell.exec"
                 | "file.open_reader"
                 | "file.open_writer"
+                | "computer.open_screen_stream"
         ) {
             let pressure = self
                 .sessions()
@@ -1251,6 +1271,7 @@ pub(crate) struct Session {
     keepalive_capacity: Arc<Semaphore>,
     cleanup_capacity: Arc<Semaphore>,
     closed: watch::Sender<bool>,
+    transfer_route_changed: watch::Sender<()>,
     session: SessionAdmission,
     max_operation_duration: Duration,
     history_ttl: Duration,
@@ -1263,7 +1284,9 @@ pub(crate) struct Session {
 
 impl Session {
     // The caller holds cleanup until ownership and the route are consistent.
+    #[allow(clippy::result_large_err, reason = "generated EIP error contract")]
     async fn detach_route(&self) -> Result<(), EIPError> {
+        self.transfer_route_changed.send_replace(());
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Some(remote) = &self.remote {
             remote.client.detach().await.map_err(|_| {
@@ -1414,6 +1437,7 @@ impl Session {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             remote: None,
             closed,
+            transfer_route_changed: watch::channel(()).0,
             descriptor,
             filesystem: daemon.filesystem.for_session(),
             cleanup: tokio::sync::Mutex::new(()),
@@ -1504,6 +1528,7 @@ impl Session {
         };
         self.session.close();
         self.closed.send_replace(true);
+        self.transfer_route_changed.send_replace(());
         self.operations.begin_drain();
         self.transfers.begin_session_close();
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -2429,6 +2454,18 @@ impl EipSessionHandler for Session {
         params: eip::ComputerObserveParams,
     ) -> Result<eip::ComputerObserveResult, EIPError> {
         self.observe_computer(params).await
+    }
+    async fn computer_open_screen_stream(
+        &self,
+        params: eip::ComputerOpenScreenStreamParams,
+    ) -> Result<eip::ComputerOpenScreenStreamResult, EIPError> {
+        self.open_screen_stream(params).await
+    }
+    async fn computer_close_screen_stream(
+        &self,
+        params: eip::ComputerCloseScreenStreamParams,
+    ) -> Result<eip::ComputerCloseScreenStreamResult, EIPError> {
+        self.close_screen_stream(params).await
     }
     async fn computer_zoom(
         &self,
@@ -6423,16 +6460,13 @@ mod tests {
         );
         config.computer_use = true;
         let methods = super::session_methods(&config);
-        assert_eq!(
-            methods.iter().any(|m| m == "computer.observe"),
-            cfg!(feature = "desktop")
-                && cfg!(any(
-                    target_os = "macos",
-                    target_os = "linux",
-                    target_os = "windows"
-                ))
-        );
-        for method in ["computer.read_clipboard", "computer.write_clipboard"] {
+        for method in [
+            "computer.observe",
+            "computer.open_screen_stream",
+            "computer.close_screen_stream",
+            "computer.read_clipboard",
+            "computer.write_clipboard",
+        ] {
             assert_eq!(
                 methods.iter().any(|m| m == method),
                 cfg!(feature = "desktop")

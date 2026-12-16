@@ -12,7 +12,7 @@ class ControlFrame:
 
 
 EIPTransportFrame = ControlFrame | DataFrame
-type TransferDirection = Literal["read", "write"]
+type TransferDirection = Literal["read", "write", "screen"]
 
 
 @runtime_checkable
