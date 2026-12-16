@@ -248,19 +248,31 @@ async def test_composer_reviews_durable_schedule_and_preserves_authority(
         "view", {"file_path": "/platform-skills/platform-operations/references/schedules.md"}, call_id="guide"
     )
     scripted_model.call(
-        "preview_schedule",
-        {"schedule": body["schedule"], "after": datetime.now(UTC).isoformat(), "count": 1},
+        "call_tool",
+        {
+            "group": "schedules",
+            "tool": "preview_schedule",
+            "arguments": {
+                "schedule": body["schedule"],
+                "after": datetime.now(UTC).isoformat(),
+                "count": 1,
+            },
+        },
         call_id="preview",
     )
     scripted_model.call(
-        "create_schedule",
+        "call_tool",
         {
-            "idempotency_key": "reviewed-schedule",
-            "name": body["name"],
-            "instructions": "Report today",
-            "agent_id": target["id"],
-            "schedule": body["schedule"],
-            "state": "enabled",
+            "group": "schedules",
+            "tool": "create_schedule",
+            "arguments": {
+                "idempotency_key": "reviewed-schedule",
+                "name": body["name"],
+                "instructions": "Report today",
+                "agent_id": target["id"],
+                "schedule": body["schedule"],
+                "state": "enabled",
+            },
         },
         call_id="create",
     )
@@ -282,9 +294,11 @@ async def test_composer_reviews_durable_schedule_and_preserves_authority(
         async with transaction(service.runtime.storage) as session:
             await set_role(session, service, "admin")
         scripted_model.say("Schedule saved")
+        [approval] = run["pending"]["approvals"]
+        assert approval["tool_name"] == "create_schedule"
         resumed = await service.client.post(
             f"/api/v1/runs/{run['id']}/resume",
-            json={"approvals": {"create": {"action": "approve"}}, "calls": {}},
+            json={"approvals": {approval["tool_call_id"]: {"action": "approve"}}, "calls": {}},
             headers=runs_kit.fresh_key(),
         )
         assert resumed.status_code == 201, resumed.text

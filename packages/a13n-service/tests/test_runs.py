@@ -14,6 +14,7 @@ from a13n_harness import state as state_module
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbox import OutboxRow
+from a13n_service.infra.platform import PLATFORM_GROUPS
 from a13n_service.resources.agents.routes import router as agents_router
 from a13n_service.resources.models.routes import router as models_router
 from a13n_service.resources.providers.routes import router as providers_router
@@ -743,21 +744,31 @@ async def test_the_agent_composer_creates_an_agent_once_approved(service, script
         async def custom() -> list[dict[str, Any]]:
             return (await service.client.get(agents, params={"source": "custom"})).json()["items"]
 
-        scripted_model.call("list_models", {}, call_id="call_find")
-        config = {"model": model, "instructions": "Greet people."}
+        scripted_model.call("list_tool_groups", {}, call_id="groups_1")
+        scripted_model.call("list_tool_groups", {"offset": 10}, call_id="groups_2")
+        for tool in ("list_agents", "create_agent"):
+            scripted_model.call(
+                "discover_tools", {"group": "agents", "query": tool, "limit": 1}, call_id=f"find_{tool}"
+            )
         scripted_model.call(
-            "create_agent",
-            {"name": "Greeter", **config},
-            call_id="call_create",
+            "call_tool",
+            {"group": "agents", "tool": "list_agents", "arguments": {"source": "builtin"}},
+            call_id="call_list",
+        )
+        config = {"name": "Greeter", "model": model, "instructions": "Greet people."}
+        scripted_model.call(
+            "call_tool", {"group": "agents", "tool": "create_agent", "arguments": config}, call_id="call_create"
         )
         started = await runs_kit.start_thread(service, composer, "make a greeter")
         await (await runs_kit.attempt(service, runtime=runtime))
         waiting = await runs_kit.sealed(service, started["run"]["id"])
         assert waiting["status"] == "waiting" and waiting["wait_reason"] == "approval", waiting
         assert await custom() == []
+        [approval] = waiting["pending"]["approvals"]
+        assert approval["tool_name"] == "create_agent" and approval["arguments"] == config
 
         scripted_model.say("Created the greeter")
-        approve = {"approvals": {"call_create": {"action": "approve"}}, "calls": {}}
+        approve = {"approvals": {approval["tool_call_id"]: {"action": "approve"}}, "calls": {}}
         resumed = await service.client.post(
             f"{service.api}/runs/{waiting['id']}/resume", json=approve, headers={"idempotency-key": "approve-1"}
         )
@@ -769,11 +780,24 @@ async def test_the_agent_composer_creates_an_agent_once_approved(service, script
         revision = f"{agents}/{greeter['id']}/revisions/{greeter['default_revision_id']}"
         # Created with the authority of the user whose message started the run.
         assert (await service.client.get(revision)).json()["created_by_id"] == service.tenant.principal_id
-        requests = [await scripted_model.request() for _ in range(3)]
-        found = [message for message in requests[1]["messages"] if message["role"] == "tool"]
-        assert model in found[0]["content"]
-        created = [message for message in requests[2]["messages"] if message["role"] == "tool"][-1]
-        result = json.loads(created["content"])
+        requests = [await scripted_model.request() for _ in range(7)]
+        initial = {tool["function"]["name"] for tool in requests[0]["tools"]}
+        assert len(requests[0]["tools"]) <= 20
+        assert {"list_tool_groups", "discover_tools", "call_tool", "configure_provider"} <= initial
+        assert not {"list_agents", "create_agent"} & initial
+        results = {
+            message["tool_call_id"]: json.loads(message["content"])
+            for message in requests[-1]["messages"]
+            if message["role"] == "tool"
+        }
+        assert results["groups_1"]["next_offset"] == 10 and results["groups_2"]["next_offset"] is None
+        groups = results["groups_1"]["groups"] + results["groups_2"]["groups"]
+        assert {group["group"] for group in groups} == set(PLATFORM_GROUPS) - {"execution_control"}
+        for tool in ("list_agents", "create_agent"):
+            [match] = results[f"find_{tool}"]["tools"]
+            assert (match["group"], match["tool"]) == ("agents", tool)
+        assert [agent["id"] for agent in results["call_list"]["items"]] == [composer["id"]]
+        result = results["call_create"]
         assert result["id"] == greeter["id"]
         assert result["default_revision_id"] == greeter["default_revision_id"]
 
@@ -835,15 +859,16 @@ async def test_the_agent_composer_reads_where_its_arguments_do_not_fit(
         composer = (await service.client.post(f"{service.api}/agent-composer")).json()
         config = {"model": "Bad Model", "instructions": "Greet people."}
         scripted_model.call(
-            "create_agent",
-            {"name": "Greeter", **config},
+            "call_tool",
+            {"group": "agents", "tool": "create_agent", "arguments": {"name": "Greeter", **config}},
             call_id="call_create",
         )
         started = await runs_kit.start_thread(service, composer, "make a greeter")
         await (await runs_kit.attempt(service, runtime=runtime))
         waiting = await runs_kit.sealed(service, started["run"]["id"])
         scripted_model.say("That model does not fit")
-        approve = {"approvals": {"call_create": {"action": "approve"}}, "calls": {}}
+        [approval] = waiting["pending"]["approvals"]
+        approve = {"approvals": {approval["tool_call_id"]: {"action": "approve"}}, "calls": {}}
         resumed = await service.client.post(
             f"{service.api}/runs/{waiting['id']}/resume", json=approve, headers={"idempotency-key": "approve-1"}
         )
@@ -881,8 +906,8 @@ async def test_the_agent_composer_reads_the_revision_it_starts_from(service, scr
 
         older = {"agent_id": target["id"], "revision_id": target["default_revision_id"], "section": "instructions"}
         scripted_model.call(
-            "get_agent_revision",
-            older,
+            "call_tool",
+            {"group": "agents", "tool": "get_agent_revision", "arguments": older},
             call_id="call_read",
         )
         scripted_model.say("Read it")

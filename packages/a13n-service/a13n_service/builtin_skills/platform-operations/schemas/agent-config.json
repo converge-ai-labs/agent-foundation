@@ -2072,6 +2072,14 @@
           "title": "Platform",
           "type": "boolean"
         },
+        "platform_groups": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlatformGroup"
+          },
+          "title": "Platform Groups",
+          "type": "array"
+        },
         "plugins": {
           "default": [],
           "items": {

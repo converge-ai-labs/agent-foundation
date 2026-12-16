@@ -155,6 +155,37 @@ def test_public_pending_preserves_approval_details_without_exposing_call_metadat
     assert native.metadata["review"]["internal"] == {"retained": True}
 
 
+@pytest.mark.parametrize("encoding", ["object", "json", "unrelated"])
+@pytest.mark.parametrize("source", ["service-platform", "con_third_party"])
+def test_pending_approval_projects_the_proxy_target_without_changing_the_checkpoint(encoding, source):
+    import json
+
+    from a13n_harness import DeferredToolCall, DeferredToolRequests
+    from a13n_harness.tools.identity import source_tool_id
+    from a13n_service.runs.deferred import dump, load, pending
+    from pydantic_ai.messages import ToolCallPart
+
+    arguments = {"body": {"name": "Research"}}
+    name = "create_environment_template"
+    canonical = "environment_utemplates__create_environment_template"
+    call = {"group": "environment_templates", "tool": name, "arguments": arguments}
+    args = json.dumps(call) if encoding == "json" else {**call, "group": "other"} if encoding == "unrelated" else call
+    requests = DeferredToolRequests(
+        approvals=[
+            DeferredToolCall(
+                ToolCallPart("call_tool", args, "model"),
+                ToolCallPart(canonical, arguments, "target"),
+                source_tool_id(source, name, kind="mcp"),
+            )
+        ]
+    )
+    checkpoint = dump(requests)
+    [approval] = pending(requests).approvals
+    assert approval.tool_name == (name if source == "service-platform" and encoding != "unrelated" else canonical)
+    assert approval.tool_call_id == "target" and approval.arguments == arguments
+    assert dump(requests) == checkpoint and load(checkpoint) == requests
+
+
 @pytest.mark.parametrize("source", ["user", "steering", "context", "recovery", "async_subagent", "background_process"])
 @pytest.mark.parametrize("length", [20, 80000, 300000])
 def test_source_typed_input_folds_to_authored_message_or_generated_observation(source, length):

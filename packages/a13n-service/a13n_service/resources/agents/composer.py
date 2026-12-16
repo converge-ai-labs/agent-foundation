@@ -17,8 +17,13 @@ from a13n_service.infra.db import Storage
 from a13n_service.infra.platform import PLATFORM_GROUPS
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents.configuration_tools import configuration_tools
-from a13n_service.resources.agents.schemas import Agent, AgentConfig
-from a13n_service.resources.agents.toolsets import ToolSelection, ToolsetSelection, default_toolsets
+from a13n_service.resources.agents.schemas import Agent, AgentConfig, ToolSearch
+from a13n_service.resources.agents.toolsets import (
+    AutomaticToolSearch,
+    ToolSelection,
+    ToolsetSelection,
+    default_toolsets,
+)
 from a13n_service.settings import DEFAULT_MAX_AGENT_SKILLS
 from a13n_service.tenancy.authorize import Principal
 
@@ -76,6 +81,7 @@ def configuration(model: str) -> AgentConfig:
             "memory": ToolsetSelection(enabled=False),
             **{group: ToolsetSelection(enabled=group != "execution_control") for group in PLATFORM_GROUPS},
         },
+        tool_search=ToolSearch(automatic=AutomaticToolSearch()),
         builtin_skills=frozenset({"platform-operations"}),
         user_questions=True,
         client_tools=(provider_tool(), *configuration_tools()),

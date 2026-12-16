@@ -12,6 +12,8 @@ import { useTranslation } from "react-i18next";
 import { FieldHelp } from "../../../shared/forms";
 import {
   groupHasSource,
+  MAX_CUSTOM_TOOL_GROUPS,
+  setGroupSource,
   type SearchGroup,
   type SearchSource,
 } from "../tool-search";
@@ -57,7 +59,7 @@ export function ToolSearchGroups({
             type="button"
             variant="outline"
             size="sm"
-            disabled={groups.length >= 128}
+            disabled={groups.length >= MAX_CUSTOM_TOOL_GROUPS}
             onClick={() => {
               let name = "tools";
               for (
@@ -183,15 +185,12 @@ export function ToolSearchGroups({
                         onCheckedChange={(checked) =>
                           update(
                             index,
-                            source.kind === "platform"
-                              ? { platform: checked === true }
-                              : {
-                                  [source.kind]: checked
-                                    ? [...(group[source.kind] ?? []), source.id]
-                                    : (group[source.kind] ?? []).filter(
-                                        (id) => id !== source.id,
-                                      ),
-                                },
+                            setGroupSource(
+                              group,
+                              source,
+                              checked === true,
+                              sources,
+                            ),
                           )
                         }
                       />

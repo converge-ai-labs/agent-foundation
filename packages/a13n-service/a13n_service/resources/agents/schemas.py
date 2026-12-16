@@ -31,7 +31,7 @@ from pydantic_ai.usage import UsageLimits
 from a13n_service.execution_policy import ExecutionOverride
 from a13n_service.infra.ids import Key, ObjectId
 from a13n_service.infra.labels import Labels
-from a13n_service.infra.platform import PLATFORM_TOOLS
+from a13n_service.infra.platform import PLATFORM_GROUPS, PLATFORM_TOOLS, PlatformGroup
 from a13n_service.infra.reads import UnavailableConfiguration
 from a13n_service.providers.model_settings import JsonSettings
 from a13n_service.resources.agents.tables import AgentSource, PresetKind
@@ -260,6 +260,7 @@ class ToolSearchGroup(_Frozen):
     connections: tuple[ObjectId, ...] = Field(default=(), max_length=128)
     plugins: tuple[BoundedKey, ...] = Field(default=(), max_length=128)
     platform: bool = False
+    platform_groups: tuple[PlatformGroup, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class ToolSearch(ToolSearchConfiguration):
@@ -275,11 +276,13 @@ class ToolSearch(ToolSearchConfiguration):
         owners: set[tuple[str, str]] = set()
         for name, group in self.groups.items():
             validate_group(name, group.description)
+            if group.platform and group.platform_groups:
+                raise ValueError(f"ToolSearch group {name!r} cannot combine platform with platform_groups")
             sources = [
                 *(("capability", source) for source in group.capabilities),
                 *(("connection", source) for source in group.connections),
                 *(("plugin", source) for source in group.plugins),
-                *([("platform", "platform")] if group.platform else []),
+                *(("platform", source) for source in (PLATFORM_GROUPS if group.platform else group.platform_groups)),
             ]
             for source in sources:
                 if source in owners:

@@ -18373,6 +18373,11 @@ export interface components {
        */
       platform?: boolean;
       /**
+       * Platform Groups
+       * @default []
+       */
+      platform_groups?: components["schemas"]["PlatformGroup"][];
+      /**
        * Plugins
        * @default []
        */

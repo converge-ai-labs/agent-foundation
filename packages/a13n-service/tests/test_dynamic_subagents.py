@@ -5,7 +5,7 @@ import asyncio
 import pytest
 from a13n_harness.capabilities import AsyncResumeRequest, SubagentOperatorContext
 from a13n_service.infra.db import short_session
-from a13n_service.resources.agents.schemas import AgentConfig, AgentOverride, apply_override
+from a13n_service.resources.agents.schemas import AgentConfig, AgentOverride, ToolSearch, apply_override
 from a13n_service.runs.attempts import AttemptControl
 from a13n_service.runs.claim import claim
 from a13n_service.runs.dynamic_subagents import Spawn
@@ -24,6 +24,31 @@ def test_unified_subagents_replace_the_whole_policy() -> None:
         AgentConfig.model_validate({"model": "parent", "subagent_mode": "async"})
     with pytest.raises(ValidationError):
         AgentConfig.model_validate({"model": "parent", "subagents": {"mode": "inline", "dynamic": {"enabled": True}}})
+
+
+@pytest.mark.anyio
+async def test_dynamic_child_keeps_only_selected_platform_group_membership(service, scripted_model, runs_kit):
+    await runs_kit.pause_sweeps(service)
+    parent = await runs_kit.create_agent(
+        service,
+        scripted_model,
+        subagents={"dynamic": {"enabled": True}},
+        toolsets={"agents": {"enabled": True}, "models": {"enabled": True}},
+        tool_search={"groups": {"platform": {"description": "Build", "platform_groups": ["agents", "models"]}}},
+    )
+    await runs_kit.start_thread(service, parent, "Parent task")
+    (lease,) = await claim(service.runtime, worker_id="parent", worker_build="test", limit=1)
+    spawned = await ChildRuns(service.runtime, lease, AttemptControl(), {}).spawn(
+        Spawn(name="research", instructions="Task role.", prompt="Child task", selection={"toolsets": ["models"]}),
+        "spawn-1",
+    )
+    child = await runs_kit.get_run(service, spawned.execution_id)
+    async with short_session(service.runtime.storage) as session:
+        thread = await session.get_one(ThreadRow, child["thread_id"])
+        config = AgentConfig.model_validate(thread.agent_snapshot["config"])
+    assert isinstance(config.tool_search, ToolSearch)
+    assert config.tool_search.groups["platform"].platform_groups == ("models",)
+    assert config.toolsets["models"].enabled and not config.toolsets["agents"].enabled
 
 
 @pytest.mark.anyio

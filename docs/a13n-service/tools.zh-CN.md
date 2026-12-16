@@ -21,7 +21,11 @@ Service 中的智能体通过**内置工具集**、**平台工具**以及**连�
 
 ## 平台工具
 
-在智能体配置的 **Advanced / Platform Features** 中按组启用平台工具（`agents`、`models`、`connections`、`skills`、`environment_templates`、`schedules`、`providers`、`execution`），让智能体在调用方工作区权限内查询或管理平台资源（读取默认自动放行，修改操作默认请求审批）。
+在智能体配置的 **工具 → 平台工具** 中按组启用平台工具（`agents`、`models`、`connections`、`skills`、`environment_templates`、`schedules`、`providers`、`execution`），让智能体在调用方工作区权限内查询或管理平台资源（读取默认自动放行，修改操作默认请求审批）。
+
+在**高级 → 工具提供方式**中，**平台工具**统一控制所选平台工具集的发现方式。选择**按需发现工具 → 按来源自动分组**后，每个包含可用工具的工具集对应一个发现组。用**自定义分组**可以把智能体、模型等相关工具集合并到一组。通过 API 配置时，在 `tool_search.groups.<name>.platform_groups` 中填写工具集键，例如 `["agents", "models"]`。
+
+内置的 Agent Composer 采用**按来源自动分组**，按需加载平台工具定义。已有工作区可将候选 Composer 修订版设为默认版本，以启用这项设置。
 
 ## 联网搜索与抓取
 

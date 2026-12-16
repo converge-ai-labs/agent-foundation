@@ -14,6 +14,10 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 pytestmark = pytest.mark.anyio
 
 
+def test_composer_defaults_to_automatic_proxy_discovery() -> None:
+    assert configuration("model").model_dump(mode="json", exclude_defaults=True)["tool_search"] == {"automatic": {}}
+
+
 @pytest.mark.parametrize(
     "name,arguments,result",
     [
