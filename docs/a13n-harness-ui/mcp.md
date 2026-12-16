@@ -39,16 +39,16 @@ Enable the server by adding `mcp_servers: [mcp-docs]` on an Agent (`agents/*.yam
 
 ## MCP field reference
 
-| Field                    | Purpose                                                                                                                                                                                       |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema_version`, `kind` | `"2"` and `mcp_server`                                                                                                                                                                        |
-| `id`, `name`             | Unique `mcp-` ID and display name                                                                                                                                                             |
-| `transport`              | Either `{url, init_timeout_seconds, headers, oauth}` (HTTPS, or loopback HTTP without headers) or `{command, arguments, environment}` (launched on Host)                                      |
-| `tools`                  | `null`/omitted (all tools), `[]` (no tools), or `[exact_name, ...]` allowlist                                                                                                                 |
-| `object_ref_tools`       | Optional list/patterns of tools opted into [Object Reference Transport](../a13n-harness/capabilities.md#object-reference-transport)                                                           |
-| `expose_roots`           | Share the Thread’s saved local roots. Defaults to `true` for stdio and `false` for HTTP.                                                                                                      |
-| `on_error`               | Startup failure handling (`fail` or `skip` where supported)                                                                                                                                   |
-| `authority`              | How to apply server instructions: `operator` (default, system instructions for direct connections), `user` (user context), or `none` (reference data). Serialized resources omit the default. |
+| Field                    | Purpose                                                                                                                                                                                         |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema_version`, `kind` | `"2"` and `mcp_server`                                                                                                                                                                          |
+| `id`, `name`             | Unique `mcp-` ID and display name                                                                                                                                                               |
+| `transport`              | Either `{url, init_timeout_seconds, headers, oauth}` (HTTPS, or loopback HTTP without headers) or `{command, arguments, environment}` (launched on Host)                                        |
+| `tools`                  | `null`/omitted (all tools), `[]` (no tools), or `[exact_name, ...]` allowlist                                                                                                                   |
+| `object_ref_tools`       | Optional list/patterns of tools opted into [Object Reference Transport](../a13n-harness/capabilities.md#object-reference-transport)                                                             |
+| `expose_roots`           | Share the Thread’s saved local roots. Defaults to `true` for stdio and `false` for HTTP.                                                                                                        |
+| `on_error`               | Startup failure handling (`fail` or `skip` where supported)                                                                                                                                     |
+| `authority`              | How to apply server instructions: `operator` (default, system instructions for direct connections), `user` (user context), or `none` (reference data). Serialized resources omit the default.   |
 | `tool_prefix`            | Model-visible tool namespace: omitted/`true` derives a prefix from the server ID (default), `false`/`null` keeps server-native names, or a string sets an explicit prefix such as `openviking`. |
 
 Set `authority` on the resource or inside a named `mcpServers` entry. To edit an existing server in the WebUI, open **Settings → Connections**, select the server, and change **Server instructions → Apply as**. The editor keeps saved credentials hidden and leaves tool permissions unchanged.

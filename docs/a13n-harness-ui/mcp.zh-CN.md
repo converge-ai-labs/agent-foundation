@@ -39,16 +39,16 @@ transport:
 
 ## MCP 字段参考
 
-| 字段                     | 用途                                                                                                                                   |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema_version`、`kind` | 固定为 `"2"` 与 `mcp_server`                                                                                                           |
-| `id`、`name`             | 唯一 `mcp-` 前缀 ID 与显示名称                                                                                                         |
-| `transport`              | `{url, init_timeout_seconds, headers, oauth}`（HTTPS 或无请求头的本机回环 HTTP）或 `{command, arguments, environment}`（在宿主机启动） |
-| `tools`                  | `null`/省略（允许全部工具，含后续新增）、`[]`（禁用全部）或 `[exact_name, ...]` 精确工具名白名单                                       |
-| `object_ref_tools`       | 启用[对象引用传输](../a13n-harness/capabilities.md#object-reference-transport)的工具名称或通配模式列表                                 |
-| `expose_roots`           | 共享 Thread 已保存的本地根目录。stdio 默认为 `true`，HTTP 默认为 `false`。                                                             |
-| `on_error`               | 启动失败策略（如 `fail` 或 `skip`）                                                                                                    |
-| `authority`              | 服务器指令的应用方式：`operator`（默认，直连时作为系统指令）、`user`（用户上下文）或 `none`（仅作参考数据）。保存资源时省略默认值。    |
+| 字段                     | 用途                                                                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `schema_version`、`kind` | 固定为 `"2"` 与 `mcp_server`                                                                                                               |
+| `id`、`name`             | 唯一 `mcp-` 前缀 ID 与显示名称                                                                                                             |
+| `transport`              | `{url, init_timeout_seconds, headers, oauth}`（HTTPS 或无请求头的本机回环 HTTP）或 `{command, arguments, environment}`（在宿主机启动）     |
+| `tools`                  | `null`/省略（允许全部工具，含后续新增）、`[]`（禁用全部）或 `[exact_name, ...]` 精确工具名白名单                                           |
+| `object_ref_tools`       | 启用[对象引用传输](../a13n-harness/capabilities.md#object-reference-transport)的工具名称或通配模式列表                                     |
+| `expose_roots`           | 共享 Thread 已保存的本地根目录。stdio 默认为 `true`，HTTP 默认为 `false`。                                                                 |
+| `on_error`               | 启动失败策略（如 `fail` 或 `skip`）                                                                                                        |
+| `authority`              | 服务器指令的应用方式：`operator`（默认，直连时作为系统指令）、`user`（用户上下文）或 `none`（仅作参考数据）。保存资源时省略默认值。        |
 | `tool_prefix`            | 模型可见工具命名空间：省略/`true` 时按服务器 ID 自动生成前缀（默认），`false`/`null` 保留服务器原名，字符串则指定前缀（如 `openviking`）。 |
 
 可在资源顶层或 `mcpServers` 的指定条目中设置 `authority`。在 WebUI 中编辑已有服务器时，打开 **设置 → 连接**，选择服务器，再修改 **服务器指令 → 应用方式**。编辑界面不会显示已保存的凭据，工具权限保持不变。
