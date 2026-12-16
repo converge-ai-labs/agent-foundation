@@ -157,6 +157,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/memory": "Memory",
   "/inbox": "Inbox",
   "/schedules": "Schedules",
+  "/computer": "Computer",
   "/drafts": "Drafts",
   "/usage": "Usage",
   "/archived": "Archived chats",

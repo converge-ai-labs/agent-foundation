@@ -20,24 +20,37 @@ def preview_available() -> bool:
 
 
 def session_available() -> bool:
-    import Quartz
+    try:
+        import Quartz
 
-    quartz = cast(Any, Quartz)
-    session = quartz.CGSessionCopyCurrentDictionary()
-    return bool(session and session.get(quartz.kCGSessionOnConsoleKey) and not session.get("CGSSessionScreenIsLocked"))
+        quartz = cast(Any, Quartz)
+        session = quartz.CGSessionCopyCurrentDictionary()
+        return bool(
+            session and session.get(quartz.kCGSessionOnConsoleKey) and not session.get("CGSSessionScreenIsLocked")
+        )
+    except (ImportError, OSError):
+        return False
 
 
 async def open_capture_settings() -> None:
+    await _open_privacy_settings("ScreenCapture", "Screen Recording")
+
+
+async def open_accessibility_settings() -> None:
+    await _open_privacy_settings("Accessibility", "Accessibility")
+
+
+async def _open_privacy_settings(pane: str, label: str) -> None:
     process = await asyncio.create_subprocess_exec(
         "/usr/bin/open",
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        f"x-apple.systempreferences:com.apple.preference.security?Privacy_{pane}",
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
         async with asyncio.timeout(5):
             if await process.wait():
-                raise OSError("Could not open Screen Recording settings")
+                raise OSError(f"Could not open {label} settings")
     finally:
         if process.returncode is None:
             process.kill()

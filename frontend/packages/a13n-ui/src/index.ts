@@ -84,3 +84,4 @@ export {
 } from "./patterns/quantity-input";
 
 export * from "./patterns/browser-display";
+export * from "./patterns/desktop-overlay";

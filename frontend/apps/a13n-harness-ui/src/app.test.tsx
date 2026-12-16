@@ -132,6 +132,15 @@ function fixture(request: Request): Response | Promise<Response> {
       shared_with_cli: false,
     });
   if (path === "/api/status") return json(status);
+  if (path === "/api/computer")
+    return json({
+      thread_id: "thread_computer",
+      has_thread: false,
+      active: false,
+      configuration: { enabled: false },
+      models: [],
+      native_overlay_available: false,
+    });
   if (path === "/api/schedules/summary")
     return json({
       attention_count: 0,

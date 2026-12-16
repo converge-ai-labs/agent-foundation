@@ -88,6 +88,7 @@ class MemoryScope:
         guides = {
             "global": "Shared by every conversation using this configuration. Keep only cross-project preferences and facts.",
             "project": "Shared by conversations in this Project. Keep project decisions, conventions and stable facts here.",
+            "computer": "Private to Live Computer. Keep durable workspace facts and collaboration preferences.",
             "bot": (
                 "Private to Bot. Keep a concise workspace map and durable Project understanding. "
                 "Record Project IDs, source references and uncertainty; verify current resources before acting. "

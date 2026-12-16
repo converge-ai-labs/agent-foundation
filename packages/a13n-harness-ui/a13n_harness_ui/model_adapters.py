@@ -85,6 +85,8 @@ class PydanticAiModelAdapter:
     ) -> NormalizedModelConfiguration:
         """Validate behavior without resolving credentials or constructing a native Model."""
 
+        if route.startswith("google-gemini:"):
+            route = "google:" + route.removeprefix("google-gemini:")
         if not _MODEL_ROUTE.fullmatch(route) or route.partition(":")[0] not in _SUPPORTED_PROVIDERS:
             raise CompositionError(
                 "The Model route is not supported by Harness UI.",

@@ -760,6 +760,10 @@ export class FocusDisplay {
         this.blocks.set(key, { ...block, stopped: true, progress: undefined });
     }
   }
+  applyDisplayItems(items: readonly DisplayItem[]): DisplayBlock[] {
+    for (const item of items) this.displayItem(item);
+    return [...this.blocks.values()];
+  }
   private displayItem(item: DisplayItem) {
     const content = item.content;
     const metadata = object(content.metadata) ? content.metadata : undefined;

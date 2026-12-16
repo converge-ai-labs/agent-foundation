@@ -148,7 +148,11 @@ export function useLiveWorkbench(
           refresh((query) => query.queryKey[0] === "bot");
         if (!event || event.kind === "configuration") {
           results?.invalidate();
-          refresh((query) => query.queryKey[0] === "connectors");
+          refresh((query) =>
+            ["connectors", "computer", "envd-runtime"].includes(
+              String(query.queryKey[0]),
+            ),
+          );
         }
         if (
           !event ||

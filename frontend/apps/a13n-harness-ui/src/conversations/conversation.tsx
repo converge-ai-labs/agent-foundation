@@ -266,6 +266,7 @@ function ConversationContent({
     revision: string;
     completionVersion: number;
     messages: PublishedMessage[];
+    liveBlocks?: DisplayBlock[];
     history?: {
       revision: unknown;
       hasEarlier: boolean;
@@ -307,10 +308,13 @@ function ConversationContent({
   );
   const isBot = threadId === BOT_THREAD_ID;
   const links = useThreadLinks(
-    guest || isBot || !detail.data || readOnly ? undefined : threadId,
+    guest || publication || !detail.data || readOnly ? undefined : threadId,
   );
   const canCompose =
-    !isBot && !readOnly && (!guest || guest.grant.permission === "prompt");
+    !publication &&
+    !isBot &&
+    !readOnly &&
+    (!guest || guest.grant.permission === "prompt");
   const isCoordinator = detail.data?.thread.role === "coordinator";
   const ownerId = detail.data?.thread.coordinator_thread_id;
   const accessibleOwner =
@@ -439,7 +443,7 @@ function ConversationContent({
     connection,
     reconnections,
     reset: resetFocus,
-  } = useLiveThreadControl(threadId);
+  } = useLiveThreadControl(publication?.liveBlocks ? "" : threadId);
   const [showAvailable, setShowAvailable] = useState(false);
   const pageReady = useInitialReady(
     publication?.ready ||
@@ -765,6 +769,23 @@ function ConversationContent({
     previousLocalInput.current = latestLocalInput;
   }, [latestLocalInput, scrollToLatest]);
   const continuation = history.data?.pages[0]?.continuation_id;
+  const publishedBlocks = useMemo(() => {
+    if (!publication?.liveBlocks) return undefined;
+    const savedIds = new Set<string>();
+    const savedCalls = new Set<string>();
+    for (const entry of entries) {
+      for (const part of entry.parts) {
+        if (part.display_id) savedIds.add(part.display_id);
+        if (part.kind === "tool_result" && part.tool_call_id)
+          savedCalls.add(part.tool_call_id);
+      }
+    }
+    return publication.liveBlocks.filter(
+      (block) =>
+        !savedIds.has(block.id) &&
+        !(block.toolCallId && savedCalls.has(block.toolCallId)),
+    );
+  }, [entries, publication?.liveBlocks]);
   const lastTurn = turns.at(-1);
   const completionVersion =
     publication?.completionVersion ??
@@ -1625,7 +1646,7 @@ function ConversationContent({
       }
     : undefined;
   const renderWorkInspector =
-    !readOnly && detail.data
+    !publication?.liveBlocks && !readOnly && detail.data
       ? (identity?: ReactNode) => (
           <WorkInspector
             composerIdentity={identity}
@@ -1763,6 +1784,7 @@ function ConversationContent({
                     onRewound={rewindConversation}
                     enabled={
                       !!thread &&
+                      !publication &&
                       !isBot &&
                       !guest &&
                       !readOnly &&
@@ -1807,7 +1829,12 @@ function ConversationContent({
                             presentation === display &&
                             operation.run_id === presentation.runId
                           }
-                          blocks={showLive ? liveBlocks : []}
+                          blocks={
+                            hasLater
+                              ? []
+                              : (publishedBlocks ??
+                                (showLive ? liveBlocks : []))
+                          }
                           localInputs={hasLater ? [] : draft.localInputs}
                           turns={turns}
                           loadDetails

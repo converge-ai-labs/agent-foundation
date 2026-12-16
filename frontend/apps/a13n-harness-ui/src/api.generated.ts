@@ -1881,6 +1881,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/computer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Computer Status */
+        get: operations["computer_status_api_computer_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/computer/quick-model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Computer Model */
+        post: operations["add_computer_model_api_computer_quick_model_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/envd": {
         parameters: {
             query?: never;
@@ -1892,6 +1926,23 @@ export interface paths {
         get: operations["envd_runtime_status_api_envd_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/envd/macos-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Open Envd Macos Settings */
+        post: operations["open_envd_macos_settings_api_envd_macos_settings_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4458,14 +4509,14 @@ export interface components {
             /** Id */
             id: string;
         };
-        AgentSource: components["schemas"]["AppAgentSource"] | components["schemas"]["AgentResourceSource"] | components["schemas"]["AcpAgentSource"] | components["schemas"]["MarkdownSubagentSource"] | components["schemas"]["MemoryAgentSource"] | components["schemas"]["LiveAgentSource"] | components["schemas"]["BotAgentSource"] | components["schemas"]["DynamicAgentSource"];
+        AgentSource: components["schemas"]["AppAgentSource"] | components["schemas"]["AgentResourceSource"] | components["schemas"]["AcpAgentSource"] | components["schemas"]["MarkdownSubagentSource"] | components["schemas"]["MemoryAgentSource"] | components["schemas"]["LiveAgentSource"] | components["schemas"]["ComputerAgentSource"] | components["schemas"]["BotAgentSource"] | components["schemas"]["DynamicAgentSource"];
         /** AgentSourceView */
         AgentSourceView: {
             /**
              * Kind
              * @enum {string}
              */
-            kind: "agent" | "acp_agent" | "markdown" | "memory" | "live" | "bot" | "dynamic" | "app";
+            kind: "agent" | "acp_agent" | "markdown" | "memory" | "live" | "computer" | "bot" | "dynamic" | "app";
             /** Id */
             id: string;
         };
@@ -5653,7 +5704,7 @@ export interface components {
              * Source Kind
              * @enum {string}
              */
-            source_kind: "agent" | "markdown" | "memory" | "live" | "bot" | "dynamic" | "acp_agent" | "app";
+            source_kind: "agent" | "markdown" | "memory" | "live" | "computer" | "bot" | "dynamic" | "acp_agent" | "app";
             /** Source Id */
             source_id: string;
             /** Base Agent Id */
@@ -6126,6 +6177,127 @@ export interface components {
             reset_credits?: components["schemas"]["ResetCredits"] | null;
             /** Reset Unavailable */
             reset_unavailable?: string | null;
+        };
+        /**
+         * ComputerAgentSource
+         * @description Application-owned realtime desktop executor.
+         */
+        ComputerAgentSource: {
+            /**
+             * Kind
+             * @default computer
+             * @constant
+             */
+            kind?: "computer";
+            /**
+             * Id
+             * @default computer
+             * @constant
+             */
+            id?: "computer";
+        };
+        /**
+         * ComputerConfiguration
+         * @description Settings for the built-in Live Computer executor.
+         */
+        ComputerConfiguration: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled?: boolean;
+            model?: components["schemas"]["ResourceId"] | null;
+            /**
+             * Thinking
+             * @default low
+             * @enum {string}
+             */
+            thinking?: "minimal" | "low" | "medium" | "high";
+            /** Voice */
+            voice?: string | null;
+            /**
+             * Default Mode
+             * @default guide
+             * @enum {string}
+             */
+            default_mode?: "guide" | "control";
+            /**
+             * Files Enabled
+             * @default true
+             */
+            files_enabled?: boolean;
+            /**
+             * Shell Enabled
+             * @default true
+             */
+            shell_enabled?: boolean;
+            /**
+             * Native Overlay
+             * @default auto
+             * @enum {string}
+             */
+            native_overlay?: "auto" | "off";
+            /**
+             * Instructions
+             * @default
+             */
+            instructions?: string;
+        } & {
+            [key: string]: components["schemas"]["JsonValue"];
+        };
+        /** ComputerModelChoice */
+        ComputerModelChoice: {
+            id: components["schemas"]["ResourceId"];
+            /** Name */
+            name: string;
+            /** Route */
+            route: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "google" | "openai";
+        };
+        /** ComputerStatus */
+        ComputerStatus: {
+            /**
+             * Thread Id
+             * @default thread_computer
+             */
+            thread_id?: string;
+            /** Has Thread */
+            has_thread: boolean;
+            /** Active */
+            active: boolean;
+            configuration: components["schemas"]["ComputerConfiguration"];
+            /**
+             * Models
+             * @default []
+             */
+            models?: components["schemas"]["ComputerModelChoice"][];
+            /** Google Key Source */
+            google_key_source?: string | null;
+            /**
+             * Harness Available
+             * @default true
+             */
+            harness_available?: boolean;
+            /**
+             * Native Overlay Available
+             * @default false
+             */
+            native_overlay_available?: boolean;
+        };
+        /** ComputerTarget */
+        ComputerTarget: {
+            /** Target Id */
+            target_id: string;
+            /** Name */
+            name: string;
+            /** Width */
+            width: number;
+            /** Height */
+            height: number;
         };
         /** ConfigurationProvenance */
         ConfigurationProvenance: {
@@ -6977,6 +7149,16 @@ export interface components {
              * @default false
              */
             computer_use?: boolean;
+            /**
+             * Computer Use Allowed
+             * @default true
+             */
+            computer_use_allowed?: boolean;
+            /**
+             * Macos Settings
+             * @default false
+             */
+            macos_settings?: boolean;
             /** Configured Executable */
             configured_executable?: string | null;
             /**
@@ -6999,6 +7181,11 @@ export interface components {
              * @default []
              */
             readiness?: components["schemas"]["EnvironmentReadiness"][];
+            /**
+             * Desktop Targets
+             * @default []
+             */
+            desktop_targets?: components["schemas"]["ComputerTarget"][];
         };
         /**
          * EnvironmentAction
@@ -13898,6 +14085,20 @@ export interface components {
         SetupApplyRequest: {
             selection: components["schemas"]["SetupSelection"];
         };
+        /** ComputerQuickModelRequest */
+        ComputerQuickModelRequest: {
+            /** Api Key */
+            api_key?: string | null;
+            credential_ref?: components["schemas"]["ResourceId"] | null;
+        };
+        /** MacosSettingsRequest */
+        MacosSettingsRequest: {
+            /**
+             * Pane
+             * @enum {string}
+             */
+            pane: "screen_recording" | "accessibility";
+        };
         /** StartEnvdRequest */
         StartEnvdRequest: {
             /**
@@ -17985,6 +18186,50 @@ export interface operations {
             };
         };
     };
+    computer_status_api_computer_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComputerStatus"];
+                };
+            };
+        };
+    };
+    add_computer_model_api_computer_quick_model_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComputerQuickModelRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComputerModelChoice"];
+                };
+            };
+        };
+    };
     envd_runtime_status_api_envd_get: {
         parameters: {
             query?: never;
@@ -18002,6 +18247,28 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["EnvdStatus"];
                 };
+            };
+        };
+    };
+    open_envd_macos_settings_api_envd_macos_settings_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MacosSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

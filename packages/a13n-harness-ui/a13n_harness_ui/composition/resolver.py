@@ -140,8 +140,10 @@ class ThreadCompositionSelection:
         cls, thread_id: str, configuration: ResolvedThreadConfiguration
     ) -> ThreadCompositionSelection:
         source = configuration.agent_source
-        if source.kind == "memory":
-            raise CompositionError("Memory Threads have no interactive Agent selection.", code="thread_scope_invalid")
+        if source.kind in ("memory", "computer"):
+            raise CompositionError(
+                "This reserved Thread has no interactive Agent selection.", code="thread_scope_invalid"
+            )
         return cls(
             thread_id=thread_id,
             version=configuration.version,

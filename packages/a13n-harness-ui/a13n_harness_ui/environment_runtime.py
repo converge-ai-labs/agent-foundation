@@ -42,14 +42,23 @@ from a13n_harness.environment.providers import BoundEnvironment, EnvironmentRunt
 from a13n_harness.environment.session_recovery import EnvdSessionBorrower, EnvdSessionState
 from a13n_harness.providers.environment.definition import EnvironmentProviderDefinition
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
-from a13n_harness.providers.environment.local_envd.configuration import local_envd_path
+from a13n_harness.providers.environment.local_envd.configuration import (
+    LocalEnvdEnvironmentConfiguration,
+    local_envd_path,
+)
+from a13n_harness.providers.environment.local_envd.provider import LOCAL_ENVD
 from a13n_harness.providers.environment.local_envd.runtime import LocalEnvdProviderRuntime
 from anyio import CancelScope, fail_after, to_thread
 
 from a13n_harness_ui.builtin_guidance import instruction_reference_root
 from a13n_harness_ui.composition import ResolvedEnvironmentProfile, ResolvedRunComposition
 from a13n_harness_ui.composition.models import ResolvedEnvironmentBinding, ResolvedEnvironmentTarget
-from a13n_harness_ui.configuration.models import DeviceResource, HttpDeviceTransport, canonical_digest
+from a13n_harness_ui.configuration.models import (
+    ComputerConfiguration,
+    DeviceResource,
+    HttpDeviceTransport,
+    canonical_digest,
+)
 from a13n_harness_ui.devices import DeviceConnections
 from a13n_harness_ui.envd_runtime import EnvdRuntimeManager
 from a13n_harness_ui.envd_sessions import AdmittedSession, SessionBinding
@@ -136,6 +145,31 @@ class _PreparedMount:
     async def ensure_ready(self) -> EnvironmentConnector:
         # Project preparation and state publication already completed in this Host.
         return self.environment
+
+
+async def computer_workspace_mount(
+    envd: EnvdRuntimeManager,
+    profile: ResolvedEnvironmentProfile,
+    workspace: Path,
+    config: ComputerConfiguration,
+) -> EnvironmentMount:
+    runtime = await envd.runtime(profile=profile)
+    path = local_envd_path(workspace.resolve())
+    connector = LOCAL_ENVD.execution_connector(
+        LocalEnvdEnvironmentConfiguration(working_directory=path), runtime=runtime, environment_id="environment-desktop"
+    )
+    actions = COMPUTER_ACTIONS
+    if config.files_enabled:
+        actions |= FILE_ACTIONS
+    if config.shell_enabled:
+        actions |= frozenset(
+            action
+            for action in FILE_EXECUTION_ACTIONS
+            if action.value.startswith(("environment.process.", "environment.output."))
+        )
+    ceiling = EnvironmentPermissionSet(operations=actions)
+    source = _PreparedMount("environment-desktop", connector, ceiling, workspace.as_posix(), provider_root=path)
+    return EnvironmentMount(source=source, permission_ceiling=ceiling, mount_path=source.mount_path, provider_root=path)
 
 
 class EnvironmentSnapshotReconstructor:
