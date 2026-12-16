@@ -169,11 +169,12 @@ class _DynamicEnvironmentRunCapability(DynamicEnvironmentCapability):
         if self._environment is ctx.deps.environment:
             return projection
         selected = await self._environment.project_model_context(request)
+        excluded = {"a13n.environment-mounts", *(block.source_id for block in selected.blocks)}
         return replace(
             projection,
             blocks=(
                 *selected.blocks,
-                *(block for block in projection.blocks if block.source_id != "a13n.environment-mounts"),
+                *(block for block in projection.blocks if block.source_id not in excluded),
             ),
         )
 
@@ -187,7 +188,16 @@ class _DynamicEnvironmentRunCapability(DynamicEnvironmentCapability):
         await self._shell_toolset.close()
 
 
+def tool_environment(context: AgentContext) -> BoundEnvironment:
+    """Return the mount view used by the Run's Environment tools."""
+    capability = context._run_capability(DYNAMIC_ENVIRONMENT_CAPABILITY_ID)
+    if isinstance(capability, _DynamicEnvironmentRunCapability):
+        return capability._environment
+    return context.environment
+
+
 __all__ = [
     "DynamicEnvironmentCapability",
     "DynamicEnvironmentConfiguration",
+    "tool_environment",
 ]

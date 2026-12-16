@@ -307,7 +307,12 @@ async def _review_request(
     if description is not None and len(description) > 1024:
         description = description[:1024]
         omitted.append("description")
-    snapshot = ctx.deps.environment.snapshot
+    environment = ctx.deps.environment
+    if approval.tool_id.startswith("environment."):
+        from a13n_harness.environment.dynamic import tool_environment
+
+        environment = tool_environment(ctx.deps)
+    snapshot = environment.snapshot
     if len(snapshot.mounts) > 16:
         omitted.append("context.mounts")
     mounts: list[JsonValue] = []

@@ -549,11 +549,16 @@ for line in sys.stdin.buffer:
                 host = Path.cwd().parent / "host-guidance.txt"
                 assert session_call("fs/read_text_file", path=host.as_posix())["content"] == "Host guidance"
             assert "error" in callback("fs/read_text_file", sessionId=SESSION, path="/environment/build/source.txt")
-            shell = host_tool("shell_exec", {"command": "echo device-shell"})
+            target = {"alias": "build"} if ADDITIONAL else {}
+            root = next(flag.removeprefix("device-root=") for flag in FLAGS if flag.startswith("device-root="))
+            prefix = f"/environment/build{root}/" if ADDITIONAL else ""
+            shell = host_tool("shell_exec", {"command": "echo device-shell", **target})
             retained = "execution_id" in shell
             if retained:
                 shell = host_tool("tool_execution_wait", {"execution_id": shell["execution_id"], "timeout_seconds": 10})
-            large = host_tool("view", {"file_path": "large.txt", "max_line_length": 50000}, call_id="large-view")
+            large = host_tool(
+                "view", {"file_path": prefix + "large.txt", "max_line_length": 50000}, call_id="large-view"
+            )
             text(
                 json.dumps(
                     {
@@ -563,7 +568,7 @@ for line in sys.stdin.buffer:
                         "additional": additional,
                         "context": [block for block in blocks if "Current Environment mounts" in block],
                         "tools": sorted(entry["name"] for entry in mcp("tools/list")["tools"]),
-                        "remote": host_tool("view", {"file_path": "source.txt"}),
+                        "remote": host_tool("view", {"file_path": prefix + "source.txt"}),
                         "shell": shell,
                         "retained": retained,
                         "spill": large.get("disclosure", {}).get("output_file_path"),

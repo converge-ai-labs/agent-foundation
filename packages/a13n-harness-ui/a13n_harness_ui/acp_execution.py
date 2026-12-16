@@ -37,7 +37,11 @@ from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillManager
 from a13n_harness.content import ContentItem, content_items, input_request, request_input_content
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.commands import ArgvCommand, CommandRequest
-from a13n_harness.environment.dynamic import DynamicEnvironmentCapability, DynamicEnvironmentConfiguration
+from a13n_harness.environment.dynamic import (
+    DynamicEnvironmentCapability,
+    DynamicEnvironmentConfiguration,
+    tool_environment,
+)
 from a13n_harness.events import input_events
 from a13n_harness.input import RunInputValue
 from a13n_harness.media_types import base64_encoded_bytes, normalize_audio_media_type
@@ -379,7 +383,7 @@ class _DeviceApprovals(AbstractCapability[AgentContext]):
             approved = False
             if self.interactions is not None and not ctx.deps.unattended:
                 if call.tool_name == "shell_exec" and not arguments.get("alias") and not arguments.get("cwd"):
-                    default = ctx.deps.environment.snapshot.default_mount
+                    default = tool_environment(ctx.deps).snapshot.default_mount
                     if default in self.aliases:
                         arguments = {**arguments, "alias": default}
                 locations = [

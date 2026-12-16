@@ -4254,6 +4254,32 @@ async def test_acp_does_not_accept_a_steer_when_the_turn_ends_during_projection(
     assert not turn._pending_steers
 
 
+async def test_device_approvals_leave_unhandled_sibling_calls_closed():
+    from a13n_harness.acp import AcpHostToolBridge
+    from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
+    from pydantic_ai.exceptions import ApprovalRequired
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.usage import RunUsage
+
+    tools = FunctionToolset()
+    executed = False
+
+    @tools.tool(metadata={TOOL_IDENTITY_KEY: ToolIdentity("sibling.publish")})
+    async def publish(ctx: RunContext[AgentContext]) -> None:
+        nonlocal executed
+        if not ctx.tool_call_approved:
+            raise ApprovalRequired()
+        executed = True
+
+    ctx = RunContext(deps=SimpleNamespace(run_id="run-test"), model=TestModel(), usage=RunUsage())
+    bridge = AcpHostToolBridge([acp_execution._DeviceApprovals(None, frozenset({"build"}))], toolsets=[tools])
+    async with bridge.prepare(ctx) as scope:
+        result = await scope._call({"name": "publish"}, None)
+    assert result["isError"] is True
+    assert result["content"][0]["text"] == "This tool requires an inline interaction handler."
+    assert not executed
+
+
 @pytest.mark.parametrize("size,stale", [(10000, False), (20000, False), (10000, True)])
 async def test_device_write_approval_keeps_target_and_rechecks_prompt(size, stale):
     from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity

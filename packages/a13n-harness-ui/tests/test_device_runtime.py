@@ -734,6 +734,8 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
     approvals = []
 
     async def review(self, request, **kwargs):
+        assert [mount["name"] for mount in request.context["mounts"]] == ["build"]
+        assert request.context["default_mount"] == (None if mixed else "build")
         risk = "high" if "device-shell" in str(request.arguments) else "low"
         return ToolReviewResult(assessment=ToolReviewAssessment(risk=risk, reason="Fixture assessment"))
 
@@ -749,7 +751,9 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
     monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
     monkeypatch.setattr(AcpInputs, "permission", permission)
     monkeypatch.setenv("DEVICE_TOKEN", TOKEN)
-    config = _ui_peer_config(tmp_path, "option-defaults", "unique-session")
+    config = _ui_peer_config(
+        tmp_path, "option-defaults", "unique-session", f"device-root={device_path(tmp_path / 'remote')}"
+    )
     if mixed:
         config.write_text(config.read_text() + "tools:\n  execution: {mode: auto, foreground_wait_seconds: 0}\n")
     config.write_text(
@@ -790,7 +794,7 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
                         device_id=recipe.id, alias="build", working_directory=device_path(root)
                     ),
                 ),
-                default_environment="build",
+                default_environment="workspace" if mixed else "build",
             )
             catalog = await app.acp_agent_options(
                 "acp-fixture", defaults.project_id, AcpOptionPreviewChange(defaults=defaults)
