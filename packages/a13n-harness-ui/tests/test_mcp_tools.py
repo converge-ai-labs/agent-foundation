@@ -322,3 +322,133 @@ async def test_json_noop_preserves_bytes_and_changed_selection_normalizes_indent
         root, source, "mcp-one", McpToolSelection(resource_digest=settings.resource_digest, tools=[])
     )
     assert changed.content == json.dumps(json.loads(changed.content), indent=2) + "\n"
+
+
+async def test_prefixed_mcp_tools_coexist_with_same_named_local_tools():
+    from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
+    from a13n_harness_ui.composition.models import ResolvedMcpRecipe
+    from a13n_harness_ui.configuration.models import McpRemoteTransport
+    from a13n_harness_ui.mcp_adapters import HarnessUiMCP
+    from pydantic_ai import Tool
+    from pydantic_ai.capabilities import Capability
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+    from pydantic_ai.toolsets import FunctionToolset
+
+    server = FastMCP("Prefix collision")
+    mcp_calls: list[str] = []
+
+    @server.tool
+    async def write() -> str:
+        mcp_calls.append("write")
+        return "server-write"
+
+    @server.tool
+    async def forget() -> str:
+        mcp_calls.append("forget")
+        return "server-forget"
+
+    local_calls: list[str] = []
+
+    def local_write() -> str:
+        local_calls.append("write")
+        return "local-write"
+
+    def local_forget() -> str:
+        local_calls.append("forget")
+        return "local-forget"
+
+    commands = ["openviking_write", "write", "openviking_forget"]
+    seen_names: set[str] = set()
+    step = 0
+
+    async def model(messages, info):
+        nonlocal step
+        returns = [
+            part
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        if step == 0:
+            seen_names.update(tool.name for tool in info.function_tools)
+        if step < len(commands):
+            name = commands[step]
+            step += 1
+            yield {0: DeltaToolCall(name=name, json_args="{}", tool_call_id=f"call-{step}")}
+        else:
+            assert [str(part.content) for part in returns] == ["server-write", "local-write", "server-forget"]
+            yield "done"
+
+    async with _http_mcp(server) as url:
+        recipe = ResolvedMcpRecipe(
+            server_id="mcp-openviking",
+            transport=McpRemoteTransport(url=url),
+            tools=("write", "forget"),
+            tool_prefix="openviking",
+        )
+        frozen = ResolvedMcpRecipe.model_validate_json(recipe.model_dump_json())
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=model),
+            capabilities=(
+                HarnessUiMCP(frozen),
+                Capability(
+                    toolsets=[FunctionToolset([Tool(local_write, name="write"), Tool(local_forget, name="forget")])]
+                ),
+            ),
+        )
+        result = await executable.run("test", bindings=RunBindings.embedded())
+    assert result.output_or_raise() == "done"
+    assert {"openviking_write", "openviking_forget", "write", "forget"} <= seen_names
+    assert mcp_calls == ["write", "forget"]
+    assert local_calls == ["write"]
+
+
+async def test_prefixed_mcp_tool_keeps_original_permission_identity():
+    from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
+    from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
+    from a13n_harness_ui.composition.models import ResolvedMcpRecipe
+    from a13n_harness_ui.configuration.models import McpRemoteTransport
+    from a13n_harness_ui.mcp_adapters import HarnessUiMCP
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    server = FastMCP("Permission identity")
+    calls: list[str] = []
+
+    @server.tool
+    async def write() -> str:
+        calls.append("write")
+        return "written"
+
+    step = 0
+
+    async def model(messages, info):
+        nonlocal step
+        if step == 0:
+            assert "openviking_write" in {tool.name for tool in info.function_tools}
+            step += 1
+            yield {0: DeltaToolCall(name="openviking_write", json_args="{}", tool_call_id="denied")}
+        else:
+            yield "done"
+
+    async with _http_mcp(server) as url:
+        recipe = ResolvedMcpRecipe(
+            server_id="mcp-openviking",
+            transport=McpRemoteTransport(url=url),
+            tool_prefix="openviking",
+        )
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=model),
+            capabilities=(
+                ToolPermissionsCapability(ToolPermissions(rules={"mcp/mcp-openviking/write": "deny"})),
+                HarnessUiMCP(ResolvedMcpRecipe.model_validate_json(recipe.model_dump_json())),
+            ),
+        )
+        result = await executable.run("test", bindings=RunBindings.embedded())
+    assert result.output_or_raise() == "done"
+    assert calls == []

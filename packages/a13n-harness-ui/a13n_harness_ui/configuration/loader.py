@@ -613,6 +613,7 @@ def _normalize_mcp_resources(path: Path, content: bytes) -> tuple[McpServerResou
                 raise _error("configuration_resource_invalid", "MCP server entries must be named objects.", path)
             transport = dict(server)
             selected_tools = transport.pop("tools", None)
+            tool_prefix = transport.pop("tool_prefix", True)
             on_error = transport.pop("on_error", "skip")
             authority = transport.pop("authority", "operator")
             expose_roots = transport.pop("expose_roots", None)
@@ -636,6 +637,7 @@ def _normalize_mcp_resources(path: Path, content: bytes) -> tuple[McpServerResou
                     {
                         "schema_version": raw.get("schema_version", "1"),
                         "tools": selected_tools,
+                        "tool_prefix": tool_prefix,
                         "on_error": on_error,
                         "authority": authority,
                         "expose_roots": expose_roots,

@@ -49,6 +49,7 @@ transport:
 | `expose_roots`           | 共享 Thread 已保存的本地根目录。stdio 默认为 `true`，HTTP 默认为 `false`。                                                             |
 | `on_error`               | 启动失败策略（如 `fail` 或 `skip`）                                                                                                    |
 | `authority`              | 服务器指令的应用方式：`operator`（默认，直连时作为系统指令）、`user`（用户上下文）或 `none`（仅作参考数据）。保存资源时省略默认值。    |
+| `tool_prefix`            | 模型可见工具命名空间：省略/`true` 时按服务器 ID 自动生成前缀（默认），`false`/`null` 保留服务器原名，字符串则指定前缀（如 `openviking`）。 |
 
 可在资源顶层或 `mcpServers` 的指定条目中设置 `authority`。在 WebUI 中编辑已有服务器时，打开 **设置 → 连接**，选择服务器，再修改 **服务器指令 → 应用方式**。编辑界面不会显示已保存的凭据，工具权限保持不变。
 
@@ -59,6 +60,12 @@ MCP Roots 通过目录名和 `file://` URI 向服务器提供 Thread 已保存�
 ### 字面量与密钥引用
 
 在 `transport.headers` 与 `transport.environment` 中，请使用 `{env: VAR_NAME}` 或 `{credential_ref: key-id}`（或受支持的字符串环境变量插值）引用凭据，切勿将明文密钥写入 YAML。
+
+## 工具名称与前缀
+
+模型可见的 MCP 工具默认带服务器前缀，以避免与内置工具或其他服务器重名。例如 `mcp-openviking` 的原生 `write`、`find` 会暴露为 `openviking_write`、`openviking_find`；`mcp-lcu` 使用 `lcu_`。可显式配置 `tool_prefix: openviking` 指定前缀，配置 `tool_prefix: false` 保留原名；同一运行中选中的服务器前缀不能重复。
+
+资源的 `tools` 白名单与 `object_ref_tools` 始终匹配服务器原始工具名。权限规则也继续使用稳定身份 `mcp/<server-id>/<server-native-name>`，例如 `mcp/mcp-openviking/write`。智能体 `tools` 白名单与 ToolSearch 分组调用使用模型可见的前缀名称，例如 `openviking_write` 或 `knowledge__openviking_find`。升级前已冻结的配方保留原来的无前缀名称。
 
 ## OAuth 授权
 

@@ -545,6 +545,106 @@ async def test_mcp_instruction_authority_is_normalized_frozen_and_reconstructed(
     assert recipe.binding_key() == recipe.model_copy(update={"authority": "none"}).binding_key()
 
 
+@pytest.mark.parametrize("bundle", [False, True])
+async def test_mcp_tool_prefix_defaults_on_and_is_captured_with_legacy_decoding(tmp_path, bundle):
+    from .test_composition import _catalog, _selection, _write_source
+
+    root = _write_source(tmp_path)
+    transport = {"url": "https://example.test/mcp"}
+    document = (
+        {"mcpServers": {"docs": transport}}
+        if bundle
+        else {
+            "schema_version": "1",
+            "kind": "mcp_server",
+            "id": "mcp-docs",
+            "name": "Docs",
+            "transport": transport,
+        }
+    )
+    (tmp_path / "mcp" / "docs.yaml").write_text(yaml.safe_dump(document))
+    source = await load_harness_ui_configuration(root)
+    resource = source.mcp_servers["mcp-docs"]
+    assert resource.tool_prefix is True
+    assert "tool_prefix" not in resource.model_dump()
+    recipe = AgentCompositionResolver(_catalog()).resolve_run(source, _selection()).root.mcp_servers[0]
+    assert recipe.tool_prefix == "docs"
+    assert recipe.model_dump(mode="json")["tool_prefix"] == "docs"
+    assert ResolvedMcpRecipe.model_validate_json(recipe.model_dump_json()) == recipe
+    legacy = ResolvedMcpRecipe.model_validate({"server_id": "mcp-docs", "transport": recipe.transport.model_dump()})
+    assert legacy.tool_prefix is None
+    assert "tool_prefix" not in legacy.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("bundle", [False, True])
+@pytest.mark.parametrize(("configured", "expected"), [(False, None), (None, None), ("custom-prefix", "custom-prefix")])
+async def test_mcp_tool_prefix_override_is_validated_captured_and_serialized(tmp_path, bundle, configured, expected):
+    from .test_composition import _catalog, _selection, _write_source
+
+    root = _write_source(tmp_path)
+    transport = {"url": "https://example.test/mcp"}
+    if bundle:
+        entry = {"url": "https://example.test/mcp", "tool_prefix": configured}
+        document = {"mcpServers": {"docs": entry}}
+    else:
+        document = {
+            "schema_version": "1",
+            "kind": "mcp_server",
+            "id": "mcp-docs",
+            "name": "Docs",
+            "transport": transport,
+            "tool_prefix": configured,
+        }
+    (tmp_path / "mcp" / "docs.yaml").write_text(yaml.safe_dump(document))
+    source = await load_harness_ui_configuration(root)
+    resource = source.mcp_servers["mcp-docs"]
+    assert resource.tool_prefix == configured
+    recipe = AgentCompositionResolver(_catalog()).resolve_run(source, _selection()).root.mcp_servers[0]
+    assert recipe.tool_prefix == expected
+    assert ResolvedMcpRecipe.model_validate_json(recipe.model_dump_json()) == recipe
+    assert ("tool_prefix" in recipe.model_dump(mode="json")) is (expected is not None)
+
+
+@pytest.mark.parametrize("bundle", [False, True])
+@pytest.mark.parametrize("prefix", ["", "bad prefix", "1starts-with-digit", 1])
+async def test_invalid_mcp_tool_prefix_rejects_configuration(tmp_path, bundle, prefix):
+    transport = {"url": "https://example.test/mcp", "tool_prefix": prefix}
+    document = (
+        {"mcpServers": {"docs": transport}}
+        if bundle
+        else {
+            "schema_version": "1",
+            "kind": "mcp_server",
+            "id": "mcp-docs",
+            "name": "Docs",
+            "transport": {"url": "https://example.test/mcp"},
+            "tool_prefix": prefix,
+        }
+    )
+    root, _ = _source(tmp_path, document)
+    with pytest.raises(ConfigurationError):
+        await load_harness_ui_configuration(root)
+
+
+async def test_duplicate_selected_mcp_tool_prefixes_are_rejected(tmp_path):
+    from dataclasses import replace
+
+    from a13n_harness_ui.errors import CompositionError
+
+    from .test_composition import _catalog, _selection, _write_source
+
+    root = _write_source(tmp_path)
+    (tmp_path / "mcp" / "second.yaml").write_text(
+        "schema_version: '1'\nkind: mcp_server\nid: mcp-second\nname: Second\n"
+        "tool_prefix: docs\ntransport: {url: 'https://example.test/second'}\n"
+    )
+    source = await load_harness_ui_configuration(root)
+    selection = replace(_selection(), mcp_server_ids=("mcp-docs", "mcp-second"))
+    with pytest.raises(CompositionError) as error:
+        AgentCompositionResolver(_catalog()).resolve_run(source, selection)
+    assert error.value.code == "mcp_tool_prefix_conflict"
+
+
 @pytest.mark.parametrize("bundle,on_error", [(False, "ignore"), (True, None), (False, True)])
 async def test_invalid_mcp_startup_error_policy_rejects_configuration(tmp_path, bundle, on_error):
     entry = {"command": "python", "on_error": on_error}

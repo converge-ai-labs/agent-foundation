@@ -19,6 +19,7 @@ from a13n_harness_ui.configuration.models import (
     BackgroundCompactionConfiguration,
     CapabilitySelection,
     DeviceResource,
+    McpToolPrefix,
     ModelCharacteristics,
     NewRunSummaryReminderConfiguration,
     SubagentsConfiguration,
@@ -161,6 +162,7 @@ class ResolvedMcpRecipe(CompositionModel):
     authority: Authority = Field(default="operator", exclude_if=lambda value: value == "operator")
     oauth_binding: OAuthBinding | None = Field(default=None, exclude_if=lambda value: value is None)
     tools: tuple[str, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
+    tool_prefix: McpToolPrefix | None = Field(default=None, exclude_if=lambda value: value is None)
     apps_enabled: bool = Field(default=False, exclude_if=lambda value: not value)
     # Historical recipes were all generically selected, including Apps-enabled ones.
     generic_selected: bool = Field(default=True, exclude_if=lambda value: value)

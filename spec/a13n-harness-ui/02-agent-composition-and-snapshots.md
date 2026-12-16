@@ -269,6 +269,12 @@ An MCP resource may restrict its tools with `tools: [name, ...]`, using exact se
 
 Version-2 resources support both unrestricted and selected tools. A `mcpServers` wrapper stores `tools` beside each server's transport fields. Version-1 resources and unversioned wrappers remain readable with unrestricted defaults; non-null `tools` requires version 2. Explicit versioning prevents an older reader from silently ignoring an execution restriction. Immutable MCP recipes capture the selected names; historical recipes omit the field and remain unrestricted. Changes affect subsequent Run captures, while App admission continues to use current authority.
 
+### MCP Tool Names
+
+Each MCP resource accepts `tool_prefix` beside `transport`; a `mcpServers` entry accepts it beside `command` or `url`. Omission and `true` expose every local MCP tool as `<prefix>_<server-native-name>`, using a deterministic prefix derived from the server ID: the leading `mcp-` is removed when the remainder starts with a letter or underscore, otherwise the full ID is used, and IDs longer than 64 characters use a truncated prefix plus eight lowercase hexadecimal digest characters. `false` or `null` disables prefixing. An explicit string must match `[A-Za-z_][A-Za-z0-9_-]{0,63}`. Selected MCP servers must have distinct prefixes case-insensitively; composition rejects duplicates. The prefix applies to direct local definitions, ToolSearch-grouped tools, and MCP Apps model-facing tools. Both canonical resources and `mcpServers` wrappers accept the field in schema versions 1 and 2.
+
+Immutable MCP recipes capture the resolved prefix. Historical recipes without the field keep unprefixed names. `tools`, `object_ref_tools`, and stable permission identities continue to use exact server-native names; a stable identity remains `mcp/<server-id>/<server-native-name>`. Agent canonical target allowlists and ToolSearch proxy group/tool names use model-visible prefixed names, and an unavailable server retains its prefixed configured ceiling for allowlist validation. Prefixing changes presentation names only; it does not alter transport configuration, connection-binding identity, instruction authority, or resource tool restrictions.
+
 ## Agent Resources
 
 One file under `agents/` defines an Agent:

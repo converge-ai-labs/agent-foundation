@@ -46,6 +46,7 @@ from a13n_harness_ui.configuration.models import (
     SubagentsConfiguration,
     SubscriptionGroupMember,
     SubscriptionGroupResource,
+    effective_mcp_tool_prefix,
 )
 from a13n_harness_ui.environment_bindings import (
     EnvironmentBindingSelection,
@@ -228,22 +229,37 @@ class AgentCompositionResolver:
         self, source: LoadedHarnessUiConfiguration, generic_ids: tuple[str, ...]
     ) -> tuple[ResolvedMcpRecipe, ...]:
         apps = source.document.webui.mcp_apps
-        return tuple(
-            ResolvedMcpRecipe(
-                server_id=item,
-                transport=source.mcp_servers[item].transport,
-                expose_roots=source.mcp_servers[item].expose_roots,
-                on_error=source.mcp_servers[item].on_error,
-                authority=source.mcp_servers[item].authority,
-                tools=source.mcp_servers[item].tools,
-                object_ref_tools=source.mcp_servers[item].object_ref_tools,
-                apps_enabled=self._host_mode == "webui" and apps.enabled and item in apps.servers,
-                generic_selected=item in generic_ids,
-                host_owned=item in source.document.mcp.host_owned_servers,
-                protocol=source.document.mcp.protocol_overrides.get(item, "auto"),
+        recipes = []
+        prefixes: dict[str, str] = {}
+        for item in self.effective_mcp_server_ids(source, generic_ids):
+            resource = source.mcp_servers[item]
+            tool_prefix = effective_mcp_tool_prefix(item, resource.tool_prefix)
+            if tool_prefix is not None:
+                key = tool_prefix.casefold()
+                if key in prefixes:
+                    raise CompositionError(
+                        "Selected MCP servers must use distinct tool prefixes.",
+                        code="mcp_tool_prefix_conflict",
+                        details={"prefix": tool_prefix, "servers": [prefixes[key], item]},
+                    )
+                prefixes[key] = item
+            recipes.append(
+                ResolvedMcpRecipe(
+                    server_id=item,
+                    transport=resource.transport,
+                    expose_roots=resource.expose_roots,
+                    on_error=resource.on_error,
+                    authority=resource.authority,
+                    tools=resource.tools,
+                    tool_prefix=tool_prefix,
+                    object_ref_tools=resource.object_ref_tools,
+                    apps_enabled=self._host_mode == "webui" and apps.enabled and item in apps.servers,
+                    generic_selected=item in generic_ids,
+                    host_owned=item in source.document.mcp.host_owned_servers,
+                    protocol=source.document.mcp.protocol_overrides.get(item, "auto"),
+                )
             )
-            for item in self.effective_mcp_server_ids(source, generic_ids)
-        )
+        return tuple(recipes)
 
     def validate_generation(self, source: LoadedHarnessUiConfiguration, *, warnings: list[str] | None = None) -> None:
         """Validate a generation, reporting unusable Agent Capabilities separately."""

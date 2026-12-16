@@ -49,6 +49,7 @@ Enable the server by adding `mcp_servers: [mcp-docs]` on an Agent (`agents/*.yam
 | `expose_roots`           | Share the Thread’s saved local roots. Defaults to `true` for stdio and `false` for HTTP.                                                                                                      |
 | `on_error`               | Startup failure handling (`fail` or `skip` where supported)                                                                                                                                   |
 | `authority`              | How to apply server instructions: `operator` (default, system instructions for direct connections), `user` (user context), or `none` (reference data). Serialized resources omit the default. |
+| `tool_prefix`            | Model-visible tool namespace: omitted/`true` derives a prefix from the server ID (default), `false`/`null` keeps server-native names, or a string sets an explicit prefix such as `openviking`. |
 
 Set `authority` on the resource or inside a named `mcpServers` entry. To edit an existing server in the WebUI, open **Settings → Connections**, select the server, and change **Server instructions → Apply as**. The editor keeps saved credentials hidden and leaves tool permissions unchanged.
 
@@ -59,6 +60,12 @@ On upgrade, existing stdio servers without this field start receiving Roots. Set
 ### Literal values and secret references
 
 Inside `transport.headers` and `transport.environment`, reference secrets with `{env: VAR_NAME}` or `{credential_ref: key-id}` (or `"Bearer ${TOKEN}"` string interpolation where supported) to keep YAML files free of plaintext credentials.
+
+## Tool names and prefixes
+
+Model-facing MCP tools are prefixed by default to keep server tools separate from built-in tools and from other servers. For example, `mcp-openviking` exposes its native `write` and `find` tools as `openviking_write` and `openviking_find`; `mcp-lcu` uses `lcu_`. An explicit `tool_prefix: openviking` selects that prefix, `tool_prefix: false` keeps native names, and selected servers cannot share a prefix.
+
+The resource `tools` allowlist and `object_ref_tools` always match server-native names. Permission rules also keep the stable identity `mcp/<server-id>/<server-native-name>`, for example `mcp/mcp-openviking/write`. Agent `tools` allowlists and ToolSearch group calls use the model-visible prefixed name, such as `openviking_write` or `knowledge__openviking_find`. Existing recipes captured before prefixing was introduced retain their original unprefixed names.
 
 ## OAuth authorization
 

@@ -576,20 +576,24 @@ class InitializationRetryClient(_ProgressClient):
 
 
 class UnavailableMCPToolset(FunctionToolset[AgentContext]):
-    """An omitted inventory, retaining its configured tool-name ceiling."""
+    """An omitted inventory, retaining its model-visible tool-name ceiling."""
 
-    def __init__(self, server_id: str, selected_tools: tuple[str, ...] | None) -> None:
+    def __init__(self, server_id: str, selected_tools: tuple[str, ...] | None, tool_prefix: str | None = None) -> None:
         super().__init__(id=server_id)
-        self.selected_tools = selected_tools
+        self.selected_tools = (
+            tuple(f"{tool_prefix}_{name}" for name in selected_tools)
+            if selected_tools is not None and tool_prefix
+            else selected_tools
+        )
 
 
 class _UnavailableMCP(NativeMCP[AgentContext]):
-    def __init__(self, server_id: str, selected_tools: tuple[str, ...] | None) -> None:
+    def __init__(self, server_id: str, selected_tools: tuple[str, ...] | None, tool_prefix: str | None = None) -> None:
         super().__init__(
             id=server_id,
             native=False,
             # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
-            local=UnavailableMCPToolset(server_id, selected_tools),  # ty: ignore[invalid-argument-type]
+            local=UnavailableMCPToolset(server_id, selected_tools, tool_prefix),  # ty: ignore[invalid-argument-type]
         )
 
     def get_instructions(self) -> str:
@@ -643,11 +647,14 @@ class MCPServer(NativeMCP[AgentContext]):
         prepare: PrepareToolset,
         on_error: StartupErrorPolicy = "raise",
         tools: tuple[str, ...] | None = None,
+        tool_prefix: str | None = None,
         project: ProjectToolset | None = None,
         defer_loading: bool = False,
     ) -> None:
         if not id or on_error not in {"skip", "raise"}:
             raise DefinitionError("Invalid MCP startup policy.", code="mcp_definition_invalid")
+        if tool_prefix is not None and not tool_prefix.strip():
+            raise DefinitionError("MCP tool prefix must be non-blank.", code="mcp_definition_invalid")
         # Pydantic AI accepts AbstractToolset at runtime; its MCP annotation omits it.
         super().__init__(
             id=id,
@@ -659,6 +666,7 @@ class MCPServer(NativeMCP[AgentContext]):
         self._prepare = prepare
         self._on_error = on_error
         self._selected_tools = tools
+        self._tool_prefix = tool_prefix
         self._project = project
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
@@ -699,7 +707,9 @@ class MCPServer(NativeMCP[AgentContext]):
                 "MCP server skipped for this Run after connection entry failure",
                 extra={"server_id": self.id, "error_type": type(exc).__name__},
             )
-            unavailable = _UnavailableMCP(server_id, self._selected_tools).with_authority(self._effective_authority)
+            unavailable = _UnavailableMCP(server_id, self._selected_tools, self._tool_prefix).with_authority(
+                self._effective_authority
+            )
             return _StartedMCPServer(unavailable)
         else:
             # Register cleanup before projecting, so a projection error cannot
@@ -716,6 +726,7 @@ class MCPServer(NativeMCP[AgentContext]):
                     native=False,
                     local=toolset,
                     allowed_tools=list(self._selected_tools) if self._selected_tools is not None else None,
+                    tool_prefix=self._tool_prefix,
                     defer_loading=self.defer_loading,
                 )
             )

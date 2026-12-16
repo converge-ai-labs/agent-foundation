@@ -121,7 +121,7 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
     path = _write_source(tmp_path)
     agent_path = tmp_path / "agents/assistant.yaml"
     agent = yaml.safe_load(agent_path.read_text())
-    agent.update(subagents=[], capabilities=[], tools=["knowledge__lookup", "knowledge__remember", "status"])
+    agent.update(subagents=[], capabilities=[], tools=["knowledge__docs_lookup", "knowledge__remember", "status"])
     agent["tool_search"] = {
         "config": {"mode": "proxy"},
         "groups": {
@@ -172,7 +172,7 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
                 }
                 commands = [
                     ("discover_tools", {"query": "", "group": "knowledge"}),
-                    ("call_tool", {"group": "knowledge", "tool": "lookup", "arguments": {}}),
+                    ("call_tool", {"group": "knowledge", "tool": "docs_lookup", "arguments": {}}),
                     ("call_tool", {"group": "knowledge", "tool": "remember", "arguments": {}}),
                     ("status", {}),
                 ]
@@ -205,7 +205,7 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
             if isinstance(part, ToolReturnPart)
         ]
         assert returns[1:] == ["document", "memory", "ready"]
-        assert {item["tool"] for item in returns[0]["tools"]} == {"lookup", "remember"}
+        assert {item["tool"] for item in returns[0]["tools"]} == {"docs_lookup", "remember"}
 
 
 @pytest.mark.parametrize(
@@ -417,7 +417,7 @@ async def test_yaml_grouped_mcp_skip_preserves_canonical_allowlist(tmp_path, mon
     agent_path = tmp_path / "agents/assistant.yaml"
     document = yaml.safe_load(agent_path.read_text())
     group = "knowledge_base"
-    canonical = grouped_tool_name(group, "work")
+    canonical = grouped_tool_name(group, "docs_work")
     document.update(subagents=[], capabilities=[], tools=[canonical, "status"])
     document["tool_search"] = {"groups": {group: {"description": "Optional documents", "mcp_servers": ["mcp-docs"]}}}
     agent_path.write_text(yaml.safe_dump(document))

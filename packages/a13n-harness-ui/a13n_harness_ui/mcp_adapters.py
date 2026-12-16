@@ -79,6 +79,7 @@ class HarnessUiMCP(MCPServer):
             project=self._project_toolset,
             on_error=recipe.on_error,
             tools=recipe.tools,
+            tool_prefix=recipe.tool_prefix,
         )
 
     async def _prepare_toolset(self, ctx: RunContext[AgentContext]) -> ToolsetFactory:
@@ -110,6 +111,7 @@ class HarnessUiMCP(MCPServer):
             # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
             local=local,  # ty: ignore[invalid-argument-type]
             allowed_tools=list(self._recipe.tools) if self._recipe.tools is not None else None,
+            tool_prefix=self._recipe.tool_prefix,
         )
 
     async def _start_toolset(

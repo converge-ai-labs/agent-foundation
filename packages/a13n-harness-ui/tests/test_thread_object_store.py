@@ -154,6 +154,7 @@ async def test_app_root_execution_uses_host_store_and_preserves_it_on_restart(tm
         assert await reopened.read(item.object_id) == b"persist"
 
 
+@pytest.mark.parametrize("tool_prefix", [None, "media"])
 @pytest.mark.parametrize(
     ("lifetime", "rules", "enabled"),
     [
@@ -163,7 +164,7 @@ async def test_app_root_execution_uses_host_store_and_preserves_it_on_restart(tm
         ("apps", {"*": True}, True),
     ],
 )
-async def test_mcp_object_ref_rules_apply_across_client_lifetimes(tmp_path, rules, enabled, lifetime):
+async def test_mcp_object_ref_rules_apply_across_client_lifetimes(tmp_path, rules, enabled, lifetime, tool_prefix):
     import base64
     import json
 
@@ -192,11 +193,8 @@ async def test_mcp_object_ref_rules_apply_across_client_lifetimes(tmp_path, rule
         nonlocal step
         step += 1
         if step == 1:
-            yield {
-                0: DeltaToolCall(
-                    name="image_upload", json_args=json.dumps({"data_base64": item.ref}), tool_call_id="send"
-                )
-            }
+            name = f"{tool_prefix}_image_upload" if tool_prefix else "image_upload"
+            yield {0: DeltaToolCall(name=name, json_args=json.dumps({"data_base64": item.ref}), tool_call_id="send")}
         else:
             yield "done"
 
@@ -215,6 +213,7 @@ async def test_mcp_object_ref_rules_apply_across_client_lifetimes(tmp_path, rule
                 server_id=resource.id,
                 transport=resource.transport,
                 object_ref_tools=resource.object_ref_tools,
+                tool_prefix=tool_prefix,
                 on_error="raise",
                 host_owned=lifetime == "host",
                 apps_enabled=lifetime == "apps",

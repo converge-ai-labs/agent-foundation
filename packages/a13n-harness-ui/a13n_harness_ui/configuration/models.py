@@ -76,6 +76,25 @@ type ResourceId = Annotated[str, Field(min_length=3, max_length=128, pattern=_RE
 type CatalogKey = Annotated[str, Field(min_length=1, max_length=200, pattern=_CATALOG_KEY)]
 type ToolName = Annotated[str, Field(min_length=1, max_length=128, pattern=_CATALOG_KEY)]
 type McpToolName = Annotated[str, Field(min_length=1, max_length=128)]
+_MCP_TOOL_PREFIX = r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+type McpToolPrefix = Annotated[str, Field(pattern=_MCP_TOOL_PREFIX)]
+
+
+def effective_mcp_tool_prefix(server_id: str, configured: bool | str | None) -> str | None:
+    """Resolve one MCP server's model-visible tool prefix from captured configuration."""
+    if configured is False or configured is None:
+        return None
+    if isinstance(configured, str):
+        return configured
+    candidate = server_id.removeprefix("mcp-")
+    if not re.match(r"^[A-Za-z_]", candidate):
+        candidate = server_id
+    if len(candidate) <= 64:
+        return candidate
+    digest = hashlib.sha256(server_id.encode()).hexdigest()[:8]
+    return f"{candidate[:55].rstrip('-')}-{digest}"
+
+
 type RosterName = Annotated[str, Field(min_length=1, max_length=63, pattern=_NAME)]
 type SourceDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
@@ -1132,6 +1151,7 @@ class McpServerResource(ConfigurationModel):
     on_error: Literal["skip", "raise"] = Field(default="skip", exclude_if=lambda value: value == "skip")
     authority: Authority = Field(default="operator", exclude_if=lambda value: value == "operator")
     tools: tuple[McpToolName, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
+    tool_prefix: bool | McpToolPrefix | None = Field(default=True, exclude_if=lambda value: value is True)
 
     @model_validator(mode="after")
     def _valid_resource(self) -> Self:
