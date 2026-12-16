@@ -54,6 +54,7 @@ class LocalDaemon:
         configuration: LocalEnvdLaunchConfiguration,
         *,
         device_id: str,
+        macos_event_user_data: int | None = None,
     ) -> EIPDeviceConnection:
         try:
             await validate_local_envd_runtime(executable)
@@ -83,7 +84,12 @@ class LocalDaemon:
                     poll_seconds=_PROCESS_POLL_SECONDS,
                 )
                 options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | job.creation_flags
-            environment = _daemon_environment(device_id=device_id, runtime_dir=runtime_dir, configuration=configuration)
+            environment = _daemon_environment(
+                device_id=device_id,
+                runtime_dir=runtime_dir,
+                configuration=configuration,
+                macos_event_user_data=macos_event_user_data,
+            )
             process = await asyncio.create_subprocess_exec(
                 str(executable),
                 "--config",
@@ -263,7 +269,11 @@ def _write_private_bootstrap(root: Path, configuration: LocalEnvdLaunchConfigura
 
 
 def _daemon_environment(
-    *, device_id: str, runtime_dir: Path, configuration: LocalEnvdLaunchConfiguration
+    *,
+    device_id: str,
+    runtime_dir: Path,
+    configuration: LocalEnvdLaunchConfiguration,
+    macos_event_user_data: int | None = None,
 ) -> dict[str, str]:
     # A controlled/restricted worker must not inherit Host credential sources,
     # even when the source variable differs from the injected payload variable.
@@ -292,6 +302,8 @@ def _daemon_environment(
             "A13N_ENVD_TRANSPORT": "stdio",
         }
     )
+    if sys.platform == "darwin" and configuration.computer_use and macos_event_user_data is not None:
+        environment["A13N_ENVD_MACOS_EVENT_USER_DATA"] = str(macos_event_user_data)
     return environment
 
 

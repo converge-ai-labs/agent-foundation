@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 from a13n_harness.environment.commands import (
@@ -30,14 +30,18 @@ from a13n_harness.environment.computer import (
     ComputerClipboard,
     ComputerClipboardWriteResult,
     ComputerDescription,
+    ComputerDispatchCheck,
     ComputerDrag,
     ComputerInput,
     ComputerMove,
     ComputerObservation,
     ComputerRegion,
+    ComputerScreenFrame,
     ComputerScreenshot,
+    ComputerScreenStream,
     ComputerScroll,
     ComputerZoom,
+    ProviderComputerScreenOperations,
 )
 from a13n_harness.environment.models import (
     DEFAULT_ENVIRONMENT_OPERATION_TIMEOUT_SECONDS,
@@ -93,8 +97,16 @@ class _ComputerFacade:
             call.result = result
             return result
 
-    async def write_clipboard(self, text: str, *, alias: str | None = None) -> ComputerClipboardWriteResult:
+    async def write_clipboard(
+        self,
+        text: str,
+        *,
+        alias: str | None = None,
+        expected_execution_id: str | None = None,
+        before_dispatch: ComputerDispatchCheck | None = None,
+    ) -> ComputerClipboardWriteResult:
         entered = self._environment._select_entered(alias)
+        self._check_execution(entered, expected_execution_id)
         async with self._lease(entered, EnvironmentAction.COMPUTER_WRITE_CLIPBOARD) as (entered, call):
             computer = entered.operations.computer
             if computer is None:
@@ -109,6 +121,8 @@ class _ComputerFacade:
                     code="environment_request_invalid",
                     details={"dispatch_stage": "pre_dispatch"},
                 )
+            if before_dispatch is not None:
+                before_dispatch()
             result = await computer.write_clipboard(text)
             _validate_provider_artifacts(entered, result.receipt)
             call.result = result
@@ -140,9 +154,15 @@ class _ComputerFacade:
             return result
 
     async def observe(
-        self, *, alias: str | None = None, target_id: str | None = None, max_dimension: int = 1280
+        self,
+        *,
+        alias: str | None = None,
+        target_id: str | None = None,
+        max_dimension: int = 1280,
+        expected_execution_id: str | None = None,
     ) -> ComputerScreenshot:
         entered = self._environment._select_entered(alias)
+        self._check_execution(entered, expected_execution_id)
         async with self._lease(entered, EnvironmentAction.COMPUTER_OBSERVE) as (entered, call):
             computer = entered.operations.computer
             if computer is None:
@@ -151,6 +171,50 @@ class _ComputerFacade:
             _validate_provider_artifacts(entered, result.observation)
             call.result = result
             return result
+
+    @asynccontextmanager
+    async def open_screen_stream(
+        self,
+        *,
+        alias: str | None = None,
+        target_id: str | None = None,
+        max_dimension: int = 1280,
+        min_interval_ms: int = 1000,
+        diff_skip: bool = True,
+    ) -> AsyncGenerator[ComputerScreenStream]:
+        entered = self._environment._select_entered(alias)
+        action = EnvironmentAction.COMPUTER_OBSERVE
+        # The operation lease bounds open and admits it through the same guards as observe.
+        # The data-plane context outlives that RPC and remains bound to its mount publication.
+        async with AsyncExitStack() as stream_context:
+            async with self._lease(entered, action) as (entered, _):
+                computer = entered.operations.computer
+                if not isinstance(computer, ProviderComputerScreenOperations):
+                    raise EnvironmentError("Screen streaming unavailable.", code="environment_unsupported")
+                stream = await stream_context.enter_async_context(
+                    computer.open_screen_stream(
+                        target_id=target_id,
+                        max_dimension=max_dimension,
+                        min_interval_ms=min_interval_ms,
+                        diff_skip=diff_skip,
+                    )
+                )
+
+            async def frames() -> AsyncGenerator[ComputerScreenFrame]:
+                async for frame in stream:
+                    current = self._environment._current_publication(entered)
+                    if (
+                        self._environment._select_entered(entered.public.name) is not current
+                        or current.public.descriptor.generation != entered.public.descriptor.generation
+                    ):
+                        raise EnvironmentError("Screen stream mount changed.", code="environment_stale_mount")
+                    self._environment.require_action(entered.mount_id, action)
+                    yield frame
+
+            async with aclosing(frames()) as checked:
+                yield ComputerScreenStream(
+                    stream.target_id, checked, entered.provider.execution_id, entered.public.descriptor.generation
+                )
 
     async def zoom(
         self,
@@ -190,7 +254,19 @@ class _ComputerFacade:
             raise EnvironmentError("Computer observation is stale.", code="environment_stale_mount")
         return entered
 
-    async def execute(self, request: ComputerInput, *, alias: str | None = None) -> ComputerActionResult:
+    @staticmethod
+    def _check_execution(entered: _EnteredMount, expected_execution_id: str | None) -> None:
+        if expected_execution_id is not None and expected_execution_id != entered.provider.execution_id:
+            raise EnvironmentError("Desktop mount incarnation changed.", code="environment_stale_mount")
+
+    async def execute(
+        self,
+        request: ComputerInput,
+        *,
+        alias: str | None = None,
+        expected_execution_id: str | None = None,
+        before_dispatch: ComputerDispatchCheck | None = None,
+    ) -> ComputerActionResult:
         action = COMPUTER_INPUT_ACTIONS[request.kind]
         observation = None
         if isinstance(request, ComputerClick | ComputerMove | ComputerDrag | ComputerScroll):
@@ -198,6 +274,7 @@ class _ComputerFacade:
             entered = self._for_observation(observation, action, alias)
         else:
             entered = self._environment._select_entered(alias)
+        self._check_execution(entered, expected_execution_id)
         async with self._lease(entered, action, observation) as (entered, call):
             computer = entered.operations.computer
             if computer is None:
@@ -205,6 +282,8 @@ class _ComputerFacade:
             if isinstance(request, ComputerScroll) and request.unit == "steps":
                 if max(abs(request.delta_x), abs(request.delta_y)) > 100:
                     raise EnvironmentError("Scroll delta exceeds 100 steps", code="environment_request_invalid")
+            if before_dispatch is not None:
+                before_dispatch()
             result = await computer.execute(request)
             _validate_provider_artifacts(entered, result.receipt)
             call.result = result

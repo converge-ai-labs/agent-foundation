@@ -18,6 +18,7 @@ import { PageActions } from "../../shared/page";
 import {
   ArrowLeftIcon,
   DotsThreeOutlineVerticalIcon,
+  GaugeIcon,
   PencilSimpleIcon,
   PlusIcon,
   RobotIcon,
@@ -48,6 +49,7 @@ import { FormActions } from "../../shared/forms";
 import styles from "../../shared/shared.module.css";
 import settings from "./settings.module.css";
 import { AccountConnections } from "./account-connections";
+import { budgetPath } from "../usage/navigation";
 import { ApiKeys } from "./keys";
 
 function accountsPath(basePath: string) {
@@ -57,7 +59,7 @@ function accountsPath(basePath: string) {
 export function ServiceAccounts() {
   const client = useClient(),
     { t } = useTranslation(),
-    { workspace, basePath } = useWorkspace(),
+    { workspace, basePath, can } = useWorkspace(),
     cache = useQueryClient(),
     navigate = useNavigate(),
     page = useCursor();
@@ -94,6 +96,21 @@ export function ServiceAccounts() {
             rowMenuLabel={t("Account actions")}
             rowMenu={(item) => (
               <>
+                {can("admin") && (
+                  <MenuItem
+                    onClick={() =>
+                      navigate(
+                        budgetPath(basePath, {
+                          scope: "service_account",
+                          principal_id: item.id,
+                        }),
+                      )
+                    }
+                  >
+                    <GaugeIcon size={14} />
+                    {t("Budgets")}
+                  </MenuItem>
+                )}
                 <AccountEditor
                   account={item}
                   triggerElement={
@@ -200,7 +217,7 @@ export function ServiceAccounts() {
 export function ServiceAccountDetail({ accountId }: { accountId: string }) {
   const client = useClient(),
     { t } = useTranslation(),
-    { workspace, basePath } = useWorkspace(),
+    { workspace, basePath, can } = useWorkspace(),
     cache = useQueryClient(),
     navigate = useNavigate();
   const query = useQuery({
@@ -242,6 +259,23 @@ export function ServiceAccountDetail({ accountId }: { accountId: string }) {
           </span>
           <div className={settings.detailActions}>
             <StatePill state={account.status} />
+            {can("admin") && (
+              <Button
+                variant="outline"
+                size="sm"
+                render={
+                  <Link
+                    to={budgetPath(basePath, {
+                      scope: "service_account",
+                      principal_id: account.id,
+                    })}
+                  />
+                }
+              >
+                <GaugeIcon size={14} aria-hidden="true" />
+                {t("Budgets")}
+              </Button>
+            )}
             <AccountEditor account={account} />
             <Menu>
               <MenuTrigger

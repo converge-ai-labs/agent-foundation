@@ -62,10 +62,12 @@ from .methods import (
     COMPUTER_AX_VISIBLE_TEXT_RANGE_SET,
     COMPUTER_CLICK,
     COMPUTER_CLOSE_OBSERVATION,
+    COMPUTER_CLOSE_SCREEN_STREAM,
     COMPUTER_DESCRIBE,
     COMPUTER_DRAG,
     COMPUTER_MOVE,
     COMPUTER_OBSERVE,
+    COMPUTER_OPEN_SCREEN_STREAM,
     COMPUTER_PRESS_KEYS,
     COMPUTER_READ_CLIPBOARD,
     COMPUTER_SCROLL,
@@ -216,12 +218,16 @@ from .models import (
     ComputerAXValueStringSetParams,
     ComputerAXVisibleTextRangeSetParams,
     ComputerClickParams,
+    ComputerCloseScreenStreamParams,
+    ComputerCloseScreenStreamResult,
     ComputerDescribeParams,
     ComputerDescribeResult,
     ComputerDragParams,
     ComputerMoveParams,
     ComputerObserveParams,
     ComputerObserveResult,
+    ComputerOpenScreenStreamParams,
+    ComputerOpenScreenStreamResult,
     ComputerPressKeysParams,
     ComputerReadClipboardParams,
     ComputerReadClipboardResult,
@@ -594,6 +600,11 @@ class EIPClient:
     async def computer_close_observation(self, params: FileReaderCloseParams) -> FileReaderCloseResult:
         return await self._requester.request(COMPUTER_CLOSE_OBSERVATION, params)
 
+    async def computer_close_screen_stream(
+        self, params: ComputerCloseScreenStreamParams
+    ) -> ComputerCloseScreenStreamResult:
+        return await self._requester.request(COMPUTER_CLOSE_SCREEN_STREAM, params)
+
     async def computer_describe(self, params: ComputerDescribeParams) -> ComputerDescribeResult:
         return await self._requester.request(COMPUTER_DESCRIBE, params)
 
@@ -605,6 +616,11 @@ class EIPClient:
 
     async def computer_observe(self, params: ComputerObserveParams) -> ComputerObserveResult:
         return await self._requester.request(COMPUTER_OBSERVE, params)
+
+    async def computer_open_screen_stream(
+        self, params: ComputerOpenScreenStreamParams
+    ) -> ComputerOpenScreenStreamResult:
+        return await self._requester.request(COMPUTER_OPEN_SCREEN_STREAM, params)
 
     async def computer_press_keys(self, params: ComputerPressKeysParams) -> ComputerActionResult:
         return await self._requester.request(COMPUTER_PRESS_KEYS, params)

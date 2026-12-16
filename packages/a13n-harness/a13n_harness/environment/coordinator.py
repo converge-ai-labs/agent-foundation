@@ -684,6 +684,10 @@ class CompositeBoundEnvironment(BoundEnvironment):
             self._mount_drained.pop(key, None)
             self._active_process_handles.pop(key, None)
 
+    def _mount_execution(self, alias: str) -> tuple[str, str]:
+        entered = self._select_entered(alias)
+        return entered.provider.execution_id, entered.public.descriptor.generation
+
     def resolve_path(self, path: str, *, alias: str | None = None) -> EnvironmentPath:
         """Resolve one aggregate or relative path to a provider-local path."""
         route = self._resolve_path(path, alias=alias)

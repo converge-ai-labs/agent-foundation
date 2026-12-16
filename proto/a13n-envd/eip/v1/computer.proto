@@ -47,6 +47,31 @@ message ComputerObserveResult {
   google.protobuf.Timestamp expires_at = 4;
 }
 
+message ComputerOpenScreenStreamParams {
+  EIPCallContext context = 1;
+  optional string target_id = 2 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  optional uint32 max_dimension = 3 [(eip_field).minimum = 256, (eip_field).maximum = 2048, (eip_field).default_uint = 1280];
+  optional uint32 min_interval_ms = 4 [(eip_field).minimum = 100, (eip_field).maximum = 10000, (eip_field).default_uint = 1000];
+  optional bool diff_skip = 5 [(eip_field).default_bool = true];
+}
+
+message ComputerOpenScreenStreamResult {
+  FileReaderHandle reader = 1;
+  string target_id = 2 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  uint32 display_width = 3 [(eip_field).minimum = 1];
+  uint32 display_height = 4 [(eip_field).minimum = 1];
+  string mime_type = 5;
+}
+
+message ComputerCloseScreenStreamParams {
+  EIPCallContext context = 1;
+  FileReaderHandle reader = 2;
+}
+
+message ComputerCloseScreenStreamResult {
+  bool closed = 1;
+}
+
 // Half-open edges in the source observation's image pixels.
 message ComputerRegion {
   uint32 left = 1;

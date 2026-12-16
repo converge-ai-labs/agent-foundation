@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any
 from a13n_harness._exports import exported_names, load_export
 
 if TYPE_CHECKING:
+    from a13n_harness.capabilities.overlay import OverlayCapability, OverlayItem
+
     from .browser import BrowserUseCapability
     from .codeact import CodeActCapability, CodeActConfig
     from .context import (
@@ -172,6 +174,7 @@ if TYPE_CHECKING:
     )
 
 _EXPORTS = {
+    "a13n_harness.capabilities.overlay": ("OverlayCapability", "OverlayItem"),
     "a13n_harness.capabilities.object_store": ("ObjectRefToolset", "ObjectStoreCapability", "ObjectStoreConfiguration"),
     "a13n_harness.capabilities.browser": ("BrowserUseCapability",),
     "a13n_harness.capabilities.tool_execution": ("ToolExecutionCapability", "ToolExecutionConfig"),

@@ -99,6 +99,7 @@ struct ReaderBodyState {
     daemon: Arc<Daemon>,
     handle: String,
     offset: u64,
+    route_changed: tokio::sync::watch::Receiver<()>,
     timeout: Duration,
     complete: bool,
     _permit: OwnedSemaphorePermit,
@@ -268,7 +269,8 @@ async fn route(request: Request<Incoming>, state: Arc<HttpState>) -> HttpRespons
     if (metrics_request && request.method() != Method::GET)
         || (!metrics_request
             && request.method() != Method::POST
-            && !(request.method() == Method::DELETE && request.uri().path() == TRANSFER_PATH))
+            && !(matches!(*request.method(), Method::GET | Method::DELETE)
+                && request.uri().path() == TRANSFER_PATH))
     {
         return empty_response(StatusCode::METHOD_NOT_ALLOWED);
     }
@@ -352,6 +354,9 @@ async fn transfer(request: Request<Incoming>, state: Arc<HttpState>) -> HttpResp
     let Some(direction) = header_text(request.headers(), &TRANSFER_DIRECTION_HEADER) else {
         return empty_response(StatusCode::BAD_REQUEST);
     };
+    if request.method() == Method::GET && direction != "read" {
+        return empty_response(StatusCode::METHOD_NOT_ALLOWED);
+    }
     if !matches!(direction, "read" | "write") {
         return empty_response(StatusCode::BAD_REQUEST);
     }
@@ -431,6 +436,13 @@ async fn reader_transfer(
         session.routes.lock().await.remove(&session.key(&handle));
         return empty_response(StatusCode::BAD_REQUEST);
     }
+    let Ok(route_changed) = state
+        .daemon
+        .subscribe_transfer_route(&state.carrier, &session.selector)
+    else {
+        session.routes.lock().await.remove(&session.key(&handle));
+        return empty_response(StatusCode::CONFLICT);
+    };
     let attached = state
         .daemon
         .handle_data_frame(
@@ -465,11 +477,15 @@ async fn reader_transfer(
             daemon: Arc::clone(&state.daemon),
             handle,
             offset: 0,
+            route_changed,
             timeout: state.transfer_timeout,
             complete: false,
             _permit: permit,
         },
         |mut transfer| async move {
+            if transfer.complete {
+                return None;
+            }
             if transfer.offset > 0
                 && transfer
                     .daemon
@@ -489,7 +505,12 @@ async fn reader_transfer(
             {
                 return Some((Err(io::Error::other("EIP reader credit failed")), transfer));
             }
-            match timeout(transfer.timeout, transfer.receiver.recv()).await {
+            let message = tokio::select! {
+                biased;
+                _ = transfer.route_changed.changed() => Ok(None),
+                result = timeout(transfer.timeout, transfer.receiver.recv()) => result,
+            };
+            match message {
                 Ok(Some(frame)) if frame.kind == DataFrameKind::Chunk => {
                     transfer.offset = frame.offset.saturating_add(frame.payload.len() as u64);
                     Some((

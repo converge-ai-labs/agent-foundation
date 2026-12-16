@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from a13n_envd_client import AcceptedWebSocketTransport, EIPDeviceConnection
 from a13n_envd_client.eip.v1 import EIPPath, FileWriteMode
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.http11 import Request, Response
 
 from .test_stdio_e2e import device_path
@@ -87,7 +87,7 @@ async def open_listener(
     tls: bool,
     certificate: str = "server.pem",
     authorize: Callable[[ServerConnection, Request], Awaitable[Response | None] | Response | None],
-) -> tuple[object, asyncio.Queue[ServerConnection], str]:
+) -> tuple[Server, asyncio.Queue[ServerConnection], str]:
     accepted: asyncio.Queue[ServerConnection] = asyncio.Queue()
 
     async def handler(connection: ServerConnection) -> None:

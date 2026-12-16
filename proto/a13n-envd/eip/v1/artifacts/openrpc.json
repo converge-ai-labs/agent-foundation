@@ -2847,6 +2847,41 @@
       "x-eip-transfer-direction": "server_to_client"
     },
     {
+      "name": "computer.close_screen_stream",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "context",
+          "required": true,
+          "schema": {
+            "$ref": "schema.json#/$defs/ComputerCloseScreenStreamParams/properties/context"
+          }
+        },
+        {
+          "name": "reader",
+          "required": true,
+          "schema": {
+            "$ref": "schema.json#/$defs/ComputerCloseScreenStreamParams/properties/reader"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "schema.json#/$defs/ComputerCloseScreenStreamResult"
+        }
+      },
+      "x-eip-error-family": "resource",
+      "x-eip-introduced": "0.5",
+      "x-eip-kind": "request_response",
+      "x-eip-params-schema": {
+        "$ref": "schema.json#/$defs/ComputerCloseScreenStreamParams"
+      },
+      "x-eip-replay-class": "active_only",
+      "x-eip-transfer-action": "close",
+      "x-eip-transfer-direction": "server_to_client"
+    },
+    {
       "name": "computer.describe",
       "paramStructure": "by-name",
       "params": [
@@ -3016,6 +3051,62 @@
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerObserveParams"
+      },
+      "x-eip-replay-class": "active_only",
+      "x-eip-transfer-action": "open",
+      "x-eip-transfer-direction": "server_to_client"
+    },
+    {
+      "name": "computer.open_screen_stream",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "context",
+          "required": true,
+          "schema": {
+            "$ref": "schema.json#/$defs/ComputerOpenScreenStreamParams/properties/context"
+          }
+        },
+        {
+          "name": "target_id",
+          "required": false,
+          "schema": {
+            "$ref": "schema.json#/$defs/ComputerOpenScreenStreamParams/properties/target_id"
+          }
+        },
+        {
+          "name": "max_dimension",
+          "required": false,
+          "schema": {
+            "$ref": "schema.json#/$defs/ComputerOpenScreenStreamParams/properties/max_dimension"
+          }
+        },
+        {
+          "name": "min_interval_ms",
+          "required": false,
+          "schema": {
+            "$ref": "schema.json#/$defs/ComputerOpenScreenStreamParams/properties/min_interval_ms"
+          }
+        },
+        {
+          "name": "diff_skip",
+          "required": false,
+          "schema": {
+            "$ref": "schema.json#/$defs/ComputerOpenScreenStreamParams/properties/diff_skip"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "schema.json#/$defs/ComputerOpenScreenStreamResult"
+        }
+      },
+      "x-eip-error-family": "resource",
+      "x-eip-introduced": "0.5",
+      "x-eip-kind": "request_response",
+      "x-eip-params-schema": {
+        "$ref": "schema.json#/$defs/ComputerOpenScreenStreamParams"
       },
       "x-eip-replay-class": "active_only",
       "x-eip-transfer-action": "open",

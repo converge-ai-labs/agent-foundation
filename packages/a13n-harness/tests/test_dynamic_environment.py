@@ -147,8 +147,9 @@ async def test_dynamic_environment_creates_run_owned_replacements_and_registers_
         *,
         run_id: str,
         environment: Any,
+        live: Any,
     ) -> Replacement:
-        del configuration, run_id, environment
+        del configuration, run_id, environment, live
         replacement = Replacement()
         replacements.append(replacement)
         return replacement
@@ -159,6 +160,7 @@ async def test_dynamic_environment_creates_run_owned_replacements_and_registers_
         def __init__(self) -> None:
             self.run_id = "run-1"
             self.environment = object()
+            self._live_desktop = None
             self.recorded: object | None = None
             self.cleanup: tuple[str, Any] | None = None
 

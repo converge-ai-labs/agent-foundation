@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from a13n_harness.environment.providers import EnvironmentRuntime
     from a13n_harness.events import HarnessEvent, HarnessEventEmitter
     from a13n_harness.execution import ExecutableAgent
+    from a13n_harness.live_desktop import LiveDesktopBinding
     from a13n_harness.mcp import MCPServer, _StartedMCPServer
     from a13n_harness.model_context import (
         ModelContextMiddleware,
@@ -505,6 +506,7 @@ class AgentContext:
     unattended: bool = field(default=False, kw_only=True)
     unattended_tool_exclusions: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _deferred_input: DeferredInputState | None = field(default=None, repr=False, compare=False)
+    _live_desktop: LiveDesktopBinding | None = field(default=None, init=False, repr=False, compare=False)
     _tool_recovery: ToolRecoveryPlan | None = field(default=None, repr=False, compare=False)
     _envd_session_replacements: list[str] = field(default_factory=list, repr=False, compare=False)
     _model_recovery: ModelRecoveryState = field(default_factory=ModelRecoveryState, repr=False, compare=False)

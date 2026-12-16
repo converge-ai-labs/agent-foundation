@@ -69,12 +69,16 @@ from .models import (
     ComputerAXValueStringSetParams,
     ComputerAXVisibleTextRangeSetParams,
     ComputerClickParams,
+    ComputerCloseScreenStreamParams,
+    ComputerCloseScreenStreamResult,
     ComputerDescribeParams,
     ComputerDescribeResult,
     ComputerDragParams,
     ComputerMoveParams,
     ComputerObserveParams,
     ComputerObserveResult,
+    ComputerOpenScreenStreamParams,
+    ComputerOpenScreenStreamResult,
     ComputerPressKeysParams,
     ComputerReadClipboardParams,
     ComputerReadClipboardResult,
@@ -977,6 +981,19 @@ COMPUTER_CLOSE_OBSERVATION = MethodSpec(
     device_scoped=False,
 )
 
+COMPUTER_CLOSE_SCREEN_STREAM = MethodSpec(
+    name="computer.close_screen_stream",
+    kind="request_response",
+    replay_class="active_only",
+    introduced="0.5",
+    error_family="resource",
+    transfer_action="close",
+    transfer_direction="server_to_client",
+    params_type=ComputerCloseScreenStreamParams,
+    result_type=ComputerCloseScreenStreamResult,
+    device_scoped=False,
+)
+
 COMPUTER_DESCRIBE = MethodSpec(
     name="computer.describe",
     kind="request_response",
@@ -1026,6 +1043,19 @@ COMPUTER_OBSERVE = MethodSpec(
     transfer_direction="server_to_client",
     params_type=ComputerObserveParams,
     result_type=ComputerObserveResult,
+    device_scoped=False,
+)
+
+COMPUTER_OPEN_SCREEN_STREAM = MethodSpec(
+    name="computer.open_screen_stream",
+    kind="request_response",
+    replay_class="active_only",
+    introduced="0.5",
+    error_family="resource",
+    transfer_action="open",
+    transfer_direction="server_to_client",
+    params_type=ComputerOpenScreenStreamParams,
+    result_type=ComputerOpenScreenStreamResult,
     device_scoped=False,
 )
 
@@ -2181,10 +2211,12 @@ METHODS = MappingProxyType(
         COMPUTER_AX_VISIBLE_TEXT_RANGE_SET.name: COMPUTER_AX_VISIBLE_TEXT_RANGE_SET,
         COMPUTER_CLICK.name: COMPUTER_CLICK,
         COMPUTER_CLOSE_OBSERVATION.name: COMPUTER_CLOSE_OBSERVATION,
+        COMPUTER_CLOSE_SCREEN_STREAM.name: COMPUTER_CLOSE_SCREEN_STREAM,
         COMPUTER_DESCRIBE.name: COMPUTER_DESCRIBE,
         COMPUTER_DRAG.name: COMPUTER_DRAG,
         COMPUTER_MOVE.name: COMPUTER_MOVE,
         COMPUTER_OBSERVE.name: COMPUTER_OBSERVE,
+        COMPUTER_OPEN_SCREEN_STREAM.name: COMPUTER_OPEN_SCREEN_STREAM,
         COMPUTER_PRESS_KEYS.name: COMPUTER_PRESS_KEYS,
         COMPUTER_READ_CLIPBOARD.name: COMPUTER_READ_CLIPBOARD,
         COMPUTER_SCROLL.name: COMPUTER_SCROLL,

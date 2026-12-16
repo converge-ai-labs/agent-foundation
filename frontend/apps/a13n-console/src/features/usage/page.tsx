@@ -1,7 +1,7 @@
 import { ComposerAction } from "../agents/composer-action";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, SegmentedControl } from "a13n-ui";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
@@ -17,6 +17,7 @@ import { exactCost, formatCost } from "../../shared/cost";
 import { MemberPicker } from "./member-picker";
 import { Breakdown, type UsageGroup } from "./breakdown";
 import { UsageChart } from "./chart";
+import { BudgetOverviewNotice, Budgets } from "./budgets";
 import { usagePage, useUsageView } from "./navigation";
 import { SessionUsageSheet } from "./session-usage-sheet";
 import { compactNumber, duration, percent, presetWindow } from "./values";
@@ -28,13 +29,52 @@ export function UsagePage() {
 }
 
 function UsageBrowser() {
+  const { t } = useTranslation();
+  const { workspace, can } = useWorkspace();
+  const navigation = useUsageView(workspace.id, can("admin"));
+  const tabs = (
+    <SegmentedControl
+      label={t("Usage view")}
+      value={navigation.tab}
+      onValueChange={(tab) =>
+        navigation.selectTab(tab === "budgets" ? "budgets" : "overview")
+      }
+      options={[
+        { value: "overview", label: t("Overview") },
+        { value: "budgets", label: t("Budgets") },
+      ]}
+    />
+  );
+  return navigation.tab === "budgets" ? (
+    <Page
+      title={t("Usage")}
+      description={t("Model consumption and run time in this workspace.")}
+      toolbar={tabs}
+    >
+      <Budgets
+        filters={navigation.filters}
+        onFilters={(filters) => navigation.selectTab("budgets", filters)}
+      />
+    </Page>
+  ) : (
+    <UsageOverview navigation={navigation} tabs={tabs} />
+  );
+}
+
+function UsageOverview({
+  navigation,
+  tabs,
+}: {
+  navigation: ReturnType<typeof useUsageView>;
+  tabs: ReactNode;
+}) {
   const { t, i18n } = useTranslation(),
     client = useClient(),
     cache = useQueryClient(),
     { workspace, can } = useWorkspace();
   const admin = can("admin");
   const language = i18n.resolvedLanguage;
-  const { view, update } = useUsageView(workspace.id, admin);
+  const { view, update, selectTab } = navigation;
   const { metric, agent, group: selectedGroup, member: selectedMember } = view;
   const range: RangeSelection = useMemo(
     () =>
@@ -146,73 +186,77 @@ function UsageBrowser() {
       title={t("Usage")}
       description={t("Model consumption and run time in this workspace.")}
       toolbar={
-        <div className={styles.filters} ref={toolbarRef}>
-          <div className={styles.filterControls}>
-            <TimeRangePicker
-              value={range}
-              presets={usagePresets}
-              maxDays={366}
-              resolvePreset={(seconds) => {
-                const preset = presetWindow(seconds / 86400);
-                return {
-                  start: new Date(preset.start),
-                  end: new Date(preset.end),
-                };
-              }}
-              onChange={(value) => {
-                update({
-                  range:
-                    "preset" in value
-                      ? value
-                      : {
-                          start: value.start.toISOString(),
-                          end: value.end.toISOString(),
-                        },
-                  now: new Date().toISOString(),
-                  breakdownPages: [],
-                  sessionPages: [],
-                });
-              }}
-            />
-            {admin && (
-              <MemberPicker
-                window={window}
-                member={member}
-                onSelect={selectMember}
-              />
-            )}
-          </div>
-          <div className={styles.toolbarActions}>
-            <ComposerAction
-              target={{
-                kind: "usage",
-                ...window,
-                timezone,
-                principal_id: principalId,
-                agent_id: agent?.agent_id,
-                group_by: group,
-                metric,
-              }}
-            />
-            <RefreshButton
-              pending={fetching > 0}
-              onRefresh={() => {
-                if ("preset" in range)
+        <div className={styles.viewToolbar}>
+          {tabs}
+          <div className={styles.filters} ref={toolbarRef}>
+            <div className={styles.filterControls}>
+              <TimeRangePicker
+                value={range}
+                presets={usagePresets}
+                maxDays={366}
+                resolvePreset={(seconds) => {
+                  const preset = presetWindow(seconds / 86400);
+                  return {
+                    start: new Date(preset.start),
+                    end: new Date(preset.end),
+                  };
+                }}
+                onChange={(value) => {
                   update({
+                    range:
+                      "preset" in value
+                        ? value
+                        : {
+                            start: value.start.toISOString(),
+                            end: value.end.toISOString(),
+                          },
                     now: new Date().toISOString(),
                     breakdownPages: [],
                     sessionPages: [],
                   });
-                else
-                  void cache.invalidateQueries({
-                    queryKey: ["usage", workspace.id],
-                  });
-              }}
-            />
+                }}
+              />
+              {admin && (
+                <MemberPicker
+                  window={window}
+                  member={member}
+                  onSelect={selectMember}
+                />
+              )}
+            </div>
+            <div className={styles.toolbarActions}>
+              <ComposerAction
+                target={{
+                  kind: "usage",
+                  ...window,
+                  timezone,
+                  principal_id: principalId,
+                  agent_id: agent?.agent_id,
+                  group_by: group,
+                  metric,
+                }}
+              />
+              <RefreshButton
+                pending={fetching > 0}
+                onRefresh={() => {
+                  if ("preset" in range)
+                    update({
+                      now: new Date().toISOString(),
+                      breakdownPages: [],
+                      sessionPages: [],
+                    });
+                  else
+                    void cache.invalidateQueries({
+                      queryKey: ["usage", workspace.id],
+                    });
+                }}
+              />
+            </div>
           </div>
         </div>
       }
     >
+      <BudgetOverviewNotice onOpen={() => selectTab("budgets")} />
       {member && (
         <div className={styles.memberScope} role="status">
           <div>
