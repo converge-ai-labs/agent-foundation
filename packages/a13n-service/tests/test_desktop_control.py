@@ -58,7 +58,7 @@ async def desktop(service, scripted_model, runs_kit, monkeypatch, request):
     return await create_desktop(service, scripted_model, runs_kit, monkeypatch, getattr(request, "param", None))
 
 
-async def create_desktop(service, scripted_model, runs_kit, monkeypatch, selection=None):
+async def create_native_environment(service):
     response = await service.client.post(
         f"{service.api}/environment-providers",
         json={"type": "e2b", "name": "Desktop", "credential": {"api_key": "test-unused-key"}, "config": {}},
@@ -88,6 +88,11 @@ async def create_desktop(service, scripted_model, runs_kit, monkeypatch, selecti
                 state={"sandbox_id": "test-" + uuid4().hex},
             ),
         ).model_dump(mode="json")
+    return environment_id
+
+
+async def create_desktop(service, scripted_model, runs_kit, monkeypatch, selection=None):
+    environment_id = await create_native_environment(service)
     agent = await runs_kit.create_agent(service, scripted_model, toolsets={"computer": {"enabled": True}})
     run_only = selection == "run_only"
     permissions = ["environment.computer.observe", "environment.computer.click"]
@@ -114,6 +119,13 @@ async def create_desktop(service, scripted_model, runs_kit, monkeypatch, selecti
             }
         ],
     )
+    calls, grants, state = fake_desktop_guest(monkeypatch)
+    async with transaction(service.runtime.storage) as session:
+        actor = await principal_for(session, service.runtime.access, service.tenant.principal_id)
+    return first, environment_id, actor, calls, grants, state
+
+
+def fake_desktop_guest(monkeypatch):
     calls, grants = [], {}
     state = {"fail_revoke": False, "grant_entered": None, "grant_release": None}
 
@@ -162,9 +174,7 @@ async def create_desktop(service, scripted_model, runs_kit, monkeypatch, selecti
         yield send
 
     monkeypatch.setattr(access, "connection", connection)
-    async with transaction(service.runtime.storage) as session:
-        actor = await principal_for(session, service.runtime.access, service.tenant.principal_id)
-    return first, environment_id, actor, calls, grants, state
+    return calls, grants, state
 
 
 @pytest.mark.parametrize("desktop", [[]], indirect=True)
@@ -761,6 +771,84 @@ def test_desktop_control_and_viewer_routes_are_not_admitted_to_mcp():
     assert all(
         isinstance(route, APIRoute) and not (route.openapi_extra or {}).get("x-a13n-mcp") for route in router.routes
     )
+
+
+async def test_live_capture_watches_takeover_without_tools_and_only_counts_stable_delivery(service, desktop):
+    from contextlib import suppress
+    from types import SimpleNamespace
+
+    from a13n_service.infra import outbox
+    from a13n_service.runs.environments.desktop.delivery import handbacks
+    from a13n_service.runs.environments.desktop.freshness import Freshness
+    from a13n_service.runs.environments.desktop.live import Capture
+    from a13n_service.runs.environments.desktop.tables import DesktopBlockedRow
+    from sqlalchemy import select
+
+    lease, mount, state = await admitted(service, desktop)
+    root = SimpleNamespace(runtime=service.runtime, lease=lease, mount=mount, management_state=state)
+    provenance = Freshness(realtime=True)
+    capture = Capture(root, provenance)
+    paused = asyncio.Event()
+
+    class Controller:
+        async def pause(self):
+            paused.set()
+
+        async def resume(self):
+            paused.clear()
+
+    controller = Controller()
+    await capture.reconcile(controller)
+    async with capture.frame_delivery() as allowed:
+        assert allowed
+    assert not provenance.streamed
+
+    human = await begin(service, desktop)
+    watcher = asyncio.create_task(capture.watch(controller))
+    try:
+        # Watcher observes the episode before any Computer calls or frame callbacks.
+        async with asyncio.timeout(3):
+            await paused.wait()
+            while True:
+                async with transaction(service.runtime.storage) as session:
+                    row = await session.scalar(
+                        select(DesktopBlockedRow).where(DesktopBlockedRow.run_id == lease.run_id)
+                    )
+                if row is not None:
+                    break
+                await asyncio.sleep(0.01)
+        assert row.episode == human.episode
+        async with capture.frame_delivery() as allowed:
+            assert not allowed
+        await control.handback(
+            service.runtime, desktop[2], service.tenant.workspace_id, desktop[1], if_match=etag(human.id, human.version)
+        )
+        (event,) = await outbox.claim(
+            service.runtime.storage, "desktop_handback", owner="test", limit=10, lease_seconds=60, max_attempts=12
+        )
+        await handbacks(service.runtime)(event)
+        await capture.reconcile(controller)
+        assert not paused.is_set()
+
+        with pytest.raises(RuntimeError, match="send failed"):
+            async with capture.frame_delivery() as allowed:
+                assert allowed
+                raise RuntimeError("send failed")
+        assert not provenance.streamed
+        async with capture.frame_delivery() as allowed:
+            assert allowed
+        assert tuple(provenance.streamed.values()) == ((human.id, human.generation, human.episode),)
+        async with capture.frame_delivery() as allowed:
+            assert allowed
+            retaken = await begin(service, desktop)
+        assert tuple(provenance.streamed.values()) == ((human.id, human.generation, human.episode),)
+        assert retaken.episode == human.episode + 1
+        async with capture.frame_delivery() as allowed:
+            assert not allowed
+    finally:
+        watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await watcher
 
 
 async def returned_notice(service, desktop):

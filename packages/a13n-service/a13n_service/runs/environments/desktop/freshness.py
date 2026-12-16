@@ -8,7 +8,13 @@ from a13n_harness import AgentContext
 from a13n_harness.environment.computer import ComputerCall, ComputerObservation
 from a13n_harness.environment.models import ACCESSIBILITY_READ_ACTIONS, EnvironmentAction, EnvironmentError
 from pydantic_ai import BinaryContent, RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ValidatedToolArgs, WrapToolExecuteHandler
+from pydantic_ai.capabilities import (
+    AbstractCapability,
+    CapabilityOrdering,
+    ValidatedToolArgs,
+    WrapToolExecuteHandler,
+    WrapToolValidateHandler,
+)
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
@@ -23,6 +29,9 @@ READ_ACTIONS = ACCESSIBILITY_READ_ACTIONS | frozenset(
 )
 
 
+type Stamp = tuple[str, int, int]
+
+
 @dataclass(frozen=True)
 class Observation:
     control_id: str
@@ -30,23 +39,31 @@ class Observation:
     episode: int
     reference: ComputerObservation
 
+    @property
+    def stamp(self) -> Stamp:
+        return self.control_id, self.generation, self.episode
+
 
 @dataclass(frozen=True)
 class Invocation:
     agent_instance_id: str
     observations: tuple[Observation, ...]
     owner: "Freshness"
+    delivered: frozenset[Stamp] = frozenset()
 
     def require(self, control_id: str, generation: int, episode: int, call: ComputerCall) -> None:
         if call.action in READ_ACTIONS or episode == 0:
             return
-        matches = tuple(
-            item
-            for item in self.observations
-            if (item.control_id, item.generation, item.episode) == (control_id, generation, episode)
-        )
-        if not matches or (
-            call.observation is not None and not any(item.reference == call.observation for item in matches)
+        stamp = (control_id, generation, episode)
+        if self.owner.realtime:
+            candidates = self.owner.observations.get(self.agent_instance_id, {}).values()
+            visible = stamp in self.delivered
+        else:
+            candidates = self.observations
+            visible = any(item.stamp == stamp for item in candidates)
+        if not visible or (
+            call.observation is not None
+            and not any(item.stamp == stamp and item.reference == call.observation for item in candidates)
         ):
             raise EnvironmentError(
                 "Observe the desktop after handback, then make a new model decision before sending input. "
@@ -61,7 +78,8 @@ class Invocation:
             )
 
     def observed(self, observation: Observation, image_identifier: str) -> None:
-        # Completion only registers a candidate. Permission requires its image in a later request.
+        # An internal lazy anchor and an explicit screenshot both register geometry here.
+        # Only model-visible history or a delivered stream frame establishes visual delivery.
         self.owner.observations.setdefault(self.agent_instance_id, {})[image_identifier] = observation
 
 
@@ -75,13 +93,21 @@ class Freshness(AbstractCapability[AgentContext]):
     id = "service.desktop_freshness"
     observations: dict[str, dict[str, Observation]] = field(default_factory=dict)
     calls: dict[tuple[str, str], Invocation] = field(default_factory=dict)
+    realtime: bool = False
+    supports_images: bool = True
+    streamed: dict[str, Stamp] = field(default_factory=dict)
+
+    def frame_delivered(self, stamp: Stamp) -> None:
+        self.streamed[stamp[0]] = stamp
 
     def get_ordering(self) -> CapabilityOrdering:
         # Owned execution tasks must capture provenance before their admission creates a task.
         return CapabilityOrdering(position="outermost")
 
     def invocation(self, instance: str, messages: list[ModelMessage]) -> Invocation:
-        candidates = self.observations.get(instance, {})
+        candidates = self.observations.get(instance)
+        if not candidates:
+            return Invocation(instance, (), self)
         visible: dict[str, Observation] = {}
         for message in messages:
             if not isinstance(message, ModelRequest):
@@ -107,6 +133,26 @@ class Freshness(AbstractCapability[AgentContext]):
             if isinstance(part, ToolCallPart):
                 self.calls[(instance, part.tool_call_id)] = source
         return response
+
+    async def wrap_tool_validate(
+        self,
+        ctx: RunContext[AgentContext],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: str | dict[str, Any],
+        handler: WrapToolValidateHandler,
+    ) -> ValidatedToolArgs:
+        if self.realtime:
+            instance = ctx.deps.instance.agent_instance_id
+            outer = current.get()
+            key = (instance, call.tool_call_id)
+            if key not in self.calls and (outer is None or outer.agent_instance_id != instance):
+                # Native realtime history records the result only after the provider send succeeds.
+                visible = self.invocation(instance, ctx.messages).observations if self.supports_images else ()
+                delivered = frozenset((*self.streamed.values(), *(item.stamp for item in visible)))
+                self.calls[key] = Invocation(instance, (), self, delivered)
+        return await handler(args)
 
     async def wrap_tool_execute(
         self,

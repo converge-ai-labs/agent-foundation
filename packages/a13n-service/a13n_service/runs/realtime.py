@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from a13n_stream_protocol.realtime import SpeechTranscript
 from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError, model_validator
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
 from redis.exceptions import RedisError
 from sqlalchemy import delete, func, select
@@ -74,7 +74,8 @@ SUBPROTOCOL = "a13n.realtime.v1"
 TICKET_SECONDS = 30
 PCM_INPUT_MAX_BYTES = 16_384
 CONNECT_PATH = "/api/v1/workspaces/{workspace_id}/realtime"
-type Frame = bytes | dict[str, str | int | bool]
+type ControlFrame = dict[str, JsonValue]
+type Frame = bytes | ControlFrame
 type Transport = Literal["websocket", "webrtc"]
 type HandshakeResult = Literal["ready", "timeout", "failed", "abandoned"]
 type LimitReason = RealtimeCompletionReason | Literal["usage_limit_exceeded"]
@@ -110,7 +111,7 @@ class _ConnectionObservation:
             self.handshake_recorded = True
 
 
-def _transcript_frame(update: SpeechTranscript) -> dict[str, str | int | bool]:
+def _transcript_frame(update: SpeechTranscript) -> ControlFrame:
     return {
         "type": "transcript",
         "message_id": update["message_id"],
@@ -125,7 +126,7 @@ class Channel:
     principal_id: str
     workspace_id: str
     incoming: asyncio.Queue[bytes | str | Media | MessageInput] = field(default_factory=lambda: asyncio.Queue(64))
-    outgoing: asyncio.Queue[dict[str, str | int | bool]] = field(default_factory=lambda: asyncio.Queue(512))
+    outgoing: asyncio.Queue[ControlFrame] = field(default_factory=lambda: asyncio.Queue(512))
     pcm: asyncio.Queue[tuple[int, bytes]] = field(default_factory=lambda: asyncio.Queue(32))
     decisions: dict[str, bool | None] = field(default_factory=dict)
     dispatched: set[str] = field(default_factory=set)
@@ -190,7 +191,7 @@ class Channel:
         with suppress(TransportError):
             self.flush_transcripts()  # Queue overflow has already closed the channel.
 
-    def _enqueue(self, frame: dict[str, str | int | bool]) -> None:
+    def _enqueue(self, frame: ControlFrame) -> None:
         try:
             self.outgoing.put_nowait(frame)
         except asyncio.QueueFull:
@@ -228,7 +229,7 @@ class Channel:
             self._enqueue(
                 {"type": "error", "code": reason or "realtime_unavailable", "message": "The realtime run failed"}
             )
-        frame: dict[str, str | int | bool] = {"type": "sealed", "run_id": run_id, "status": status}
+        frame: ControlFrame = {"type": "sealed", "run_id": run_id, "status": status}
         if reason is not None:
             frame["reason"] = reason
         self.emit(frame)
@@ -383,7 +384,7 @@ class WebRTCOffer(BaseModel):
 
 _COMMAND = TypeAdapter(Annotated[Input | MessageInput | Approval | Media, Field(discriminator="type")])
 _AUTH = TypeAdapter(Authenticated)
-_OUTPUT = TypeAdapter(dict[str, str | int | bool])
+_OUTPUT = TypeAdapter(ControlFrame)
 
 
 class Accepted(BaseModel):
@@ -473,6 +474,73 @@ class ErrorFrame(BaseModel):
     recoverable: Literal[True] | None = None
 
 
+type _OverlayCoordinate = Annotated[int, Field(ge=0, le=1000)]
+type _OverlayLabel = Annotated[str, Field(max_length=120)]
+
+
+class _OverlayItem(BaseModel):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    label: _OverlayLabel | None
+    tone: Literal["accent", "info", "warning", "success"]
+
+
+class OverlayPoint(_OverlayItem):
+    kind: Literal["point"]
+    x: _OverlayCoordinate
+    y: _OverlayCoordinate
+
+
+class OverlayLabel(_OverlayItem):
+    kind: Literal["label"]
+    x: _OverlayCoordinate
+    y: _OverlayCoordinate
+    text: _OverlayLabel
+
+
+class OverlayShape(_OverlayItem):
+    kind: Literal["box", "ellipse"]
+    x: _OverlayCoordinate
+    y: _OverlayCoordinate
+    width: _OverlayCoordinate
+    height: _OverlayCoordinate
+
+
+class OverlayArrow(_OverlayItem):
+    kind: Literal["arrow"]
+    x1: _OverlayCoordinate
+    y1: _OverlayCoordinate
+    x2: _OverlayCoordinate
+    y2: _OverlayCoordinate
+
+
+class OverlayTarget(BaseModel):
+    mount: str | None
+    target_id: str | None
+    share_epoch: int
+
+
+class OverlayCursor(BaseModel):
+    x: _OverlayCoordinate
+    y: _OverlayCoordinate
+    action: str
+
+
+class DesktopOverlaySnapshot(BaseModel):
+    revision: int
+    target: OverlayTarget | None
+    items: Annotated[
+        tuple[Annotated[OverlayPoint | OverlayLabel | OverlayShape | OverlayArrow, Field(discriminator="kind")], ...],
+        Field(max_length=16),
+    ]
+    virtual_cursor: OverlayCursor | None
+    ttl_ms: Annotated[int, Field(ge=0)] | None
+
+
+class DesktopOverlayFrame(BaseModel):
+    type: Literal["desktop_overlay"] = "desktop_overlay"
+    snapshot: DesktopOverlaySnapshot
+
+
 _CLIENT_FRAMES: dict[str, type[BaseModel]] = {
     "offer": WebRTCOffer,
     "text": Input,
@@ -487,6 +555,7 @@ _SERVER_FRAMES: dict[str, tuple[type[BaseModel], ...]] = {
     "answer": (WebRTCAnswer,),
     "ready": (PCMReady, WebRTCReady),
     "transcript": (Transcript,),
+    "desktop_overlay": (DesktopOverlayFrame,),
     "approval_required": (ApprovalRequired,),
     "approval_expired": (ApprovalExpired,),
     "playback_position": (PlaybackPosition,),

@@ -112,14 +112,18 @@ def test_automatic_groups_follow_selections_and_preserve_exclusions() -> None:
     assert toolsets.connection_discovery(added, "Renamed").group_name == group
     assert all(not group.plugins for group in plan.groups.values())
     changed = apply_override(selected, AgentOverride.model_validate({"connection_tools": []}))
-    after = definition.tool_search(changed, {"environment": source}, {})
+    overlay = Capability(id="overlay")
+    after = definition.tool_search(changed, {"environment": source, "computer-overlay": overlay}, {})
     assert after is not None and set(after.groups) == {"computer", "browser", "platform"}
-    assert after.groups["computer"].tools["environment"] == frozenset(
+    computer = after.groups["computer"]
+    assert computer.capabilities == (source, overlay)
+    assert computer.tools["overlay"] == {"overlay_set"}
+    assert computer.tools["environment"] == frozenset(
         tool.model_name
         for group in toolsets.catalog().items
         if group.key == "computer"
         for tool in group.tools
-        if tool.execution_id != toolsets.COMPUTER_NOTIFY_TOOL_ID
+        if tool.key not in {"overlay", "notify"}
     )
     assert not after.groups["browser"].capabilities
     assert not after.groups["platform"].capabilities

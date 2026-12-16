@@ -128,6 +128,104 @@
       "title": "ClientMedia",
       "type": "object"
     },
+    "DesktopOverlayFrame": {
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/DesktopOverlaySnapshot"
+        },
+        "type": {
+          "const": "desktop_overlay",
+          "default": "desktop_overlay",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshot"
+      ],
+      "title": "DesktopOverlayFrame",
+      "type": "object"
+    },
+    "DesktopOverlaySnapshot": {
+      "properties": {
+        "items": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "arrow": "#/$defs/OverlayArrow",
+                "box": "#/$defs/OverlayShape",
+                "ellipse": "#/$defs/OverlayShape",
+                "label": "#/$defs/OverlayLabel",
+                "point": "#/$defs/OverlayPoint"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/OverlayPoint"
+              },
+              {
+                "$ref": "#/$defs/OverlayLabel"
+              },
+              {
+                "$ref": "#/$defs/OverlayShape"
+              },
+              {
+                "$ref": "#/$defs/OverlayArrow"
+              }
+            ]
+          },
+          "maxItems": 16,
+          "title": "Items",
+          "type": "array"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverlayTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ttl_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ttl Ms"
+        },
+        "virtual_cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverlayCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "revision",
+        "target",
+        "items",
+        "virtual_cursor",
+        "ttl_ms"
+      ],
+      "title": "DesktopOverlaySnapshot",
+      "type": "object"
+    },
     "Draining": {
       "properties": {
         "code": {
@@ -340,6 +438,291 @@
         "type"
       ],
       "title": "MessageInput",
+      "type": "object"
+    },
+    "OverlayArrow": {
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "arrow",
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/_OverlayLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tone": {
+          "enum": [
+            "accent",
+            "info",
+            "warning",
+            "success"
+          ],
+          "title": "Tone",
+          "type": "string"
+        },
+        "x1": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        },
+        "x2": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        },
+        "y1": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        },
+        "y2": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "tone",
+        "kind",
+        "x1",
+        "y1",
+        "x2",
+        "y2"
+      ],
+      "title": "OverlayArrow",
+      "type": "object"
+    },
+    "OverlayCursor": {
+      "properties": {
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "x": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        },
+        "y": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "action"
+      ],
+      "title": "OverlayCursor",
+      "type": "object"
+    },
+    "OverlayLabel": {
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "label",
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/_OverlayLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "$ref": "#/$defs/_OverlayLabel"
+        },
+        "tone": {
+          "enum": [
+            "accent",
+            "info",
+            "warning",
+            "success"
+          ],
+          "title": "Tone",
+          "type": "string"
+        },
+        "x": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        },
+        "y": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "tone",
+        "kind",
+        "x",
+        "y",
+        "text"
+      ],
+      "title": "OverlayLabel",
+      "type": "object"
+    },
+    "OverlayPoint": {
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "point",
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/_OverlayLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tone": {
+          "enum": [
+            "accent",
+            "info",
+            "warning",
+            "success"
+          ],
+          "title": "Tone",
+          "type": "string"
+        },
+        "x": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        },
+        "y": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "tone",
+        "kind",
+        "x",
+        "y"
+      ],
+      "title": "OverlayPoint",
+      "type": "object"
+    },
+    "OverlayShape": {
+      "properties": {
+        "height": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        },
+        "id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "box",
+            "ellipse"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/_OverlayLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tone": {
+          "enum": [
+            "accent",
+            "info",
+            "warning",
+            "success"
+          ],
+          "title": "Tone",
+          "type": "string"
+        },
+        "width": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        },
+        "x": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        },
+        "y": {
+          "$ref": "#/$defs/_OverlayCoordinate"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "tone",
+        "kind",
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "title": "OverlayShape",
+      "type": "object"
+    },
+    "OverlayTarget": {
+      "properties": {
+        "mount": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Mount"
+        },
+        "share_epoch": {
+          "title": "Share Epoch",
+          "type": "integer"
+        },
+        "target_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Target Id"
+        }
+      },
+      "required": [
+        "mount",
+        "target_id",
+        "share_epoch"
+      ],
+      "title": "OverlayTarget",
       "type": "object"
     },
     "PCMReady": {
@@ -569,6 +952,15 @@
       ],
       "title": "WebRTCReady",
       "type": "object"
+    },
+    "_OverlayCoordinate": {
+      "maximum": 1000,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "_OverlayLabel": {
+      "maxLength": 120,
+      "type": "string"
     }
   },
   "binary_frames": {
@@ -648,6 +1040,9 @@
           "const": "barge_in"
         }
       }
+    },
+    "desktop_overlay": {
+      "$ref": "#/$defs/DesktopOverlayFrame"
     },
     "draining": {
       "$ref": "#/$defs/Draining"

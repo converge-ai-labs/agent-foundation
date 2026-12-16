@@ -21,7 +21,9 @@ from a13n_harness.capabilities.tool_execution import ToolExecutionCapability
 from a13n_harness.capabilities.web import WebBinding
 from a13n_harness.environment import EnvironmentRunExtension
 from a13n_harness.environment.advanced import EnvironmentRuntime, create_environment_runtime
+from a13n_harness.environment.models import EnvironmentAction
 from a13n_harness.tools import ToolIdentity
+from a13n_logging import get_logger
 from pydantic_ai.capabilities import AbstractCapability, CombinedCapability
 from pydantic_ai.models import Model
 from sqlalchemy import select
@@ -81,6 +83,8 @@ from a13n_service.runs.tool_executions.authority import prove
 from a13n_service.runs.web import ResolvedWeb, open_web, resolve_web
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope
 
+logger = get_logger(__name__)
+
 
 @dataclass(frozen=True, slots=True)
 class _Parts:
@@ -93,6 +97,7 @@ class _Parts:
     browser_tools: frozenset[str]
     assets: bool
     computer_notify: bool
+    computer_overlay: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +179,8 @@ async def resolve_host(
             ),
             browser_tools=enabled_tools(config.toolsets, "browser"),
             computer_notify=enabled_tool(config.toolsets, "computer", "notify") is not None,
+            computer_overlay=(overlay := enabled_tool(config.toolsets, "computer", "overlay")) is not None
+            and overlay.permission != "deny",
             assets=enabled_tool(config.toolsets, "assets", "publish") is not None,
         )
     return HostPlan(
@@ -203,14 +210,14 @@ class Host:
     webs: Mapping[str, WebBinding]
     browsers: tuple[HarnessBrowserBinding, ...]
     environment: EnvironmentRuntime
-    primary_source: Source | None
+    environment_sources: Mapping[str, Source]
 
     def capabilities(
-        self, agent: ResolvedAgent, *, retain_tools: bool = False
+        self, agent: ResolvedAgent, *, retain_tools: bool = False, desktop_freshness: Freshness | None = None
     ) -> list[AbstractCapability[AgentContext]]:
         """The agent's own host tools: its connections, platform tools, pinned skills and asset publishing."""
         features = list(self.sources(agent).values())
-        features.append(Freshness())
+        features.append(desktop_freshness if desktop_freshness is not None else Freshness())
         if retain_tools:
             # Only conversation roots retain calls; inline children and memory organizers stay inline.
             features.append(ToolExecutionCapability(self.plan.execution.tools))
@@ -224,6 +231,7 @@ class Host:
         skills = parts.skills
         sync = agent.config.skill_sync
         if parts.host_skills or skills or (isinstance(sync, SharedSkillSync) and sync.cleanup):
+            primary_source = self.environment_sources.get(PRIMARY)
             features.append(
                 skills_capability(
                     skills,
@@ -235,8 +243,8 @@ class Host:
                     workspace_id=self.lease.workspace_id,
                     prove_lease=partial(prove, self.runtime, self.lease),
                     defer_materialization=(
-                        self.primary_source.defer_skills
-                        if self.primary_source is not None and agent.definition_id == self.plan.root_definition_id
+                        primary_source.defer_skills
+                        if primary_source is not None and agent.definition_id == self.plan.root_definition_id
                         else None
                     ),
                 )
@@ -348,6 +356,20 @@ async def open_host(
                 )
             if parts.computer_notify:
                 tools[definition_id]["computer-notify"] = HandbackNotifications(runtime, lease)
+            if parts.computer_overlay:
+                try:
+                    from a13n_harness.capabilities.overlay import OverlayCapability, OverlayTarget
+                except ImportError:
+                    logger.warning("Desktop annotations require an updated Harness runtime")
+                else:
+                    observable = [
+                        name
+                        for name, mount in environments.items()
+                        if EnvironmentAction.COMPUTER_OBSERVE in mount.permission_ceiling.operations
+                    ]
+                    mount_name = PRIMARY if PRIMARY in observable else next(iter(observable), None)
+                    default_target = OverlayTarget(mount_name, None, 0) if mount_name is not None else None
+                    tools[definition_id]["computer-overlay"] = OverlayCapability(default_target=default_target)
             if parts.assets:
                 tools[definition_id]["assets"] = AssetsCapability(runtime, lease, principal, authority)
             if parts.web is not None:
@@ -387,8 +409,6 @@ async def open_host(
             )
         if memory:
             tools[plan.root_definition_id]["memory"] = CombinedCapability(memory)
-        primary = environments.get(PRIMARY)
-        source = primary.source if primary is not None else None
         yield Host(
             runtime,
             lease,
@@ -406,7 +426,7 @@ async def open_host(
                 command_environment=plan.execution.environment,
                 extensions=run_extensions(runtime, app_activation, owner_app_id),
             ),
-            source if isinstance(source, Source) else None,
+            {name: mount.source for name, mount in environments.items() if isinstance(mount.source, Source)},
         )
 
 

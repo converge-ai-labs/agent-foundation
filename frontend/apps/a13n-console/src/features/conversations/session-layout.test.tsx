@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { useEffect, type ReactNode, type Ref } from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
@@ -9,6 +9,12 @@ import { SessionLayout } from "./page";
 import { fixtureSession, fixtureThread } from "./transcript/fixture";
 
 let workspaceId = "workspace";
+let activeRun: string | undefined;
+const desktopMount = {
+  name: "workspace",
+  environment_id: "environment",
+  desktop_enabled: true,
+};
 const mounted = vi.fn(),
   disposed = vi.fn();
 const session = fixtureSession();
@@ -29,11 +35,28 @@ vi.mock("./api", async (original) => ({
     }),
     thread: (id: string) => ({
       queryKey: [workspace, "thread", id],
-      queryFn: async () => fixtureThread({ id, session_id: session.id }),
+      queryFn: async () =>
+        fixtureThread({
+          id,
+          session_id: session.id,
+          current_run_id: id === "first" ? activeRun : undefined,
+        }),
     }),
     run: (id: string) => ({
       queryKey: [workspace, "run", id],
-      queryFn: async () => ({ id }),
+      queryFn: async () =>
+        id !== activeRun
+          ? { id }
+          : {
+              id,
+              trigger: "realtime",
+              status: "running",
+              environment_mounts: [desktopMount],
+            },
+    }),
+    environments: (id: string) => ({
+      queryKey: [workspace, "environments", id],
+      queryFn: async () => [desktopMount],
     }),
     items: (id: string) => ({
       queryKey: [workspace, "items", id],
@@ -107,6 +130,7 @@ vi.mock("../browsers/thread-browser", () => ({
 afterEach(() => {
   cleanup();
   workspaceId = "workspace";
+  activeRun = undefined;
   vi.clearAllMocks();
 });
 
@@ -137,7 +161,7 @@ function setup() {
       </MemoryRouter>
     </QueryClientProvider>
   );
-  return { ...render(tree()), tree };
+  return { ...render(tree()), tree, cache };
 }
 
 it("keeps Desktop across Run navigation, makes panels exclusive, and restores close focus", async () => {
@@ -180,4 +204,22 @@ it("disposes Desktop on Thread or workspace changes without reopening an old sel
     expect(screen.queryByRole("complementary", { name: "Desktop" })).toBeNull(),
   );
   expect(disposed).toHaveBeenCalledTimes(2);
+});
+
+it("auto-opens Desktop for a mounted Realtime Run and honors close on a successor", async () => {
+  const user = userEvent.setup();
+  activeRun = "one";
+  const { cache } = setup();
+  await screen.findByRole("complementary", { name: "Desktop" });
+  expect(mounted).toHaveBeenCalledOnce();
+  await user.click(screen.getByRole("button", { name: "Close desktop panel" }));
+  await act(async () => {
+    activeRun = "two";
+    await cache.invalidateQueries({
+      queryKey: [workspaceId, "thread", "first"],
+    });
+  });
+  await user.click(screen.getByRole("link", { name: "Next run" }));
+  expect(screen.queryByRole("complementary", { name: "Desktop" })).toBeNull();
+  expect(mounted).toHaveBeenCalledOnce();
 });

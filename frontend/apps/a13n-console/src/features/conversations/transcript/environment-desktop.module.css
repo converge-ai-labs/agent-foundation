@@ -25,13 +25,18 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+.screenFrame {
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+}
 .screen {
   height: clamp(220px, 45vh, 560px);
   min-height: 220px;
   overflow: hidden;
-  border-radius: 8px;
   background: var(--a13n-surface);
 }
-.screen[hidden] {
-  display: none;
+.overlay {
+  position: absolute;
+  pointer-events: none;
 }

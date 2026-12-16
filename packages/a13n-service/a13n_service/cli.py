@@ -291,3 +291,7 @@ def _set_status(
     except ServiceError as error:
         raise click.ClickException(error.message) from None
     click.echo(json.dumps({"id": user_id, "status": status}))
+
+
+if __name__ == "__main__":
+    main()
