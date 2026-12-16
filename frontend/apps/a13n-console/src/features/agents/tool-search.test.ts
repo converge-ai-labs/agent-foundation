@@ -7,10 +7,18 @@ import {
   usesToolDiscovery,
   toggleDiscoverySource,
   searchSources,
+  groupHasSource,
+  setGroupSource,
   automaticSources,
   type SearchSource,
 } from "./tool-search";
 import type { Schema } from "../../shared/api";
+
+const platformGroups = {
+  agents: "Agents",
+  models: "Models",
+  execution: "Execution",
+};
 
 const catalog: Schema["ToolsetCatalog"] = {
   items: Object.entries({
@@ -21,12 +29,14 @@ const catalog: Schema["ToolsetCatalog"] = {
     web: "Web",
     memory: "Memory",
     assets: "Asset",
+    ...platformGroups,
   }).map(([key, display_name]) => ({
     key: key as Schema["ToolsetDefinition"]["key"],
     display_name,
     config_schema: {},
     description: `${display_name} operations.`,
-    default_enabled: true,
+    default_enabled: !Object.hasOwn(platformGroups, key),
+    platform: Object.hasOwn(platformGroups, key),
     tools: [
       {
         key: "use",
@@ -60,11 +70,18 @@ const catalog: Schema["ToolsetCatalog"] = {
     })),
     {
       kind: "platform",
-      id: "platform",
+      id: "all",
       display_name: "Platform tools",
       description: "Platform operations.",
-      group_name: "platform",
+      group_name: null,
     },
+    ...Object.entries(platformGroups).map(([id, display_name]) => ({
+      kind: "platform" as const,
+      id,
+      display_name,
+      description: `${display_name} operations.`,
+      group_name: id,
+    })),
     {
       kind: "connections",
       id: "all",
@@ -147,15 +164,116 @@ it("seeds custom groups including dormant selected sources, without display-name
     findSource("web"),
     connection("con_one"),
     connection("con_two"),
-    findSource("platform"),
   ]);
   expect(groups.map((group) => group.name)).toEqual([
     "computer",
     "server-con_one",
     "server-con_two",
-    "platform",
   ]);
   expect(groups.every((group) => group.description.trim())).toBe(true);
+});
+
+it("shows one platform category in automatic and native discovery", () => {
+  const platform = { kind: "platform", id: "all", label: "Platform tools" };
+  const choices = (items: SearchSource[]) =>
+    automaticSources(items, catalog).filter(
+      (source) => source.kind === "platform",
+    );
+  expect(choices(sources)).toMatchObject([
+    { ...platform, available: false, defaultDiscovery: true },
+  ]);
+  const selected = searchSources(
+    { toolsets: { agents: { enabled: true }, models: { enabled: true } } },
+    catalog,
+  );
+  const [category] = choices(selected);
+  expect(choices(selected)).toMatchObject([
+    { ...platform, available: true, defaultDiscovery: true },
+  ]);
+  for (const draft of [
+    toolSearchDraft({ automatic: {} }),
+    toolSearchDraft({ mode: "native" }),
+  ]) {
+    expect(usesToolDiscovery(draft, category)).toBe(true);
+    expect(
+      usesToolDiscovery(
+        toggleDiscoverySource(draft, category, false, selected),
+        category,
+      ),
+    ).toBe(false);
+  }
+});
+
+it("materializes only available platform groups and retains dormant saved membership in custom mode", () => {
+  const platform = (items: SearchSource[]) =>
+    items.filter((source) => source.kind === "platform");
+  const selected = {
+    toolsets: {
+      agents: { enabled: true },
+      models: { enabled: true },
+      execution: { enabled: true, tools: { use: { enabled: false } } },
+    },
+  };
+  expect(platform(sources)).toEqual([]);
+  const available = platform(searchSources(selected, catalog));
+  expect(available.map(({ id, available }) => [id, available])).toEqual([
+    ["agents", true],
+    ["models", true],
+    ["execution", false],
+  ]);
+  const draft = toolSearchDraft({ automatic: {} });
+  expect(automaticSearchGroups(draft, available)).toMatchObject([
+    { name: "agents", platform_groups: ["agents"] },
+    { name: "models", platform_groups: ["models"] },
+  ]);
+  expect(
+    automaticSearchGroups(
+      toolSearchDraft({ automatic: { exclude_platform: true } }),
+      available,
+    ),
+  ).toEqual([]);
+  const saved = toolSearchDraft({
+    groups: {
+      dormant: { description: "Read runs", platform_groups: ["execution"] },
+    },
+  });
+  const [dormant] = platform(searchSources({}, catalog, saved.groups));
+  expect(dormant).toMatchObject({ id: "execution", available: false });
+  expect(groupHasSource(saved.groups[0], dormant)).toBe(true);
+  const removed = toggleDiscoverySource(saved, dormant, false, [dormant]);
+  expect(
+    JSON.parse(JSON.stringify(toolSearchConfig(removed, []))).groups.dormant
+      .platform_groups,
+  ).toBeUndefined();
+});
+
+it("round-trips legacy all-platform groups until a platform source is changed", () => {
+  const saved = {
+    groups: { legacy: { description: "Platform", platform: true } },
+  };
+  const draft = toolSearchDraft(saved);
+  expect(toolSearchConfig(draft, [])).toMatchObject(saved);
+  const visible = searchSources({}, catalog, draft.groups).filter(
+    (source) => source.kind === "platform",
+  );
+  expect(visible.map((source) => source.id)).toEqual([
+    "agents",
+    "models",
+    "execution",
+  ]);
+  expect(
+    visible.every((source) => groupHasSource(draft.groups[0], source)),
+  ).toBe(true);
+  const removed = toggleDiscoverySource(draft, visible[0], false, visible);
+  expect(removed.groups[0]).toMatchObject({
+    platform: false,
+    platform_groups: ["models", "execution"],
+  });
+  const restored = setGroupSource(removed.groups[0], visible[0], true, visible);
+  expect(restored).toMatchObject({
+    platform: false,
+    platform_groups: ["models", "execution", "agents"],
+  });
 });
 
 it("keeps common tools direct until added and follows the catalog defaults", () => {
@@ -170,7 +288,7 @@ it("keeps common tools direct until added and follows the catalog defaults", () 
     automatic: { capabilities: ["computer", "browser", "files"] },
   });
   const mcp = automaticSources(sources, catalog).find(
-    (source) => source.id === "all",
+    (source) => source.kind === "connections" && source.id === "all",
   )!;
   draft = toggleDiscoverySource(draft, mcp, false, [files]);
   expect(usesToolDiscovery(draft, connection("con_later"))).toBe(false);

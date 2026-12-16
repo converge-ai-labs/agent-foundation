@@ -20,6 +20,9 @@ import type { Schema } from "../../../shared/api";
 import type { AgentDraft } from "./draft";
 import styles from "./editor.module.css";
 
+const isConnectionCategory = (source: SearchSource) =>
+  source.kind === "connections" && source.id === "all";
+
 export function ToolSearchSources({
   draft,
   sources,
@@ -35,7 +38,9 @@ export function ToolSearchSources({
   const choices =
     discoveryPolicy(draft.toolSearch) != null
       ? automaticSources(sources, catalog).map((source) =>
-          source.id === "all" ? { ...source, label: t(source.label) } : source,
+          source.groupName === ""
+            ? { ...source, label: t(source.label) }
+            : source,
         )
       : sources;
   const selected = choices.filter((source) =>
@@ -51,7 +56,7 @@ export function ToolSearchSources({
   const direct = [
     ...remaining.filter((source) => source.kind !== "plugins"),
     ...(discoveryPolicy(draft.toolSearch) != null &&
-    selected.some((source) => source.id === "all")
+    selected.some(isConnectionCategory)
       ? excluded
       : []),
   ];
@@ -110,7 +115,7 @@ export function ToolSearchSources({
           {selected.map((source) => (
             <li key={`${source.kind}/${source.id}`}>
               <span>{source.label}</span>
-              {source.id === "all" && excluded.length > 0 && (
+              {isConnectionCategory(source) && excluded.length > 0 && (
                 <small>
                   {t("{{selected}} of {{total}} connections", {
                     selected: connections.length - excluded.length,
@@ -120,7 +125,11 @@ export function ToolSearchSources({
               )}
               {!source.available && (
                 <small>
-                  {t(source.id === "all" ? "No connections" : "Not enabled")}
+                  {t(
+                    isConnectionCategory(source)
+                      ? "No connections"
+                      : "Not enabled",
+                  )}
                 </small>
               )}
               {!readOnly && (

@@ -95,6 +95,7 @@ async def test_builtin_edit_rejects_protected_fields_and_server_metadata(service
     head, path, original = await prepared(service, endpoint)
     for fields in (
         {"toolsets": {}},
+        {"tool_search": {"groups": {"files": {"description": "Files", "capabilities": ["files"]}}}},
         {"user_questions": not original["config"]["user_questions"]},
         {"model_settings": {"extra_body": {"reasoning_effort": "high"}}},
         {"model_settings": {"parallel_tool_calls": False}},

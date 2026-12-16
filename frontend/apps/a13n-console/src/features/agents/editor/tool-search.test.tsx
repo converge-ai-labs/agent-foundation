@@ -13,7 +13,7 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 vi.mock("../toolsets", () => ({
-  useToolsetCatalog: () => ({
+  useToolsetCatalog: (connectionIds: string[]) => ({
     data: {
       discovery_sources: [
         ...Object.entries({
@@ -33,10 +33,17 @@ vi.mock("../toolsets", () => ({
         })),
         {
           kind: "platform",
-          id: "platform",
+          id: "all",
           display_name: "Platform tools",
           description: "Platform operations.",
-          group_name: "platform",
+          group_name: null,
+        },
+        {
+          kind: "platform",
+          id: "execution",
+          display_name: "Execution",
+          description: "Execution operations.",
+          group_name: "execution",
         },
         {
           kind: "connections",
@@ -59,6 +66,15 @@ vi.mock("../toolsets", () => ({
           description: "Team tools.",
           group_name: "conn-team",
         },
+        ...connectionIds
+          .filter((id) => id.startsWith("con_ffff"))
+          .map((id) => ({
+            kind: "connections",
+            id,
+            display_name: id,
+            description: "MCP tools.",
+            group_name: id,
+          })),
       ],
       discovery_defaults: {
         capabilities: ["computer", "browser"],
@@ -150,28 +166,36 @@ it("preserves custom grouping behind a disclosure", async () => {
   );
 });
 
-it("allows dormant platform discovery without enabling platform tools", async () => {
-  function Editor({ enabled }: { enabled: boolean }) {
+it("hides unselected disabled platform groups and shows dormant saved membership", async () => {
+  function Editor({ saved }: { saved: boolean }) {
     const draft = useAgentDraft({
       model: "test",
-      toolsets: { execution: { enabled } },
       tool_search: {
         config: { mode: "proxy" },
-        groups: { tools: { description: "Tools" } },
+        groups: {
+          tools: {
+            description: "Tools",
+            platform_groups: saved ? ["execution"] : [],
+          },
+        },
       },
     });
     return <ToolSearchSection draft={draft} readOnly={false} />;
   }
-  const { rerender } = render(<Editor key="off" enabled={false} />);
+  const { rerender } = render(<Editor key="new" saved={false} />);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: /Advanced grouping/ }));
   await user.click(screen.getByRole("button", { name: /^tools/ }));
-  const source = () => screen.getByRole("checkbox", { name: /Platform tools/ });
-  expect(source().hasAttribute("data-disabled")).toBe(false);
-  rerender(<Editor key="on" enabled />);
+  expect(screen.queryByRole("checkbox", { name: /Execution/ })).toBeNull();
+  rerender(<Editor key="saved" saved />);
   await user.click(screen.getByRole("button", { name: /Advanced grouping/ }));
   await user.click(screen.getByRole("button", { name: /^tools/ }));
-  expect(source().hasAttribute("data-disabled")).toBe(false);
+  const source = screen.getByRole("checkbox", {
+    name: /Execution.*No enabled tools/,
+  });
+  expect(source.getAttribute("aria-checked")).toBe("true");
+  await user.click(source);
+  expect(screen.queryByRole("checkbox", { name: /Execution/ })).toBeNull();
 });
 
 it("enables automatic discovery in one choice and saves without opening groups", async () => {
@@ -180,6 +204,7 @@ it("enables automatic discovery in one choice and saves without opening groups",
     const draft = useAgentDraft({
       model: "test",
       connection_tools: [{ connection_id: id }],
+      toolsets: { execution: { enabled: true } },
     });
     return (
       <>
@@ -269,9 +294,9 @@ it("enables automatic discovery in one choice and saves without opening groups",
               description: "Files operations.",
               capabilities: ["files"],
             },
-            platform: {
-              description: "Platform operations.",
-              platform: true,
+            execution: {
+              description: "Execution operations.",
+              platform_groups: ["execution"],
             },
             "conn-stable": {
               description: "Knowledge tools.",
@@ -282,6 +307,27 @@ it("enables automatic discovery in one choice and saves without opening groups",
       }),
     }),
   );
+});
+
+it("keeps automatic grouping when conversion would exceed the custom group limit", async () => {
+  function Editor() {
+    const draft = useAgentDraft({
+      model: "test",
+      toolsets: { execution: { enabled: true } },
+      connection_tools: Array.from({ length: 126 }, (_, index) => ({
+        connection_id: `con_ffff${index.toString(16).padStart(16, "0")}`,
+      })),
+      tool_search: { automatic: {} },
+    });
+    return <ToolSearchSection draft={draft} readOnly={false} />;
+  }
+  const user = userEvent.setup();
+  render(<Editor />);
+  await user.click(screen.getByRole("button", { name: /Advanced grouping/ }));
+  expect(screen.getByText("Use at most 128 custom tool groups.")).toBeTruthy();
+  await user.click(screen.getByRole("combobox", { name: "Grouping" }));
+  const custom = await screen.findByRole("option", { name: "Custom groups" });
+  expect(custom.getAttribute("aria-disabled")).toBe("true");
 });
 
 it("shows empty discovery and reveals invalid custom fields without changing read-only drafts", async () => {
@@ -338,7 +384,10 @@ it("edits individual connection exclusions under advanced grouping and keeps the
   }
   const user = userEvent.setup();
   render(<Editor />);
-  expect(screen.getByText("1 of 2 connections")).toBeTruthy();
+  expect(screen.getAllByText("1 of 2 connections")).toHaveLength(1);
+  expect(
+    screen.getByText("Platform tools").parentElement?.textContent,
+  ).toContain("Not enabled");
   expect(screen.queryByRole("checkbox", { name: "Team docs" })).toBeNull();
   await user.click(screen.getByRole("button", { name: /Advanced grouping/ }));
   expect(

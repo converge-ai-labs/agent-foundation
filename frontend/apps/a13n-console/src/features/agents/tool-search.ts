@@ -3,6 +3,7 @@ import type { Schema } from "../../shared/api";
 
 /** Maximum tools a single connection can expose directly without Tool Search. */
 export const DIRECT_CONNECTION_TOOL_LIMIT = 128;
+export const MAX_CUSTOM_TOOL_GROUPS = 128;
 
 type ToolSearch = Exclude<
   NonNullable<AgentConfig["tool_search"]>,
@@ -30,6 +31,8 @@ type Capability = NonNullable<
   NonNullable<ToolSearch["automatic"]>["capabilities"]
 >[number];
 
+type PlatformGroup = NonNullable<SearchGroup["platform_groups"]>[number];
+
 export type SearchSource = {
   kind: "capabilities" | "connections" | "plugins" | "platform";
   id: string;
@@ -43,9 +46,12 @@ export type SearchSource = {
 export function searchSources(
   config: Pick<AgentConfig, "toolsets" | "connection_tools" | "plugins">,
   catalog: Schema["ToolsetCatalog"],
+  groups: SearchGroup[] = [],
 ): SearchSource[] {
+  const toolsetEnabled = (group: Schema["ToolsetDefinition"]) =>
+    config.toolsets?.[group.key]?.enabled ?? group.default_enabled;
   const enabled = (group: Schema["ToolsetDefinition"]) =>
-    (config.toolsets?.[group.key]?.enabled ?? group.default_enabled) &&
+    toolsetEnabled(group) &&
     group.tools.some(
       (tool) =>
         config.toolsets?.[group.key]?.tools?.[tool.key]?.enabled ??
@@ -56,6 +62,11 @@ export function searchSources(
       .filter(
         (source) =>
           source.group_name !== null &&
+          (source.kind !== "platform" ||
+            catalog.items.some(
+              (group) => group.key === source.id && toolsetEnabled(group),
+            ) ||
+            groups.some((group) => groupHasSource(group, source))) &&
           (source.kind !== "connections" ||
             config.connection_tools?.some(
               (item) => item.connection_id === source.id,
@@ -76,15 +87,13 @@ export function searchSources(
               ? catalog.discovery_defaults.exclude_platform === false
               : catalog.discovery_defaults.connections === true,
         available:
-          source.kind === "capabilities"
-            ? catalog.items.some(
+          source.kind === "connections"
+            ? config.connection_tools?.find(
+                (item) => item.connection_id === source.id,
+              )?.tools?.length !== 0
+            : catalog.items.some(
                 (group) => group.key === source.id && enabled(group),
-              )
-            : source.kind === "platform"
-              ? catalog.items.some((group) => group.platform && enabled(group))
-              : config.connection_tools?.find(
-                  (item) => item.connection_id === source.id,
-                )?.tools?.length !== 0,
+              ),
       })),
     ...(config.plugins ?? []).map((plugin) => ({
       kind: "plugins" as const,
@@ -98,29 +107,29 @@ export function searchSources(
   ];
 }
 
-/** Automatic discovery follows connected MCP sources as a category. */
+/** Automatic discovery presents platform and MCP tools as categories. */
 export function automaticSources(
   sources: SearchSource[],
   catalog: Schema["ToolsetCatalog"],
 ): SearchSource[] {
-  const connections = catalog.discovery_sources.find(
-    (source) => source.group_name === null,
-  )!;
   return [
-    ...sources.filter(
-      (source) => source.kind === "capabilities" || source.kind === "platform",
-    ),
-    {
-      kind: "connections",
-      id: "all",
-      label: connections.display_name,
-      description: connections.description,
-      groupName: "",
-      defaultDiscovery: catalog.discovery_defaults.connections === true,
-      available: sources.some(
-        (source) => source.kind === "connections" && source.available,
-      ),
-    },
+    ...sources.filter((source) => source.kind === "capabilities"),
+    ...catalog.discovery_sources
+      .filter((source) => source.group_name === null)
+      .map((source) => ({
+        kind: source.kind,
+        id: source.id,
+        label: source.display_name,
+        description: source.description,
+        groupName: "",
+        defaultDiscovery:
+          source.kind === "platform"
+            ? catalog.discovery_defaults.exclude_platform === false
+            : catalog.discovery_defaults.connections === true,
+        available: sources.some(
+          (item) => item.kind === source.kind && item.available,
+        ),
+      })),
   ];
 }
 
@@ -129,7 +138,8 @@ export function groupHasSource(
   source: Pick<SearchSource, "kind" | "id">,
 ): boolean {
   return source.kind === "platform"
-    ? group.platform === true
+    ? group.platform === true ||
+        group.platform_groups?.includes(source.id as PlatformGroup) === true
     : (group[source.kind] as readonly string[] | undefined)?.includes(
         source.id,
       ) === true;
@@ -164,7 +174,7 @@ function sourceGroup(source: SearchSource): SearchGroup {
     name: source.groupName,
     description: source.description,
     ...(source.kind === "platform"
-      ? { platform: true }
+      ? { platform_groups: [source.id as PlatformGroup] }
       : source.kind === "capabilities"
         ? { capabilities: [source.id as Capability] }
         : { [source.kind]: [source.id] }),
@@ -176,8 +186,12 @@ export function automaticSearchGroups(
   sources: SearchSource[],
 ): SearchGroup[] {
   return sources
-    .filter((source) => usesToolDiscovery(search, source))
-    .map((source) => sourceGroup(source));
+    .filter(
+      (source) =>
+        usesToolDiscovery(search, source) &&
+        (source.kind !== "platform" || source.available),
+    )
+    .map(sourceGroup);
 }
 
 export function automaticPolicy(
@@ -205,6 +219,37 @@ export function automaticPolicy(
       (source) =>
         source.kind === "platform" && usesToolDiscovery(search, source),
     ),
+  };
+}
+
+export function setGroupSource(
+  group: SearchGroup,
+  source: SearchSource,
+  checked: boolean,
+  sources: SearchSource[],
+): SearchGroup {
+  if (groupHasSource(group, source) === checked) return group;
+  if (source.kind === "platform") {
+    const id = source.id as PlatformGroup;
+    const selected = group.platform
+      ? sources
+          .filter((item) => item.kind === "platform")
+          .map((item) => item.id as PlatformGroup)
+      : (group.platform_groups ?? []);
+    return {
+      ...group,
+      platform: false,
+      platform_groups: checked
+        ? [...selected, id]
+        : selected.filter((item) => item !== id),
+    };
+  }
+  const selected = group[source.kind] ?? [];
+  return {
+    ...group,
+    [source.kind]: checked
+      ? [...selected, source.id]
+      : selected.filter((id) => id !== source.id),
   };
 }
 
@@ -255,16 +300,9 @@ export function toggleDiscoverySource(
   if (!checked)
     return {
       ...search,
-      groups: search.groups.map((group) => ({
-        ...group,
-        ...(source.kind === "platform"
-          ? { platform: false }
-          : {
-              [source.kind]: (group[source.kind] ?? []).filter(
-                (id) => id !== source.id,
-              ),
-            }),
-      })),
+      groups: search.groups.map((group) =>
+        setGroupSource(group, source, false, sources),
+      ),
     };
   const group = sourceGroup(source);
   const base = group.name;
@@ -345,7 +383,7 @@ export function toolSearchConfig(
       },
     };
   const names = new Set<string>();
-  if (draft.groups.length > 128)
+  if (draft.groups.length > MAX_CUSTOM_TOOL_GROUPS)
     throw new Error("Use at most 128 custom tool groups.");
   for (const group of draft.groups) {
     if (!validToolSearchGroupName(group.name))
@@ -363,6 +401,9 @@ export function toolSearchConfig(
         name,
         {
           ...group,
+          platform_groups: group.platform_groups?.length
+            ? group.platform_groups
+            : undefined,
           // Removing a selected connection also removes its presentation membership.
           connections: group.connections?.filter((source) =>
             selected.has(source),

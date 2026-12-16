@@ -115,7 +115,7 @@ async def test_existing_composer_offers_new_operations_without_changing_its_defa
     service, scripted_model, runs_kit, monkeypatch
 ):
     from a13n_service.resources.agents import composer
-    from a13n_service.resources.agents.toolsets import default_toolsets
+    from a13n_service.resources.agents.toolsets import AutomaticToolSearch, default_toolsets
 
     await runs_kit.create_model(service, scripted_model)
     groups = {"usage", "subscriptions", "egress_credentials"}
@@ -129,6 +129,7 @@ async def test_existing_composer_offers_new_operations_without_changing_its_defa
                 **config.model_dump(mode="json"),
                 "toolsets": {key: value for key, value in config.toolsets.items() if key not in groups},
                 "client_tools": config.client_tools[:1],
+                "tool_search": None,
             }
         )
 
@@ -159,6 +160,9 @@ async def test_existing_composer_offers_new_operations_without_changing_its_defa
     assert candidate["id"] != after["default_revision_id"]
     assert all(candidate["config"]["toolsets"][group]["enabled"] for group in groups)
     assert len(candidate["config"]["client_tools"]) == 3
+    assert candidate["config"]["tool_search"]["automatic"] == AutomaticToolSearch().model_dump(mode="json")
+    [selected] = [item for item in versions if item["id"] == after["default_revision_id"]]
+    assert "tool_search" not in selected["config"]
     await service.client.post("/api/v1/agent-composer")
     assert len((await service.client.get(f"/api/v1/agents/{after['id']}/revisions")).json()["items"]) == 2
 

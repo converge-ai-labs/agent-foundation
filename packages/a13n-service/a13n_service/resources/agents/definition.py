@@ -6,7 +6,7 @@ always builds.
 
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from typing import Any
+from typing import Any, cast
 
 from a13n_harness import AgentContext
 from a13n_harness.capabilities import ToolSearchPlan, ToolSearchSelection
@@ -23,6 +23,7 @@ from referencing.exceptions import CannotDetermineSpecification, Unresolvable
 from referencing.jsonschema import DRAFT202012
 
 from a13n_service.infra.errors import invalid
+from a13n_service.infra.platform import PlatformGroup
 from a13n_service.resources.agents import toolsets
 from a13n_service.resources.agents.schemas import (
     AgentConfig,
@@ -236,7 +237,11 @@ def tool_search(
             if source.kind == "capabilities" and source.id in automatic.capabilities:
                 groups[source.group_name] = ToolSearchGroup(description=source.description, capabilities=(source.id,))
             elif source.kind == "platform" and not automatic.exclude_platform:
-                groups[source.group_name] = ToolSearchGroup(description=source.description, platform=True)
+                platform_group = cast(PlatformGroup, source.id)
+                if toolsets.enabled_tools(config.toolsets, platform_group):
+                    groups[source.group_name] = ToolSearchGroup(
+                        description=source.description, platform_groups=(platform_group,)
+                    )
             elif (
                 source.kind == "connections"
                 and automatic.connections
@@ -264,6 +269,14 @@ def _search_selection(
             tools[source.id] = names
     if group.platform and "platform" in sources:
         capabilities.append(sources["platform"])
+    elif (
+        group.platform_groups
+        and (source := sources.get("platform")) is not None
+        and (names := toolsets.platform_group_tools(config.toolsets, group.platform_groups))
+    ):
+        assert source.id is not None
+        capabilities.append(source)
+        tools[source.id] = names
     return ToolSearchSelection(
         description=group.description, capabilities=tuple(capabilities), plugins=group.plugins, tools=tools
     )

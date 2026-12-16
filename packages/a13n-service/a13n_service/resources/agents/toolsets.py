@@ -5,7 +5,7 @@ A stored selection is always complete: normalization materializes every toolset 
 with its defaults and validates each typed config, so readers never merge defaults again.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import blake2s
 from typing import Annotated, Literal, TypedDict, cast
@@ -670,7 +670,7 @@ class DiscoverySource(_Frozen):
     id: str
     display_name: str
     description: str
-    # None denotes the connections category, rather than an individual source.
+    # Category entries have no group name.
     group_name: str | None
 
 
@@ -706,10 +706,21 @@ def discovery_sources(connections: Mapping[str, ConnectionInfo]) -> tuple[Discov
         ),
         DiscoverySource(
             kind="platform",
-            id="platform",
+            id="all",
             display_name="Platform tools",
             description="Manage selected platform resources.",
-            group_name="platform",
+            group_name=None,
+        ),
+        *(
+            DiscoverySource(
+                kind="platform",
+                id=item.key,
+                display_name=item.display_name,
+                description=item.description,
+                group_name=item.key,
+            )
+            for item in _TOOLSETS
+            if item.platform
         ),
         DiscoverySource(
             kind="connections",
@@ -855,6 +866,19 @@ def discovery_tool_ids(selected: AutomaticToolSearch) -> frozenset[str]:
         for toolset in _TOOLSETS
         if toolset.key in selected.capabilities or (toolset.platform and not selected.exclude_platform)
         for tool in toolset.tools
+    )
+
+
+def platform_group_tools(
+    toolsets: dict[ToolsetKey, ToolsetSelection], selected: Sequence[PlatformGroup]
+) -> frozenset[str]:
+    """The MCP tool names enabled in the selected platform groups."""
+    return frozenset(
+        tool.model_name
+        for toolset in _TOOLSETS
+        if toolset.key in selected
+        for tool in toolset.tools
+        if enabled_tool(toolsets, toolset.key, tool.key) is not None
     )
 
 

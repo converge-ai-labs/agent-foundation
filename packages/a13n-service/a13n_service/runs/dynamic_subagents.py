@@ -113,6 +113,7 @@ async def derive(
                             "connections": tuple(key for key in group.connections if key in connections),
                             "plugins": tuple(key for key in group.plugins if key in plugins),
                             "platform": group.platform and bool(selected_toolsets.keys() & set(PLATFORM_GROUPS)),
+                            "platform_groups": tuple(key for key in group.platform_groups if key in selected_toolsets),
                         }
                     )
                     for name, group in search.groups.items()

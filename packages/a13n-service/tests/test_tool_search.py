@@ -80,11 +80,16 @@ def test_discovery_rejects_removed_environment_selector() -> None:
 def test_automatic_groups_follow_selections_and_preserve_exclusions() -> None:
     added = new_object_id("con")
     source = Capability(tools=[lambda: "source"], id="environment")
+    platform = Capability(id=toolsets.PLATFORM_SOURCE)
     selected = config(
         connection_tools=[{"connection_id": CONNECTION}, {"connection_id": added}],
         tool_search={"automatic": {"exclude_connections": [CONNECTION], "capabilities": ["computer", "browser"]}},
         plugins=[{"instance_name": "audit", "plugin_key": "test.audit"}],
-        toolsets={"agents": {"enabled": True}, "computer": {"enabled": True}},
+        toolsets={
+            "agents": {"enabled": True, "tools": {"create_agent": {"enabled": False}}},
+            "models": {"enabled": True},
+            "computer": {"enabled": True},
+        },
     )
     selected = AgentConfig.model_validate_json(selected.model_dump_json())
     sources = {
@@ -93,7 +98,7 @@ def test_automatic_groups_follow_selections_and_preserve_exclusions() -> None:
         "environment": source,
         "web": source,
         "browser": Capability(id="browser"),
-        "platform": source,
+        "platform": platform,
     }
     connections = {
         CONNECTION: toolsets.ConnectionInfo(name="Knowledge", type="mcp"),
@@ -102,7 +107,14 @@ def test_automatic_groups_follow_selections_and_preserve_exclusions() -> None:
     plan = definition.tool_search(selected, sources, connections)
     group = toolsets.connection_discovery(added, "Docs").group_name
     assert plan is not None
-    assert set(plan.groups) == {group, "computer", "browser", "platform"}
+    assert set(plan.groups) == {group, "computer", "browser", "agents", "models"}
+    for name, sample in (("agents", "list_agents"), ("models", "list_models")):
+        partition = plan.groups[name]
+        assert partition.capabilities == (platform,)
+        assert sample in partition.tools[toolsets.PLATFORM_SOURCE]
+    agents = plan.groups["agents"].tools[toolsets.PLATFORM_SOURCE]
+    assert "create_agent" not in agents
+    assert agents.isdisjoint(plan.groups["models"].tools[toolsets.PLATFORM_SOURCE])
     assert plan.groups[group].capabilities == (source,)
     assert plan.groups[group].description == "Tools from Docs."
     for selections in ([{"connection_id": added}, {"connection_id": CONNECTION}], [{"connection_id": added}]):
@@ -113,7 +125,7 @@ def test_automatic_groups_follow_selections_and_preserve_exclusions() -> None:
     assert all(not group.plugins for group in plan.groups.values())
     changed = apply_override(selected, AgentOverride.model_validate({"connection_tools": []}))
     after = definition.tool_search(changed, {"environment": source}, {})
-    assert after is not None and set(after.groups) == {"computer", "browser", "platform"}
+    assert after is not None and set(after.groups) == {"computer", "browser", "agents", "models"}
     assert after.groups["computer"].tools["environment"] == frozenset(
         tool.model_name
         for group in toolsets.catalog().items
@@ -122,9 +134,56 @@ def test_automatic_groups_follow_selections_and_preserve_exclusions() -> None:
         if tool.execution_id != toolsets.COMPUTER_NOTIFY_TOOL_ID
     )
     assert not after.groups["browser"].capabilities
-    assert not after.groups["platform"].capabilities
+    assert not after.groups["agents"].capabilities
     with pytest.raises(ValidationError, match="cannot also define custom groups"):
         config(tool_search={"automatic": {}, "groups": {"custom": {"description": "Custom"}}})
+
+
+@pytest.mark.parametrize("exclude_platform", [False, True])
+def test_automatic_omits_unavailable_or_excluded_platform_groups(exclude_platform: bool) -> None:
+    selected = config(
+        tool_search={"automatic": {"exclude_platform": exclude_platform}},
+        toolsets={"agents": {"enabled": True}} if exclude_platform else {},
+    )
+    plan = definition.tool_search(selected, {"platform": Capability(id=toolsets.PLATFORM_SOURCE)}, {})
+    assert plan is not None and set(plan.groups) == {"computer", "browser"}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "message"),
+    [
+        ({"platform_groups": ["agents", "agents"]}, {}, "multiple groups"),
+        ({"platform_groups": ["agents"]}, {"platform_groups": ["agents", "models"]}, "multiple groups"),
+        ({"platform": True}, {"platform_groups": ["agents"]}, "multiple groups"),
+        ({"platform_groups": ["models"]}, {"platform": True}, "multiple groups"),
+        ({"platform": True, "platform_groups": ["skills"]}, {}, "cannot combine platform with platform_groups"),
+    ],
+)
+def test_custom_platform_ownership_is_disjoint(first, second, message) -> None:
+    with pytest.raises(ValidationError, match=message):
+        config(
+            tool_search={"groups": {"one": {"description": "One", **first}, "two": {"description": "Two", **second}}}
+        )
+
+
+def test_custom_platform_groups_select_only_enabled_members() -> None:
+    selected = config(
+        toolsets={"agents": {"enabled": True}, "models": {"enabled": True}},
+        tool_search={
+            "groups": {
+                "authoring": {"description": "Build", "platform_groups": ["agents", "models"]},
+                "dormant": {"description": "Skills", "platform_groups": ["skills"]},
+            }
+        },
+    )
+    assert AgentConfig.model_validate_json(selected.model_dump_json()) == selected
+    platform = Capability(id=toolsets.PLATFORM_SOURCE)
+    plan = definition.tool_search(selected, {"platform": platform}, {})
+    assert plan is not None
+    assert plan.groups["authoring"].capabilities == (platform,)
+    names = plan.groups["authoring"].tools[toolsets.PLATFORM_SOURCE]
+    assert {"list_agents", "list_models"} <= names and "list_skills" not in names
+    assert not plan.groups["dormant"].capabilities
 
 
 def test_plan_uses_selected_instances_and_child_has_its_own_configuration() -> None:
@@ -159,6 +218,8 @@ def test_plan_uses_selected_instances_and_child_has_its_own_configuration() -> N
     # An unavailable optional capability is not activated by group membership.
     assert plan.groups["tools"].capabilities == (connection, environment, platform)
     assert plan.groups["tools"].plugins == ("audit",)
+    assert selected.model_dump(mode="json")["tool_search"]["groups"]["tools"]["platform"] is True
+    assert "platform_groups" not in selected.model_dump(mode="json")["tool_search"]["groups"]["tools"]
     child = resolved(HELPER, HELPER_REVISION, config())
     root = resolved(
         new_object_id("ap"),

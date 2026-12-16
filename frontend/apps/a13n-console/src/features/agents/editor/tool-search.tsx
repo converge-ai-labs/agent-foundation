@@ -8,6 +8,7 @@ import { useToolsetCatalog } from "../toolsets";
 import {
   automaticSearchGroups,
   automaticPolicy,
+  MAX_CUSTOM_TOOL_GROUPS,
   searchSources,
   type ToolSearchDraft,
 } from "../tool-search";
@@ -48,6 +49,9 @@ export function ToolSearchSection({
       plugins: draft.plugins,
     },
     catalog.data,
+    value.mode === "proxy" && value.automatic == null
+      ? value.groups
+      : undefined,
   ).map((source) => ({
     ...source,
     label:
@@ -56,6 +60,11 @@ export function ToolSearchSection({
         : t(source.label),
   }));
   const automatic = value.automatic != null;
+  const customGroups =
+    automatic && value.mode === "proxy" && (expanded || error)
+      ? automaticSearchGroups(value, sources)
+      : [];
+  const exceedsCustomLimit = customGroups.length > MAX_CUSTOM_TOOL_GROUPS;
   return (
     <>
       <div data-slot="tool-discovery-fields" className={styles.searchFields}>
@@ -151,9 +160,18 @@ export function ToolSearchSection({
                       </p>
                     </FieldHelp>
                   }
+                  description={
+                    exceedsCustomLimit
+                      ? t("Use at most 128 custom tool groups.")
+                      : undefined
+                  }
                   options={[
                     { value: "automatic", label: t("Group by source") },
-                    { value: "custom", label: t("Custom groups") },
+                    {
+                      value: "custom",
+                      label: t("Custom groups"),
+                      disabled: exceedsCustomLimit,
+                    },
                   ]}
                   onValueChange={(grouping) =>
                     draft.setToolSearch((current) => ({
@@ -164,7 +182,7 @@ export function ToolSearchSection({
                           : null,
                       groups:
                         grouping === "custom" && current.automatic != null
-                          ? automaticSearchGroups(current, sources)
+                          ? customGroups
                           : current.groups,
                     }))
                   }

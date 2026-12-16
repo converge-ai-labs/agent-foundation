@@ -21,7 +21,11 @@ Inspect available toolsets and schemas via `GET /api/v1/toolsets`, and enable th
 
 ## Platform tools
 
-Enable granular platform groups under **Advanced / Platform Features** (`agents`, `models`, `connections`, `skills`, `environment_templates`, `schedules`, `providers`, `execution`) so an agent can inspect or manage workspace resources within the caller's permissions (reads default to `allow`; mutations prompt for approval).
+Enable granular platform groups under **Tools → Platform tools** (`agents`, `models`, `connections`, `skills`, `environment_templates`, `schedules`, `providers`, `execution`) so an agent can inspect or manage workspace resources within the caller's permissions (reads default to `allow`; mutations prompt for approval).
+
+Under **Advanced → Tool availability**, **Platform tools** controls discovery for all selected platform toolsets. With **Discover tools on demand → Group by source**, each toolset with enabled tools has its own discovery group. Choose **Custom groups** to combine related toolsets, such as Agents and Models. In the API, set `tool_search.groups.<name>.platform_groups` to the toolset keys, such as `["agents", "models"]`.
+
+Built-in Agent Composer uses **Group by source** so platform tool definitions load as needed. In an existing workspace, select the candidate Composer revision as the default to adopt this setting.
 
 ## Web search and scrape
 

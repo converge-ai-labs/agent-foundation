@@ -415,8 +415,14 @@ async def test_composer_reads_durable_finding_without_changing_the_target(servic
     assert created.status_code == 201, created.text
     composer = await service.client.post("/api/v1/agent-composer")
     assert composer.status_code == 200, composer.text
-    read_finding = "get_finding"
-    scripted_model.call(read_finding, {"finding_id": created.json()["id"]}, call_id="read-finding")
+    scripted_model.call(
+        "discover_tools", {"group": "agents", "query": "update_agent_configuration", "limit": 1}, call_id="find-update"
+    )
+    scripted_model.call(
+        "call_tool",
+        {"group": "execution", "tool": "get_finding", "arguments": {"finding_id": created.json()["id"]}},
+        call_id="read-finding",
+    )
     scripted_model.say("Review the suggestion before approving a change.")
     started = await runs_kit.start_thread(service, composer.json(), "Review " + created.json()["id"])
     async with runs_kit.platform_runtime(service) as served:
@@ -425,11 +431,14 @@ async def test_composer_reads_durable_finding_without_changing_the_target(servic
     while not scripted_model.requests.empty():
         request = scripted_model.requests.get_nowait()
     names = {tool["function"]["name"] for tool in request["tools"]}
-    assert {
-        read_finding,
-        "update_agent_configuration",
-        "view",
-    } <= names
+    assert {"call_tool", "discover_tools", "view"} <= names
+    assert "get_finding" not in names and "update_agent_configuration" not in names
+    [discovered] = [
+        message["content"]
+        for message in request["messages"]
+        if message["role"] == "tool" and message["tool_call_id"] == "find-update"
+    ]
+    assert '"tool":"update_agent_configuration"' in discovered.replace(" ", "")
     assert finding(agent, run)["suggestion"] in str(request["messages"])
     unchanged = (await service.client.get(f"/api/v1/agents/{agent['id']}")).json()
     assert unchanged["default_revision_id"] == agent["default_revision_id"]
