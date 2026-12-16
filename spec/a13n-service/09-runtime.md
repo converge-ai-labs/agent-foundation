@@ -290,6 +290,10 @@ Redis accelerates work and coordinates ephemeral observations; it grants no doma
 
 Retained shell routing uses deployment-trusted channels with bounded concurrency, request expiry and reply size. Caller identifiers carry routing and eligibility context, not an additional authentication exchange; deployments control access to this transport. A caller subscribes before publishing once; Redis transport retries are disabled for this path. PostgreSQL supplies owner identity and both caller and owner authority. The original worker retains the native handle; a lost reply never permits a replacement invocation. Retained owner heartbeats are independent of Attempt slots. When renewal cannot be confirmed and less than a third of the owner lease remains, the worker requests local cancellation; unfinished work at expiry forces process exit before another process reconciles it.
 
+## Budget maintenance
+
+The `control` and `all` roles evaluate enabled budgets in bounded batches at the control scan cadence. A threshold record and its webhook deliveries commit atomically. Admission reads the projection directly and takes effect independently of the alert sweep. The periodic retention sweep deletes old projection rows in bounded batches; it does not delete raw usage or alert records.
+
 ## Sweeps
 
 Background work consists of named sweeps. Each pass does a bounded amount of work over durable evidence and finds that work with an indexed query. The scheduler adds only timing: a sweep's first pass starts after a random delay of up to one interval, so replicas started together spread out, and each later pass starts one interval after the previous one ended. A pass that exceeds its deadline is cancelled. A failed or cancelled pass is logged with the sweep's name and error type, and the next pass runs on schedule. Sweep names are unique; a duplicate fails the startup of a process that runs sweeps before any pass runs.

@@ -21,6 +21,7 @@ from a13n_service.resources.models.service import ResolvedModel
 from a13n_service.runs import request_budget
 from a13n_service.runs.admission import CallContext
 from a13n_service.runs.attempts import AttemptControl
+from a13n_service.runs.budgets.admission import require_within_budget
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import Outcome
 from a13n_service.runs.tool_executions.authority import prove
@@ -44,10 +45,13 @@ class CallCheck:
         context: CallContext,
         *,
         models: Mapping[str, ResolvedModel],
+        agent_id: str,
+        principal_id: str,
         used: int,
         limit: int | None,
     ):
         self.runtime, self.control, self.context, self.models = runtime, control, context, models
+        self.agent_id, self.principal_id = agent_id, principal_id
         self.calls: dict[str, ResolvedModel] = {}
         self.budget = RequestBudget(used=used, limit=limit)
         self.limit = limit
@@ -145,8 +149,6 @@ class CallCheck:
 
     async def _admit(self, context: CallContext, *, model_call: ModelCall | None = None) -> None:
         reserve_budget = model_call is not None and self.limit is not None
-        if self.runtime.admission is None and not reserve_budget:
-            return
         try:
             async with transaction(self.runtime.storage) as session:
                 if reserve_budget:
@@ -159,6 +161,9 @@ class CallCheck:
                         limit=self.limit,
                         continuation=model_call.continuation_of is not None,
                     )
+                await require_within_budget(
+                    session, workspace_id=context.workspace_id, agent_id=self.agent_id, principal_id=self.principal_id
+                )
                 if self.runtime.admission is not None:
                     await self.runtime.admission.proceed(session, context)
         except UsageLimitExceeded:

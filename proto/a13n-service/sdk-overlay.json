@@ -824,6 +824,22 @@
       ],
       "workspace_scoped": true
     },
+    "create_budget": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "budgets"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/budgets",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
     "create_client_pairing": {
       "idempotency_key": false,
       "if_match": "none",
@@ -1584,6 +1600,23 @@
       ],
       "pagination": "none",
       "path": "/api/v1/browser-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_budget": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "budgets",
+        "{budget_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/budgets/{budget_id}",
       "retry": "none",
       "sdk_method": "delete",
       "success_statuses": [
@@ -2377,6 +2410,23 @@
       ],
       "pagination": "none",
       "path": "/api/v1/browser-providers/{provider_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_budget": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "budgets",
+        "{budget_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/budgets/{budget_id}",
       "retry": "safe_read",
       "sdk_method": "get",
       "success_statuses": [
@@ -4056,6 +4106,22 @@
       ],
       "pagination": "cursor",
       "path": "/api/v1/browsers",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_budgets": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "budgets"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/budgets",
       "retry": "safe_read",
       "sdk_method": "list",
       "success_statuses": [
@@ -6408,6 +6474,23 @@
       ],
       "workspace_scoped": false
     },
+    "reset_budget": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "budgets",
+        "{budget_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/budgets/{budget_id}/reset",
+      "retry": "none",
+      "sdk_method": "reset",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "reset_member_password": {
       "idempotency_key": false,
       "if_match": "none",
@@ -7489,6 +7572,23 @@
       ],
       "workspace_scoped": true
     },
+    "update_budget": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "budgets",
+        "{budget_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/budgets/{budget_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "update_connection": {
       "idempotency_key": false,
       "if_match": "required",
@@ -8205,6 +8305,7 @@
     "assets",
     "auth",
     "browsers",
+    "budgets",
     "connections",
     "connectors",
     "environments",

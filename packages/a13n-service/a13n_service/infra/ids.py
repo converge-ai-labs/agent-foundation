@@ -12,6 +12,7 @@ _RANDOM_BYTES = {
     **dict.fromkeys(
         (
             "ap",
+            "bgt",
             "conn",
             "cprov",
             "envtpl",
@@ -30,7 +31,7 @@ _RANDOM_BYTES = {
         10,
     ),
     **dict.fromkeys(("apr", "ast", "env", "inv", "mfile", "rb", "sess", "skr"), 12),
-    **dict.fromkeys(("inb", "rat", "run"), 14),
+    **dict.fromkeys(("bal", "inb", "rat", "run"), 14),
 }
 # Every other kind allocates 32 hex characters (128 random bits).
 _DEFAULT_BYTES = 16

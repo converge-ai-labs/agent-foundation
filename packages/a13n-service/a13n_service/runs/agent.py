@@ -340,7 +340,9 @@ def build(
         tool_sources,
     ).compose(agent, compaction=compaction, controls=subagent_controls)
     # Each call is priced by its selected model's own pricing; inline subagents inherit the root's policy.
-    prices = ModelPricingCapability(agent.models())
+    prices = ModelPricingCapability(
+        agent.models(), default_model_key=agent.model.key if agent.model.config.model_api in PROTOCOLS else None
+    )
     return HarnessBuilder(instrumentation=instrumentation).build(
         root.with_updates(capabilities=(*root.capabilities, prices)), pricing_catalog=pricing_catalog
     )
