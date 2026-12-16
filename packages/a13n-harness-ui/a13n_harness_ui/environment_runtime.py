@@ -9,7 +9,7 @@ import os
 import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -498,6 +498,10 @@ class EnvironmentRunService:
             user_skills_root=self._user_skills_root,
             content_plugins=content_plugins,
         )
+        if composition.root.source_kind == "acp_agent":
+            # The ACP Skill index advertises Host paths. Keep Device aliases reserved
+            # for routing, but do not scan remote directories during catalog discovery.
+            path_layout = replace(path_layout, device_working_directories=())
         local_runtime = (
             await self._reconstructor.sandbox_runtime(profile=profile)
             if isinstance(reconstructed.adapter, LocalEnvdProjectAdapter)

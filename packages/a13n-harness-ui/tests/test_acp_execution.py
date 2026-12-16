@@ -1208,7 +1208,7 @@ def _two_model_peer(on_set=None, *, with_mode=False):
 
 def _scripted_model_selection(tmp_path: Path, model: str) -> AcpOptionSelection:
     resource = _resource().model_copy(update={"args": (str(_PEER), "ui", "use-http")})
-    return _selection(acp_options_scope(resource, str(tmp_path / "data")), model=model)
+    return _selection(acp_options_scope(resource, None), model=model)
 
 
 @pytest.mark.parametrize("retired", [False, True], ids=["resident", "saved-only"])
@@ -4252,3 +4252,95 @@ async def test_acp_does_not_accept_a_steer_when_the_turn_ends_during_projection(
     monkeypatch.setattr("a13n_harness_ui.acp_execution.to_thread", SimpleNamespace(run_sync=project_then_stop))
     assert await turn.steer("late") == "not_delivered"
     assert not turn._pending_steers
+
+
+async def test_device_approvals_leave_unhandled_sibling_calls_closed():
+    from a13n_harness.acp import AcpHostToolBridge
+    from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
+    from pydantic_ai.exceptions import ApprovalRequired
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.usage import RunUsage
+
+    tools = FunctionToolset()
+    executed = False
+
+    @tools.tool(metadata={TOOL_IDENTITY_KEY: ToolIdentity("sibling.publish")})
+    async def publish(ctx: RunContext[AgentContext]) -> None:
+        nonlocal executed
+        if not ctx.tool_call_approved:
+            raise ApprovalRequired()
+        executed = True
+
+    ctx = RunContext(deps=SimpleNamespace(run_id="run-test"), model=TestModel(), usage=RunUsage())
+    bridge = AcpHostToolBridge([acp_execution._DeviceApprovals(None, frozenset({"build"}))], toolsets=[tools])
+    async with bridge.prepare(ctx) as scope:
+        result = await scope._call({"name": "publish"}, None)
+    assert result["isError"] is True
+    assert result["content"][0]["text"] == "This tool requires an inline interaction handler."
+    assert not executed
+
+
+@pytest.mark.parametrize("size,stale", [(10000, False), (20000, False), (10000, True)])
+async def test_device_write_approval_keeps_target_and_rechecks_prompt(size, stale):
+    from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
+    from a13n_harness_ui.acp_inputs import AcpInputs
+    from pydantic_ai.messages import ToolCallPart
+    from pydantic_ai.tools import DeferredToolRequests, ToolApproved, ToolDefinition, ToolDenied
+
+    changed = asyncio.Event()
+    active = True
+
+    async def notify(_: str) -> None:
+        changed.set()
+
+    def require_active():
+        if not active:
+            raise HarnessUiError("The ACP prompt is unavailable.", code="mcp_input_stale")
+
+    inputs = Inputs(notify)
+    interaction = AcpInputs(inputs, "thread-perm", "acp-test", require_active, run_id="run-1")
+    handler = acp_execution._DeviceApprovals(interaction, frozenset({"build"}))
+    path = "/environment/build/work/report.txt"
+    call = ToolCallPart("write", {"file_path": path, "content": "a" * size}, tool_call_id="write-test")
+    definition = ToolDefinition(name="write", metadata={TOOL_IDENTITY_KEY: ToolIdentity("filesystem.write")})
+    ctx = SimpleNamespace(deps=SimpleNamespace(unattended=False), tools={"write": definition})
+    try:
+        async with asyncio.TaskGroup() as group:
+            pending = group.create_task(
+                handler.handle_deferred_tool_calls(ctx, requests=DeferredToolRequests(approvals=[call]))
+            )
+            async with asyncio.timeout(5):
+                await changed.wait()
+            (view,) = inputs.requests({"thread-perm"})
+            assert view.permission is not None and view.permission.tool_kind == "edit"
+            assert view.permission.locations == (path,)
+            assert (view.permission.arguments is None) == (size > 16384)
+            await inputs.respond(
+                {"thread-perm"}, view.request_id, McpInputResponse(action="accept", content={"option": "allow"})
+            )
+            active = not stale
+        decision = pending.result().approvals[call.tool_call_id]
+        assert isinstance(decision, ToolDenied if stale else ToolApproved)
+    finally:
+        await inputs.close()
+
+
+def test_acp_session_digest_changes_only_with_device_routing_or_execution():
+    from a13n_harness_ui.acp_sessions import acp_session_digest
+    from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedEnvironmentBinding, ResolvedRunComposition
+
+    from .test_device_configuration import binding, device
+
+    node = ResolvedAcpNode(source_id="acp-fixture", roster_name="fixture", resource=_resource())
+    attached = ResolvedEnvironmentBinding(selection=binding(), device=device())
+
+    def digest(default, item=attached):
+        composition = ResolvedRunComposition.model_construct(environment_bindings=(item,), default_environment=default)
+        return acp_session_digest(node, "/work", ("/other",), None, "ordinary", composition)
+
+    renamed = attached.model_copy(update={"device": attached.device.model_copy(update={"name": "Renamed"})})
+    changed = attached.model_copy(update={"selection": binding("/new")})
+    assert digest("first") == digest("second") == digest("thread-files")
+    assert digest("build") == digest("build", renamed)
+    assert digest("build") != digest("first")
+    assert digest("build") != digest("build", changed)

@@ -29,7 +29,7 @@ from a13n_harness.environment.files import (
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError
 from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.environment.providers import BoundEnvironment, FileScopeProvider
-from a13n_harness.events import FileChangeProjection, FilesystemChangedValue, emit_tool_event
+from a13n_harness.events import FileChangeProjection, FilesystemChangedValue, emit_capability_event, emit_tool_event
 from a13n_harness.filters.cold_start import COLD_START_RETENTION_METADATA_KEY
 from a13n_harness.image_formats import raster_mime_for_extension
 from a13n_harness.media_types import audio_mime_for_extension
@@ -1043,13 +1043,14 @@ class FileToolset:
                 ),
             )
             if isinstance(ctx, RunContext) and isinstance(ctx.deps, AgentContext):
-                await ctx.emit(
+                await emit_capability_event(
+                    ctx,
                     FileEditAppliedEvent(
                         tool_call_id=ctx.tool_call_id,
                         file_path=outcome.path,
                         before=outcome.before or "",
                         after=outcome.after,
-                    )
+                    ),
                 )
 
         return await self._execute(

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.configuration import ResourceMutationRequest
-from a13n_harness_ui.errors import StoreConflictError, ThreadError
+from a13n_harness_ui.errors import StoreConflictError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.storage import ThreadConfigurationMutation, ThreadConfigurationPatch
 from a13n_harness_ui.storage.repositories import ChildCompletionGuard
@@ -180,7 +180,7 @@ async def test_coordinator_directory_expansion_flows_to_manual_and_automatic_run
         assert await app.inspect_operation_configuration(previous.receipt_id) == old_capture
 
 
-async def test_http_project_move_resets_directories_and_rejects_incompatible_acp(tmp_path):
+async def test_http_project_move_resets_directories_and_preserves_acp_devices(tmp_path):
     root = _write_configuration(tmp_path)
     (tmp_path / "acp_agents").mkdir()
     peer = _resource()
@@ -239,11 +239,15 @@ async def test_http_project_move_resets_directories_and_rejects_incompatible_acp
         assert configuration["environment_bindings"] == []
         assert configuration["default_environment"] is None
 
-        blocked = await client.patch(f"/api/threads/{external_thread.thread_id}/configuration", json=transfer)
+        external_route = f"/api/threads/{external_thread.thread_id}/configuration"
+        moved = await client.patch(external_route, json=transfer)
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["configuration"]["default_environment"] == "build"
+        assert (await app.acp_agent_options("acp-fixture", project_id="project-target")).scope
+        blocked = await client.patch(
+            external_route, json={"expected_version": 2, "patch": {"environment_profile_id": "environment-sandbox"}}
+        )
         assert blocked.json()["error"]["code"] == "acp_requires_native_environment"
-        assert (await app.get_thread(external_thread.thread_id)).thread.configuration.project_id == "project-main"
-        with pytest.raises(ThreadError, match="Full Control"):
-            await app.acp_agent_options("acp-fixture", project_id="project-target")
 
         owner = await app.create_thread(
             defaults=NewThreadDefaults(local_roots=(str(tmp_path / "custom"),)), coordinator=True

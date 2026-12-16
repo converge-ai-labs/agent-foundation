@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import RunContext
@@ -12,7 +12,12 @@ from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, DynamicToolse
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.models import EnvironmentAction
 from a13n_harness.errors import DefinitionError
-from a13n_harness.model_context import AbstractModelContextCapability
+from a13n_harness.model_context import (
+    AbstractModelContextCapability,
+    ModelContextNext,
+    ModelContextProjection,
+    ModelContextProjectionRequest,
+)
 from a13n_harness.toolsets._instructions import InstructionFunctionToolset, tool_guidance
 from a13n_harness.toolsets._media import resolve_media_understanding
 from a13n_harness.toolsets.computer import ComputerToolset
@@ -34,7 +39,8 @@ class DynamicEnvironmentCapability(AbstractModelContextCapability):
 
     id = DYNAMIC_ENVIRONMENT_CAPABILITY_ID
 
-    def __init__(self, configuration: DynamicEnvironmentConfiguration) -> None:
+    def __init__(self, configuration: DynamicEnvironmentConfiguration, *, mounts: frozenset[str] | None = None) -> None:
+        self.mounts = mounts
         if not isinstance(configuration, DynamicEnvironmentConfiguration):
             configuration = DynamicEnvironmentConfiguration.model_validate(configuration, strict=True)
         self.configuration = configuration.model_copy(deep=True)
@@ -47,13 +53,24 @@ class DynamicEnvironmentCapability(AbstractModelContextCapability):
                     "Dynamic Environment Capability has an incompatible logical-run replacement.",
                     code="capability_type_mismatch",
                 )
+            if existing.mounts != self.mounts:
+                raise DefinitionError(
+                    "Dynamic Environment mount scope changed within a Run.", code="capability_scope_invalid"
+                )
             return existing
+        environment = ctx.deps.environment
+        if self.mounts is not None:
+            default = environment.snapshot.default_mount
+            environment = environment.select_mounts(
+                self.mounts, default_mount=default if default in self.mounts else None
+            )
         replacement = _DynamicEnvironmentRunCapability(
             self.configuration,
             run_id=ctx.deps.run_id,
-            environment=ctx.deps.environment,
+            environment=environment,
             live=ctx.deps._live_desktop,
         )
+        replacement.mounts = self.mounts
         ctx.deps._record_run_capability(DYNAMIC_ENVIRONMENT_CAPABILITY_ID, replacement)
         ctx.deps._register_run_cleanup(
             "a13n.dynamic-environment.shell-processes",
@@ -154,6 +171,22 @@ class _DynamicEnvironmentRunCapability(DynamicEnvironmentCapability):
             )
         return self
 
+    async def wrap_model_context(
+        self, ctx: RunContext[AgentContext], request: ModelContextProjectionRequest, handler: ModelContextNext
+    ) -> ModelContextProjection:
+        projection = await handler(request)
+        if self._environment is ctx.deps.environment:
+            return projection
+        selected = await self._environment.project_model_context(request)
+        excluded = {"a13n.environment-mounts", *(block.source_id for block in selected.blocks)}
+        return replace(
+            projection,
+            blocks=(
+                *selected.blocks,
+                *(block for block in projection.blocks if block.source_id not in excluded),
+            ),
+        )
+
     def get_toolset(self) -> AbstractToolset[AgentContext]:
         return self._toolset
 
@@ -164,7 +197,16 @@ class _DynamicEnvironmentRunCapability(DynamicEnvironmentCapability):
         await self._shell_toolset.close()
 
 
+def tool_environment(context: AgentContext) -> BoundEnvironment:
+    """Return the mount view used by the Run's Environment tools."""
+    capability = context._run_capability(DYNAMIC_ENVIRONMENT_CAPABILITY_ID)
+    if isinstance(capability, _DynamicEnvironmentRunCapability):
+        return capability._environment
+    return context.environment
+
+
 __all__ = [
     "DynamicEnvironmentCapability",
     "DynamicEnvironmentConfiguration",
+    "tool_environment",
 ]

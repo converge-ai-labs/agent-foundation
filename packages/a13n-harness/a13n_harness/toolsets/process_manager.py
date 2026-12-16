@@ -31,6 +31,7 @@ from a13n_harness.environment.models import EnvironmentAction, EnvironmentError,
 from a13n_harness.environment.process_recovery import EnvdProcessState, ShellExecutionState, process_checkpoint
 from a13n_harness.environment.providers import BoundEnvironment, BoundProcessOperations
 from a13n_harness.environment.retention import EnvironmentOutputCapture, EnvironmentOutputPolicy
+from a13n_harness.events import emit_capability_event
 from a13n_harness.tool_execution import (
     _OWNED_TOOL_EXECUTION,
     ToolExecutionLost,
@@ -247,13 +248,14 @@ class _ProcessController:
 
     async def _emit_status(self, entry: _ProcessEntry, *, callback: bool = False) -> None:
         if self._native_context is not None:
-            await self._native_context.emit(
+            await emit_capability_event(
+                self._native_context,
                 ShellStatusEvent(
                     process_id=entry.process_id,
                     phase=entry.latest.status.phase,
                     exit_code=entry.latest.status.exit_code,
                     callback=callback,
-                )
+                ),
             )
 
     def resource_id(self, process_id: str) -> str:

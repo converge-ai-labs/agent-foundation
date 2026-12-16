@@ -166,6 +166,10 @@ class CompositeBoundEnvironment(BoundEnvironment):
         self._readiness_waiters: dict[asyncio.Task[None], int] = {}
         self._retirement_tasks: set[asyncio.Task[None]] = set()
         self._retirement_failures: list[BaseException] = []
+        self._owner: CompositeBoundEnvironment = self
+        self._bind_facades()
+
+    def _bind_facades(self) -> None:
         self._files = VirtualFileOperator(
             self.select_files,
             self._prepare_file,
@@ -179,6 +183,20 @@ class CompositeBoundEnvironment(BoundEnvironment):
     @property
     def snapshot(self) -> EnvironmentSnapshot:
         return self._snapshot
+
+    @property
+    def _routes(self) -> Mapping[str, _EnteredMount]:
+        return self._entered
+
+    @property
+    def _routes_by_id(self) -> Mapping[str, _EnteredMount]:
+        return self._entered_by_id
+
+    def select_mounts(self, names: frozenset[str], *, default_mount: str | None) -> BoundEnvironment:
+        self._assert_open()
+        if not names <= self._routes.keys() or (default_mount is not None and default_mount not in names):
+            raise EnvironmentInvocationError("Unknown Environment mount.", code="environment_selection_invalid")
+        return _MountView(self, names, default_mount)
 
     @property
     def files(self) -> FileOperator:
@@ -311,7 +329,11 @@ class CompositeBoundEnvironment(BoundEnvironment):
     def _file_route_stamp(self) -> tuple[int, bool, tuple[str, ...]]:
         # The journal covers topology, default routing, and published generations.
         # Execution identity is visible to resolution even before readiness publishes it.
-        return self._change_sequence, self._closed, tuple(item.provider.execution_id for item in self._entered.values())
+        return (
+            self._change_sequence,
+            self._owner._closed,
+            tuple(item.provider.execution_id for item in self._routes.values()),
+        )
 
     def select_files(self, path: str, *, alias: str | None = None) -> FileScopeSelection:
         route = self._resolve_path(path, alias=alias)
@@ -333,10 +355,10 @@ class CompositeBoundEnvironment(BoundEnvironment):
             raise EnvironmentInvocationError("File scope selection is invalid.", code="environment_request_invalid")
         selected = selection.resolved_path
         mount_path = selection.mount_path
-        entered = self._entered_by_id.get(selected.mount_id)
+        entered = self._routes_by_id.get(selected.mount_id)
         if (
             entered is None
-            or self._entered.get(entered.public.name) is not entered
+            or self._routes.get(entered.public.name) is not entered
             or selection.observed_generation not in {"unprepared", entered.public.descriptor.generation}
         ):
             raise EnvironmentInvocationError("File scope selection is stale.", code="environment_stale_mount")
@@ -447,6 +469,8 @@ class CompositeBoundEnvironment(BoundEnvironment):
         return entered.mount_id
 
     def _track_process_handle(self, handle: BoundProcessHandle, *, added: bool) -> None:
+        if self._owner is not self:
+            return self._owner._track_process_handle(handle, added=added)
         key = self._entered_for_execution(handle.execution_id).mount_id
         if added:
             self._active_process_handles.setdefault(key, set()).add(handle)
@@ -683,13 +707,18 @@ class CompositeBoundEnvironment(BoundEnvironment):
                     "Use an absolute POSIX, Windows drive, or UNC path with forward-slash separators."
                 ) from exc
             matches: list[tuple[int, _EnteredMount, str, tuple[str, ...]]] = []
-            for entered in self._entered.values():
-                for root in _mount_paths(entered.public, self._snapshot.default_mount):
+            default = self.snapshot.default_mount
+            # An excluded nested mount still shadows its parent. Resolve the most
+            # specific route before enforcing the selected view.
+            for entered in self._owner._entered.values():
+                for root in _mount_paths(entered.public, default):
                     parsed_root = parse_mount_path(root)
                     suffix = parsed.suffix_below(parsed_root)
                     if suffix is not None:
                         matches.append((parsed_root.depth, entered, root, suffix))
-            if not matches:
+            best_depth = max((item[0] for item in matches), default=-1)
+            selected_matches = [item for item in matches if item[0] == best_depth]
+            if not selected_matches or selected_matches[0][1].mount_id not in self._routes_by_id:
                 raise EnvironmentInvocationError(
                     "The absolute path is outside the available Environment mounts.",
                     code="environment_selection_invalid",
@@ -703,8 +732,6 @@ class CompositeBoundEnvironment(BoundEnvironment):
                         ),
                     },
                 )
-            best_depth = max(item[0] for item in matches)
-            selected_matches = [item for item in matches if item[0] == best_depth]
             selected_ids = {item[1].mount_id for item in selected_matches}
             if len(selected_ids) != 1:
                 raise EnvironmentInvocationError(
@@ -743,16 +770,16 @@ class CompositeBoundEnvironment(BoundEnvironment):
         return _ResolvedPath(
             entered=selected,
             provider_path=provider_path,
-            mount_path=_preferred_mount_path(selected.public, self._snapshot.default_mount),
+            mount_path=_preferred_mount_path(selected.public, self.snapshot.default_mount),
         )
 
     def _select_entered(self, alias: str | None) -> _EnteredMount:
         self._assert_open()
         if alias is None:
-            entered = self._entered.get(self._snapshot.default_mount or "")
+            entered = self._routes.get(self.snapshot.default_mount or "")
         else:
             entered = next(
-                (item for item in self._entered.values() if item.public.name == alias),
+                (item for item in self._routes.values() if item.public.name == alias),
                 None,
             )
         if entered is None:
@@ -793,7 +820,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
             cwd = entered.public.default_working_directory or "/"
         else:
             selected = self.resolve_path(request.cwd, alias=alias)
-            entered = self._entered_by_id[selected.mount_id]
+            entered = self._routes_by_id[selected.mount_id]
             cwd = selected.path
         limits = request.limits
         ceiling = entered.public.descriptor.limits.get("max_wall_time_seconds")
@@ -859,7 +886,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
         self._assert_open()
         matches = [
             item
-            for item in self._entered.values()
+            for item in self._routes.values()
             if item.public.provider_type == identity.provider_type
             and item.environment_id == identity.environment_id
             and (alias is None or item.public.name == alias)
@@ -900,7 +927,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
             raise EnvironmentInvocationError("Process identity is invalid.", code="environment_request_invalid")
         matches = tuple(
             item
-            for item in self._entered.values()
+            for item in self._routes.values()
             if item.public.provider_type == identity.provider_type and item.environment_id == identity.environment_id
         )
         if not matches:
@@ -922,7 +949,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
         return entered
 
     def _entered_for_execution(self, execution_id: str) -> _EnteredMount:
-        matches = [mount for mount in self._entered_by_id.values() if mount.provider.execution_id == execution_id]
+        matches = [mount for mount in self._routes_by_id.values() if mount.provider.execution_id == execution_id]
         if len(matches) != 1:
             raise EnvironmentInvocationError(
                 "Execution reference is stale or ambiguous.", code="environment_stale_mount"
@@ -950,7 +977,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
                 "Environment authorization requires an exact catalog action.",
                 code="environment_request_invalid",
             )
-        entered = self._entered_by_id.get(mount_id)
+        entered = self._routes_by_id.get(mount_id)
         if entered is None:
             raise EnvironmentInvocationError("Unknown Environment mount.", code="environment_selection_invalid")
         if action not in entered.public.permission_ceiling.operations:
@@ -1057,7 +1084,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
         action: EnvironmentAction,
     ) -> AsyncGenerator[_PreparedFile]:
         selected = selection.resolved_path
-        entered = self._entered_by_id.get(selected.mount_id)
+        entered = self._routes_by_id.get(selected.mount_id)
         if entered is None or selection.observed_generation not in {"unprepared", entered.public.descriptor.generation}:
             raise EnvironmentInvocationError(
                 "Environment mount incarnation is unavailable.",
@@ -1066,12 +1093,13 @@ class CompositeBoundEnvironment(BoundEnvironment):
         async with self._operation_lease(entered, action, "files") as entered:
             if entered.operations.files is None:
                 raise EnvironmentInvocationError("File operation facet is unavailable.", code="environment_unsupported")
-            root = _preferred_mount_path(entered.public, self._snapshot.default_mount)
+            default = self.snapshot.default_mount
+            root = _preferred_mount_path(entered.public, default)
             logical_root = parse_mount_path(_virtualize_path(root, selected.path, entered.public.provider_root))
             single_scope = not any(
                 parse_mount_path(child).suffix_below(logical_root)
-                for mount in self._entered.values()
-                for child in _mount_paths(mount.public, self._snapshot.default_mount)
+                for mount in self._owner._entered.values()
+                for child in _mount_paths(mount.public, default)
             )
             yield _PreparedFile(
                 selected=selected,
@@ -1084,7 +1112,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
             )
 
     def _assert_open(self) -> None:
-        if self._closed:
+        if self._owner._closed:
             raise EnvironmentInvocationError("The Environment is closed.", code="environment_closed")
 
     def _validate_live_observation(
@@ -1123,7 +1151,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
 
     async def describe(self, name: str) -> EnvironmentMountObservation:
         self._assert_open()
-        entered = self._entered.get(name)
+        entered = self._routes.get(name)
         if entered is None:
             raise EnvironmentInvocationError(
                 f"Unknown Environment mount: {name!r}.",
@@ -1142,14 +1170,12 @@ class CompositeBoundEnvironment(BoundEnvironment):
         requested = requirement.operations
         if requirement.mounts is None:
             selected = [
-                entered
-                for entered in self._entered.values()
-                if entered.public.descriptor.operation_families & requested
+                entered for entered in self._routes.values() if entered.public.descriptor.operation_families & requested
             ]
         else:
             selected = []
             for name in requirement.mounts:
-                entered = self._entered.get(name)
+                entered = self._routes.get(name)
                 if entered is None:
                     raise EnvironmentInvocationError(
                         f"Unknown Environment mount: {name!r}.",
@@ -1204,6 +1230,10 @@ class CompositeBoundEnvironment(BoundEnvironment):
 
     @asynccontextmanager
     async def _operation_slot(self) -> AsyncGenerator[None]:
+        if self._owner is not self:
+            async with self._owner._operation_slot():
+                yield
+            return
         task = asyncio.current_task()
         if task is None:
             raise RuntimeError("Environment operations require an asyncio task")
@@ -1228,6 +1258,10 @@ class CompositeBoundEnvironment(BoundEnvironment):
         *,
         allow_retired: bool = False,
     ) -> AsyncGenerator[None]:
+        if self._owner is not self:
+            async with self._owner._mount_slot(entered, allow_retired=allow_retired):
+                yield
+            return
         task = asyncio.current_task()
         if task is None:
             raise RuntimeError("Environment operations require an asyncio task")
@@ -1352,7 +1386,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
                 ) from exc
 
     def _current_publication(self, entered: _EnteredMount) -> _EnteredMount:
-        current = self._entered_by_id.get(entered.mount_id)
+        current = self._routes_by_id.get(entered.mount_id)
         if current is None or current.provider is not entered.provider:
             raise EnvironmentInvocationError("Environment mount is stale.", code="environment_stale_mount")
         return current
@@ -1401,6 +1435,8 @@ class CompositeBoundEnvironment(BoundEnvironment):
         entered: _EnteredMount,
         family: EnvironmentOperationFamily,
     ) -> None:
+        if self._owner is not self:
+            return await self._owner._ensure_provider_family(entered, family)
         key = (entered.mount_id, entered.public.descriptor.generation, family)
         mount_key = self._mount_key(entered)
         async with self._readiness_lock:
@@ -1510,7 +1546,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
     def dump_states(self) -> Mapping[str, EnvironmentState]:
         """Read each entered adapter's last validated portable state without I/O."""
         states: dict[str, EnvironmentState] = {}
-        for entered in self._entered.values():
+        for entered in self._routes.values():
             state = entered.provider.state
             if state is None:
                 continue
@@ -1522,6 +1558,38 @@ class CompositeBoundEnvironment(BoundEnvironment):
                 )
             states[entered.public.name] = state
         return states
+
+
+class _MountView(CompositeBoundEnvironment):
+    """Routing only. Readiness, task leases and process lifetimes stay with the Run."""
+
+    def __init__(self, parent: CompositeBoundEnvironment, names: frozenset[str], default: str | None) -> None:
+        self._owner = parent._owner
+        self._mutation_lock = self._owner._mutation_lock
+        self._runtime = parent._runtime
+        self._journal = parent._journal
+        self._ids = frozenset(parent._routes[name].mount_id for name in names)
+        self._default = default
+        self._bind_facades()
+
+    def _assert_mutable(self) -> None:
+        raise EnvironmentInvocationError("Environment mount views are read-only.", code="environment_request_invalid")
+
+    @property
+    def _routes(self) -> Mapping[str, _EnteredMount]:
+        return {name: item for name, item in self._owner._entered.items() if item.mount_id in self._ids}
+
+    @property
+    def _routes_by_id(self) -> Mapping[str, _EnteredMount]:
+        return {key: item for key, item in self._owner._entered_by_id.items() if key in self._ids}
+
+    @property
+    def snapshot(self) -> EnvironmentSnapshot:
+        routes = self._routes
+        return EnvironmentSnapshot(
+            mounts=tuple(item.public for item in routes.values()),
+            default_mount=self._default if self._default in routes else None,
+        )
 
 
 class NoopBoundEnvironment(CompositeBoundEnvironment):

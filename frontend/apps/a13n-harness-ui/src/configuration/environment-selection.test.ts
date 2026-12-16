@@ -3,6 +3,7 @@ import aliases from "../../../../../packages/a13n-harness-ui/tests/fixtures/dire
 import {
   changeLocalRoots,
   invalidEnvironments,
+  incompatibleAcpEnvironment,
   deviceEnvironments,
   localAliases,
   selectedWorkingDirectory,
@@ -248,4 +249,31 @@ it("groups authored and typed nested defaults without conflating explicit comman
     ),
   ).toEqual([[raw, typed], [noCommands]]);
   expect(JSON.stringify(raw)).toBe(authored);
+});
+
+it("checks the local ACP mode independently of Device directories", () => {
+  const device = {
+    alias: "remote",
+    device_id: "device-one",
+    working_directory: "/remote",
+  };
+  for (const local_roots of [[], ["/local"]]) {
+    const value = {
+      local_roots,
+      environment_bindings: [device],
+      default_environment: "remote",
+    };
+    expect(
+      incompatibleAcpEnvironment({
+        ...value,
+        environment_profile_id: "environment-native",
+      }),
+    ).toBe(false);
+    expect(
+      incompatibleAcpEnvironment({
+        ...value,
+        environment_profile_id: "environment-sandbox",
+      }),
+    ).toBe(true);
+  }
 });

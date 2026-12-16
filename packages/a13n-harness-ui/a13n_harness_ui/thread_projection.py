@@ -497,13 +497,9 @@ class ThreadProjectionService:
             model_identity=resource.preset if resource is not None and resource.preset != "custom" else None,
             external=True,
         )
-        if (
-            resource is None
-            or configuration.environment_profile_id != FULL_CONTROL_PROFILE_ID
-            or configuration.environment_bindings
-        ):
+        if resource is None or configuration.environment_profile_id != FULL_CONTROL_PROFILE_ID:
             return display
-        cwd = configuration.local_roots[0] if configuration.local_roots else str(self._store.settings.data_root)
+        cwd = configuration.local_roots[0] if configuration.local_roots else None
         scope = acp_options_scope(resource, cwd)
         options = self._acp_sessions.live_options(thread.thread_id, scope=scope)
         model_name = model_id = thinking_summary = None

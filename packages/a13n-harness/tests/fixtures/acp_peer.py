@@ -532,6 +532,51 @@ for line in sys.stdin.buffer:
             text(json.dumps(SYSTEM_PROMPT))
             send(id=ident, result={"stopReason": "end_turn"})
             continue
+        if MODE == "ui" and any(block.strip() == "probe-device" for block in blocks):
+
+            def terminal_directory(**kwargs):
+                terminal = session_call(
+                    "terminal/create", command=sys.executable, args=["-c", "import os; print(os.getcwd())"], **kwargs
+                )["terminalId"]
+                session_call("terminal/wait_for_exit", terminalId=terminal)
+                directory = session_call("terminal/output", terminalId=terminal)["output"].strip()
+                session_call("terminal/release", terminalId=terminal)
+                return directory
+
+            local = terminal_directory()
+            additional = [terminal_directory(cwd=directory) for directory in ADDITIONAL]
+            if ADDITIONAL:
+                host = Path.cwd().parent / "host-guidance.txt"
+                assert session_call("fs/read_text_file", path=host.as_posix())["content"] == "Host guidance"
+            assert "error" in callback("fs/read_text_file", sessionId=SESSION, path="/environment/build/source.txt")
+            target = {"alias": "build"} if ADDITIONAL else {}
+            root = next(flag.removeprefix("device-root=") for flag in FLAGS if flag.startswith("device-root="))
+            prefix = f"/environment/build{root}/" if ADDITIONAL else ""
+            shell = host_tool("shell_exec", {"command": "echo device-shell", **target})
+            retained = "execution_id" in shell
+            if retained:
+                shell = host_tool("tool_execution_wait", {"execution_id": shell["execution_id"], "timeout_seconds": 10})
+            large = host_tool(
+                "view", {"file_path": prefix + "large.txt", "max_line_length": 50000}, call_id="large-view"
+            )
+            text(
+                json.dumps(
+                    {
+                        "cwd": str(Path.cwd()),
+                        "local": local,
+                        "session": SESSION,
+                        "additional": additional,
+                        "context": [block for block in blocks if "Current Environment mounts" in block],
+                        "tools": sorted(entry["name"] for entry in mcp("tools/list")["tools"]),
+                        "remote": host_tool("view", {"file_path": prefix + "source.txt"}),
+                        "shell": shell,
+                        "retained": retained,
+                        "spill": large.get("disclosure", {}).get("output_file_path"),
+                    }
+                )
+            )
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
         if MODE == "ui" and any(block.strip() == "echo-tools" for block in blocks):
             text(
                 json.dumps(

@@ -6,11 +6,7 @@ import { useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { useTranslation } from "../i18n";
-import {
-  SettingsChoice as ChoiceField,
-  SettingsRow,
-  UnavailableSettingsRow,
-} from "../shell/settings";
+import { SettingsChoice as ChoiceField, SettingsRow } from "../shell/settings";
 import styles from "./environments.module.css";
 
 import type { Schema } from "../transport/client";
@@ -181,7 +177,7 @@ export function EnvironmentsEditor({
             ]}
           />
         )}
-        {localAcp && !isFullControl && !bindings.length && (
+        {localAcp && !isFullControl && (
           <div className="pb-3">
             <Button
               type="button"
@@ -196,63 +192,22 @@ export function EnvironmentsEditor({
           </div>
         )}
       </section>
-      {localAcp ? (
-        <section
-          className={styles.localEnvironment}
-          aria-label={t("Remote environments")}
-        >
-          <UnavailableSettingsRow
-            label={t("Remote environments")}
-            description={t(
-              "Local ACP agents run on the Harness server without remote Devices.",
-            )}
-          />
-          <BindingSummary bindings={bindings} defaultEnvironment={selected} />
-        </section>
-      ) : (
-        <EnvironmentBindings
-          bindings={bindings}
-          localRoots={roots}
-          defaultEnvironment={value.default_environment}
-          allowEmpty={!requireWorkspace || roots.length > 0}
-          onChange={(environment_bindings, default_environment) =>
-            onChange({ environment_bindings, default_environment })
-          }
-        />
-      )}
-      {localAcp && bindings.length > 0 && (
-        <div className={styles.remoteHeading}>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() =>
-              onChange({
-                ...(!isFullControl
-                  ? { environment_profile_id: FULL_CONTROL_PROFILE_ID }
-                  : {}),
-                environment_bindings: [],
-                ...(bindings.some((binding) => binding.alias === selected)
-                  ? { default_environment: null }
-                  : {}),
-              })
-            }
-          >
-            {isFullControl
-              ? t("Remove remote environments")
-              : t("Use Full Control and remove remote environments")}
-          </Button>
-        </div>
-      )}
-      {(!localAcp || !bindings.length) && (
-        <DefaultWorkingDirectory
-          value={value}
-          allowUnsetDefault={allowUnsetDefault}
-          onChange={(default_environment) => onChange({ default_environment })}
-        >
-          {defaultDirectoryActions}
-        </DefaultWorkingDirectory>
-      )}
+      <EnvironmentBindings
+        bindings={bindings}
+        localRoots={roots}
+        defaultEnvironment={value.default_environment}
+        allowEmpty={!requireWorkspace || roots.length > 0}
+        onChange={(environment_bindings, default_environment) =>
+          onChange({ environment_bindings, default_environment })
+        }
+      />
+      <DefaultWorkingDirectory
+        value={value}
+        allowUnsetDefault={allowUnsetDefault}
+        onChange={(default_environment) => onChange({ default_environment })}
+      >
+        {defaultDirectoryActions}
+      </DefaultWorkingDirectory>
     </div>
   );
 }

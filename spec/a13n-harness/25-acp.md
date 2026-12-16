@@ -31,7 +31,11 @@ Environment process output is a bounded observation, not a live ACP transport. A
 
 ## Host tools and instructions
 
-`AcpHostToolBridge` exposes the Host's selected `AbstractCapability[AgentContext]` and toolsets. It prepares them against the current Run's `RunContext`, applies tool preparation, validation and policy, and keeps the Host's credentials and identity in-process. Host interaction handlers must resolve approvals and questions inline; the ACP prompt stays active until those calls settle. The bridge does not automatically include native file, shell, CodeAct, working-state, or delegation tools.
+`AcpHostToolBridge` exposes the Host's selected `AbstractCapability[AgentContext]` and toolsets. It prepares them against the current Run's `RunContext`, applies tool preparation, validation and policy, and keeps the Host's credentials and identity in-process. Host interaction handlers must resolve approvals and questions inline; the ACP prompt stays active until those calls settle. The Host selects which tools to expose.
+
+The Host can bind local ACP callbacks and MCP Environment tools to separate [mount views](08-environment-integration.md) of one Run. Dynamic Environment tools use the selected view for discovery, context and dispatch. The Host runs the prompt inside the prepared capability scope so the Run supervises shell processes and releases them at teardown. Tool results use the Run's output store.
+
+The bridge applies the managed tool execution and surface policies to Environment tools. A Host approval handler resolves the pending call inline under the active binding. Rejection or loss of authority prevents execution. Unattended Runs hide tools requiring approval and deny requests that arise during review.
 
 Same-network agents receive a loopback HTTP endpoint with a random connection-scoped bearer token if they advertise HTTP MCP. Other local agents get a thin stdio forwarder to the same endpoint. Across network boundaries, the Host exposes tools only when the peer advertises MCP-over-ACP; the implementation uses `mcp/message` with the server and request IDs from `agent-client-protocol==1.1.0`. `tools/call` requires the admitted root peer session ID. An optional tool call ID can further scope the call. When capabilities are required but that profile is unavailable, the connection fails with `acp_host_tools_unsupported`. The Host can omit the bridge for a pure ACP session. HTTP, stdio, and ACP share one dispatcher.
 

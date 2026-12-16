@@ -30,8 +30,13 @@ async def saved_acp_selection_matches(
     if composition.thread_id != thread.thread_id or not isinstance(composition.root, ResolvedAcpNode):
         return False
     roots = composition.project_roots
-    cwd = roots[0] if roots else str(store.settings.data_root)
     files = thread_files.directory(thread.thread_id) if thread_files is not None else None
-    return acp_options_scope(composition.root.resource, cwd) == scope and (
-        acp_session_digest(composition.root, cwd, roots[1:], files, composition.role) == saved.digest
+    if roots:
+        cwd = roots[0]
+    elif files is not None:
+        cwd = str(files / "tmp")
+    else:
+        return False
+    return acp_options_scope(composition.root.resource, roots[0] if roots else None) == scope and (
+        acp_session_digest(composition.root, cwd, roots[1:], files, composition.role, composition) == saved.digest
     )

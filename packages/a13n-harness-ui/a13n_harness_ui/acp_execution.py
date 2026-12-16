@@ -37,6 +37,12 @@ from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillManager
 from a13n_harness.content import ContentItem, content_items, input_request, request_input_content
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.commands import ArgvCommand, CommandRequest
+from a13n_harness.environment.dynamic import (
+    DynamicEnvironmentCapability,
+    DynamicEnvironmentConfiguration,
+    tool_environment,
+)
+from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.events import input_events
 from a13n_harness.input import RunInputValue
 from a13n_harness.media_types import base64_encoded_bytes, normalize_audio_media_type
@@ -69,7 +75,7 @@ from pydantic_ai.messages import (
     TextPart,
     ToolReturnPart,
 )
-from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolApproved, ToolDefinition, ToolDenied
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from pydantic_ai.usage import RunUsage
 
@@ -224,7 +230,7 @@ def _format_acp_skills_index(catalog: BoundSkillCatalog | None, preset: AcpAgent
     return "\n".join(lines)
 
 
-def _host_framing(available_tools: frozenset[str]) -> str:
+def _host_framing(available_tools: frozenset[str], *, devices: bool = False) -> str:
     hints = [
         "You are an external ACP agent running inside a13n Harness UI. The Host owns the user-facing WebUI or TUI, "
         "Thread, Project and Coordinator collaboration, the harness-host MCP server, and Harness UI Skills. "
@@ -233,6 +239,13 @@ def _host_framing(available_tools: frozenset[str]) -> str:
         "Host tool names in these instructions and runtime blocks refer to harness-host MCP tools. "
         "Call each by its exact declared name in your tool catalog.",
     ]
+    if devices:
+        hints.append(
+            "Your built-in tools and ACP file and terminal callbacks run locally. Use harness-host file and shell "
+            "tools only for attached remote Devices. Select the advertised /environment/<alias> root or shell alias; "
+            "omit the selector only for a listed default_mount. Inside commands use target-native paths. "
+            "Read local output spill files with your built-in tools."
+        )
     if "ask_user_question_async" in available_tools:
         hints.append("Use harness-host ask_user_question_async for structured choices the user can answer later.")
     if "ask_user_question" in available_tools:
@@ -337,8 +350,79 @@ class _ExecutePermissionInput(BaseModel):
     env: dict[str, str] = {}
 
 
+def _device_tool_kind(name: str) -> schema.ToolKind:
+    if name.startswith("shell_"):
+        return "execute"
+    if name in {"write", "edit", "multi_edit"}:
+        return "edit"
+    if name in {"view", "file_info"}:
+        return "read"
+    if name in {"glob", "grep"}:
+        return "search"
+    if name == "move":
+        return "move"
+    if name == "delete":
+        return "delete"
+    return "other"
+
+
+@dataclass
+class _DeviceApprovals(AbstractCapability[AgentContext]):
+    interactions: AcpInputs | None
+    aliases: frozenset[str]
+
+    async def handle_deferred_tool_calls(
+        self, ctx: RunContext[AgentContext], *, requests: DeferredToolRequests
+    ) -> DeferredToolResults | None:
+        results = DeferredToolResults()
+        for call in requests.approvals:
+            definition = ctx.tools.get(call.tool_name)
+            identity = (definition.metadata or {}).get(TOOL_IDENTITY_KEY) if definition else None
+            if not isinstance(identity, ToolIdentity) or not identity.tool_id.startswith(
+                ("environment.", "filesystem.")
+            ):
+                continue
+            arguments = call.args_as_dict()
+            approved = False
+            if self.interactions is not None and not ctx.deps.unattended:
+                if call.tool_name == "shell_exec" and not arguments.get("alias") and not arguments.get("cwd"):
+                    default = tool_environment(ctx.deps).snapshot.default_mount
+                    if default in self.aliases:
+                        arguments = {**arguments, "alias": default}
+                locations = [
+                    schema.ToolCallLocation(path=path)
+                    for key in ("file_path", "path", "source_path", "destination_path")
+                    if isinstance(path := arguments.get(key), str) and path
+                ]
+                try:
+                    selected = await self.interactions.permission(
+                        schema.ToolCallUpdate(
+                            tool_call_id=call.tool_call_id,
+                            kind=_device_tool_kind(call.tool_name),
+                            locations=locations,
+                            name=call.tool_name,
+                            title=f"Allow remote Device tool {call.tool_name}?",
+                            raw_input=arguments,
+                        ),
+                        (
+                            schema.PermissionOption(option_id="allow", name="Allow once", kind="allow_once"),
+                            schema.PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
+                        ),
+                    )
+                    self.interactions.require_active()
+                except HarnessUiError as exc:
+                    results.approvals[call.tool_call_id] = ToolDenied(str(exc))
+                    continue
+                approved = selected == "allow"
+            results.approvals[call.tool_call_id] = ToolApproved() if approved else ToolDenied("Device tool denied.")
+        return results if results.approvals else None
+
+
 def _bind_shell_review(
-    binding: AcpRunBinding, context: RunContext[AgentContext], interactions: AcpInputs | None
+    binding: AcpRunBinding,
+    context: RunContext[AgentContext],
+    interactions: AcpInputs | None,
+    local_environment: BoundEnvironment,
 ) -> None:
     async def review(
         tool_call_id: str, command: ArgvCommand, cwd: str | None, environment: dict[str, str]
@@ -346,7 +430,10 @@ def _bind_shell_review(
         arguments = {"command": [command.executable, *command.arguments], "cwd": cwd, "environment": environment}
         try:
             await check_permission(
-                replace(context, tool_call_id=tool_call_id, tool_name=_SHELL.name), _SHELL, arguments
+                replace(context, tool_call_id=tool_call_id, tool_name=_SHELL.name),
+                _SHELL,
+                arguments,
+                environment=local_environment,
             )
         except ApprovalRequired:
             return None
@@ -552,6 +639,8 @@ class AcpTurn(AbstractHarnessPlugin):
     resource: AcpAgentResource
     digest: str
     setup: AcpSessionSetup
+    scratch: bool = field(default=False, kw_only=True)
+    device_aliases: frozenset[str] = field(default=frozenset(), kw_only=True)
     emit: Callable[[dict[str, Any]], None] | None = None
     capabilities: Sequence[AbstractCapability[AgentContext]] = ()
     toolsets: Sequence[AbstractToolset[AgentContext]] = ()
@@ -564,7 +653,6 @@ class AcpTurn(AbstractHarnessPlugin):
     bind_environment: Callable[[AgentContext], AcpRunBinding] = lambda _: AcpRunBinding()
     goal: GoalCapability | None = None
     skill_manager: SkillManager | None = None
-    initial_skill_catalog: BoundSkillCatalog | None = None
     on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None
     runtime: AcpSessionRuntime | None = None
     saved: AcpSessionState | None = None
@@ -1038,6 +1126,10 @@ class AcpTurn(AbstractHarnessPlugin):
         if refusal is not None:
             raise refusal
 
+    @property
+    def workspace(self) -> str | None:
+        return None if self.scratch else self.setup.cwd
+
     async def wrap_run(
         self, exchange: PluginRunExchange, call_next: PluginRunNext[Any]
     ) -> HarnessRunResult[str | None]:
@@ -1065,7 +1157,7 @@ class AcpTurn(AbstractHarnessPlugin):
             legacy = await context.state.read(_NAMESPACE, AcpSessionState, version="1")
             saved = self.saved if self.saved is not None and self.saved.digest == self.digest else None
             if self.saved is not None and self.saved.session_id is None:
-                if self.saved.digest == acp_options_scope(self.resource, self.setup.cwd):
+                if self.saved.digest == acp_options_scope(self.resource, self.workspace):
                     saved = self.saved
                 elif saved is None and not self.prewarm:
                     raise AcpError(
@@ -1091,12 +1183,11 @@ class AcpTurn(AbstractHarnessPlugin):
                 if events:
                     await context.events.emit(AcpDisplayEvent(events=events))
 
-        skill_catalog = self.initial_skill_catalog
-        if not self.prewarm:
-            if self.skill_manager is not None:
-                skill_catalog = await self.skill_manager.scan_environment(environment=context.environment)
-            if self.on_skill_catalog is not None:
-                self.on_skill_catalog(skill_catalog or BoundSkillCatalog(items=()))
+        skill_catalog = None
+        if self.skill_manager is not None:
+            skill_catalog = await self.skill_manager.scan_environment(environment=context.environment)
+        if not self.prewarm and self.on_skill_catalog is not None:
+            self.on_skill_catalog(skill_catalog or BoundSkillCatalog(items=()))
 
         discovery = AcpModelDiscovery(context.thread_id, context.run_id)
         history = previous.message_history
@@ -1109,6 +1200,8 @@ class AcpTurn(AbstractHarnessPlugin):
                     digest=self.digest,
                     resource=self.resource,
                     cwd=self.setup.cwd,
+                    scratch=self.scratch,
+                    device_tools=bool(self.device_aliases),
                     saved_session_id=saved_id,
                     saved_prompted=saved is not None and saved.prompted,
                     discovery=discovery,
@@ -1175,7 +1268,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     }
 
                 toolsets = (*self.toolsets, quiet_tools)
-                binding = self.bind_environment(context)
+                binding = AcpRunBinding() if self.prewarm else self.bind_environment(context)
                 interactions = None
                 if self.inputs is not None and not context.unattended:
 
@@ -1204,7 +1297,12 @@ class AcpTurn(AbstractHarnessPlugin):
                             """Ask the user one to four structured questions while this prompt is active."""
                             request = AskUserQuestionRequest(questions=questions)
                             anchor = ctx.tool_call_id if acp_host_tool_turn_id(ctx.tool_call_id) is None else None
-                            result = await interactions.request(request, anchor)
+                            try:
+                                result = await interactions.request(request, anchor)
+                            except HarnessUiError as exc:
+                                if exc.code == "mcp_input_stale":
+                                    raise RequestError.invalid_request({"code": "acp_run_inactive"}) from exc
+                                raise ToolFailed(str(exc)) from exc
                             if result.action == "accept" and result.content is not None:
                                 return result.content
                             return {"action": result.action}
@@ -1212,11 +1310,28 @@ class AcpTurn(AbstractHarnessPlugin):
                         toolsets = (*toolsets, questions_toolset)
                 if self.ask_user_question_mode == "async" and not context.unattended:
                     capabilities = (*capabilities, AsyncUserInteractionCapability())
+                if self.device_aliases:
+                    capabilities = (
+                        *capabilities,
+                        DynamicEnvironmentCapability(
+                            DynamicEnvironmentConfiguration(computer_enabled=False), mounts=self.device_aliases
+                        ),
+                        _DeviceApprovals(interactions, self.device_aliases),
+                    )
                 scope = await resources.enter_async_context(
                     bridge.prepare(run_context, capabilities=capabilities, toolsets=toolsets)
                 )
                 if self.shell_review is not None and not self.prewarm:
-                    _bind_shell_review(binding, scope.context, interactions)
+                    local_environment = binding.environment
+                    if local_environment is None:
+                        local_environment = context.environment
+                        if self.device_aliases:
+                            snapshot = local_environment.snapshot
+                            local = frozenset(m.name for m in snapshot.mounts) - self.device_aliases
+                            local_environment = local_environment.select_mounts(
+                                local, default_mount=snapshot.default_mount if snapshot.default_mount in local else None
+                            )
+                    _bind_shell_review(binding, scope.context, interactions, local_environment)
                 opened_fresh_session = False
                 resume_instructions: tuple[str, ...] = ()
                 opening_session = runtime.session_id is None
@@ -1233,7 +1348,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     )
                     skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset)
                     session_instructions = (
-                        _host_framing(await scope.tool_names()),
+                        _host_framing(await scope.tool_names(), devices=bool(self.device_aliases)),
                         *self.setup.instructions,
                         *workspace_guidance,
                         *(await scope.instructions()),
@@ -1364,7 +1479,7 @@ class AcpTurn(AbstractHarnessPlugin):
                 )
                 active = AcpSessionState(
                     digest=self.digest,
-                    options_scope=acp_options_scope(self.resource, self.setup.cwd),
+                    options_scope=acp_options_scope(self.resource, self.workspace),
                     thread_id=context.thread_id,
                     session_id=session_id,
                     prompted=saved is not None and saved.prompted,
@@ -1700,7 +1815,9 @@ class AcpTurn(AbstractHarnessPlugin):
                         history = ModelContextHistory(turn.session.delivered_context)
                         raw_blocks = await scope.prompt_context_blocks(
                             history=history,
-                            exclude_sources=_EXCLUDED_ACP_CONTEXT_SOURCES,
+                            exclude_sources=("a13n.environment",)
+                            if self.device_aliases
+                            else _EXCLUDED_ACP_CONTEXT_SOURCES,
                         )
                         context_blocks = tuple(
                             block for block in raw_blocks if block.source_id != _INBOX_REMINDER_SOURCE
@@ -1914,7 +2031,11 @@ class AcpTurn(AbstractHarnessPlugin):
                     _new_message_index=len(history),
                 )
 
-            return run_with_catalog
+            return (
+                partial(scope.wrap_run, run_with_catalog)
+                if self.device_aliases and not self.prewarm
+                else run_with_catalog
+            )
 
         async with AsyncExitStack() as resources:
             run = await discovery.open(resources, prepare_peer)

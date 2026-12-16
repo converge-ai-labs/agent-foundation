@@ -31,7 +31,13 @@ vi.mock("../configuration/project-folders", () => ({
   ),
 }));
 vi.mock("../configuration/environment-bindings", () => ({
-  EnvironmentBindings: () => null,
+  EnvironmentBindings: ({
+    onChange,
+  }: {
+    onChange: (bindings: [], selected: null) => void;
+  }) => (
+    <button onClick={() => onChange([], null)}>Edit Device bindings</button>
+  ),
   BindingSummary: () => null,
   DefaultWorkingDirectory: () => null,
 }));
@@ -158,7 +164,7 @@ it("repairs incompatible environments and drops the model override on a native-t
   expect(save.disabled).toBe(true);
   await user.click(
     screen.getByRole("button", {
-      name: "Use Full Control and remove remote environments",
+      name: "Use Full Control",
     }),
   );
   expect(save.disabled).toBe(false);
@@ -175,8 +181,6 @@ it("repairs incompatible environments and drops the model override on a native-t
           patch: {
             agent_id: "acp-one",
             environment_profile_id: "environment-native",
-            environment_bindings: [],
-            default_environment: null,
             local_roots: ["/updated"],
             mcp_server_ids: ["mcp-one"],
             environment_run_extension_ids: ["extension-one"],
@@ -243,7 +247,7 @@ it("detaches a followed ACP chat by removing inherited remote selections", async
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Use Full Control/ })).toBeNull();
   await user.click(
-    screen.getByRole("button", { name: "Remove remote environments" }),
+    screen.getByRole("button", { name: "Edit Device bindings" }),
   );
   expect(
     screen.getByRole("button", { name: "Custom", pressed: true }),

@@ -873,13 +873,13 @@ class ThreadService:
             await self._store.publish_work(thread.thread_id, initial.ref, baseline)
         return thread
 
-    def acp_workspace(self, configuration: ResolvedThreadConfiguration) -> str:
-        if configuration.environment_profile_id != FULL_CONTROL_PROFILE_ID or configuration.environment_bindings:
+    def acp_workspace(self, configuration: ResolvedThreadConfiguration) -> str | None:
+        if configuration.environment_profile_id != FULL_CONTROL_PROFILE_ID:
             raise ThreadError(
-                "Launching a local ACP executable requires Full Control without Device bindings.",
+                "Launching a local ACP executable requires the Full Control local mode.",
                 code="acp_requires_native_environment",
             )
-        return configuration.local_roots[0] if configuration.local_roots else str(self._store.settings.data_root)
+        return configuration.local_roots[0] if configuration.local_roots else None
 
     async def preview_creation(
         self, defaults: RootThreadDefaults | None = None, *, coordinator_thread_id: str | None = None
@@ -1375,10 +1375,10 @@ def apply_configuration_mutation(
     effective = resolve_working_directories(replacement, source, owner=owner)
     _validate_configuration(source, effective, root=thread.parent_thread_id is None)
     if isinstance(effective.agent_source, AcpAgentSource) and (
-        effective.environment_profile_id != FULL_CONTROL_PROFILE_ID or effective.environment_bindings
+        effective.environment_profile_id != FULL_CONTROL_PROFILE_ID
     ):
         raise ThreadError(
-            "Launching a local ACP executable requires Full Control without Device bindings.",
+            "Launching a local ACP executable requires the Full Control local mode.",
             code="acp_requires_native_environment",
         )
     return replacement

@@ -17,6 +17,7 @@ from a13n_harness.environment.commands import CommandEnvironment, CommandLimits,
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError, EnvironmentInvocationError
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.environment.retention import EnvironmentOutputCapture, EnvironmentOutputPolicy
+from a13n_harness.events import emit_capability_event
 from a13n_harness.tool_execution import _CURRENT_TOOL_EXECUTION, _OWNED_TOOL_EXECUTION
 from a13n_harness.tools.metadata import (
     HarnessTool,
@@ -210,12 +211,13 @@ class ShellToolset:
             alias=alias,
             expected_mount_id=expected_mount_id,
         )
-        await ctx.emit(
+        await emit_capability_event(
+            ctx,
             ShellStatusEvent(
                 process_id=None,
                 phase=result.status.phase,
                 exit_code=result.status.exit_code,
-            )
+            ),
         )
         projected = cast(
             dict[str, JsonValue],

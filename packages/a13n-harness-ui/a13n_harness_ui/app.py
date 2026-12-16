@@ -14,6 +14,7 @@ from enum import StrEnum
 from functools import partial
 from itertools import chain
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -2454,17 +2455,18 @@ class HarnessUiApp:
                 raise HarnessUiError(
                     "Quota usage is supported only for Antigravity ACP agents.", code="acp_usage_unsupported"
                 )
-            transport, availability = resolve_local_transport(
-                resource, str(self._store.settings.data_root), check_npx=False
-            )
+
+            async def probe() -> AcpAgentUsage:
+                # The shared probe may outlive the requesting client.
+                with TemporaryDirectory(prefix="a13n-acp-usage-") as cwd:
+                    return await probe_acp_usage(resource, cwd)
+
+            with TemporaryDirectory(prefix="a13n-acp-lookup-") as cwd:
+                transport, availability = resolve_local_transport(resource, cwd, check_npx=False)
             if availability == "missing":
                 self._acp_usage_cache.invalidate(transport.executable)
-                return await probe_acp_usage(resource, str(self._store.settings.data_root))
-            return await self._acp_usage_cache.get(
-                transport.executable,
-                lambda: probe_acp_usage(resource, str(self._store.settings.data_root)),
-                force=force,
-            )
+                return await probe()
+            return await self._acp_usage_cache.get(transport.executable, probe, force=force)
 
     async def acp_auth(self, agent_id: str, request: AcpAuthRequest) -> AcpAuthStatus:
         async with self._operation():
@@ -2485,7 +2487,8 @@ class HarnessUiApp:
             raise HarnessUiError("An authentication operation is already active for this Agent.", code="acp_auth_busy")
         self._acp_auth_active.add(scope)
         try:
-            return await acp_auth(resource, self._store.settings.data_root, request, self._mcp_inputs, scope=scope)
+            with TemporaryDirectory(prefix="a13n-acp-auth-") as cwd:
+                return await acp_auth(resource, Path(cwd), request, self._mcp_inputs, scope=scope)
         finally:
             self._acp_auth_active.discard(scope)
             if request.action != "probe":
@@ -6727,6 +6730,7 @@ async def open_harness_ui_app(
                     owned=automation_owned,
                 )
                 root_runs.schedule_tools = app._schedules.capabilities
+                root_executor.acp_schedule_catalog = app._schedules.root_capabilities
                 root_runs.schedule_cleanup = app._schedules.queue_cleanup
                 from pydantic_ai.capabilities import CombinedCapability
 

@@ -553,6 +553,14 @@ async def emit_harness_event(
     )
 
 
+async def emit_capability_event(ctx: RunContext[AgentContext], event: CapabilityEvent) -> None:
+    """ACP runs Host tools without a native model loop or its event buffer."""
+    if isinstance(ctx, RunContext) and ctx._event_stream_buffer is None:
+        await ctx.deps.events.emit(event)
+    else:
+        await ctx.emit(event)
+
+
 async def emit_tool_event(
     ctx: RunContext[AgentContext],
     *,
