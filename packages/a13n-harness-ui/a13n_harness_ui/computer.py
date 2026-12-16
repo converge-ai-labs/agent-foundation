@@ -19,7 +19,7 @@ from a13n_harness.environment import DynamicEnvironmentCapability
 from a13n_harness.environment.configuration import DynamicEnvironmentConfiguration
 from a13n_harness.identity import AgentIdentityRef, AgentInstanceContext
 from a13n_logging import get_logger
-from anyio import CancelScope, to_thread
+from anyio import CancelScope, sleep, to_thread
 from filelock import AsyncFileLock, Timeout
 from pydantic import Field, JsonValue
 from pydantic_ai.messages import RealtimeTurnCompleteEvent
@@ -529,6 +529,14 @@ class ComputerRun:
         if self._matches_share(snapshot):
             self._snapshot = snapshot
             await self._render_overlay()
+
+    async def watch_capture(self) -> None:
+        desktop = self.stream.desktop
+        assert desktop is not None
+        while True:
+            if (error := desktop.error) is not None:
+                raise error
+            await sleep(0.1)
 
     async def observe(self, send: Callable[[dict[str, JsonValue]], Awaitable[None]]) -> None:
         from a13n_harness.capabilities.overlay import DesktopOverlayEvent

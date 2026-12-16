@@ -27,6 +27,7 @@ from a13n_harness.environment.models import (
     COMPUTER_ACTIONS,
     EnvironmentAvailability,
     EnvironmentDescriptor,
+    EnvironmentError,
     EnvironmentPermissionSet,
 )
 from a13n_harness.environment.operations import EnvironmentOperations
@@ -151,8 +152,14 @@ class RealtimeFixture(RealtimeModel):
     model_name = "fixture"
     system = "fixture"
 
-    def __init__(self):
-        super().__init__(profile={"supports_session_seeding": True, "supports_audio_output": True})
+    def __init__(self, *, image_input=False):
+        super().__init__(
+            profile={
+                "supports_session_seeding": True,
+                "supports_audio_output": True,
+                "supports_image_input": image_input,
+            }
+        )
         self.connection = Connection()
         self.tools = set()
         self.messages = []
@@ -336,6 +343,67 @@ async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
                     failure = json.loads(await socket.recv())
                 assert failure["type"] == "failed" and failure["code"] == "computer_revoked"
                 assert not pending.tools
+
+
+@pytest.mark.parametrize("failure", ["open", "read"])
+async def test_live_computer_websocket_fails_when_desktop_capture_stops(tmp_path, monkeypatch, failure):
+    model = RealtimeFixture(image_input=True)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(computer, "realtime_model", AsyncMock(return_value=(model, {})))
+    desktop = DesktopFixture()
+    monkeypatch.setattr(
+        computer,
+        "computer_workspace_mount",
+        AsyncMock(return_value=EnvironmentMount(desktop, desktop.descriptor.permissions)),
+    )
+    opened = asyncio.Event()
+    fail_read = asyncio.Event()
+
+    @asynccontextmanager
+    async def broken_stream(*, target_id, **_):
+        if failure == "open":
+            raise EnvironmentError("Capture did not open.", code="environment_unavailable")
+
+        async def frames():
+            yield ComputerScreenFrame(1, 0, 640, 480, b"fixture-jpeg")
+            opened.set()
+            await fail_read.wait()
+            raise EnvironmentError("Capture did not continue.", code="environment_unavailable")
+
+        yield ComputerScreenStream(target_id, frames(), desktop.execution_id, desktop.descriptor.generation)
+
+    monkeypatch.setattr(desktop, "open_screen_stream", broken_stream)
+    path = tmp_path / "config.yaml"
+    root = 'schema_version: "1"\nenvd: {computer_use: true}\nwebui: {computer: {enabled: true}}\n'
+    path.write_text(root)
+    async with listener_with_app(tmp_path, configuration_path=path) as (http, ws, app):
+        readiness = EnvironmentReadiness(
+            profile_id="environment-desktop",
+            ready=True,
+            observe_ready=True,
+            input_ready=True,
+            code="ready",
+            message="Ready.",
+        )
+        monkeypatch.setattr(app._envd, "desktop_readiness", lambda: (readiness, (DISPLAY,)))
+        async with httpx.AsyncClient(base_url=http, headers={"Authorization": "Bearer test-only-key"}) as client:
+            (await client.post("/api/computer/quick-model", json={})).raise_for_status()
+            (
+                await client.put(
+                    "/api/configuration/sources/config.yaml",
+                    json={"content": root.replace("enabled: true", "enabled: true, model: model-gemini-4-live")},
+                )
+            ).raise_for_status()
+        async with connect(f"{ws}/api/computer/ws", origin=http) as socket, asyncio.timeout(5):
+            await socket.send('{"api_key":"test-only-key"}')
+            await socket.send('{"type":"start","mode":"guide","target_id":"display-one"}')
+            assert json.loads(await socket.recv())["type"] == "state"
+            if failure == "read":
+                await opened.wait()
+                fail_read.set()
+            frames = [json.loads(message) async for message in socket]
+            assert frames[-1]["type"] == "failed" and frames[-1]["code"] == "computer_session_failed"
+            assert all(frame["type"] not in {"preview", "overlay", "stopped"} for frame in frames)
 
 
 @pytest.mark.parametrize("failure", ["write", "eof"])
