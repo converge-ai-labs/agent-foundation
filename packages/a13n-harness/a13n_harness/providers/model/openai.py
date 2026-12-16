@@ -101,6 +101,12 @@ def _request(provider: ModelConnection[Config, ApiKeyCredential]) -> ConnectionP
     return ConnectionProbeRequest(url=join_url(require_endpoint(provider), "models"), headers=headers)
 
 
+def _model_profile(model_name: str) -> ModelProfile | None:
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    return OpenAIProvider.model_profile(model_name)
+
+
 DEFINITION = ModelProviderDefinition(
     type="openai",
     catalog_providers=("openai",),
@@ -109,6 +115,7 @@ DEFINITION = ModelProviderDefinition(
     configuration_model=Config,
     credential_model=ApiKeyCredential,
     supported_model_apis=("openai.responses", "openai.chat_completions"),
+    model_profile=_model_profile,
     build_provider=_build_provider,
     authentication=Authentication(
         cases=(AuthenticationCase(field="auth_mode", equals="none", mode=CredentialMode.forbidden),)
@@ -119,4 +126,5 @@ DEFINITION = ModelProviderDefinition(
 
 if TYPE_CHECKING:
     from openai import Omit
+    from pydantic_ai.profiles import ModelProfile
     from pydantic_ai.providers.openai import OpenAIProvider

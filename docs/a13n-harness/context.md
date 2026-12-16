@@ -97,11 +97,13 @@ from a13n_harness.capabilities import (
 # 1. Automatic compaction during a Run (defaults to 90% of context_window_tokens):
 compaction = CompactionCapability(CompactionPolicy(trigger_tokens=100_000))
 
-# 2. Agent-called summarize tool (default reminder at 65% of context_window_tokens):
+# 2. Agent-called summarize tool:
 handoff = HandoffCapability()
 
 # 3. Host-triggered out-of-band compaction on a settled checkpoint between Runs:
 # compacted = await executable.compact(previous_state=saved_state)
 ```
+
+To suggest a summary before a new task, pass `RunBindings.embedded(task_summary_reminder="initial_input")`. `HandoffConfiguration.new_task_summary_reminder_threshold` defaults to `0.50` of the Model's context window; set it to `None` to disable the initial reminder for that Agent. `summary_reminder_tokens` controls reminders after tool results separately, and `include_summary_reminder=False` turns both reminders off.
 
 After summarizing history, Harness preserves current working notes and tasks in the compacted `HarnessState` and emits `CompactionSummaryEvent`. Hosts running background compaction out-of-band can also pass `compaction_result` alongside `previous_state` to `run()` or `stream()`.

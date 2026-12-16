@@ -31,7 +31,28 @@ _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,100}\Z")
 _SAFE_EXTENSION = re.compile(r"\.[a-z0-9]{1,10}\Z")
 
 
+def attachment_media_type(name: str, declared: str | None = None) -> str:
+    """Infer a canonical type for attachments with no specific MIME declaration."""
+    from a13n_harness.image_formats import raster_mime_for_extension
+    from a13n_harness.media_types import audio_mime_for_extension, normalize_audio_media_type
+
+    if declared is not None and declared.startswith("image/"):
+        return declared
+    extension = Path(name).suffix
+    if raster_type := raster_mime_for_extension(extension):
+        return raster_type
+    if declared and declared.partition(";")[0].strip().casefold() != "application/octet-stream":
+        return normalize_audio_media_type(declared)
+    return (
+        audio_mime_for_extension(extension) or declared or mimetypes.guess_type(name)[0] or "application/octet-stream"
+    )
+
+
 def _storage_name(name: str, media_type: str) -> str:
+    from a13n_harness.media_types import normalize_audio_media_type
+
+    if normalize_audio_media_type(media_type) == "audio/webm":
+        return "content.weba"
     suffix = Path(name).suffix.lower()
     if not _SAFE_EXTENSION.fullmatch(suffix) and media_type != "application/octet-stream":
         suffix = (mimetypes.guess_extension(media_type, strict=False) or "").lower()
@@ -210,6 +231,23 @@ def _read_file(directory: tuple[Path, int | None], name: str, limit: int) -> byt
         return stream.read(limit)
 
 
+def read_retained_attachment(directory: Path, attachment: ThreadAttachment, *, max_bytes: int) -> bytes | None:
+    """Read only bounded bytes in this Thread's retained attachments directory."""
+    if not _SAFE_ID.fullmatch(attachment.attachment_id) or not 0 < attachment.size <= min(
+        max_bytes, MAX_ATTACHMENT_BYTES
+    ):
+        return None
+    try:
+        with _directory(directory, ("attachments", attachment.attachment_id)) as target:
+            with _open_file(target, attachment.storage_name) as stream:
+                if os.fstat(stream.fileno()).st_size != attachment.size:
+                    return None
+                data = stream.read(attachment.size + 1)
+    except (OSError, ValueError):
+        return None
+    return data if len(data) == attachment.size else None
+
+
 def _copy_file(source: str, destination: str) -> str:
     from a13n_harness.providers.environment.direct_local.protected_files import check_local_file_read
 
@@ -365,16 +403,7 @@ class ThreadFiles:
         name = "".join(c for c in name if c.isprintable())[:160]
         if name in {"", ".", ".."}:
             raise ValueError("An attachment needs a file name.")
-        media_type = upload.media_type
-        if media_type is None or not media_type.startswith("image/"):
-            from a13n_harness.image_formats import raster_mime_for_extension
-
-            media_type = (
-                raster_mime_for_extension(Path(name).suffix)
-                or media_type
-                or mimetypes.guess_type(name)[0]
-                or "application/octet-stream"
-            )
+        media_type = attachment_media_type(name, upload.media_type)
         if media_type.startswith("image/"):
             # Shared validation also applies to non-terminal callers.
             from a13n_harness_ui.input_images import image_bytes

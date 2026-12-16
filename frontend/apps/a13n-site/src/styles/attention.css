@@ -1,0 +1,84 @@
+.attention-stage[data-act] [data-cues]:not(.lit) {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .attention-stage.ready [data-cues] {
+    transition: opacity 360ms ease;
+  }
+  .attention-stage .lit > .band {
+    transform-box: fill-box;
+    transform-origin: left center;
+    animation: attention-sweep 580ms var(--out);
+  }
+  .attention-stage .lit .return-path {
+    stroke-dasharray: 1;
+    animation: attention-return 850ms ease-out;
+  }
+  @keyframes attention-return {
+    from {
+      stroke-dashoffset: 1;
+    }
+  }
+  @keyframes attention-sweep {
+    from {
+      transform: scaleX(0);
+    }
+  }
+}
+.attention-inspector {
+  max-width: 672px;
+  margin: 8px auto 0;
+  color: var(--ink-2);
+  font: 400 14px/1.55 var(--text);
+}
+.attention-inspector [role="group"] {
+  display: flex;
+  border-block: 1px solid var(--rule-2);
+}
+.attention-inspector button {
+  flex: 1;
+  position: relative;
+  min-height: 44px;
+  font: 500 13px var(--mono);
+  color: var(--muted);
+}
+.attention-inspector button:first-child {
+  border-right: 1px solid var(--rule-2);
+  color: var(--ink);
+}
+.attention-inspector button:hover,
+.attention-inspector button[aria-pressed="true"] {
+  color: var(--indigo);
+  background: var(--tint);
+}
+.attention-inspector button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: currentColor;
+  transform-origin: left;
+  transform: scaleX(var(--progress));
+}
+.attention-inspector [aria-live] {
+  margin-top: 16px;
+  min-height: 3.8em;
+}
+.attention-inspector [aria-live] strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ink);
+}
+@media (max-width: 560px) {
+  .attention-inspector button {
+    font-size: clamp(11px, 3.1vw, 12px);
+  }
+  .attention-inspector [aria-live] {
+    min-height: 6.5em;
+  }
+}
+@media (max-width: 420px) {
+  .attention-inspector [aria-live] {
+    min-height: 8em;
+  }
+}

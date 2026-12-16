@@ -303,6 +303,7 @@ async def test_discovery_route_prefills_metadata_without_changing_account_order_
                     {"slug": "hidden", "display_name": "Hidden", "visibility": "hidden"},
                     {"slug": "plan-a", "display_name": "A plan", "visibility": "list"},
                     {"slug": "gpt-6.1-sol", "display_name": "Account Sol", "visibility": "list"},
+                    {"slug": "gpt-audio-1.5", "display_name": "Account Audio", "visibility": "list"},
                 ]
             },
         )
@@ -323,12 +324,15 @@ async def test_discovery_route_prefills_metadata_without_changing_account_order_
         ("plan-z", "Z plan"),
         ("plan-a", "A plan"),
         ("gpt-6.1-sol", "Account Sol"),
+        ("gpt-audio-1.5", "Account Audio"),
     ]
     assert choices[0]["characteristics"]["context_window_tokens"] == 765432
     assert set(choices[0]["characteristics"]["capabilities"]) == {"image_understanding", "document_understanding"}
     assert choices[1]["characteristics"] is None
     assert choices[2]["characteristics"]["context_window_tokens"] == 1050000
     assert choices[2]["characteristics"]["capabilities"] == ["image_understanding"]
+    assert choices[3]["characteristics"]["context_window_tokens"] == 128000
+    assert choices[3]["characteristics"]["capabilities"] == []
     assert all("pricing" not in choice and "catalog_ref" not in choice for choice in choices)
     assert len(requests) == 1
     current = (await service.client.get(path)).json()

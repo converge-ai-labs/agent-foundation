@@ -29,6 +29,36 @@ def _write_source_tree(
 
 
 @pytest.mark.parametrize(
+    ("yaml_value", "enabled", "threshold", "serialized"),
+    [
+        (None, False, 0.5, None),
+        ("false", False, 0.5, None),
+        ("true", True, 0.5, {"enabled": True}),
+        ("{enabled: true, threshold: 0.5}", True, 0.5, {"enabled": True}),
+        ("{enabled: true, threshold: 1}", True, 1.0, {"enabled": True, "threshold": 1.0}),
+        ("{enabled: false, threshold: 0.75}", False, 0.75, {"enabled": False, "threshold": 0.75}),
+    ],
+)
+async def test_new_run_summary_reminder_accepts_legacy_and_structured_yaml(
+    tmp_path: Path, yaml_value, enabled, threshold, serialized
+) -> None:
+    root = 'schema_version: "1"\n'
+    if yaml_value is not None:
+        root += f"webui:\n  new_run_summary_reminder: {yaml_value}\n"
+    source = await load_harness_ui_configuration(_write_source_tree(tmp_path, root=root))
+    webui = source.document.webui
+    assert webui.new_run_summary_reminder.enabled is enabled
+    assert webui.new_run_summary_reminder.threshold == threshold
+    assert webui.model_dump().get("new_run_summary_reminder") == serialized
+
+
+@pytest.mark.parametrize("threshold", [0, -0.1, 1.01, "0.5", True, None])
+def test_new_run_summary_reminder_rejects_invalid_thresholds(threshold) -> None:
+    with pytest.raises(ValidationError, match="threshold"):
+        WebUiConfiguration.model_validate({"new_run_summary_reminder": {"threshold": threshold}})
+
+
+@pytest.mark.parametrize(
     "values, expected",
     [
         ([], ()),

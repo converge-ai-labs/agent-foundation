@@ -13,6 +13,8 @@ import pytest
 from a13n_harness import ModelCapability, RunConfiguration
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.model.builtins import BUILT_IN_MODEL_PROVIDERS
+from a13n_harness.providers.model.openrouter import supports_catalog_audio
+from a13n_harness.spec import HarnessModelCharacteristics
 from a13n_service.resources.models import catalog as catalog_module
 from a13n_service.resources.models.catalog import (
     MAX_BYTES,
@@ -29,6 +31,8 @@ from a13n_service.resources.models.models_dev import (
 )
 from a13n_service.resources.models.schemas import CatalogModel, CatalogRef, ModelCatalog
 from fastapi import FastAPI, Response
+from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.providers.openai import OpenAIProvider
 
 CHANNELS = frozenset({"openai", "anthropic", "amazon-bedrock", "google-vertex", "openrouter"})
 LOOPBACK = EndpointPolicy()
@@ -520,7 +524,8 @@ async def test_discovery_metadata_resolves_cold_catalog_off_the_event_loop(monke
 
     monkeypatch.setattr(catalog_module, "model_characteristics", resolve)
     with anyio.fail_after(1):
-        facts = await metadata.characteristics(("openai",), ("known", "unknown"))
+        definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == "openai")
+        facts = await metadata.characteristics(definition, ("known", "unknown"))
     assert resolved == ["known", "unknown"]
     assert catalog.due.is_set()
     assert facts["known"] is not None and facts["known"].context_window_tokens == 12345
@@ -729,3 +734,169 @@ def test_cloudflare_catalog_keeps_gateway_model_names_and_prices():
     assert item.ref.model == "openai/gpt-5.4"
     assert item.pricing is not None
     assert item.characteristics.context_window_tokens == 100000
+
+
+@pytest.mark.parametrize(
+    "name", ["gpt-4o-transcribe", "gpt-audio-mini-transcribe-2026-10-01", "openai/whisper-large-v3"]
+)
+def test_catalog_excludes_transcription_only_models_with_text_output(name):
+    inputs = {"input": ["audio"], "output": ["text"]}
+    payload = document({"openai": {"models": {name: model(modalities=inputs), "audio-chat": model(modalities=inputs)}}})
+    [item] = parse_catalog(payload, CHANNELS)
+    assert item.ref.model == "audio-chat"
+    assert item.characteristics.capabilities == {ModelCapability.AUDIO_UNDERSTANDING}
+
+
+def test_vertex_cold_catalog_uses_official_gemini_facts():
+    empty = ModelCatalog(items=[], status="unavailable")
+    facts = catalog_module.model_characteristics(("google-vertex",), "gemini-4-neon", empty)
+    assert facts is not None and facts.context_window_tokens == 1048576
+    assert facts.capabilities == {
+        ModelCapability.AUDIO_UNDERSTANDING,
+        ModelCapability.IMAGE_UNDERSTANDING,
+        ModelCapability.VIDEO_UNDERSTANDING,
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("channel", ["alibaba", "alibaba-cn"])
+async def test_alibaba_live_catalog_preserves_official_audio_budget_without_replacing_live_context_or_price(
+    channel, catalog_api, models_dev
+):
+    model_id = "qwen3.8-omni-flash"
+    payload = document(
+        {
+            channel: {
+                "models": {
+                    model_id: model(
+                        limit={"context": 900000},
+                        cost={"input": 1, "output": 2},
+                        modalities={"input": ["text", "image", "audio", "video"], "output": ["text"]},
+                    )
+                }
+            }
+        }
+    )
+    [entry] = parse_catalog(payload, frozenset({channel}))
+    snapshot = ModelCatalog(items=[entry], status="ready")
+    facts = catalog_module.model_characteristics((channel,), model_id, snapshot)
+    assert facts is not None and facts.audio_input.max_audio_bytes == 9999996
+    assert facts.context_window_tokens == 900000
+    assert entry.pricing is not None
+    app, http = catalog_api
+    models_dev.answer = Response(payload)
+    catalog = ModelsDevCatalog(frozenset({channel}), LOOPBACK, url=models_dev.url)
+    app.state.model_catalog = catalog
+    async with running(catalog):
+        response = await http.get("/api/v1/model-catalog", params={"provider": channel, "model": model_id})
+    assert response.status_code == 200, response.text
+    [public_entry] = response.json()["items"]
+    assert public_entry["characteristics"]["capabilities"] == ["audio_understanding", "image_understanding"]
+    assert public_entry["characteristics"]["audio_input"] == {"max_audio_bytes": 9999996}
+    assert public_entry["characteristics"]["context_window_tokens"] == 900000
+    assert public_entry["pricing"] == entry.pricing.model_dump(mode="json", by_alias=True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "channel,name,expected_media",
+    [
+        ("openai", "gpt-audio-1.5", {"audio_understanding"}),
+        ("openai", "gpt-6.2-sol", set()),
+        ("minimax", "MiniMax-M3.1-Flash", set()),
+        ("openrouter", "meta/muse-ember", {"audio_understanding", "video_understanding"}),
+        ("openrouter", "openrouter/auto", {"video_understanding"}),
+        ("openrouter", "malformed", set()),
+        ("amazon-bedrock", "us.moonshotai.kimi-k3", set()),
+        ("amazon-bedrock", "qwen.qwen3-vl-235b-a22b", set()),
+        ("amazon-bedrock", "amazon.nova-lite-v1:0", {"video_understanding"}),
+        ("cloudflare-ai-gateway", "google/gemini-3.8-flash", set()),
+        ("google", "gemini-4-neon", {"audio_understanding", "video_understanding"}),
+        ("google-vertex", "gemini-4-neon", {"audio_understanding", "video_understanding"}),
+        ("openai", "gpt-realtime-2.1", {"audio_understanding", "video_understanding"}),
+    ],
+)
+async def test_catalog_authoring_media_defaults_follow_available_calling_apis(
+    catalog_api, channel, name, expected_media
+):
+    app, http = catalog_api
+    realtime = name == "gpt-realtime-2.1"
+    entry = model(
+        modalities={"input": ["text", "audio", "image", "video"], "output": ["audio" if realtime else "text"]}
+    )
+    if realtime:
+        entry["type"] = "realtime"
+    snapshot = parse_catalog(document({channel: {"models": {name: entry}}}), frozenset({channel}))
+    catalog = ModelsDevCatalog(frozenset({channel}), LOOPBACK)
+    catalog.catalog = ModelCatalog(items=snapshot, status="ready")
+    catalog.refresh_after = float("inf")
+    app.state.model_catalog = catalog
+
+    response = await http.get("/api/v1/model-catalog", params={"provider": channel, "model": name})
+    assert response.status_code == 200, response.text
+    [item] = response.json()["items"]
+    assert set(item["characteristics"]["capabilities"]) == expected_media | {"image_understanding"}
+    assert item["characteristics"]["context_window_tokens"] == 100000
+    assert item["model_api"] == ("openai.realtime" if realtime else None)
+    assert catalog.catalog.items[0].characteristics.capabilities == {
+        "audio_understanding",
+        "image_understanding",
+        "video_understanding",
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("channel", ["openai", "openrouter"])
+async def test_astra_catalog_and_discovery_audio_defaults_follow_sdk(catalog_api, channel):
+    app, http = catalog_api
+    name = "gpt-6.3-astra" if channel == "openai" else "openai/gpt-6.3-astra"
+    [entry] = parse_catalog(
+        document(
+            {channel: {"models": {name: model(modalities={"input": ["text", "audio", "image"], "output": ["text"]})}}}
+        ),
+        frozenset({channel}),
+    )
+    if channel == "openai":
+        # Exercise the official facts when the live entry omits capabilities.
+        entry = entry.model_copy(update={"characteristics": HarnessModelCharacteristics()})
+    catalog = ModelsDevCatalog(frozenset({channel}), LOOPBACK)
+    catalog.catalog = ModelCatalog(items=[entry], status="ready")
+    catalog.refresh_after = float("inf")
+    app.state.model_catalog = catalog
+
+    if channel == "openai":
+        profile = OpenAIResponsesModel(name, provider=OpenAIProvider(api_key="offline-test")).profile
+        audio = (
+            profile.get("supports_audio_file_input") is True
+            and profile.get("supported_audio_media_types") != frozenset()
+        )
+    else:
+        audio = supports_catalog_audio(name)
+    expected = {ModelCapability.IMAGE_UNDERSTANDING}
+    if audio:
+        expected.add(ModelCapability.AUDIO_UNDERSTANDING)
+
+    response = await http.get("/api/v1/model-catalog", params={"provider": channel, "model": name})
+    assert response.status_code == 200, response.text
+    [item] = response.json()["items"]
+    assert set(item["characteristics"]["capabilities"]) == expected
+
+    definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == channel)
+    discovered = (await catalog.characteristics(definition, (name,)))[name]
+    assert discovered is not None and discovered.capabilities == expected
+
+
+def test_authoring_provider_rejection_does_not_hide_other_applicable_apis():
+    from dataclasses import replace
+
+    from pydantic_ai.exceptions import UserError
+
+    def rejects(_model):
+        raise UserError("The provider does not serve this ID")
+
+    openai = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == "openai")
+    other = replace(openai, type="other", model_profile=rejects)
+    facts = HarnessModelCharacteristics(capabilities={ModelCapability.AUDIO_UNDERSTANDING})
+    narrow = catalog_module._narrow_provider_characteristics
+    assert not narrow(facts, "gpt-audio-1.5", (other,)).capabilities
+    assert narrow(facts, "gpt-audio-1.5", (other, openai)).capabilities == facts.capabilities

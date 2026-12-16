@@ -468,7 +468,7 @@ async def test_retry_respects_request_budget_and_builder_opt_out():
         assert binary_videos(result.state.message_history) == [native]
 
 
-async def test_repair_removes_video_and_images_but_leaves_audio_documents_and_native_urls():
+async def test_repair_removes_inline_image_video_and_audio_but_leaves_documents_and_native_urls():
     calls = []
 
     def respond(messages, info):
@@ -479,19 +479,24 @@ async def test_repair_removes_video_and_images_but_leaves_audio_documents_and_na
 
     image = BinaryContent(b"image", media_type="image/png")
     video = BinaryContent(b"video", media_type="video/mp4")
+    audio = BinaryContent(b"audio", media_type="audio/wav")
     retained = [
-        BinaryContent(b"audio", media_type="audio/wav"),
         BinaryContent(b"pdf", media_type="application/pdf"),
         VideoUrl(YOUTUBE),
     ]
     history = [
         ModelRequest(
-            parts=[UserPromptPart([image, video, *retained]), ToolReturnPart("read", video, tool_call_id="call")]
+            parts=[
+                UserPromptPart((image, video, audio, *retained)),
+                ToolReturnPart("read", (video, audio), tool_call_id="call"),
+            ]
         )
     ]
     await SelfHealingModel(FunctionModel(respond)).request(history, None, ModelRequestParameters())
     assert len(calls) == 2 and not binary_videos(calls[1])
-    assert calls[1][0].parts[0].content[2:] == retained
+    assert calls[1][0].parts[0].content[3:] == tuple(retained)
+    assert isinstance(calls[1][0].parts[1].content, tuple)
+    assert "An audio file was removed" in repr(calls[1])
     assert "An image was removed" in repr(calls[1]) and "A video was removed" in repr(calls[1])
 
 
@@ -616,3 +621,70 @@ def test_video_projection_detaches_recovery_envelopes_without_copying_tool_json(
             assert not copied
         assert strip_provider_native_state(projected) > 0
         assert history == snapshot
+
+
+async def test_read_audio_url_normalizes_mime_before_native_admission_and_validates_readers(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from a13n_harness import AudioInputPolicy
+    from a13n_harness.metering import ModelUsageBinding
+    from a13n_harness.toolsets.file_media import AgentMediaUnderstandingProvider
+    from pydantic_ai.profiles import ModelProfile
+
+    served = b"1234567"
+    mock_download(
+        monkeypatch, lambda _: httpx2.Response(200, content=served, headers={"content-type": "Audio/X-WAV; rate=16000"})
+    )
+    traits = HarnessModelCharacteristics(
+        capabilities={ModelCapability.AUDIO_UNDERSTANDING}, audio_input=AudioInputPolicy(max_audio_bytes=8)
+    )
+    reader_calls = []
+
+    def read(messages, _):
+        reader_calls.append(messages[-1].parts[-1].content[-1])
+        return ModelResponse(parts=[TextPart("understood")])
+
+    supported = FunctionModel(
+        read, model_name="reader", profile=ModelProfile(supported_audio_media_types=frozenset({"audio/wav"}))
+    )
+    rejects_wav = FunctionModel(
+        read, model_name="serving", profile=ModelProfile(supported_audio_media_types=frozenset({"audio/ogg"}))
+    )
+
+    class StandaloneReader(AgentMediaUnderstandingProvider):
+        async def understand(self, request, *, usage=None):
+            # This isolated tool test has no Run, but the real reader checks still apply.
+            return await super().understand(request)
+
+    ctx = SimpleNamespace(
+        model=supported,
+        tool_call_id="test",
+        deps=SimpleNamespace(
+            model_characteristics=traits,
+            configuration=RunConfiguration(),
+            usage_attribution=ModelUsageBinding.standalone(source="test").ledger,
+            file_media_understanding=StandaloneReader(models={"audio": supported}),
+            record_provider_usage=AsyncMock(),
+        ),
+    )
+    tool = MediaUrlToolset()
+    url = "https://cdn.example.com/clip.wav"
+    oversized = await tool.read_media_url(ctx, url)
+    assert oversized["error"]["code"] == "media_input_too_large" and "6 source bytes" in repr(oversized)
+    served = b"123456"
+    attached = await tool.read_media_url(ctx, url)
+    assert isinstance(attached, ToolReturn) and attached.content[0].media_type == "audio/wav"
+    served = b"1234567"
+    ctx.model = rejects_wav
+    described = await tool.read_media_url(ctx, url)
+    assert isinstance(described, ToolReturn) and described.return_value == "understood"
+    assert reader_calls == [BinaryContent(served, media_type="audio/wav")]
+    ctx.deps.file_media_understanding = StandaloneReader(models={"audio": rejects_wav})
+    same = await tool.read_media_url(ctx, url)
+    assert same["error"]["code"] == "media_understanding_reader_unsupported"
+    ctx.deps.file_media_understanding = StandaloneReader(
+        models={"audio": FunctionModel(read, model_name="different-but-incompatible", profile=rejects_wav.profile)}
+    )
+    incompatible = await tool.read_media_url(ctx, url)
+    assert incompatible["error"]["code"] == "media_understanding_reader_unsupported"
+    assert len(reader_calls) == 1

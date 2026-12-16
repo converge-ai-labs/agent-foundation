@@ -8,15 +8,16 @@ For suspected security vulnerabilities, follow [SECURITY.md](SECURITY.md) and re
 
 ## Find your path
 
-| Contribution                             | Start here                                                                                                         | Validation                                                              |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| Report a bug                             | Search existing issues; include the component, version or commit, reproduction, expected result, and actual result | Remove credentials and private content from logs and diagnostic reports |
-| Improve user documentation               | Edit `docs/` and preview with `make docs-serve`; see [Documentation Changes](#documentation-changes)               | `make docs-build` and formatting for changed Markdown                   |
-| Write a blog post                        | Add `frontend/apps/a13n-site/posts/<slug>/`, preview with `make site-serve`; see [Blog Posts](#blog-posts)         | Site tests, `make site-build`, and formatting for changed Markdown      |
-| Improve Harness                          | [Harness quickstart](docs/a13n-harness/getting-started.md) and [local scenarios](dev/harness/README.md)            | Focused package tests and affected consumers                            |
-| Improve Harness UI                       | [Local UI development](dev/harness-ui/README.md); `make cli` or `make webui`                                       | Checks for the affected App, terminal, or browser behavior              |
-| Improve Service or Console               | [Local Service development](dev/service/README.md); `make dev`                                                     | Relevant Service/Console checks; migration checks when applicable       |
-| Propose a product or architecture change | An issue describing the problem and unresolved decisions                                                           | Accepted contracts and implementation stay aligned in the PR            |
+| Contribution                             | Start here                                                                                                                       | Validation                                                              |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Report a bug                             | Search existing issues; include the component, version or commit, reproduction, expected result, and actual result               | Remove credentials and private content from logs and diagnostic reports |
+| Improve user documentation               | Edit `docs/` and preview with `make docs-serve`; see [Documentation Changes](#documentation-changes)                             | `make docs-build` and formatting for changed Markdown                   |
+| Write a blog post                        | Add `frontend/apps/a13n-site/posts/<slug>/`, preview with `make site-serve`; see [Blog Posts](#blog-posts)                       | Site tests, `make site-build`, and formatting for changed Markdown      |
+| Improve Harness                          | [Harness quickstart](docs/a13n-harness/getting-started.md) and [local scenarios](dev/harness/README.md)                          | Focused package tests and affected consumers                            |
+| Improve Harness UI                       | [Local UI development](dev/harness-ui/README.md); `make cli` or `make webui`                                                     | Checks for the affected App, terminal, or browser behavior              |
+| Improve Service or Console               | [Local Service development](dev/service/README.md); `make dev`                                                                   | Relevant Service/Console checks; migration checks when applicable       |
+| Propose a product or architecture change | An issue describing the problem and unresolved decisions                                                                         | Accepted contracts and implementation stay aligned in the PR            |
+| Champion a feature                       | Open or comment on a proposal issue with your production use case, constraints, and validation plan; see [Champions](#champions) | Shape the design and validate the shipped behavior on real workloads    |
 
 For a first change: fork the repository, create a focused branch, make the smallest useful change, run the relevant checks, and open a pull request explaining the outcome. A typo or clear documentation correction does not need a design proposal. You do not need the full Service stack for a documentation-only change.
 
@@ -35,6 +36,16 @@ Open an issue before implementing a change with unresolved product, architecture
 Do not add proposals, RFC drafts, discussion logs, or progress tracking to `spec/`. Once an issue reaches an accepted conclusion, update the specification directly in the same pull request as the implementation or as a focused specification pull request.
 
 Before changing a surface, read the relevant sections of this guide, [DEVELOPMENT.md](DEVELOPMENT.md), and the directly owning specification. Service, persistence, migration, streaming, worker, logging, and container changes require their applicable engineering rules. Reuse sections already read unless they changed.
+
+## Champions
+
+A champion needs a feature for a real use case, brings concrete problem context, and invests time in getting the design and outcome right.
+
+Open or comment on the proposal issue. Explain what you are building, why existing extension boundaries such as Harness capabilities, custom tools, Skills, or plugins do not meet your needs, and what you can contribute: domain requirements, reproducible fixtures, or validation on real workloads.
+
+Maintainers prioritize proposals backed by one or more champions with production or other real-world use cases over speculative additions. Feature proposals without a champion stay in the backlog until someone with real context steps up or maintainers schedule the work directly.
+
+Champions help shape the design and validate the result. Writing the implementation is optional. Iterate with maintainers in the GitHub Issue and use [Slack](https://join.slack.com/t/a13n/shared_invite/zt-4embv13zr-JfXjmJQop4Y9y6K3NH0kDQ) when synchronous discussion helps. When a championed feature ships, maintainers credit champions with a `Co-authored-by` trailer, which carries their credit into the generated release notes.
 
 ## Local Setup
 
@@ -271,7 +282,7 @@ Create a stable release with canonical version `X.Y.Z` or a release candidate wi
 
 Release workflows reuse the existing GitHub Environments and their secrets; environment names are infrastructure identifiers, not package names. Keep these environment names when renaming components, and update their deployment tag policies to match the owning workflow's canonical release tag pattern instead of creating replacement environments. Preserve other environment protection settings.
 
-GitHub Releases remain authored by GitHub Actions. The first notes line is `Release initiated by @<account>.`, using `GITHUB_ACTOR`, the account that pushed the release tag. Workflow reruns retain that original attribution rather than using the rerun initiator. Local notes previews omit the attribution when `GITHUB_ACTOR` is unset. Entries use the GitHub PR title or commit subject, stripping recognized Conventional Commit types and eliding a scope that matches the release channel. Other scopes remain visible in bold. Each listed PR mentions its author, GitHub-linked commit authors/coauthors, and submitted reviewers. The Contributors section deduplicates those accounts and the release initiator; excluded PRs do not contribute accounts. See [the release-notes guide](.github/release-notes/README.md) for attribution details.
+GitHub Releases remain authored by GitHub Actions. The first notes line is `Release initiated by @<account>.`, using `GITHUB_ACTOR`, the account that pushed the release tag. Workflow reruns retain that original attribution rather than using the rerun initiator. Local notes previews omit the attribution when `GITHUB_ACTOR` is unset. Entries use the GitHub PR title or commit subject, stripping recognized Conventional Commit types and eliding a scope that matches the release channel. Other scopes remain visible in bold. Each listed PR credits its author, GitHub-linked authors and co-authors from the PR commits and the merged commit, and submitted reviewers. The Contributors section deduplicates those accounts and the release initiator; excluded PRs do not contribute accounts. See [the release-notes guide](.github/release-notes/README.md) for attribution details.
 
 GitHub Release creation is retry-safe: when the canonical tag already has a Release, the shared creation script succeeds without changing its notes or assets or comparing them with a rebuild. Lookup failures other than a missing Release remain errors. Read-only notes previews still render even when a Release exists.
 
@@ -409,7 +420,9 @@ A pull request should:
 4. Summarize validation evidence and material gaps following the [PR writing guidance](#writing-issues-and-pull-requests).
 5. Request reviewers according to `MAINTAINERS.md`.
 
-Keep commit messages in English. Do not add an agent as a co-author. If assistant attribution is required, use only:
+Keep commit messages in English. Credit human [champions](#champions) who helped shape and validate a shipped change with a `Co-authored-by: Name <email>` trailer on a PR commit or the squash merge commit. Use an email linked to the champion's GitHub account so the generated release notes can credit them.
+
+Do not add an agent as a co-author. If assistant attribution is required, use only:
 
 ```text
 Assisted-by: NAME <email>

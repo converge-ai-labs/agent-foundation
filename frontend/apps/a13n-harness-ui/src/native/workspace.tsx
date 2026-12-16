@@ -131,8 +131,14 @@ import { ScheduleEditor } from "../schedules/editor";
 import { fireTime } from "../schedules/format";
 import { scheduleHref, useOccurrence } from "../schedules/queries";
 import scheduleStyles from "../schedules/schedules.module.css";
-import { nativeLink, pageLink } from "../shell/page-links";
+import {
+  nativeLink,
+  pageLink,
+  type HostChangesLink,
+  type WorkbenchPanelLink,
+} from "../shell/page-links";
 import { OpenHostFile } from "../conversations/tool-call";
+import { OpenHostChanges, OpenWorkbenchPanel } from "./workspace-links";
 import { useDebug } from "../shell/debug";
 import { CoordinatorMark } from "../conversations/coordinator-icon";
 import { readPreference, writePreference } from "../shell/preferences";
@@ -165,10 +171,12 @@ export function NativeWorkspace({
   onFocus,
   unauthorized,
   navigation,
+  titlebarDrag = false,
   profile,
 }: {
   children: ReactNode;
   navigation?: ReactNode;
+  titlebarDrag?: boolean;
   profile?: ReactNode;
   onFocus: (target: Schema<"PageTarget"> | null) => void;
   unauthorized: () => void;
@@ -544,6 +552,10 @@ export function NativeWorkspace({
   const [diffNavigation, requestDiffNavigation] = useState(0);
   const [diffChoices, setDiffChoices] = useState<DiffSelection[]>([]);
   const [explorerPane, setExplorerPane] = useState<HTMLElement | null>(null);
+  const rememberExplorerPane = useCallback((node: HTMLElement | null) => {
+    paneElement.current = node;
+    setExplorerPane(node);
+  }, []);
   const [wideChanges, setWideChanges] = useState(false);
   const layoutElement = useRef<HTMLDivElement>(null);
   const separatorElement = useRef<HTMLDivElement>(null);
@@ -751,7 +763,14 @@ export function NativeWorkspace({
     if (search === location.search) return;
     const next = { pathname: location.pathname, search, hash: location.hash };
     if (!target) appTabRemoval.current = next;
-    void navigate(next, { replace: true });
+    // Replacing a supporting deep link creates a new Router key, not a new draft.
+    const state = isNew
+      ? {
+          ...location.state,
+          draftEntryKey: location.state?.draftEntryKey ?? location.key,
+        }
+      : location.state;
+    void navigate(next, { replace: true, state });
   }
   const navigateTab = (content: TabContent) => {
     if (appLink && content.kind !== "app") updateAppTabUrl();
@@ -916,6 +935,38 @@ export function NativeWorkspace({
       if (!controller.signal.aborted) setOpening(false);
     }
   };
+  const revealChanges = ({ path, diffPath, comparison }: HostChangesLink) => {
+    revealTab({
+      kind: "changes",
+      root: path,
+      selection:
+        diffPath && comparison
+          ? { repository_path: path, path: diffPath, comparison }
+          : null,
+      choices: [],
+    });
+  };
+  const linkedActivity = (background: WorkbenchPanelLink["background"]) =>
+    background &&
+    threadId &&
+    !(botMode && (background === "worktrees" || background === "links"))
+      ? sectionTarget(background, threadId, t)
+      : null;
+  const revealLinkedPanel = ({ background, terminal }: WorkbenchPanelLink) => {
+    let opened = false;
+    const activity = linkedActivity(background);
+    if (activity) {
+      setBackgroundAvailable(true);
+      revealTab({ kind: "background", target: activity });
+      opened = true;
+    }
+    if (terminal && status.data?.features?.host_terminal) {
+      setTerminalId(terminal);
+      revealTab({ kind: "terminal" });
+      opened = true;
+    }
+    return opened;
+  };
   useEffect(() => {
     // Project restoration must commit before a link captures its root and active tab.
     if (
@@ -926,46 +977,15 @@ export function NativeWorkspace({
     )
       return;
     const link = urlTarget;
-    if (link.pane && link.path && status.data?.features?.host_files) {
-      setSidebarCollapsed(false);
-      setNativeActive(true);
-      setPane(link.pane);
-      setFocusedArea("native");
+    if (link.path && status.data?.features?.host_files) {
       if (link.pane === "changes") {
-        revealTab({
-          kind: "changes",
-          root: link.path,
-          selection:
-            link.diffPath && link.comparison
-              ? {
-                  repository_path: link.path,
-                  path: link.diffPath,
-                  comparison: link.comparison,
-                }
-              : null,
-          choices: [],
-        });
-      } else void open(link.path, link.line, false, undefined, link.anchor);
+        revealChanges({ ...link, comparison: link.comparison ?? undefined });
+      } else if (link.pane === "files") {
+        setPane("files");
+        void open(link.path, link.line, false, undefined, link.anchor);
+      }
     }
-    if (
-      link.background &&
-      threadId &&
-      !(
-        botMode &&
-        (link.background === "worktrees" || link.background === "links")
-      )
-    ) {
-      setBackgroundAvailable(true);
-      revealTab({
-        kind: "background",
-        target: sectionTarget(link.background, threadId, t),
-      });
-    }
-    if (link.terminal && status.data?.features?.host_terminal) {
-      setTerminalId(link.terminal);
-      setFocusedArea("terminal");
-      revealTab({ kind: "terminal" });
-    }
+    if (revealLinkedPanel(link)) showSupportingAfterSide();
     // Navigation never creates a session, claims control or adds model input.
     // Explicit file/Changes links override defaults; terminals remain Project-scoped.
   }, [
@@ -976,6 +996,8 @@ export function NativeWorkspace({
     projectRoot,
     location.pathname,
     location.search,
+    // Work-only links can navigate again to the same URL without Host sharing.
+    urlTarget.background ? location.key : undefined,
     urlTarget.line,
     urlTarget.anchor,
     status.data?.features?.host_files,
@@ -994,17 +1016,38 @@ export function NativeWorkspace({
     if (
       !appLink &&
       !(urlTarget.pane && urlTarget.path) &&
-      !urlTarget.terminal
+      !urlTarget.terminal &&
+      !(isWorkspace && linkedActivity(urlTarget.background))
     ) {
       setNativeActive(false);
       setFocusedArea("page");
     }
   }, [location.pathname, location.search]);
-  const openHostFile =
-    status.data?.features?.host_files && !projectLoading
-      ? (target: string, line?: number, anchor?: string) =>
-          void open(target, line, false, undefined, anchor)
-      : undefined;
+  const canOpenHostFile = status.data?.features?.host_files && !projectLoading;
+  const canOpenInPlace = isWorkspace && canOpenHostFile;
+  // Side conversations and the supporting panel occupy the same space.
+  const showSupportingAfterSide = () => {
+    if (sideChat.side) sideChat.hide(sideChat.side.side_id);
+  };
+  const openHostFile = canOpenInPlace
+    ? (target: string, line?: number, anchor?: string) => {
+        showSupportingAfterSide();
+        void open(target, line, false, undefined, anchor);
+      }
+    : undefined;
+  const openHostChanges = canOpenInPlace
+    ? (target: HostChangesLink) => {
+        showSupportingAfterSide();
+        revealChanges(target);
+      }
+    : undefined;
+  const openWorkbenchPanel = canOpenInPlace
+    ? (target: WorkbenchPanelLink) => {
+        const opened = revealLinkedPanel(target);
+        if (opened) showSupportingAfterSide();
+        return opened;
+      }
+    : undefined;
   const nativeTarget = (): Schema<"PageTarget"> | null =>
     pane === "files" && directory
       ? { kind: "file", path: directory }
@@ -1159,6 +1202,7 @@ export function NativeWorkspace({
               : matchPath("/projects/:projectId", location.pathname)
                 ? t("Project settings")
                 : t("Page not found"));
+  const dragRegion = titlebarDrag ? "" : undefined;
   const ToolbarTitle = isWorkspace || threadId ? "h1" : "span";
   const { activeSkin } = useAppSkin();
   useEffect(() => {
@@ -1641,9 +1685,9 @@ export function NativeWorkspace({
   nativeAppActions.current = {
     openWorkbenchTab: openAppTab,
     openHostFile: (path, options) => {
-      if (!openHostFile) return;
+      if (!canOpenHostFile) return;
       if (!workspaceRoute) setAppNativePage(location.pathname);
-      openHostFile(path, options?.line);
+      void open(path, options?.line);
     },
     openNativeTab: (kind) => {
       if (projectLoading || !viewChoices.some(({ key }) => key === kind))
@@ -1692,7 +1736,7 @@ export function NativeWorkspace({
   const stableOpenFile = useRef((target: string) =>
     openFileRef.current(target),
   ).current;
-  return (
+  const workspace = (
     <BackgroundScope
       closeOnOpen
       threadId={botMode && !bot.data?.thread ? "" : (threadId ?? "")}
@@ -1735,13 +1779,17 @@ export function NativeWorkspace({
           >
             <header
               data-harness-region="header"
+              data-window-drag={dragRegion}
               className={`${styles.workToolbar} ${!isWorkspace && !threadId ? styles.documentToolbar : ""}`}
             >
               {navigation}
               {thread.data?.thread.role === "coordinator" && (
                 <CoordinatorMark />
               )}
-              <div className={styles.workspaceHeading}>
+              <div
+                className={styles.workspaceHeading}
+                data-window-drag={dragRegion}
+              >
                 {scheduled && scheduledRun ? (
                   <nav
                     className={scheduleStyles.breadcrumb}
@@ -1759,14 +1807,21 @@ export function NativeWorkspace({
                   resolvedProject && (
                     <span
                       className={styles.projectBreadcrumb}
+                      data-window-drag={dragRegion}
                       title={resolvedProject.name}
                     >
-                      <span>{resolvedProject.name}</span>
+                      <span data-window-drag={dragRegion}>
+                        {resolvedProject.name}
+                      </span>
                     </span>
                   )
                 )}
                 {!(scheduled && scheduledRun) && (
-                  <ToolbarTitle className={styles.workspaceTitle} title={title}>
+                  <ToolbarTitle
+                    data-window-drag={dragRegion}
+                    className={styles.workspaceTitle}
+                    title={title}
+                  >
                     {title}
                   </ToolbarTitle>
                 )}
@@ -1921,6 +1976,7 @@ export function NativeWorkspace({
             {isWorkspace && hasSupportingViews && (
               <nav
                 className={styles.workspaceTabs}
+                data-window-drag={splitLayout ? dragRegion : undefined}
                 aria-label={t("Workbench views")}
                 hidden={sidebarCollapsed}
               >
@@ -2067,7 +2123,7 @@ export function NativeWorkspace({
                 <OpenSideQuestion
                   value={sideAllowed ? sideChat.open : undefined}
                 >
-                  <OpenHostFile value={openHostFile}>{children}</OpenHostFile>
+                  {children}
                 </OpenSideQuestion>
               </div>
             </div>
@@ -2087,6 +2143,7 @@ export function NativeWorkspace({
                 startFresh={() => sideChat.open(conversationId, "", true)}
                 conflict={sideChat.conflict}
                 narrow={narrow}
+                titlebarDrag={titlebarDrag}
                 focus={sideChat.focus === sideChat.side.side_id}
                 clearFocus={() => sideChat.setFocus(undefined)}
                 remember={sideChat.remember}
@@ -2319,10 +2376,7 @@ export function NativeWorkspace({
                   role="tabpanel"
                   aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
                   hidden={!supportingExpanded}
-                  ref={(node) => {
-                    paneElement.current = node;
-                    setExplorerPane(node);
-                  }}
+                  ref={rememberExplorerPane}
                   tabIndex={-1}
                   onFocusCapture={() =>
                     setFocusedArea(view === "page" ? "explorer" : "native")
@@ -2498,18 +2552,16 @@ export function NativeWorkspace({
                       onFocusCapture={() => setFocusedArea("native")}
                       onPointerDown={() => setFocusedArea("native")}
                     >
-                      <OpenHostFile value={openHostFile}>
-                        <FileView
-                          toolbarHost={fileActionsHost}
-                          detailsHost={fileDetailsHost}
-                          key={path}
-                          path={path}
-                          lineJump={fileJump}
-                          anchorJump={fileAnchorJump}
-                          threadId={threadId}
-                          open={(target) => void open(target)}
-                        />
-                      </OpenHostFile>
+                      <FileView
+                        toolbarHost={fileActionsHost}
+                        detailsHost={fileDetailsHost}
+                        key={path}
+                        path={path}
+                        lineJump={fileJump}
+                        anchorJump={fileAnchorJump}
+                        threadId={threadId}
+                        open={(target) => void open(target)}
+                      />
                     </div>
                   )}
 
@@ -2677,5 +2729,14 @@ export function NativeWorkspace({
         </div>
       </ReturnToChat>
     </BackgroundScope>
+  );
+  return (
+    <OpenHostFile value={openHostFile}>
+      <OpenHostChanges value={openHostChanges}>
+        <OpenWorkbenchPanel value={openWorkbenchPanel}>
+          {workspace}
+        </OpenWorkbenchPanel>
+      </OpenHostChanges>
+    </OpenHostFile>
   );
 }

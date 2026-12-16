@@ -200,6 +200,30 @@ models:
         - {price_key: input_mtok, price: 2.7}
         - {price_key: output_mtok, price: 13.5}
         - {price_key: cache_read_mtok, price: 0.27}
+  google-gla:gemini-4-carbon:
+    characteristics:
+      capabilities:
+      - image_understanding
+      - audio_understanding
+      - video_understanding
+      context_window_tokens: 1048576
+    source_url: https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon
+  google-gla:gemini-4-hydrogen:
+    characteristics:
+      capabilities:
+      - image_understanding
+      - audio_understanding
+      - video_understanding
+      context_window_tokens: 1048576
+    source_url: https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen
+  google-gla:gemini-4-neon:
+    characteristics:
+      capabilities:
+      - image_understanding
+      - audio_understanding
+      - video_understanding
+      context_window_tokens: 1048576
+    source_url: https://ai.google.dev/gemini-api/docs/models/gemini-4-neon
   google-gla:gemini-4-argon:
     characteristics:
       capabilities:
@@ -493,9 +517,16 @@ models:
         - {price_key: cache_read_mtok, price: 0.02, tiers: [{start: 272000, price: 0.04}]}
         - {price_key: cache_write_mtok, price: 0.25, tiers: [{start: 272000, price: 0.5}]}
         - {price_key: output_mtok, price: 1.0, tiers: [{start: 272000, price: 1.5}]}
+  openai:gpt-audio-1.5:
+    characteristics:
+      capabilities:
+      - audio_understanding
+      context_window_tokens: 128000
+    source_url: https://developers.openai.com/api/docs/models/gpt-audio-1.5
   openai:gpt-6.3-astra:
     characteristics:
       capabilities:
+      - audio_understanding
       - image_understanding
       context_window_tokens: 1050000
     source_url: https://developers.openai.com/api/docs/models/gpt-6.3-astra
@@ -1723,8 +1754,12 @@ models:
         - {price_key: output_mtok, price: 8.0}
   google-gla:gemini-3.1-flash-lite:
     characteristics:
+      capabilities:
+      - image_understanding
+      - audio_understanding
+      - video_understanding
       context_window_tokens: 1048576
-    source_url: https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite
+    source_url: https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite
     pricing:
       source: harness_overlay
       source_revision: official-2026-09-26
@@ -1755,8 +1790,12 @@ models:
         - {price_key: cache_audio_read_mtok, price: 0.09}
   google-gla:gemini-3-flash-preview:
     characteristics:
+      capabilities:
+      - image_understanding
+      - audio_understanding
+      - video_understanding
       context_window_tokens: 1048576
-    source_url: https://ai.google.dev/gemini-api/docs/pricing#gemini-3-flash-preview
+    source_url: https://ai.google.dev/gemini-api/docs/models/gemini-3-flash-preview
     pricing:
       source: harness_overlay
       source_revision: official-2026-09-26
@@ -1787,8 +1826,12 @@ models:
         - {price_key: cache_audio_read_mtok, price: 0.18}
   google-gla:gemini-2.5-flash-lite:
     characteristics:
+      capabilities:
+      - image_understanding
+      - audio_understanding
+      - video_understanding
       context_window_tokens: 1048576
-    source_url: https://ai.google.dev/gemini-api/docs/pricing#gemini-2.5-flash-lite
+    source_url: https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash-lite
     pricing:
       source: harness_overlay
       source_revision: official-2026-09-26
@@ -1859,3 +1902,23 @@ models:
         - {price_key: input_mtok, price: 1.4}
         - {price_key: cache_read_mtok, price: 0.26}
         - {price_key: output_mtok, price: 4.4}
+  alibaba:qwen3.8-omni-flash:
+    characteristics:
+      capabilities:
+      - image_understanding
+      - audio_understanding
+      - video_understanding
+      context_window_tokens: 1000000
+      audio_input:
+        max_audio_bytes: 9999996
+    source_url: https://www.alibabacloud.com/help/en/model-studio/qwen-omni
+  alibaba-cn:qwen3.8-omni-flash:
+    characteristics:
+      capabilities:
+      - image_understanding
+      - audio_understanding
+      - video_understanding
+      context_window_tokens: 1000000
+      audio_input:
+        max_audio_bytes: 9999996
+    source_url: https://www.alibabacloud.com/help/en/model-studio/qwen-omni

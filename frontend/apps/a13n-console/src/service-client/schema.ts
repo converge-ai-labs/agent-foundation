@@ -754,6 +754,78 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/budgets": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Budgets
+     * @description List budget policies with their live current-period totals. Service account budgets require workspace admin.
+     */
+    get: operations["list_budgets"];
+    put?: never;
+    /**
+     * Create Budget
+     * @description Create a budget and seed it with usage already recorded in the active period.
+     */
+    post: operations["create_budget"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/budgets/{budget_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Budget
+     * @description Read a budget and its live current-period totals.
+     */
+    get: operations["get_budget"];
+    put?: never;
+    post?: never;
+    /**
+     * Delete Budget
+     * @description Delete a budget with a strong If-Match precondition.
+     */
+    delete: operations["delete_budget"];
+    options?: never;
+    head?: never;
+    /**
+     * Update Budget
+     * @description Update budget policy with a strong If-Match precondition.
+     */
+    patch: operations["update_budget"];
+    trace?: never;
+  };
+  "/api/v1/budgets/{budget_id}/reset": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Reset Budget
+     * @description Reset the current budget counter without changing its schedule or deleting usage facts.
+     */
+    post: operations["reset_budget"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/builtin-skills": {
     parameters: {
       query?: never;
@@ -7360,6 +7432,18 @@ export interface components {
       /** Items */
       items: components["schemas"]["AttemptView"][];
     };
+    /**
+     * AudioInputPolicy
+     * @description Base64-after byte budget for one audio file and all inline audio in a request.
+     */
+    AudioInputPolicy: {
+      /**
+       * Max Audio Bytes
+       * @description Maximum Base64-encoded bytes per audio file and in aggregate per model request.
+       * @default 10485760
+       */
+      max_audio_bytes?: number;
+    };
     /** AuditEvent */
     AuditEvent: {
       /** Action */
@@ -7918,6 +8002,159 @@ export interface components {
       token?: string | null;
       /** Url */
       url: string;
+    };
+    /** Budget */
+    Budget: {
+      /** Agent Id */
+      agent_id: string | null;
+      /**
+       * As Of
+       * Format: date-time
+       */
+      as_of: string;
+      /** Blocking */
+      blocking: boolean;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Created By Id */
+      created_by_id: string;
+      /**
+       * Effective Start
+       * Format: date-time
+       */
+      effective_start: string;
+      /** Enabled */
+      enabled: boolean;
+      /** Id */
+      id: string;
+      /** Last Reset At */
+      last_reset_at: string | null;
+      /** Limit Amount */
+      limit_amount: string;
+      metric: components["schemas"]["BudgetMetric"];
+      mode: components["schemas"]["BudgetMode"];
+      /** Organization Id */
+      organization_id: string;
+      period: components["schemas"]["BudgetPeriod"];
+      /**
+       * Period End
+       * Format: date-time
+       */
+      period_end: string;
+      /**
+       * Period Start
+       * Format: date-time
+       */
+      period_start: string;
+      /** Principal Id */
+      principal_id: string | null;
+      /** Progress Percent */
+      progress_percent: number;
+      /** Requests */
+      requests: number;
+      /** Reset Day */
+      reset_day: number | null;
+      /** Reset Hour */
+      reset_hour: number;
+      scope: components["schemas"]["BudgetScope"];
+      /** Spent Amount */
+      spent_amount: string;
+      state: components["schemas"]["BudgetState"];
+      /** Target Active */
+      target_active: boolean;
+      /** Target Name */
+      target_name: string;
+      /** Timezone */
+      timezone: string;
+      /** Unpriced Requests */
+      unpriced_requests: number;
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string;
+      /** Updated By Id */
+      updated_by_id: string;
+      /** Version */
+      version: number;
+      /** Warning Percent */
+      warning_percent: number | null;
+      /** Workspace Id */
+      workspace_id: string;
+    };
+    /** BudgetCreate */
+    BudgetCreate: {
+      /** Agent Id */
+      agent_id?: string | null;
+      /**
+       * Enabled
+       * @default true
+       */
+      enabled?: boolean;
+      /** Limit Amount */
+      limit_amount: number | string;
+      metric: components["schemas"]["BudgetMetric"];
+      mode: components["schemas"]["BudgetMode"];
+      period: components["schemas"]["BudgetPeriod"];
+      /** Principal Id */
+      principal_id?: string | null;
+      /** Reset Day */
+      reset_day?: number | null;
+      /**
+       * Reset Hour
+       * @default 0
+       */
+      reset_hour?: number;
+      scope: components["schemas"]["BudgetScope"];
+      /**
+       * Timezone
+       * @default UTC
+       */
+      timezone?: string;
+      /**
+       * Warning Percent
+       * @default 80
+       */
+      warning_percent?: number | null;
+    };
+    /** @enum {string} */
+    BudgetMetric: "usd" | "tokens";
+    /** @enum {string} */
+    BudgetMode: "notify" | "block";
+    /** BudgetPage */
+    BudgetPage: {
+      /** Items */
+      items: components["schemas"]["Budget"][];
+      /** Next Cursor */
+      next_cursor: string | null;
+    };
+    /** @enum {string} */
+    BudgetPeriod: "day" | "month";
+    /** @enum {string} */
+    BudgetScope: "workspace" | "agent" | "service_account";
+    /** @enum {string} */
+    BudgetState: "normal" | "warning" | "exceeded" | "disabled";
+    /** BudgetUpdate */
+    BudgetUpdate: {
+      /** Enabled */
+      enabled?: boolean;
+      /** Limit Amount */
+      limit_amount?: number | string;
+      /** Mode */
+      mode?: components["schemas"]["BudgetMode"];
+      /** Period */
+      period?: components["schemas"]["BudgetPeriod"];
+      /** Reset Day */
+      reset_day?: number | null;
+      /** Reset Hour */
+      reset_hour?: number;
+      /** Timezone */
+      timezone?: string;
+      /** Warning Percent */
+      warning_percent?: number | null;
     };
     /** BuiltinSkill */
     BuiltinSkill: {
@@ -11432,6 +11669,7 @@ export interface components {
      * @description Resolved Harness characteristics of the active Agent model.
      */
     "HarnessModelCharacteristics-Input": {
+      audio_input?: components["schemas"]["AudioInputPolicy"];
       /** Capabilities */
       capabilities?: components["schemas"]["ModelCapability"][];
       /**
@@ -11459,6 +11697,7 @@ export interface components {
      * @description Resolved Harness characteristics of the active Agent model.
      */
     "HarnessModelCharacteristics-Output": {
+      audio_input?: components["schemas"]["AudioInputPolicy"];
       /** Capabilities */
       capabilities?: string[];
       /**
@@ -11966,6 +12205,8 @@ export interface components {
     };
     /** @enum {string} */
     LifecycleKind:
+      | "budget.warning"
+      | "budget.exceeded"
       | "run.accepted"
       | "run.running"
       | "run.waiting"
@@ -20394,6 +20635,190 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BrowserViewer"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  list_budgets: {
+    parameters: {
+      query?: {
+        scope?: ("workspace" | "agent" | "service_account") | null;
+        agent_id?: string | null;
+        principal_id?: string | null;
+        limit?: number;
+        cursor?: string | null;
+      };
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BudgetPage"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  create_budget: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["BudgetCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Budget"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  get_budget: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        budget_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Budget"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  delete_budget: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        budget_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  update_budget: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        budget_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["BudgetUpdate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Budget"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  reset_budget: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        budget_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Budget"];
         };
       };
       400: components["responses"]["Error"];

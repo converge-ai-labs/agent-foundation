@@ -80,4 +80,14 @@ curl --get "${A13N_SERVICE_URL%/}/api/v1/usage/overview" \
 
 分页明细端点包括 `/api/v1/usage/agents`、`/api/v1/usage/models` 与 `/api/v1/usage/members`（需 `admin` 权限），单次运行/线程/会话汇总位于 `GET /api/v1/usage`（见[检查运行记录](inspect-runs.md#usage)）。
 
+### 设置周期预算
+
+工作区管理员可以打开 **Insights → Usage → Budgets**，选择**新建预算**，为工作区、Agent 或服务账号设置 USD 金额或 Token 上限。选择每日或每月周期、时区和重置时间；每月可在 1 日至 28 日之间选择重置日期。
+
+选择**仅通知**，达到上限后仍可继续执行；选择**拦截并通知**，已记录的用量达到上限时会拦截新的执行。可以按需设置预警比例，并通过[预算 Webhook](webhooks.md#budget-alerts)将通知发送到外部端点。USD 预算汇总已知模型费用，未计价请求仍可执行，并在预算视图中单独统计。
+
+预算视图按浏览器所在时区显示下次自动重置时间。要立即恢复执行，可以提高上限或选择**重置当前周期**。手动重置会将当前计数归零，并保留用量历史和下次自动重置时间。已并发获准的执行可能让用量超过预算，可在进度中查看实际用量。
+
+HTTP API 的预算端点为 `/api/v1/budgets`。修改、删除或重置前先读取预算的 `ETag`，并通过 `If-Match` 传回。工作区管理员可以查看服务账号预算，并管理所有类型的预算。
+
 <span id="bind-and-verify-an-environment"></span> <span id="system-information-and-resource-monitoring"></span>

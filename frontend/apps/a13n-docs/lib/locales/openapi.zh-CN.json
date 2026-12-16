@@ -217,6 +217,8 @@
   "URL subtypes consumed natively by the selected transport.": "所选传输原生支持的 URL 子类型。",
   "Base64-after byte budget for both one video and all inline videos in a request.": "Base64 编码后的字节预算，同时限制单个视频和一次请求中的全部内联视频。",
   "Maximum Base64-encoded bytes per video and in aggregate per model request.": "每个视频及每次模型请求中全部视频经过 Base64 编码后的最大字节数。",
+  "Base64-after byte budget for one audio file and all inline audio in a request.": "Base64 编码后的字节预算，同时限制单个音频文件和一次请求中的全部内联音频。",
+  "Maximum Base64-encoded bytes per audio file and in aggregate per model request.": "单个音频文件及每次模型请求中全部内联音频经过 Base64 编码后的最大字节数。",
   "Image preparation policy; omitted uses native defaults, null disables automatic preparation.": "图像预处理策略；省略时使用原生默认值，null 禁用自动预处理。",
   "Maximum retained images; zero removes all image input.": "保留图像的数量上限；零表示移除所有图像输入。",
   "Fraction of max_images retained at the first overflow; one evicts only the excess images.": "首次超限后保留的图像数量占 max_images 的比例；设为 1 时仅移除超限的图像。",
@@ -830,5 +832,18 @@
   "Revoke Organization Invite Link": "撤销组织邀请链接",
   "List Workspace Invite Links": "列出工作区邀请链接",
   "Create Workspace Invite Link": "创建工作区邀请链接",
-  "Revoke Workspace Invite Link": "撤销工作区邀请链接"
+  "Revoke Workspace Invite Link": "撤销工作区邀请链接",
+  "budgets": "预算",
+  "List Budgets": "列出预算",
+  "Get Budget": "获取预算",
+  "Create Budget": "创建预算",
+  "Update Budget": "更新预算",
+  "Delete Budget": "删除预算",
+  "Reset Budget": "重置预算",
+  "List budget policies with their live current-period totals. Service account budgets require workspace admin.": "列出预算策略及当前周期的实时用量。查看服务账号预算需要工作区管理员权限。",
+  "Read a budget and its live current-period totals.": "读取预算及其当前周期的实时用量。",
+  "Create a budget and seed it with usage already recorded in the active period.": "创建预算，并以当前周期已记录的用量作为初始值。",
+  "Update budget policy with a strong If-Match precondition.": "使用强 If-Match 前置条件更新预算策略。",
+  "Delete a budget with a strong If-Match precondition.": "使用强 If-Match 前置条件删除预算。",
+  "Reset the current budget counter without changing its schedule or deleting usage facts.": "重置当前预算计数，保留重置计划和原始用量记录。"
 }

@@ -20,7 +20,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 @asynccontextmanager
-async def child_app(tmp_path, monkeypatch, child_model, *, summary_reminder=False):
+async def child_app(tmp_path, monkeypatch, child_model, *, summary_threshold=None):
     actions, receipts = [], []
 
     async def model(messages, info):
@@ -35,18 +35,18 @@ async def child_app(tmp_path, monkeypatch, child_model, *, summary_reminder=Fals
             yield "Parent finished."
 
     application = await open_app(tmp_path, monkeypatch, model)
-    if summary_reminder:
+    if summary_threshold is not None:
         root = tmp_path / "a13n-harness-ui.yaml"
         config = yaml.safe_load(root.read_text())
-        config["webui"] = {"new_run_summary_reminder": True}
+        config["webui"] = {"new_run_summary_reminder": {"enabled": True, "threshold": summary_threshold}}
         root.write_text(yaml.safe_dump(config))
         agent = tmp_path / "agents/main.yaml"
-        agent.write_text(
-            agent.read_text()
-            + "capabilities:\n  - capability: handoff\n    configuration: {summary_reminder_tokens: 1}\n"
-        )
+        agent.write_text(agent.read_text() + "capabilities:\n  - capability: handoff\n")
         model_path = tmp_path / "models/main.yaml"
-        model_path.write_text(model_path.read_text() + "model_characteristics: {context_window_tokens: 200000}\n")
+        model_path.write_text(
+            model_path.read_text()
+            + "model_characteristics: {context_window_tokens: 1000, proactive_context_management_threshold: null}\n"
+        )
 
     async with application as app:
         # These tests drive the parent explicitly; an automatic result copy
@@ -65,7 +65,8 @@ async def child_app(tmp_path, monkeypatch, child_model, *, summary_reminder=Fals
         yield app, parent, submit
 
 
-async def test_linked_child_resume_gets_its_own_summary_reminder(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("threshold", "expected"), [(0.05, True), (0.50, False)])
+async def test_linked_child_resume_applies_its_inherited_summary_threshold(tmp_path, monkeypatch, threshold, expected):
     reminders = []
 
     async def child_model(messages, info):
@@ -74,7 +75,7 @@ async def test_linked_child_resume_gets_its_own_summary_reminder(tmp_path, monke
         reminders.append(any(item.metadata.source_id == "a13n.handoff" for item in request_input_content(request)))
         yield "Child finished."
 
-    async with child_app(tmp_path, monkeypatch, child_model, summary_reminder=True) as (app, parent, submit):
+    async with child_app(tmp_path, monkeypatch, child_model, summary_threshold=threshold) as (app, parent, submit):
         first = await submit("delegate", subagent_name="explorer", prompt="First task")
         await app._subagent_operator.wait_executions(
             parent_thread_id=parent.thread_id, execution_id=first.execution_id, timeout_seconds=10
@@ -84,7 +85,7 @@ async def test_linked_child_resume_gets_its_own_summary_reminder(tmp_path, monke
             parent_thread_id=parent.thread_id, execution_id=second.execution_id, timeout_seconds=10
         )
 
-    assert reminders == [False, True]
+    assert reminders == [False, expected]
 
 
 @asynccontextmanager

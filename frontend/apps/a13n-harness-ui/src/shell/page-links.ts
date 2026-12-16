@@ -50,8 +50,113 @@ export function pageLink(
   return `${root}?${query}`;
 }
 
-const isWorkbenchPath = (path: string) =>
-  path === "/" || /^\/threads\/[^/]+$/.test(path);
+export function isWorkbenchPath(path: string): boolean {
+  return (
+    validAppPath(path) &&
+    (path === "/" ||
+      /^\/(?:new|bot|(?:threads|drafts)\/[^/]+|schedules\/[^/]+\/runs\/[^/]+)$/.test(
+        path,
+      ))
+  );
+}
+
+const appPagePattern = /^\/apps\/[^/]+\/[^/]+(?:\/.*)?$/;
+const settingsPattern = /^\/settings(?:\/.*)?$/;
+const withoutTrailingSlash = (path: string) => path.replace(/([^/])\/$/, "$1");
+
+function isFileWorkbenchPath(path: string): boolean {
+  const normalized = withoutTrailingSlash(path);
+  return (
+    isWorkbenchPath(normalized) ||
+    (appPagePattern.test(normalized) && validAppPath(normalized))
+  );
+}
+
+export function sameWorkbench(target: URL, current: URL): boolean {
+  if (
+    withoutTrailingSlash(target.pathname) !==
+    withoutTrailingSlash(current.pathname)
+  )
+    return false;
+  return (
+    !["/", "/new"].includes(withoutTrailingSlash(target.pathname)) ||
+    !target.searchParams.has("project") ||
+    target.searchParams.get("project") === current.searchParams.get("project")
+  );
+}
+
+function validAppPath(path: string): boolean {
+  if (path === "/") return true;
+  return (
+    path.startsWith("/") &&
+    path
+      .slice(1)
+      .split("/")
+      .every((segment) => {
+        try {
+          const decoded = decodeURIComponent(segment);
+          return (
+            !!decoded &&
+            decoded !== "." &&
+            decoded !== ".." &&
+            !/[/\\\0]/.test(decoded)
+          );
+        } catch {
+          return false;
+        }
+      })
+  );
+}
+
+function sameInstanceUrl(href: string, currentHref: string): URL | null {
+  if (!href || href.startsWith("#")) return null;
+  // Check before URL parsing, which normalizes dot segments and backslashes.
+  const rawPath = href
+    .split(/[?#]/, 1)[0]!
+    .replace(/^(?:https?:)?\/\/[^/\\]*/i, "");
+  if (
+    /[\\\x00-\x1f]/.test(rawPath) ||
+    /[\0\t\r\n]/.test(href) ||
+    /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(rawPath)
+  )
+    return null;
+  try {
+    const current = new URL(currentHref);
+    const target = new URL(href, current);
+    return /^https?:$/.test(target.protocol) &&
+      target.origin === current.origin &&
+      !target.username &&
+      !target.password
+      ? target
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function sameInstanceAppLink(
+  href: string,
+  currentHref: string,
+): URL | null {
+  if (href.includes("#")) return null;
+  const target = sameInstanceUrl(href, currentHref);
+  if (!target) return null;
+  const path = withoutTrailingSlash(target.pathname);
+  if (!validAppPath(path)) return null;
+  // Keep this route boundary aligned with Workbench's owner routes.
+  return isWorkbenchPath(path) ||
+    /^\/(?:memory|inbox|usage|archived|setup|drafts|projects|schedules)$/.test(
+      path,
+    ) ||
+    /^\/(?:projects|schedules)\/[^/]+$/.test(path) ||
+    settingsPattern.test(path) ||
+    appPagePattern.test(path)
+    ? target
+    : null;
+}
+
+const isAbsoluteHostPath = (path: string) =>
+  !path.includes("\0") && /^(?:\/|[A-Za-z]:\\|\\\\)/.test(path);
 
 function lineNumber(value: string | null | undefined): number | undefined {
   if (!value || !/^\d+$/.test(value)) return;
@@ -98,15 +203,25 @@ export function parseLocalFile(
 export function localFileLink(
   href: string,
   currentPath: string,
+  project?: string | null,
 ): string | null {
   const file = parseLocalFile(href);
   if (!file) return null;
-  return hostFileLink(file.path, currentPath, file.line);
+  return hostFileLink(file.path, currentPath, file.line, project);
 }
 
-function hostFileLink(path: string, currentPath: string, line?: number) {
-  const base = isWorkbenchPath(currentPath) ? currentPath : "/";
-  return `${base}?native=files&native_path=${encodeURIComponent(path)}${line === undefined ? "" : `&line=${line}`}`;
+function hostFileLink(
+  path: string,
+  currentPath: string,
+  line?: number,
+  project?: string | null,
+) {
+  const base = isFileWorkbenchPath(currentPath) ? currentPath : "/";
+  const projectQuery =
+    project != null && ["/", "/new"].includes(withoutTrailingSlash(currentPath))
+      ? `&project=${encodeURIComponent(project)}`
+      : "";
+  return `${base}?native=files&native_path=${encodeURIComponent(path)}${line === undefined ? "" : `&line=${line}`}${projectQuery}`;
 }
 
 export function isRelativeFileDestination(href: string): boolean {
@@ -117,6 +232,7 @@ export function relativeFileLink(
   href: string,
   currentPath: string,
   basePath: string,
+  project?: string | null,
 ): string | null {
   if (!isRelativeFileDestination(href)) return null;
   const root = /^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/]?|\/)/i.exec(
@@ -158,6 +274,7 @@ export function relativeFileLink(
       target + resolved.join(separator),
       currentPath,
       line,
+      project,
     );
     return anchor === undefined
       ? link
@@ -171,22 +288,54 @@ export function linkedHostFile(
   href: string,
   currentHref: string,
 ): { path: string; line?: number; anchor?: string } | null {
-  // A document fragment is not a new Host-file destination, even when the
-  // current workbench URL already has a native Files query.
-  if (href.startsWith("#")) return null;
-  let target: URL;
-  let current: URL;
-  try {
-    target = new URL(href, currentHref);
-    current = new URL(currentHref);
-  } catch {
-    return null;
-  }
-  if (target.origin !== current.origin || !isWorkbenchPath(target.pathname))
-    return null;
+  const target = sameInstanceUrl(href, currentHref);
+  if (!target || !isFileWorkbenchPath(target.pathname)) return null;
   const { pane, path, line, anchor } = nativeLink(target.search, target.hash);
-  return pane === "files" && /^(?:\/|[A-Za-z]:\\|\\\\)/.test(path)
+  return pane === "files" && isAbsoluteHostPath(path)
     ? { path, line, ...(anchor === undefined ? {} : { anchor }) }
+    : null;
+}
+
+export type HostChangesLink = {
+  path: string;
+  diffPath?: string;
+  comparison?: NonNullable<ReturnType<typeof nativeLink>["comparison"]>;
+};
+
+export function linkedHostChanges(
+  href: string,
+  currentHref: string,
+): HostChangesLink | null {
+  if (href.includes("#")) return null;
+  const target = sameInstanceUrl(href, currentHref);
+  if (!target || !isWorkbenchPath(target.pathname)) return null;
+  const { pane, path, diffPath, comparison } = nativeLink(target.search);
+  return pane === "changes" &&
+    isAbsoluteHostPath(path) &&
+    !diffPath.includes("\0")
+    ? { path, ...(diffPath && comparison ? { diffPath, comparison } : {}) }
+    : null;
+}
+
+export type WorkbenchPanelLink = Pick<
+  ReturnType<typeof nativeLink>,
+  "background" | "terminal"
+>;
+
+export function linkedWorkbenchPanel(
+  href: string,
+  currentHref: string,
+): WorkbenchPanelLink | null {
+  const target = sameInstanceAppLink(href, currentHref);
+  if (
+    !target ||
+    !isWorkbenchPath(target.pathname) ||
+    !sameWorkbench(target, new URL(currentHref))
+  )
+    return null;
+  const { background, terminal } = nativeLink(target.search);
+  return (background || terminal) && !terminal.includes("\0")
+    ? { background, terminal }
     : null;
 }
 

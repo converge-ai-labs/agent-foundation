@@ -9,7 +9,7 @@ requires-python = ">=3.13"
 dependencies = [
     "aiosqlite>=0.21,<1",
     "alembic>=1.17.1,<2",
-    "anyio>=4,<5",
+    "anyio>=4.14.2,<5",
     "click>=8.2,<9",
     "croniter>=6,<7",
     "a13n-envd-client",

@@ -34,6 +34,7 @@
 - If media analysis is vague or low-confidence, follow up with narrower instructions on the same file.
 - Ask the analyzer to name uncertain or omitted details when completeness matters.
 - Use PDF conversion tools for PDFs when page structure matters.
+- If audio exceeds the reported byte limit and shell or media tools are available, you can inspect its duration and trim, split, or re-encode smaller segments before reading again.
 </view>
 
 <write>

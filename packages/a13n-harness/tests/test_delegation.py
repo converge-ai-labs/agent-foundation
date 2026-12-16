@@ -532,7 +532,7 @@ async def test_inline_child_receives_summary_reminder_on_linked_resume() -> None
     child = AgentDefinition(
         agent=HarnessAgentSpec(
             model_characteristics=HarnessModelCharacteristics(
-                context_window_tokens=200_000, proactive_context_management_threshold=0
+                context_window_tokens=100, proactive_context_management_threshold=None
             )
         ),
         output_type=str,

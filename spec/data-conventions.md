@@ -67,9 +67,9 @@ The shared Service allocator owns these prefix assignments; callers cannot choos
 
 | Suffix length | Allocated prefixes                                                                                                                                                       |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 20            | `ap`, `conn`, `cprov`, `envtpl`, `eprov`, `mdl`, `mem`, `memprov`, `mprov`, `org`, `sa`, `sk`, `usr`, `wprov`, `ws`                                                      |
+| 20            | `ap`, `bgt`, `conn`, `cprov`, `envtpl`, `eprov`, `mdl`, `mem`, `memprov`, `mprov`, `org`, `sa`, `sk`, `usr`, `wprov`, `ws`                                               |
 | 24            | `apr`, `ast`, `env`, `inv`, `mfile`, `rb`, `sess`, `skr`                                                                                                                 |
-| 28            | `inb`, `rat`, `run`                                                                                                                                                      |
+| 28            | `bal`, `inb`, `rat`, `run`                                                                                                                                               |
 | 32            | `ase`, `audit`, `connop`, `ctl`, `ect`, `envoper`, `key`, `obx`, `prt`, `req`, `sec`, `sub`, `thread`, `wrk`, `envrenew`; every other valid kind defaults to this length |
 
 Kinds used for claims, worker incarnations, publication generations, or authentication workflows retain at least 128 random bits regardless of their expected volume. New kinds start at 32 characters until their owner assigns a smaller tier against an explicit lifetime volume budget. A deployment expected to exceed a tier's budget must review allocation length before that growth; cleanup does not reset the budget. These probabilities apply per prefix, not to the aggregate probability across all kinds.

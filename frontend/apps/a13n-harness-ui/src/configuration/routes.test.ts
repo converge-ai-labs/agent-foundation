@@ -111,6 +111,35 @@ it("attributes first-time nested additions and whole-section deletions accuratel
   ).toEqual(["Other YAML changes"]);
 });
 
+it.each([
+  ["", "new_run_summary_reminder: true"],
+  [
+    "new_run_summary_reminder: true",
+    "new_run_summary_reminder: { enabled: true, threshold: 0.75 }",
+  ],
+  [
+    "new_run_summary_reminder: { enabled: true }",
+    "new_run_summary_reminder: { enabled: false }",
+  ],
+  [
+    "new_run_summary_reminder: { threshold: 0.50 }",
+    "new_run_summary_reminder: { threshold: 0.75 }",
+  ],
+])(
+  "attributes new-task summary changes to Chats (%s → %s)",
+  (before, after) => {
+    const root = 'schema_version: "1"\nwebui:\n  send_shortcut: enter\n';
+    expect(
+      summarizeRootDraftChanges(`${root}  ${before}\n`, `${root}  ${after}\n`),
+    ).toEqual({
+      invalidYaml: false,
+      sections: ["Chats"],
+      restartSections: [],
+      navPaths: ["/settings/chats"],
+    });
+  },
+);
+
 it("notifies DraftStore subscribers and tracks dirty state across files", () => {
   const store = new DraftStore();
   let notifications = 0;

@@ -49,7 +49,7 @@ import { BotFields } from "./bot-fields";
 import { ComputerFields } from "./computer-fields";
 import { DurationInput } from "./quantity-input";
 import { DictationFields } from "./dictation-fields";
-import { ModelFields } from "./model-editor";
+import { ModelFields, ThresholdField } from "./model-editor";
 import { WebProviderFields } from "./web-providers";
 import { AgentFields } from "./agent-fields";
 import { ProjectFields } from "./project-fields";
@@ -153,6 +153,13 @@ export function ResourceFields({
     onChange(updateDocument(source, path, value));
   const kind = text(["kind"]);
   const raw = document.toJS();
+  const newRunReminderPath = ["webui", "new_run_summary_reminder"];
+  const newRunReminderIsMap = isMap(document.getIn(newRunReminderPath, true));
+  const newRunReminderEnabled =
+    (newRunReminderIsMap
+      ? get([...newRunReminderPath, "enabled"])
+      : get(newRunReminderPath)) === true;
+  const newRunReminderThreshold = get([...newRunReminderPath, "threshold"]);
   const field = (label: string, path: string[], description?: string) => (
     <TextField
       key={path.join(".")}
@@ -730,14 +737,36 @@ export function ResourceFields({
                 >
                   <Switch
                     id="new-run-summary-reminder"
-                    checked={
-                      get(["webui", "new_run_summary_reminder"]) === true
-                    }
+                    checked={newRunReminderEnabled}
                     onCheckedChange={(enabled) =>
-                      set(["webui", "new_run_summary_reminder"], enabled)
+                      newRunReminderIsMap
+                        ? set([...newRunReminderPath, "enabled"], enabled)
+                        : set(newRunReminderPath, { enabled })
                     }
                   />
                 </SettingsRow>
+                <ThresholdField
+                  label={t("New-task summary threshold (%)")}
+                  description={t(
+                    "Suggest a summary when the last observed token count reaches this share of the model's context window. Default: 50%.",
+                  )}
+                  min={0.01}
+                  defaultPercent={50}
+                  value={
+                    typeof newRunReminderThreshold === "number"
+                      ? newRunReminderThreshold
+                      : undefined
+                  }
+                  disabled={!newRunReminderEnabled}
+                  onChange={(threshold) =>
+                    newRunReminderIsMap
+                      ? set([...newRunReminderPath, "threshold"], threshold)
+                      : set(newRunReminderPath, {
+                          enabled: newRunReminderEnabled,
+                          threshold,
+                        })
+                  }
+                />
                 <SettingsRow
                   label={t("Suggest follow-ups")}
                   controlId="input-prediction-enabled"

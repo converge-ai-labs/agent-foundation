@@ -132,6 +132,7 @@ PR_COMMIT_AUTHORS_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      mergeCommit { id authors(first: 100) { totalCount nodes { user { login } } } }
       commits(first: 100, after: $endCursor) {
         nodes { commit { id authors(first: 100) { totalCount nodes { user { login } } } } }
         pageInfo { hasNextPage endCursor }
@@ -175,6 +176,27 @@ def _github_json(command: list[str]) -> Any:
     return json.loads(response.stdout)
 
 
+def _commit_author_logins(commit: dict[str, Any]) -> list[str]:
+    authors = commit["authors"]
+    nodes = authors["nodes"]
+    if authors["totalCount"] > len(nodes):
+        author_pages = _github_json(
+            [
+                "gh",
+                "api",
+                "graphql",
+                "--paginate",
+                "--slurp",
+                "-f",
+                f"query={COMMIT_AUTHORS_QUERY}",
+                "-F",
+                f"id={commit['id']}",
+            ]
+        )
+        nodes = [author for page in author_pages for author in page["data"]["node"]["authors"]["nodes"]]
+    return [author["user"]["login"] for author in nodes if author["user"] is not None]
+
+
 def _pull_request_authors(repository: str, number: str) -> tuple[str, ...]:
     owner, name = repository.split("/")
     pages = _github_json(
@@ -195,29 +217,12 @@ def _pull_request_authors(repository: str, number: str) -> tuple[str, ...]:
         ]
     )
     logins = []
-    for page in pages:
-        for node in page["data"]["repository"]["pullRequest"]["commits"]["nodes"]:
-            commit = node["commit"]
-            authors = commit["authors"]
-            nodes = authors["nodes"]
-            if authors["totalCount"] > len(nodes):
-                author_pages = _github_json(
-                    [
-                        "gh",
-                        "api",
-                        "graphql",
-                        "--paginate",
-                        "--slurp",
-                        "-f",
-                        f"query={COMMIT_AUTHORS_QUERY}",
-                        "-F",
-                        f"id={commit['id']}",
-                    ]
-                )
-                nodes = [
-                    author for author_page in author_pages for author in author_page["data"]["node"]["authors"]["nodes"]
-                ]
-            logins.extend(author["user"]["login"] for author in nodes if author["user"] is not None)
+    for index, page in enumerate(pages):
+        pull_request = page["data"]["repository"]["pullRequest"]
+        for node in pull_request["commits"]["nodes"]:
+            logins.extend(_commit_author_logins(node["commit"]))
+        if index == 0 and (merge_commit := pull_request.get("mergeCommit")) is not None:
+            logins.extend(_commit_author_logins(merge_commit))
     return _unique_logins(logins)
 
 

@@ -22,6 +22,7 @@ from a13n_harness import (
 from a13n_harness.capabilities import (
     AsyncUserInteractionCapability,
     CompactionCapability,
+    HandoffCapability,
     SubagentCapability,
     ToolExecutionCapability,
     ToolSearchPlan,
@@ -92,7 +93,11 @@ from a13n_harness.toolsets.web import WebConfiguration
 from a13n_harness_ui.acp_execution import AcpTurn
 from a13n_harness_ui.app_plugins import AppPluginCatalog
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
-from a13n_harness_ui.configuration.models import AgentCreationConfiguration, WebProviderResource
+from a13n_harness_ui.configuration.models import (
+    AgentCreationConfiguration,
+    NewRunSummaryReminderConfiguration,
+    WebProviderResource,
+)
 
 from .app_attachments import reconstruct_app_attachments
 from .auxiliary import capability_configuration
@@ -126,10 +131,12 @@ class ReconstructedAgent:
     web_providers: tuple[WebProviderResource, ...] = ()
     web_configuration: WebConfiguration | None = None
     api_keys: ApiKeyStore | None = None
-    new_run_summary_reminder: bool = False
+    new_run_summary_reminder: NewRunSummaryReminderConfiguration = field(
+        default_factory=NewRunSummaryReminderConfiguration
+    )
 
     def task_summary_reminder(self, *, initial_input: bool) -> TaskSummaryReminderMode | None:
-        if self.new_run_summary_reminder:
+        if self.new_run_summary_reminder.enabled:
             return "initial_input" if initial_input else "inline_children"
         return None
 
@@ -481,6 +488,7 @@ class AgentReconstructor:
                 root=True,
                 subagent=subagent,
                 agent_creation=composition.agent_creation,
+                new_task_summary_reminder_threshold=composition.new_run_summary_reminder.threshold,
                 path_layout=path_layout,
                 model_recipes=model_recipes,
                 native_default_tools=(
@@ -634,6 +642,7 @@ class AgentReconstructor:
         root_capabilities: tuple[AbstractCapability[Any], ...],
         root: bool,
         agent_creation: AgentCreationConfiguration,
+        new_task_summary_reminder_threshold: float,
         path_layout: EnvironmentPathLayout,
         model_recipes: dict[str, ResolvedModelRecipe],
         native_default_tools: bool,
@@ -659,6 +668,15 @@ class AgentReconstructor:
         local_sources: dict[str, AbstractCapability[Any]] = {}
         for recipe, item in zip(recipes, selected, strict=True):
             capability = item.capability
+            if (
+                isinstance(capability, HandoffCapability)
+                and "new_task_summary_reminder_threshold" not in capability.configuration.model_fields_set
+            ):
+                capability = HandoffCapability(
+                    capability.configuration.model_copy(
+                        update={"new_task_summary_reminder_threshold": new_task_summary_reminder_threshold}
+                    )
+                )
             if recipe.capability == "user_interaction":
                 if question_mode is None:
                     continue
@@ -813,6 +831,7 @@ class AgentReconstructor:
                     root_capabilities=(),
                     root=False,
                     agent_creation=agent_creation,
+                    new_task_summary_reminder_threshold=new_task_summary_reminder_threshold,
                     path_layout=path_layout,
                     model_recipes=model_recipes,
                     native_default_tools=native_default_tools,

@@ -1,10 +1,14 @@
 import { expect, it } from "vitest";
 import {
+  isWorkbenchPath,
+  linkedHostChanges,
   linkedHostFile,
+  linkedWorkbenchPanel,
   localFileLink,
   nativeLink,
   pageLink,
   relativeFileLink,
+  sameInstanceAppLink,
 } from "./page-links";
 import type { Schema } from "../transport/client";
 
@@ -153,6 +157,156 @@ it("reads Files query lines and fragments without changing the path or Changes l
       nativeLink(`${search}&line=${invalid}`, "#heading").line,
     ).toBeUndefined();
   expect(nativeLink("?native=changes&line=7", "#L42").line).toBeUndefined();
+});
+
+const current = "https://harness.example/threads/thread-a";
+
+it.each([
+  "/",
+  "/new",
+  "/bot",
+  "/threads/thread-a",
+  "/drafts/draft-a",
+  "/schedules/schedule-a/runs/run-a",
+])("accepts %s as a native workbench route", (path) => {
+  expect(isWorkbenchPath(path)).toBe(true);
+  expect(
+    linkedHostChanges(`${path}?native=changes&native_path=%2Fcode`, current),
+  ).toEqual({ path: "/code" });
+  expect(localFileLink("file:///code/README.md", path)).toBe(
+    `${path}?native=files&native_path=%2Fcode%2FREADME.md`,
+  );
+});
+
+it.each([
+  "/settings",
+  "/inbox",
+  "/memory",
+  "/projects/one",
+  "/api/status",
+  "/share/a",
+  "/threads/",
+  "/threads/a/",
+  "/threads//a",
+  "/threads/a\\b",
+  "/threads/a%5Cb",
+  "/threads/a%2Fb",
+  "/threads/.",
+  "/threads/%2e%2e",
+  "/schedules/s/runs/",
+  "/schedules/s/runs/r/extra",
+])("does not recognize %s as a native workbench", (path) => {
+  expect(isWorkbenchPath(path)).toBe(false);
+  expect(
+    linkedHostChanges(`${path}?native=changes&native_path=%2Fcode`, current),
+  ).toBeNull();
+});
+
+it("reads Changes links with optional paired diff selection and native absolute paths", () => {
+  for (const path of [
+    "/code/my repo",
+    "C:\\code\\repo",
+    "\\\\host\\share\\repo",
+  ]) {
+    const href = pageLink({
+      root_thread_id: "thread-a",
+      target: {
+        kind: "changes",
+        repository_root: path,
+        path: "src/with # space.ts",
+        comparison: "unstaged",
+      },
+    })!;
+    expect(linkedHostChanges(href, current)).toEqual({
+      path,
+      diffPath: "src/with # space.ts",
+      comparison: "unstaged",
+    });
+    expect(linkedHostFile(href, current)).toBeNull();
+    expect(
+      linkedHostChanges(href.replace(/&comparison=.*/, ""), current),
+    ).toEqual({ path });
+  }
+  for (const href of [
+    "#heading",
+    "?native=changes&native_path=%2Fcode#heading",
+    "https://elsewhere.example/?native=changes&native_path=%2Fcode",
+    "https://user:password@harness.example/?native=changes&native_path=%2Fcode",
+    "/elsewhere/../threads/thread-a?native=changes&native_path=%2Fcode",
+    "?native=changes&native_path=relative/path",
+    "?native=changes&native_path=%2Fbad%00path",
+    "?native=changes&native_path=%2Fcode&diff_path=bad%00path&comparison=staged",
+  ])
+    expect(
+      linkedHostChanges(href, `${current}?native=changes&native_path=%2Fcode`),
+    ).toBeNull();
+});
+
+it("classifies owner SPA routes without admitting API, share, external, or fragment links", () => {
+  for (const path of [
+    "/",
+    "/new",
+    "/bot",
+    "/memory",
+    "/inbox",
+    "/usage",
+    "/archived",
+    "/setup",
+    "/drafts",
+    "/drafts/draft-a",
+    "/threads/thread-a",
+    "/projects",
+    "/projects/p",
+    "/schedules",
+    "/schedules/s",
+    "/schedules/s/runs/r",
+    "/settings",
+    "/settings/apps/a/s",
+    "/apps/a/page",
+    "/apps/a/page/child",
+  ])
+    expect(sameInstanceAppLink(`${path}?test=1`, current)?.pathname).toBe(path);
+  for (const href of [
+    "/api",
+    "/api/status",
+    "/share/a",
+    "/projects/p/extra",
+    "/settings//secret",
+    "/settings/../inbox",
+    "/threads/a#section",
+    "https://different.example/inbox",
+    "https://user@harness.example/inbox",
+    "#heading",
+  ])
+    expect(sameInstanceAppLink(href, current)).toBeNull();
+});
+
+it("identifies existing same-pathname supporting views separately from navigation", () => {
+  for (const section of [
+    "subagents",
+    "tools",
+    "tasks",
+    "notes",
+    "worktrees",
+    "links",
+  ])
+    expect(linkedWorkbenchPanel(`?native=${section}`, current)).toEqual({
+      background: section,
+      terminal: "",
+    });
+  expect(linkedWorkbenchPanel("?terminal=terminal-existing", current)).toEqual({
+    background: null,
+    terminal: "terminal-existing",
+  });
+  expect(
+    linkedWorkbenchPanel("/threads/thread-b?native=notes", current),
+  ).toBeNull();
+  expect(
+    linkedWorkbenchPanel(
+      "/inbox?native=notes",
+      "https://harness.example/inbox",
+    ),
+  ).toBeNull();
 });
 
 it("recognizes the background section resource links", () => {

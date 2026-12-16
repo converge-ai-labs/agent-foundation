@@ -14,6 +14,12 @@ The authority is the server's OS user, not the Agent's current Sandbox policy. P
 
 Shared instance access is a trusted-team boundary, not per-participant filesystem isolation. Human actions through these surfaces are not represented as actions taken by the Agent.
 
+## Workbench Links in Markdown
+
+Same-instance links to owner WebUI pages navigate in the current app. A Files, Changes, Activity, or Terminal link for the current workbench opens or reopens its supporting view in place when available. Links to another workbench open that page and its addressed view. Modified clicks retain the browser's link behavior.
+
+Guest views render Host Files, Changes, and other owner-only destinations as plain text and omit Host-file previews. [Shared Thread links](05-scoped-sharing.md#browser-experience) follow the guest grant. Markdown destinations stripped by URL sanitization render as plain text in both owner and guest views; ordinary external links retain their navigation behavior.
+
 ## Host Files
 
 The file surface supports directory browsing, text viewing/editing, upload/download, file creation, rename, move, deletion, and deliberate selection of file content as prompt context. It works outside Git repositories. Project roots anchor normal navigation without requiring a fake repository or a live Run. Editable Markdown opens in a rendered Preview by default and offers explicit Preview and Text buttons; the preview reflects the current browser buffer while Text retains the ordinary editable source. See [Reading Code and Changes](04-workbench-interaction.md#reading-code-and-changes) for the file viewer controls that capture reviewed file content as prompt context.
@@ -24,7 +30,7 @@ Inside a Host Files Markdown preview, relative file links and relative image or 
 
 All local Host-file link forms accept a case-insensitive `#L10` or `#L10-L20` fragment and jump to the start line in editable text. Same-instance Files links also accept a positive `line` query parameter, which takes precedence over the fragment. Non-line heading fragments (both `#section` within the current Markdown preview and `target.md#section` across linked Markdown files) leave the resolved file path unchanged and scroll to the matching heading in Markdown preview without opening a browser tab. Activating a line or heading link again repositions the viewer even when that file is already open.
 
-Guest views render Host-file links as plain text and omit their previews. Markdown link destinations stripped by URL sanitization render as plain text in both owner and guest views; ordinary supported external links retain their navigation behavior. Host file access and media reads remain subject to computer-sharing enablement and the Host Files API authority.
+Host file access and media reads remain subject to computer-sharing enablement and the Host Files API authority.
 
 File content, names, paths, and errors are bounded detached values; the API exposes no file descriptors or native object references. Downloads and previews do not execute arbitrary content as workbench-origin scripts. Large or binary content has explicit limits and fallback presentation rather than silent truncation represented as a complete editable file.
 
@@ -60,6 +66,8 @@ Structured resource publication remains owned by [configuration](../01-configura
 ## Git-Aware Files and Changes
 
 Git enriches native file navigation; it is not the filesystem authority or a second application-owned version-control database.
+
+A same-instance Markdown link such as `/threads/{root_thread_id}?native=changes&native_path=...` opens Changes at the URL-encoded absolute Host repository path. To open a particular diff, include both `diff_path` (the URL-encoded repository-relative path) and `comparison` (the Git comparison axis). If computer sharing is enabled but Host Git is unavailable, Changes shows its explicit unavailable state.
 
 | Projection            | Meaning                                                                                                     |
 | --------------------- | ----------------------------------------------------------------------------------------------------------- |

@@ -8,7 +8,7 @@ from typing import Annotated
 from uuid import uuid4
 
 import pytest
-from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
+from a13n_harness import AgentSpec, HarnessBuilder, HarnessModelCharacteristics, ModelCapability, RunBindings
 from a13n_harness.capabilities import ObjectRefToolset, ObjectStoreCapability
 from a13n_harness.capabilities.object_store import _matches_tool_pattern
 from a13n_harness.objects import SUPPORTS_OBJECT_REFS, ObjectInfo, object_not_found
@@ -426,7 +426,9 @@ async def test_tool_media_capture_keeps_native_content_and_exact_original_bytes(
             yield "done"
 
     executable = HarnessBuilder().build(
-        AgentSpec(),
+        AgentSpec(
+            model_characteristics=HarnessModelCharacteristics(capabilities={ModelCapability.AUDIO_UNDERSTANDING})
+        ),
         model=FunctionModel(stream_function=stream),
         output_type=str,
         capabilities=[ObjectStoreCapability(), Capability(tools=[producer])],
@@ -672,7 +674,9 @@ async def test_host_capture_size_limit_keeps_native_media():
         return [media]
 
     executable = HarnessBuilder().build(
-        AgentSpec(),
+        AgentSpec(
+            model_characteristics=HarnessModelCharacteristics(capabilities={ModelCapability.AUDIO_UNDERSTANDING})
+        ),
         output_type=str,
         model=model_call("produce", {}),
         capabilities=[ObjectStoreCapability(), Capability(tools=[produce])],

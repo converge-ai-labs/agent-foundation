@@ -47,6 +47,7 @@ export class AppearanceStore {
   private listeners = new Set<() => void>();
   private media: MediaQueryList | undefined;
   private started = false;
+  private windowChromeToken: "--sidebar" | "--background" | null = null;
   private themes: readonly ThemeEntry[] = BUILTIN_THEMES;
   private serverDefaultRef: string | null = null;
   private bypassActive = false;
@@ -156,7 +157,26 @@ export class AppearanceStore {
     return !href || this.loadedStylesheetHref === href;
   }
 
+  setWindowChromeToken(token: "--sidebar" | "--background" | null) {
+    this.windowChromeToken = token;
+    this.syncThemeColor();
+  }
+
   syncThemeColor = () => {
+    // The browser paints its overlay controls next to the active titlebar surface.
+    if (this.windowChromeToken) {
+      const doc = this.host.document;
+      const color = this.host
+        .getComputedStyle(doc.documentElement)
+        .getPropertyValue(this.windowChromeToken)
+        .trim();
+      if (color) {
+        doc
+          .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+          ?.setAttribute("content", color);
+        return;
+      }
+    }
     syncMetaThemeColor(
       this.host.document,
       this.snapshot.dark,

@@ -7,7 +7,7 @@ import {
   type ComponentPropsWithoutRef,
 } from "react";
 import { useCanLinkThread, useGuestAccess } from "../transport/context";
-import { Link } from "react-router";
+import { Link, useInRouterContext, useLocation } from "react-router";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
@@ -24,7 +24,16 @@ import "katex/dist/katex.min.css";
 import { HtmlPreviewEnabled } from "a13n-ui/html-code-preview";
 import { MarkdownPre, MarkdownTable } from "./markdown-block";
 import styles from "./markdown.module.css";
-import { headingAnchor, lineAnchor, linkedHostFile } from "../shell/page-links";
+import {
+  headingAnchor,
+  lineAnchor,
+  linkedHostChanges,
+  linkedHostFile,
+  linkedWorkbenchPanel,
+  sameInstanceAppLink,
+  sameWorkbench,
+} from "../shell/page-links";
+import { OpenHostChanges, OpenWorkbenchPanel } from "../native/workspace-links";
 import { OpenHostFile } from "./tool-call";
 import {
   linkedMediaPreviews,
@@ -37,6 +46,8 @@ import { markdownHeadings, scrollToMarkdownHeading } from "./markdown-headings";
 const MarkdownNavigation = createContext<{
   basePath?: string;
   onLineJump?: (line: number) => void;
+  currentHref?: string;
+  inRouter?: boolean;
 }>({});
 
 function guestThreadLink(href: string, shareId: string): string | undefined {
@@ -56,14 +67,19 @@ function guestThreadLink(href: string, shareId: string): string | undefined {
   }
 }
 
-function MarkdownLink({
-  href,
-  children,
-  ...props
-}: ComponentPropsWithoutRef<"a">) {
+type MarkdownLinkProps = ComponentPropsWithoutRef<"a">;
+
+function MarkdownLink({ href, children, ...props }: MarkdownLinkProps) {
   const openHostFile = useContext(OpenHostFile);
+  const openHostChanges = useContext(OpenHostChanges);
+  const openWorkbenchPanel = useContext(OpenWorkbenchPanel);
   const guest = useGuestAccess();
-  const { basePath, onLineJump } = useContext(MarkdownNavigation);
+  const {
+    basePath,
+    onLineJump,
+    currentHref = window.location.href,
+    inRouter,
+  } = useContext(MarkdownNavigation);
   const canLinkThread = useCanLinkThread();
   if (!href) return <span>{children}</span>;
   if (guest) {
@@ -116,35 +132,45 @@ function MarkdownLink({
         {children}
       </a>
     );
-  const file = guest ? undefined : linkedHostFile(href, window.location.href);
-  if (file && openHostFile)
-    return (
-      <a
+  const file = guest ? null : linkedHostFile(href, currentHref);
+  const app = guest ? null : sameInstanceAppLink(href, currentHref);
+  const target = app ?? (file ? new URL(href, currentHref) : null);
+  if (target) {
+    const inPlace = sameWorkbench(target, new URL(currentHref));
+    const changes = inPlace ? linkedHostChanges(href, currentHref) : null;
+    const panel = inPlace ? linkedWorkbenchPanel(href, currentHref) : null;
+    const onClick: MarkdownLinkProps["onClick"] = (event) => {
+      if (
+        !inPlace ||
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      if (file && openHostFile) {
+        if (file.anchor === undefined) openHostFile(file.path, file.line);
+        else openHostFile(file.path, file.line, file.anchor);
+      } else if (changes && openHostChanges) openHostChanges(changes);
+      else if (!panel || !openWorkbenchPanel?.(panel)) return;
+      event.preventDefault();
+    };
+    return inRouter ? (
+      <Link
         {...props}
-        href={href}
-        onClick={(event) => {
-          if (
-            event.button !== 0 ||
-            event.metaKey ||
-            event.ctrlKey ||
-            event.shiftKey ||
-            event.altKey
-          )
-            return;
-          event.preventDefault();
-          if (file.anchor === undefined) openHostFile(file.path, file.line);
-          else openHostFile(file.path, file.line, file.anchor);
-        }}
+        to={target.pathname + target.search + target.hash}
+        onClick={onClick}
       >
         {children}
-      </a>
-    );
-  if (file)
-    return (
-      <a {...props} href={href}>
+      </Link>
+    ) : (
+      <a {...props} href={href} onClick={onClick}>
         {children}
       </a>
     );
+  }
   return (
     <a {...props} href={href} target="_blank" rel="noopener noreferrer">
       {children}
@@ -196,21 +222,47 @@ const components: Components & { "a13n-citation": typeof CitationMark } = {
   },
 };
 
-export const MessageText = memo(function MessageText({
-  text,
-  previewHtml = false,
-  citations,
-  basePath,
-  onLineJump,
-}: {
+type MessageTextProps = {
   text: string;
   previewHtml?: boolean;
   citations?: readonly Citation[];
   basePath?: string;
   onLineJump?: (line: number) => void;
-}) {
+};
+
+export const MessageText = memo(function MessageText(props: MessageTextProps) {
+  return useInRouterContext() ? (
+    <RoutedMessageText {...props} />
+  ) : (
+    <MarkdownMessage {...props} currentHref={window.location.href} />
+  );
+});
+
+function RoutedMessageText(props: MessageTextProps) {
+  const { pathname, search } = useLocation();
+  const currentUrl = new URL(window.location.origin);
+  currentUrl.pathname = pathname;
+  // The new-chat project is part of its workspace identity. Pane queries and
+  // fragments do not change how Markdown links resolve.
+  if (["/", "/new", "/new/"].includes(pathname)) {
+    const project = new URLSearchParams(search).get("project");
+    if (project !== null) currentUrl.searchParams.set("project", project);
+  }
+  return <MarkdownMessage {...props} currentHref={currentUrl.href} inRouter />;
+}
+
+const MarkdownMessage = memo(function MarkdownMessage({
+  text,
+  previewHtml = false,
+  citations,
+  basePath,
+  onLineJump,
+  currentHref,
+  inRouter,
+}: MessageTextProps & { currentHref: string; inRouter?: boolean }) {
   const guest = useGuestAccess();
   const { t } = useTranslation();
+  const currentUrl = new URL(currentHref);
   const prepared = useMemo(
     () => prepareCitations({ text, citations }),
     [text, citations],
@@ -232,7 +284,18 @@ export const MessageText = memo(function MessageText({
         }}
       >
         <HtmlPreviewEnabled value={previewHtml}>
-          <MarkdownNavigation value={guest ? {} : { basePath, onLineJump }}>
+          <MarkdownNavigation
+            value={
+              guest
+                ? {}
+                : {
+                    basePath,
+                    onLineJump,
+                    currentHref,
+                    inRouter,
+                  }
+            }
+          >
             <Markdown
               remarkPlugins={[
                 remarkGfm,
@@ -254,12 +317,13 @@ export const MessageText = memo(function MessageText({
                       markdownHeadings,
                       [
                         localFileLinks,
-                        { currentPath: window.location.pathname, basePath },
+                        {
+                          currentPath: currentUrl.pathname,
+                          project: currentUrl.searchParams.get("project"),
+                          basePath,
+                        },
                       ],
-                      [
-                        linkedMediaPreviews,
-                        { currentHref: window.location.href },
-                      ],
+                      [linkedMediaPreviews, { currentHref }],
                     ]
               }
               skipHtml

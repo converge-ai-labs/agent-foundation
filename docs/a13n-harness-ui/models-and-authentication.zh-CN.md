@@ -86,11 +86,12 @@ authentication:
 | 字段                                     | 默认值     | 含义                                                                                                          |
 | ---------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------- |
 | `context_window_tokens`                  | `null`     | 本地工作上下文预算                                                                                            |
-| `proactive_context_management_threshold` | `0.65`     | 触发上下文提醒的比例阈值                                                                                      |
+| `proactive_context_management_threshold` | `0.65`     | 工具结果返回后触发提醒的上下文比例；设为 `null` 可关闭此类提醒                                                |
 | `compact_threshold`                      | `0.90`     | 触发上下文压缩的比例阈值                                                                                      |
 | `capabilities`                           | `[]`       | 二进制输入声明：`image_understanding`、`audio_understanding`、`video_understanding`、`document_understanding` |
 | `image_input`                            | 默认策略   | 图片限制（`max_images`、`image_retention_ratio`、`max_image_bytes`、`support_gif`）；`null` 表示禁用          |
 | `video_input.max_video_bytes`            | `10485760` | 单个视频及单次请求的 Base64 编码体积上限                                                                      |
+| `audio_input.max_audio_bytes`            | `10485760` | 单个音频文件及单次请求的 Base64 编码体积上限                                                                  |
 
 ## 原生请求参数与连接配置
 

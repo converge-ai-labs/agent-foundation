@@ -30,6 +30,7 @@ from a13n_harness.acp import (
     acp_host_tool_turn_id,
 )
 from a13n_harness.acp.profile import PROFILE, PROFILE_VERSION
+from a13n_harness.audio_input import AudioInputPolicy
 from a13n_harness.capabilities import AsyncUserInteractionCapability
 from a13n_harness.capabilities.context import restored_history_summary
 from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillManager
@@ -38,6 +39,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.environment.commands import ArgvCommand, CommandRequest
 from a13n_harness.events import input_events
 from a13n_harness.input import RunInputValue
+from a13n_harness.media_types import base64_encoded_bytes, normalize_audio_media_type
 from a13n_harness.model_context import ModelContextBlock, ModelContextHistory, ModelContextPlacement
 from a13n_harness.plugins import AbstractHarnessPlugin, PluginRunExchange, PluginRunNext
 from a13n_harness.pricing import PricingCatalog
@@ -101,11 +103,14 @@ from a13n_harness_ui.mcp_runtime.inputs import Inputs
 from a13n_harness_ui.restart import GracefulRestart
 from a13n_harness_ui.schedules.capability import ScheduleCapability
 from a13n_harness_ui.skill_input import format_skill_selection
+from a13n_harness_ui.thread_files import ThreadAttachment, read_retained_attachment
 
 # This adapter release ships Claude Code 2.1.333 with native project AGENTS.md discovery.
 _CLAUDE_NATIVE_AGENTS_MD = Version("0.115.0")
 _MAX_AGENTS_MD_BYTES = 32 * 1024
 _MAX_EMBEDDED_ATTACHMENT_BYTES = 64 * 1024
+# Leave space for the prompt, context, and JSON-RPC envelope in the 16 MiB ACP frame.
+_RETAINED_AUDIO_PROMPT_BYTES = AudioInputPolicy().max_audio_bytes
 _STEER_CANCEL_GRACE_SECONDS = 5.0
 _NATIVE_STEER_SETTLEMENT_SECONDS = 5.0
 _EXCLUDED_ACP_CONTEXT_SOURCES = frozenset({"a13n.environment", "a13n.environment-mounts"})
@@ -423,6 +428,27 @@ class AcpDisplayEvent(CapabilityEvent, namespace="a13n.acp", name="display", dis
     events: tuple[dict[str, Any], ...]
 
 
+class _RetainedAudioBlock(schema.AudioContentBlock):
+    """A negotiated block with a path reference already present in the prompt."""
+
+
+def _bound_merged_audio(blocks: list[PromptBlock]) -> list[PromptBlock]:
+    remaining = _RETAINED_AUDIO_PROMPT_BYTES - sum(
+        len(block.data)
+        for block in blocks
+        if isinstance(block, (schema.ImageContentBlock, schema.AudioContentBlock))
+        and not isinstance(block, _RetainedAudioBlock)
+    )
+    bounded: list[PromptBlock] = []
+    for block in blocks:
+        if isinstance(block, _RetainedAudioBlock):
+            if len(block.data) > remaining:
+                continue
+            remaining -= len(block.data)
+        bounded.append(block)
+    return bounded
+
+
 @dataclass(frozen=True)
 class _AcpSteer:
     value: RunInputValue
@@ -602,6 +628,8 @@ class AcpTurn(AbstractHarnessPlugin):
         *,
         prompt_capabilities: schema.PromptCapabilities,
         text_only: bool,
+        audio_bytes: int,
+        inline_audio_paths: set[Path],
     ) -> list[PromptBlock]:
         value = item.value
         assert isinstance(value, TextContent)
@@ -645,7 +673,25 @@ class AcpTurn(AbstractHarnessPlugin):
         source_description = f" Selected Host source: {json.dumps(source)}." if source is not None else ""
         header = f"Attachment {display_name} ({media_type}): {resolved_path}.{source_description}"
         blocks = [schema.TextContentBlock(text=header)]
-        if text_only or host_path is None or media_type.startswith("image/") or media_type.startswith("audio/"):
+        if text_only or host_path is None or media_type.startswith("image/"):
+            return blocks
+        audio_type = normalize_audio_media_type(media_type)
+        if audio_type.startswith("audio/"):
+            if (
+                prompt_capabilities.audio
+                and self.thread_files is not None
+                and host_path not in inline_audio_paths
+                and audio_bytes >= 4
+            ):
+                try:
+                    retained = ThreadAttachment.model_validate(attachment_dict)
+                except ValidationError:
+                    return blocks
+                if path == retained.relative_path:
+                    data = read_retained_attachment(self.thread_files, retained, max_bytes=(audio_bytes // 4) * 3)
+                    if data is not None:
+                        inline_audio_paths.add(host_path)
+                        blocks.append(_RetainedAudioBlock(data=b64encode(data).decode("ascii"), mime_type=audio_type))
             return blocks
         if (
             prompt_capabilities.embedded_context
@@ -675,7 +721,23 @@ class AcpTurn(AbstractHarnessPlugin):
     ) -> tuple[list[PromptBlock], list[ContentItem]]:
         blocks: list[PromptBlock] = []
         retained: list[ContentItem] = []
-        for item in content_items(value) if value is not None else ():
+        items = content_items(value) if value is not None else []
+        # Reserve space for pre-existing native blocks before admitting retained audio.
+        audio_bytes = _RETAINED_AUDIO_PROMPT_BYTES
+        inline_audio_paths: set[Path] = set()
+        if not text_only and prompt_capabilities.audio:
+            for item in items:
+                part = item.value
+                if item.metadata.source_id == _INPUT_SURFACE_SOURCE or not isinstance(part, BinaryContent):
+                    continue
+                if part.is_audio or (part.is_image and prompt_capabilities.image):
+                    audio_bytes -= base64_encoded_bytes(len(part.data))
+                if part.is_audio:
+                    namespace = (item.metadata.model_extra or {}).get("harness_ui")
+                    host_path = self._retained_host_path(namespace if isinstance(namespace, dict) else None)
+                    if host_path is not None:
+                        inline_audio_paths.add(host_path)
+        for item in items:
             if item.metadata.display or item.metadata.source_id in {_INPUT_SURFACE_SOURCE, TOOL_COMPLETION_SOURCE}:
                 retained.append(item)
             if item.metadata.source_id == _INPUT_SURFACE_SOURCE:
@@ -687,9 +749,16 @@ class AcpTurn(AbstractHarnessPlugin):
                 if item.metadata.source_id == _SKILLS_SELECTION_SOURCE:
                     blocks.append(schema.TextContentBlock(text=self._skill_selection_text(item, part.content)))
                 else:
-                    blocks.extend(
-                        self._attachment_blocks(item, prompt_capabilities=prompt_capabilities, text_only=text_only)
+                    attachment_blocks = self._attachment_blocks(
+                        item,
+                        prompt_capabilities=prompt_capabilities,
+                        text_only=text_only,
+                        audio_bytes=audio_bytes,
+                        inline_audio_paths=inline_audio_paths,
                     )
+                    if isinstance(last := attachment_blocks[-1], schema.AudioContentBlock):
+                        audio_bytes -= len(last.data)
+                    blocks.extend(attachment_blocks)
             elif isinstance(part, BinaryContent):
                 namespace = (item.metadata.model_extra or {}).get("harness_ui")
                 host_path = self._retained_host_path(namespace if isinstance(namespace, dict) else None)
@@ -759,46 +828,55 @@ class AcpTurn(AbstractHarnessPlugin):
             return "not_delivered"
         capabilities = runtime.capabilities.prompt_capabilities or schema.PromptCapabilities()
         if self.can_steer_native:
+            generation = self._steer_cancel
             try:
-                blocks, retained = self.build_prompt_blocks(
-                    value, prompt_capabilities=capabilities, text_only=not runtime.supports_multimodal_steering
+                blocks, retained = await to_thread.run_sync(
+                    partial(
+                        self.build_prompt_blocks,
+                        value,
+                        prompt_capabilities=capabilities,
+                        text_only=not runtime.supports_multimodal_steering,
+                    )
                 )
             except AcpError as exc:
                 if exc.code != "acp_input_unsupported":
                     raise
             else:
-                delivery: SteeringOutcome = "unknown"
-                scope = CancelScope()
-                finished = self._native_steers[scope] = Event()
-                # The peer can stream a response to injected input before acknowledging it.
-                self.silent_exit = False
-                try:
-                    with scope:
-                        if before_remote_offer is not None:
-                            await before_remote_offer()
-                        try:
-                            delivery = await runtime.steer(blocks)
-                        except Exception:
-                            # An exception after offering the wire request cannot establish non-delivery.
-                            get_logger(__name__).warning("ACP steering outcome is unknown", exc_info=True)
-                    if delivery == "accepted" and self._record_steer is not None:
-                        try:
-                            await self._record_steer(_AcpSteer(value, blocks, retained))
-                        except Exception:
-                            if allow_acp_queue:
-                                raise
-                            get_logger(__name__).warning("Could not record accepted ACP steering", exc_info=True)
-                finally:
-                    self._native_steers.pop(scope)
-                    finished.set()
-                if delivery in {"accepted", "unknown"}:
-                    return delivery
-                if restore_unoffered is not None:
-                    await restore_unoffered()
-        if not allow_acp_queue or not self.accepting_steer:
+                if self.runtime is runtime and self._steer_cancel is generation and self.can_steer_native:
+                    delivery: SteeringOutcome = "unknown"
+                    scope = CancelScope()
+                    finished = self._native_steers[scope] = Event()
+                    # The peer can stream a response to injected input before acknowledging it.
+                    self.silent_exit = False
+                    try:
+                        with scope:
+                            if before_remote_offer is not None:
+                                await before_remote_offer()
+                            try:
+                                delivery = await runtime.steer(blocks)
+                            except Exception:
+                                # An exception after offering the wire request cannot establish non-delivery.
+                                get_logger(__name__).warning("ACP steering outcome is unknown", exc_info=True)
+                        if delivery == "accepted" and self._record_steer is not None:
+                            try:
+                                await self._record_steer(_AcpSteer(value, blocks, retained))
+                            except Exception:
+                                if allow_acp_queue:
+                                    raise
+                                get_logger(__name__).warning("Could not record accepted ACP steering", exc_info=True)
+                    finally:
+                        self._native_steers.pop(scope)
+                        finished.set()
+                    if delivery in {"accepted", "unknown"}:
+                        return delivery
+                    if restore_unoffered is not None:
+                        await restore_unoffered()
+        if not allow_acp_queue or self.runtime is not runtime or not self.accepting_steer:
             return "not_delivered"
-        blocks, retained = self.build_prompt_blocks(value, prompt_capabilities=capabilities)
-        if not blocks:
+        blocks, retained = await to_thread.run_sync(
+            partial(self.build_prompt_blocks, value, prompt_capabilities=capabilities)
+        )
+        if not blocks or self.runtime is not runtime or not self.accepting_steer:
             return "not_delivered"
         self._pending_steers.append(_AcpSteer(value, blocks, retained))
         if immediate and self._steer_cancel is not None:
@@ -1043,8 +1121,9 @@ class AcpTurn(AbstractHarnessPlugin):
                 runtime, bridge = resident.runtime, resident.host_tools
                 peer = runtime.capabilities
                 prompt_capabilities = peer.prompt_capabilities or schema.PromptCapabilities()
-                blocks, retained_user_items = self.build_prompt_blocks(
-                    exchange.input.value, prompt_capabilities=prompt_capabilities
+                blocks, retained_user_items = await to_thread.run_sync(
+                    partial(self.build_prompt_blocks, exchange.input.value, prompt_capabilities=prompt_capabilities),
+                    abandon_on_cancel=True,
                 )
                 user_message = (
                     replace(input_request(retained_user_items), run_id=context.run_id)
@@ -1543,7 +1622,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         tail_display.append((exchange.input.value, "user", context.run_id, True))
                     if steers:
                         self._pending_steers = []
-                        blocks = [block for steer in steers for block in steer.blocks]
+                        blocks = _bound_merged_audio([block for steer in steers for block in steer.blocks])
                         for steer in steers:
                             is_completion = any(
                                 item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in steer.retained

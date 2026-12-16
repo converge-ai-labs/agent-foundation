@@ -44,7 +44,7 @@ from a13n_harness.toolsets import (
     CodeActPolicyToolset,
     CodeActToolPolicy,
 )
-from pydantic_ai import Tool
+from pydantic_ai import Tool, ToolReturn
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import AbstractCapability, Capability, HandleDeferredToolCalls, ToolSearch
 from pydantic_ai.exceptions import CallDeferred
@@ -1460,3 +1460,67 @@ async def test_nested_retry_does_not_trust_tool_authored_guidance_text() -> None
     )
     assert seen[0].outcome == "failed"
     assert "Guidance:" not in json.dumps(seen[0].content)
+
+
+@pytest.mark.parametrize("route", ["reader", "native-413", "budget"])
+async def test_codeact_audio_supplemental_content_follows_request_governance(route):
+    from a13n_harness import AudioInputPolicy, FileUnderstandingPolicy, HarnessModelCharacteristics, ModelCapability
+    from a13n_harness.spec import AgentSpec
+    from a13n_harness.toolsets.file_media import AgentMediaUnderstandingProvider
+    from pydantic_ai import AudioUrl, BinaryContent
+    from pydantic_ai.exceptions import ModelHTTPError
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.profiles import ModelProfile
+
+    audio = BinaryContent(b"test-clip", media_type="audio/ogg")
+    link = AudioUrl("https://media.example.org/clip?token=private", media_type="audio/ogg")
+    reader_calls = []
+    serving_inputs = []
+
+    def clip() -> ToolReturn:
+        return ToolReturn(return_value="clip returned", content=[audio, link])
+
+    def read_audio(messages, _):
+        reader_calls.append(messages[-1].parts[-1].content[-1])
+        return ModelResponse(parts=[TextPart("read by the audio reader")])
+
+    async def serve(messages, _):
+        returns = _tool_returns(messages, "run_code")
+        if not returns:
+            yield {
+                0: DeltaToolCall(name="run_code", json_args=json.dumps({"code": "await clip()"}), tool_call_id="clip-1")
+            }
+            return
+        content = returns[-1].content
+        serving_inputs.append(content)
+        assert "audio_url_requires_materialization" in repr(content) and "token=private" not in repr(content)
+        if route == "native-413" and len(serving_inputs) == 1:
+            assert audio in content
+            raise ModelHTTPError(status_code=413, model_name="serving", body="payload too large")
+        yield "done"
+
+    spec = AgentSpec(
+        model_characteristics=HarnessModelCharacteristics(
+            capabilities={ModelCapability.AUDIO_UNDERSTANDING},
+            audio_input=AudioInputPolicy(max_audio_bytes=12 if route == "native-413" else 4),
+        ),
+        file_understanding=FileUnderstandingPolicy(),
+    )
+    provider = AgentMediaUnderstandingProvider(models={"audio": FunctionModel(read_audio, model_name="audio-reader")})
+    executable = HarnessBuilder().build(
+        spec,
+        output_type=str,
+        model=FunctionModel(stream_function=serve, profile=ModelProfile(supports_audio_file_input=route != "reader")),
+        capabilities=(CodeActCapability(), _codeact_tools(clip, allowed=("clip",))),
+    )
+    result = await executable.run("Use the clip", bindings=RunBindings.embedded(file_media_understanding=provider))
+    assert result.output_or_raise() == "done"
+    final_input = repr(serving_inputs[-1])
+    if route == "reader":
+        assert reader_calls == [audio] and "read by the audio reader" in final_input
+    elif route == "budget":
+        assert reader_calls == [] and "audio_input_too_large" in final_input
+    else:
+        assert reader_calls == [] and "An audio file was removed" in final_input and len(serving_inputs) == 2
+    [saved] = _tool_returns(result.state.message_history, "run_code")
+    assert audio in saved.content and link in saved.content

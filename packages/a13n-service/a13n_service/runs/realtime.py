@@ -38,6 +38,7 @@ from a13n_service.resources.memories.schemas import MemoryMounts, SessionMemoryS
 from a13n_service.resources.models.service import resolve_model
 from a13n_service.runs.admission import requires_model_reservation
 from a13n_service.runs.attempts import Lease, prove
+from a13n_service.runs.budgets.admission import require_within_budget
 from a13n_service.runs.realtime_transport import (
     CONTROL_OVERFLOWS,
     HEARTBEAT_SECONDS,
@@ -794,6 +795,9 @@ async def create_realtime_session(
     token = token_urlsafe(32)
     async with transaction(runtime.storage) as session:
         await session.get_one(WorkspaceRow, workspace_id, with_for_update={"key_share": True})
+        await require_within_budget(
+            session, workspace_id=workspace_id, agent_id=body.agent_id, principal_id=principal.id
+        )
         current = await now(session)
         await session.execute(
             delete(RealtimeTicketRow).where(

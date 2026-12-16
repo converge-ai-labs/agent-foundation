@@ -18,7 +18,7 @@ from uuid import uuid4
 from pydantic import Field, JsonValue, ValidationError
 from pydantic_ai import DeferredToolRequests, FunctionToolset, RunContext, Tool, ToolDefinition, ToolReturn
 from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, ToolFailed, ToolRetryError, UserError
-from pydantic_ai.messages import CachePoint, InstructionPart, TextContent, ToolCallPart, UserContent
+from pydantic_ai.messages import AudioUrl, CachePoint, InstructionPart, TextContent, ToolCallPart, UserContent
 from pydantic_ai.tools import ToolDenied
 from pydantic_ai.toolsets import AbstractToolset, PrefixedToolset, ToolsetTool, WrapperToolset
 from pydantic_monty import (
@@ -1129,6 +1129,14 @@ def _bounded_content_size(value: Sequence[UserContent], limit: int) -> int:
         if isinstance(item, TextContent)
         else {"kind": item.kind, "ttl": item.ttl}
         if isinstance(item, CachePoint)
+        else {
+            "url": item.url,
+            "force_download": item.force_download,
+            "media_type": item._media_type,
+            "identifier": item._identifier,
+            "vendor_metadata": item.vendor_metadata,
+        }
+        if isinstance(item, AudioUrl)
         else item
         for item in value
     ]

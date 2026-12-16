@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from urllib.parse import urljoin
+from pathlib import PurePosixPath
+from urllib.parse import urljoin, urlsplit
 
 import httpx2
 from pydantic_ai import AudioUrl, BinaryContent, ImageUrl, VideoUrl
 
 from a13n_harness._urls import require_audience_safe_url
 from a13n_harness.http import ProviderHttpError, bounded_response_body, outbound_tls_verify
+from a13n_harness.media_types import audio_mime_for_extension, normalize_audio_media_type
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 
@@ -23,6 +25,8 @@ def media_kind(media_type: str) -> NativeInputMediaKind:
 
 
 def _infer_media_type(url: str) -> str:
+    if audio_mime := audio_mime_for_extension(PurePosixPath(urlsplit(url).path).suffix):
+        return audio_mime
     for url_type in (ImageUrl, VideoUrl, AudioUrl):
         try:
             return url_type(url).media_type
@@ -36,11 +40,12 @@ async def download_media(
     *,
     media_type: str | None,
     policy: EndpointPolicy,
-    byte_limit: Callable[[NativeInputMediaKind], int],
+    byte_limit: Callable[[NativeInputMediaKind, str], int],
 ) -> BinaryContent:
     """Authorize every hop, then bound the body for its resolved media kind."""
     require_audience_safe_url(url)
     if media_type is not None:
+        media_type = normalize_audio_media_type(media_type)
         media_kind(media_type)
     async with (
         asyncio.timeout(120.0),
@@ -66,8 +71,9 @@ async def download_media(
                     if declared and declared != "application/octet-stream"
                     else media_type or _infer_media_type(endpoint)
                 )
+                resolved = normalize_audio_media_type(resolved)
                 kind = media_kind(resolved)
-                data = await bounded_response_body(response, max_bytes=byte_limit(kind))
+                data = await bounded_response_body(response, max_bytes=byte_limit(kind, resolved))
                 if not data:
                     raise ProviderHttpError("media_empty")
                 return BinaryContent(data=data, media_type=resolved)

@@ -15263,6 +15263,21 @@
         ],
         "title": "AttachedScheduleSummary"
       },
+      "AudioInputPolicy": {
+        "properties": {
+          "max_audio_bytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Audio Bytes",
+            "description": "Maximum Base64-encoded bytes per audio file and in aggregate per model request.",
+            "default": 10485760
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AudioInputPolicy",
+        "description": "Base64-after byte budget for one audio file and all inline audio in a request."
+      },
       "Authentication": {
         "properties": {
           "mode": {
@@ -23189,6 +23204,9 @@
           },
           "video_input": {
             "$ref": "#/components/schemas/VideoInputPolicy"
+          },
+          "audio_input": {
+            "$ref": "#/components/schemas/AudioInputPolicy"
           },
           "context_window_tokens": {
             "anyOf": [
