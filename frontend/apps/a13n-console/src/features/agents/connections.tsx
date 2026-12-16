@@ -19,6 +19,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ToolPrefixField } from "../connections/tool-prefix";
 import { useClient } from "../../auth/context";
 import { data, type Schema } from "../../shared/api";
 import { ErrorNotice, Loading } from "../../shared/feedback";
@@ -262,6 +263,32 @@ export function ConnectionGroup({
         <CollapsiblePanel>
           <div className={styles.toolsetGroupBody}>
             <div className={styles.connectionOptions}>
+              <ToolPrefixField
+                inherit
+                inheritedPrefix={
+                  selection.tool_prefix_explicit === false &&
+                  typeof selection.tool_prefix === "string"
+                    ? selection.tool_prefix
+                    : typeof connection?.config.tool_prefix === "string"
+                      ? connection.config.tool_prefix
+                      : undefined
+                }
+                value={
+                  typeof selection.tool_prefix === "string" &&
+                  selection.tool_prefix_explicit === false
+                    ? true
+                    : (selection.tool_prefix ?? false)
+                }
+                disabled={editingDisabled}
+                onChange={(value) =>
+                  onChange((current) => ({
+                    ...current,
+                    tool_prefix: value,
+                    tool_prefix_explicit:
+                      typeof value === "string" ? true : undefined,
+                  }))
+                }
+              />
               {discovery && (
                 <p>
                   {discovery === "native"

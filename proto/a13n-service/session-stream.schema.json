@@ -933,6 +933,36 @@
           "title": "Permissions",
           "type": "object"
         },
+        "tool_prefix": {
+          "anyOf": [
+            {
+              "maxLength": 20,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$",
+              "type": "string"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Prefix"
+        },
+        "tool_prefix_explicit": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Prefix Explicit"
+        },
         "tools": {
           "anyOf": [
             {

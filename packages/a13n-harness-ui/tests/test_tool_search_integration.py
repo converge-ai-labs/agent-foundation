@@ -13,6 +13,10 @@ import uvicorn
 import yaml
 from a13n_harness import RunBindings
 from a13n_harness.capabilities import ToolSearchPlan, ToolSearchSelection
+from a13n_harness.codeact.config import CodeActConfig
+from a13n_harness.environment.virtual_files import VirtualFileOperator
+from a13n_harness.toolsets.codeact_state import CodeActStateToolset
+from a13n_harness.toolsets.files import FileToolset
 from a13n_harness_ui.composition import AgentCompositionResolver, AgentReconstructor
 from a13n_harness_ui.composition.reconstruction import _ToolAllowlistCapability
 from a13n_harness_ui.configuration import (
@@ -24,7 +28,7 @@ from a13n_harness_ui.configuration.views import agent_tool_search_view
 from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
 from a13n_harness_ui.mcp_adapters import HarnessUiMCP
 from fastmcp import FastMCP
-from pydantic_ai.capabilities import Capability, ToolSearch
+from pydantic_ai.capabilities import AbstractCapability, Capability, ToolSearch
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
@@ -206,6 +210,152 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
         ]
         assert returns[1:] == ["document", "memory", "ready"]
         assert {item["tool"] for item in returns[0]["tools"]} == {"lookup", "remember"}
+
+
+@pytest.mark.parametrize(("prefix", "expected"), [(True, "openviking"), ("docs", "docs")])
+async def test_openviking_tools_coexist_with_files_and_codeact_state(tmp_path, prefix, expected):
+    names = ("write", "edit", "glob", "grep", "forget")
+    server = FastMCP("OpenViking")
+
+    def remote_tool() -> str:
+        return "remote"
+
+    for name in names:
+        server.tool(remote_tool, name=name)
+
+    def unused(*_args):
+        pytest.fail("The model should only call the MCP server")
+
+    class LocalTools(AbstractCapability):
+        async def for_run(self, ctx):
+            files = FileToolset(VirtualFileOperator(unused, unused)).get_toolset()
+            state = CodeActStateToolset(ctx.deps, CodeActConfig()).get_toolset()
+            return Capability(toolsets=[files, state])
+
+    path = _write_source(tmp_path)
+    path.write_text(
+        path.read_text().replace("[mcp-docs]", "[mcp-openviking]")
+        + "tools: {enable_codeact: false, enable_ask_user_question: false}\n"
+    )
+    agent_path = tmp_path / "agents/assistant.yaml"
+    agent = yaml.safe_load(agent_path.read_text())
+    agent.update(subagents=[], capabilities=[], harness_plugins=[])
+    agent_path.write_text(yaml.safe_dump(agent))
+    selection = replace(_selection(), harness_plugin_ids=(), mcp_server_ids=("mcp-openviking",))
+    catalog = HarnessUiExtensionCatalog(host_plugin_factories=(_MemoryFactory(),))
+
+    step = 0
+
+    async def model(messages, info):
+        nonlocal step
+        available = {tool.name for tool in info.function_tools}
+        assert set(names) <= available
+        assert {f"{expected}_{name}" for name in names} <= available
+        if step == len(names):
+            yield "done"
+        else:
+            name = f"{expected}_{names[step]}"
+            step += 1
+            yield {0: DeltaToolCall(name=name, json_args="{}", tool_call_id=f"call-{step}")}
+
+    async def resolve(_ctx, _model_id):
+        return FunctionModel(stream_function=model)
+
+    async with _http_mcp(server) as url:
+        mcp_path = tmp_path / "mcp/docs.yaml"
+        mcp = yaml.safe_load(mcp_path.read_text())
+        mcp.update(id="mcp-openviking", name="OpenViking", transport={"url": url}, tool_prefix=prefix)
+        mcp_path.write_text(yaml.safe_dump(mcp))
+        source = await load_harness_ui_configuration(path)
+        composition = AgentCompositionResolver(catalog).resolve_run(source, selection)
+        reconstructed = AgentReconstructor(catalog, configuration_root=tmp_path).reconstruct(
+            composition, subagent_operator=None, root_capabilities=(LocalTools(),)
+        )
+        result = await reconstructed.executable.run("test", bindings=RunBindings.embedded(model_resolver=resolve))
+    assert result.output_or_raise() == "done"
+    assert [
+        part.content
+        for message in result.all_messages()
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+    ] == ["remote"] * len(names)
+
+
+async def test_acp_session_mcp_prefix_disambiguates_host_and_sibling_sources(tmp_path, monkeypatch):
+    from a13n_harness_ui.session_mcp import select_session_mcp
+    from acp.schema import McpServerStdio
+    from fastmcp.client.transports import FastMCPTransport, StdioTransport
+
+    host = FastMCP("Host GitHub")
+    session = FastMCP("Session GitHub")
+
+    @host.tool(name="write")
+    def host_write() -> str:
+        return "host write"
+
+    @session.tool(name="write")
+    def session_write() -> str:
+        return "session write"
+
+    @asynccontextmanager
+    async def connect_session(_self, **kwargs):
+        async with FastMCPTransport(session).connect_session(**kwargs) as transport:
+            yield transport
+
+    monkeypatch.setattr(StdioTransport, "connect_session", connect_session)
+    entries = [McpServerStdio(name=name, command="fixture", args=[], env=[]) for name in ("github", "GitHub")]
+    servers, _ = select_session_mcp(tmp_path, entries, None, unattended=False)
+    session_capabilities = tuple(server.capability() for server in servers)
+    assert [source.id for source in session_capabilities] == ["session-mcp.github", "session-mcp.GitHub"]
+
+    path = _write_source(tmp_path)
+    path.write_text(path.read_text().replace("[mcp-docs]", "[mcp-github]"))
+    agent_path = tmp_path / "agents/assistant.yaml"
+    agent = yaml.safe_load(agent_path.read_text())
+    agent.update(subagents=[], capabilities=[], harness_plugins=[])
+    agent_path.write_text(yaml.safe_dump(agent))
+    selection = replace(_selection(), harness_plugin_ids=(), mcp_server_ids=("mcp-github",))
+    catalog = HarnessUiExtensionCatalog(host_plugin_factories=(_MemoryFactory(),))
+    step = 0
+
+    async def model(messages, info):
+        nonlocal step
+        available = {tool.name for tool in info.function_tools}
+        alternates = sorted(name for name in available if name.startswith("github_") and name != "github_write")
+        assert len(alternates) == 2
+        assert all(name.endswith("_write") for name in alternates)
+        names = ["github_write", *alternates]
+        if step == len(names):
+            yield "done"
+        else:
+            name = names[step]
+            step += 1
+            yield {0: DeltaToolCall(name=name, json_args="{}", tool_call_id=f"call-{step}")}
+
+    async def resolve(_ctx, _model_id):
+        return FunctionModel(stream_function=model)
+
+    async with _http_mcp(host) as url:
+        mcp_path = tmp_path / "mcp/docs.yaml"
+        mcp = yaml.safe_load(mcp_path.read_text())
+        mcp.update(id="mcp-github", name="GitHub", transport={"url": url})
+        mcp_path.write_text(yaml.safe_dump(mcp))
+        source = await load_harness_ui_configuration(path)
+        composition = AgentCompositionResolver(catalog).resolve_run(source, selection)
+        reconstructed = AgentReconstructor(catalog, configuration_root=tmp_path).reconstruct(
+            composition, subagent_operator=None, root_capabilities=session_capabilities
+        )
+        result = await reconstructed.executable.run("test", bindings=RunBindings.embedded(model_resolver=resolve))
+    assert result.output_or_raise() == "done"
+    assert [source.local_tool_prefix for source in session_capabilities] == ["github", "github"]
+    assert [
+        part.content
+        for message in result.all_messages()
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+    ] == ["host write", "session write", "session write"]
 
 
 @pytest.mark.parametrize(
@@ -408,7 +558,10 @@ async def test_local_capability_group_uses_selected_source_without_activation(tm
 
 
 @pytest.mark.parametrize("selected_tools", [None, ["work"]])
-async def test_yaml_grouped_mcp_skip_preserves_canonical_allowlist(tmp_path, monkeypatch, selected_tools):
+@pytest.mark.parametrize(("prefix", "local_name"), [(True, "work"), ("docs", "docs_work"), ("knowledge-base", "work")])
+async def test_yaml_grouped_mcp_skip_preserves_canonical_allowlist(
+    tmp_path, monkeypatch, selected_tools, prefix, local_name
+):
     from a13n_harness.tools.tool_search import grouped_tool_name
     from fastmcp import Client
 
@@ -417,7 +570,7 @@ async def test_yaml_grouped_mcp_skip_preserves_canonical_allowlist(tmp_path, mon
     agent_path = tmp_path / "agents/assistant.yaml"
     document = yaml.safe_load(agent_path.read_text())
     group = "knowledge_base"
-    canonical = grouped_tool_name(group, "work")
+    canonical = grouped_tool_name(group, local_name)
     document.update(subagents=[], capabilities=[], tools=[canonical, "status"])
     document["tool_search"] = {"groups": {group: {"description": "Optional documents", "mcp_servers": ["mcp-docs"]}}}
     agent_path.write_text(yaml.safe_dump(document))
@@ -441,7 +594,7 @@ async def test_yaml_grouped_mcp_skip_preserves_canonical_allowlist(tmp_path, mon
     async with _http_mcp(FastMCP("unavailable")) as url:
         mcp_path = tmp_path / "mcp/docs.yaml"
         mcp = yaml.safe_load(mcp_path.read_text())
-        mcp.update(schema_version="2", tools=selected_tools, transport={"url": url})
+        mcp.update(schema_version="2", tools=selected_tools, transport={"url": url}, tool_prefix=prefix)
         mcp_path.write_text(yaml.safe_dump(mcp))
         source = await load_harness_ui_configuration(path)
         composition = AgentCompositionResolver(catalog).resolve_run(source, _selection())

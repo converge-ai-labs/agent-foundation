@@ -1,4 +1,11 @@
 {
+  "Tool prefix": "टूल उपसर्ग",
+  "Tool names": "टूल के नाम",
+  "Custom prefix": "कस्टम उपसर्ग",
+  "None (raw names)": "कोई नहीं (मूल नाम)",
+  "Use 1–20 lowercase letters, digits, hyphens, or underscores. Start with a letter and separate words with single separators.": "1–20 छोटे अंग्रेज़ी अक्षर, अंक, हाइफ़न या अंडरस्कोर इस्तेमाल करें। अक्षर से शुरू करें और शब्दों के बीच एक ही विभाजक रखें।",
+  "Automatic ({{prefix}}_*)": "स्वचालित ({{prefix}}_*)",
+  "Prefixes distinguish tools from different sources.": "उपसर्ग अलग-अलग स्रोतों के टूल की पहचान करते हैं।",
   "Projectless": "बिना प्रोजेक्ट",
   "Delivered to the active Bot run": "सक्रिय बॉट रन को भेजा गया",
   "{{completed, number}} / {{max, number}}": "{{completed, number}} / {{max, number}}",

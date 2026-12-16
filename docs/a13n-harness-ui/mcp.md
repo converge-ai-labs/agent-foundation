@@ -45,6 +45,7 @@ Enable the server by adding `mcp_servers: [mcp-docs]` on an Agent (`agents/*.yam
 | `id`, `name`             | Unique `mcp-` ID and display name                                                                                                                                                             |
 | `transport`              | Either `{url, init_timeout_seconds, headers, oauth}` (HTTPS, or loopback HTTP without headers) or `{command, arguments, environment}` (launched on Host)                                      |
 | `tools`                  | `null`/omitted (all tools), `[]` (no tools), or `[exact_name, ...]` allowlist                                                                                                                 |
+| `tool_prefix`            | `true` derives a prefix from the server ID, a string sets it explicitly, and `false` keeps raw tool names.                                                                                    |
 | `object_ref_tools`       | Optional list/patterns of tools opted into [Object Reference Transport](../a13n-harness/capabilities.md#object-reference-transport)                                                           |
 | `expose_roots`           | Share the Thread’s saved local roots. Defaults to `true` for stdio and `false` for HTTP.                                                                                                      |
 | `on_error`               | Startup failure handling (`fail` or `skip` where supported)                                                                                                                                   |
@@ -59,6 +60,18 @@ On upgrade, existing stdio servers without this field start receiving Roots. Set
 ### Literal values and secret references
 
 Inside `transport.headers` and `transport.environment`, reference secrets with `{env: VAR_NAME}` or `{credential_ref: key-id}` (or `"Bearer ${TOKEN}"` string interpolation where supported) to keep YAML files free of plaintext credentials.
+
+## Tool names and prefixes
+
+In WebUI, open **Tool settings → Tool prefix** for the server. You can also set `tool_prefix` in a YAML server resource or `mcpServers` entry. For example, the server `mcp-openviking` exposes its `write` tool as `openviking_write` by default. Choose a custom prefix to distinguish servers with similar names, or choose **None (raw names)** to keep `write`.
+
+| Where you enter a tool name           | Name to use                                                        |
+| ------------------------------------- | ------------------------------------------------------------------ |
+| Server `tools` and `object_ref_tools` | The server-native name, such as `write`.                           |
+| Tool permission rule                  | The server ID and native name, such as `mcp/mcp-openviking/write`. |
+| Agent `tools`                         | The canonical name shown to the model, such as `openviking_write`. |
+
+A Tool Search group replaces the automatic prefix. In the `openviking` group, the model calls `write` by its group and local name, and an Agent `tools` allowlist uses `openviking__write`. A distinct custom prefix stays on the local name; a custom prefix equal to the group is omitted to avoid repeating it.
 
 ## OAuth authorization
 

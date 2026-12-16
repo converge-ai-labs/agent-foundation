@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from a13n_harness.tools.permissions import ToolPermissionsCapability
 
 from a13n_harness_ui.composition.auxiliary import capability_configuration
+from a13n_harness_ui.composition.mcp_presentation import mcp_presentation
 from a13n_harness_ui.composition.models import ResolvedAgentNode, ResolvedMcpRecipe, ResolvedRunComposition
 from a13n_harness_ui.composition.resolver import AgentCompositionResolver, ThreadCompositionSelection
 from a13n_harness_ui.composition.service import CompositionAcceptanceService
@@ -34,7 +35,8 @@ class AppOwner:
         recipe = self.recipe(server_id)
         if recipe.tools is not None and name not in recipe.tools:
             raise HarnessUiError("This tool is excluded by the MCP server selection.", code="mcp_app_denied")
-        if self.node.tools is not None and name not in self.node.tools:
+        canonical = mcp_presentation(self.node, recipe).canonical_name(name)
+        if self.node.tools is not None and canonical not in self.node.tools:
             raise HarnessUiError("This tool is excluded by the current Agent selection.", code="mcp_app_denied")
 
 

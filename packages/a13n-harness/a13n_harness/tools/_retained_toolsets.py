@@ -19,7 +19,7 @@ _SCOPE_METADATA_KEY = "a13n.execution-resource-scopes"
 
 @dataclass(kw_only=True)
 class _GenerationTool(ToolsetTool[AgentContext]):
-    source: ToolsetTool[AgentContext]
+    source_tool: ToolsetTool[AgentContext]
     generation: _Generation
 
 
@@ -49,7 +49,7 @@ class _Generation(WrapperToolset[AgentContext]):
                 max_retries=tool.max_retries,
                 args_validator=tool.args_validator,
                 args_validator_func=tool.args_validator_func,
-                source=tool,
+                source_tool=tool,
                 generation=self,
             )
         return result
@@ -64,7 +64,7 @@ class _DynamicBoundary(WrapperToolset[AgentContext]):
         # change while CodeAct still owns an earlier prepared ToolManager.
         assert isinstance(tool, _GenerationTool)
         return await tool.generation.wrapped.call_tool(
-            name, tool_args, ctx, replace(tool.source, tool_def=tool.tool_def)
+            name, tool_args, ctx, replace(tool.source_tool, tool_def=tool.tool_def)
         )
 
 

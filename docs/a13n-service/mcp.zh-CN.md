@@ -147,3 +147,11 @@ curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/runs/$RUN_ID" \
 ## 内部 agent 工具
 
 [阅读内部平台工具参考](platform-tools.md#internal-agent-tools)。
+
+## 工具名称与前缀
+
+在 Console 的连接表单中设置**工具前缀**（API 字段为 `config.tool_prefix`）。选择**自动**后，系统会在保存时根据连接名称生成前缀。可以用自定义前缀区分同一提供方的不同账号，也可以选择**无前缀（原始名称）**。为 Agent 新增连接时默认沿用连接的设置；发布 Agent 修订时会固定实际使用的前缀。
+
+直接暴露的工具和原生工具发现使用 `openviking_write` 这类名称。自动代理工具搜索则把 `write` 放在 `openviking` 组中。手动分组时，组名取代从连接继承的前缀；只有与组名不同的自定义前缀才会保留。
+
+配置 Agent 选用连接时的 `tools` 和 `permissions`，以及连接的 `config.object_ref_tools` 时，请填写服务器的原始工具名 `write`。前缀不会改变底层权限标识 `mcp/<connection-id>/write`。

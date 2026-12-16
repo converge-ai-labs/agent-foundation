@@ -149,7 +149,7 @@ it("preserves custom grouping behind a disclosure", async () => {
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(submit).toHaveBeenCalledWith(
     expect.objectContaining({
-      connection_tools: [{ connection_id: id }],
+      connection_tools: [{ connection_id: id, tool_prefix: false }],
       tool_search: {
         config: { mode: "proxy" },
         groups: {

@@ -35,6 +35,18 @@ if TYPE_CHECKING:
         recovery_retryable,
     )
     from a13n_harness.tools.permissions import ToolPermissions, ToolPermissionsCapability, ToolPermissionSetting
+    from a13n_harness.tools.prefix import (
+        MAX_ACP_EXPORT_TOOL_NAME_LENGTH,
+        MAX_FLAT_TOOL_NAME_LENGTH,
+        MAX_TOOL_PREFIX_LENGTH,
+        RESERVED_TOOL_PREFIXES,
+        BoundedPrefixToolset,
+        ToolPrefix,
+        compact_tool_name,
+        derive_tool_prefix,
+        normalize_prefix_key,
+        prefixed_tool_name,
+    )
 
 _EXPORTS = {
     "a13n_harness.tools.approval": (
@@ -68,6 +80,18 @@ _EXPORTS = {
         "RECOVERY_RETRY_SAFE_METADATA_KEY",
         "ToolOutputPolicy",
         "recovery_retryable",
+    ),
+    "a13n_harness.tools.prefix": (
+        "MAX_ACP_EXPORT_TOOL_NAME_LENGTH",
+        "MAX_FLAT_TOOL_NAME_LENGTH",
+        "MAX_TOOL_PREFIX_LENGTH",
+        "RESERVED_TOOL_PREFIXES",
+        "BoundedPrefixToolset",
+        "ToolPrefix",
+        "compact_tool_name",
+        "derive_tool_prefix",
+        "normalize_prefix_key",
+        "prefixed_tool_name",
     ),
     "a13n_harness.tools.permissions": (
         "ToolPermissionSetting",

@@ -147,3 +147,11 @@ For live output, follow the [session stream](stream-and-read-results.md#follow-a
 ## Internal agent tools
 
 [Read the internal platform-tool reference](platform-tools.md#internal-agent-tools).
+
+## Tool names and prefixes
+
+Use **Tool prefix** on the Console connection form (API: `config.tool_prefix`). **Automatic** derives the prefix from the connection name when you save. Use a custom prefix to distinguish accounts from the same provider, or choose **None (raw names)** to keep the original names. New Agent attachments inherit the connection setting by default, and publishing an Agent revision freezes its effective prefix.
+
+A directly exposed tool or a tool in native discovery uses a name like `openviking_write`. Automatic proxy Tool Search uses `openviking` as the group and `write` as the local name. In a manually configured group, the group replaces an inherited prefix, and a custom prefix is kept only when it differs from the group name.
+
+Use the server-native `write` in the connection selection's `tools`, in `config.object_ref_tools`, and in the selection's `permissions` map. Prefixes leave the underlying `mcp/<connection-id>/write` permission identity unchanged.

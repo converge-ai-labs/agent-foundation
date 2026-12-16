@@ -1,4 +1,11 @@
 {
+  "Tool prefix": "Tool prefix",
+  "Tool names": "Tool names",
+  "Custom prefix": "Custom prefix",
+  "None (raw names)": "None (raw names)",
+  "Use 1–20 lowercase letters, digits, hyphens, or underscores. Start with a letter and separate words with single separators.": "Use 1–20 lowercase letters, digits, hyphens, or underscores. Start with a letter and separate words with single separators.",
+  "Automatic ({{prefix}}_*)": "Automatic ({{prefix}}_*)",
+  "Prefixes distinguish tools from different sources.": "Prefixes distinguish tools from different sources.",
   "Projectless": "Projectless",
   "Delivered to the active Bot run": "Delivered to the active Bot run",
   "{{completed, number}} / {{max, number}}": "{{completed, number}} / {{max, number}}",

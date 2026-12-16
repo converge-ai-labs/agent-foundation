@@ -6,7 +6,11 @@ import { ArrowClockwise, CaretRight } from "@phosphor-icons/react";
 import { useTransport } from "../transport/context";
 import { ApiError, result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
-import { SettingsChoice, SettingsSection } from "../shell/settings";
+import {
+  SettingsChoice,
+  SettingsSection,
+  SettingsTextField,
+} from "../shell/settings";
 import { DraftContext } from "./drafts";
 import { McpAuthorization } from "./mcp-authorization";
 import { McpAuthorityField, type McpAuthority } from "./mcp-authority";
@@ -15,6 +19,7 @@ import styles from "./mcp-tools.module.css";
 type ToolDraft = {
   tools: string[] | null;
   authority?: McpAuthority;
+  toolPrefix?: string | boolean;
   digest: string;
 };
 
@@ -65,6 +70,7 @@ export function McpTools({ serverId }: { serverId: string }) {
           body: {
             tools: draft!.tools,
             authority: draft!.authority,
+            tool_prefix: draft!.toolPrefix,
             resource_digest: draft!.digest,
           },
         }),
@@ -80,11 +86,20 @@ export function McpTools({ serverId }: { serverId: string }) {
     },
   });
   const tools = draft ? draft.tools : (settings.data?.tools ?? null);
-  const update = (next: string[] | null, authority = draft?.authority) => {
+  const prefix = draft?.toolPrefix ?? settings.data?.tool_prefix ?? true;
+  const invalidPrefix =
+    typeof prefix === "string" &&
+    (prefix.length > 20 || !/^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$/.test(prefix));
+  const update = (
+    next: string[] | null,
+    authority = draft?.authority,
+    toolPrefix = draft?.toolPrefix,
+  ) => {
     setSaved(false);
     const value = {
       tools: next,
       authority,
+      toolPrefix,
       digest: draft?.digest ?? settings.data!.resource_digest,
     };
     drafts.set(draftKey, {
@@ -130,6 +145,52 @@ export function McpTools({ serverId }: { serverId: string }) {
             disabled={save.isPending || discovery.isFetching}
             onChange={(value) => update(tools, value)}
           />
+        </SettingsSection>
+      )}
+      {settings.data && (
+        <SettingsSection title={t("Tool names")}>
+          <SettingsChoice
+            label={t("Tool prefix")}
+            value={
+              prefix === true ? "auto" : prefix === false ? "raw" : "custom"
+            }
+            disabled={save.isPending}
+            description={t(
+              "Prefixes distinguish tools from different sources.",
+            )}
+            options={[
+              {
+                value: "auto",
+                label: t("Automatic ({{prefix}}_*)", {
+                  prefix: settings.data.default_tool_prefix,
+                }),
+              },
+              { value: "custom", label: t("Custom prefix") },
+              { value: "raw", label: t("None (raw names)") },
+            ]}
+            onValueChange={(value) =>
+              update(
+                tools,
+                draft?.authority,
+                value === "auto"
+                  ? true
+                  : value === "raw"
+                    ? false
+                    : settings.data!.default_tool_prefix,
+              )
+            }
+          />
+          {typeof prefix === "string" && (
+            <SettingsTextField
+              label={t("Custom prefix")}
+              description={t(
+                "Use 1–20 lowercase letters, digits, hyphens, or underscores. Start with a letter and separate words with single separators.",
+              )}
+              value={prefix}
+              disabled={save.isPending}
+              onChange={(value) => update(tools, draft?.authority, value)}
+            />
+          )}
         </SettingsSection>
       )}
       <SettingsSection title={t("Tool access")}>
@@ -312,7 +373,12 @@ export function McpTools({ serverId }: { serverId: string }) {
                 </Button>
               )}
               <Button
-                disabled={!draft || save.isPending || discovery.isFetching}
+                disabled={
+                  !draft ||
+                  invalidPrefix ||
+                  save.isPending ||
+                  discovery.isFetching
+                }
                 loading={save.isPending}
                 onClick={() => save.mutate()}
               >

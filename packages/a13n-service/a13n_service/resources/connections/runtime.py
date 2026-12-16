@@ -53,6 +53,7 @@ class SelectedConnection:
     selection: ConnectionSelection | None = None
     # Direct model exposure stays within MAX_TOOLS; Tool-Search-discovered connections allow DISCOVERY_MAX_TOOLS.
     max_tools: int = MAX_TOOLS
+    effective_prefix: str | None = None
 
 
 async def resolve_connections(
@@ -64,6 +65,7 @@ async def resolve_connections(
     *,
     authority: ExecutionAuthority,
     discovered: Collection[str] = (),
+    tool_prefixes: Mapping[str, str] | None = None,
     registry: Registry | None = None,
     activation: AppActivation | None = None,
 ) -> tuple[SelectedConnection, ...]:
@@ -94,7 +96,10 @@ async def resolve_connections(
         elif exposed is not None:
             tools = tuple(name for name in tools if name in exposed)
         max_tools = DISCOVERY_MAX_TOOLS if selection.connection_id in discovered else MAX_TOOLS
-        selected.append(SelectedConnection(connection, tools, headers, selection, max_tools=max_tools))
+        prefix = tool_prefixes.get(connection.id) if tool_prefixes is not None else None
+        selected.append(
+            SelectedConnection(connection, tools, headers, selection, max_tools=max_tools, effective_prefix=prefix)
+        )
     return tuple(selected)
 
 
@@ -187,6 +192,7 @@ async def open_connections(
                         check=checked,
                         capture=partial(capture, selected) if capture is not None else None,
                         max_tools=selected.max_tools,
+                        effective_prefix=selected.effective_prefix,
                     )
                 )
                 continue
@@ -213,6 +219,7 @@ async def open_connections(
                 check=checked,
                 timeout=settings.tool_call_seconds,
                 max_tools=selected.max_tools,
+                effective_prefix=selected.effective_prefix,
             )
             capabilities.append(Toolset(toolset))
         yield tuple(capabilities)

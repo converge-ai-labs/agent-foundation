@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from a13n_harness.capabilities import HandoffCapability
 from a13n_harness.capabilities.skills import SkillsCapability
 from a13n_harness.models import SelfHealingModelCapability
@@ -20,13 +21,14 @@ from a13n_harness_ui.composition import (
     CompositionAcceptanceService,
     ThreadCompositionSelection,
 )
-from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunComposition
+from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedMcpRecipe, ResolvedRunComposition
 from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.environment_paths import BUILTIN_SKILLS_PATH, EnvironmentPathLayout
 from a13n_harness_ui.environment_profiles import SANDBOX_PROFILE_ID
 from a13n_harness_ui.environment_runtime import EnvironmentSnapshotReconstructor
-from a13n_harness_ui.errors import CompositionError
+from a13n_harness_ui.errors import CompositionError, HarnessUiError
 from a13n_harness_ui.extensions import LOCAL_ENVD_ADAPTER_KEY, HarnessUiExtensionCatalog
+from a13n_harness_ui.mcp_apps.owners import AppOwner
 from a13n_harness_ui.model_context import CurrentAgentContextCapability
 from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import ObjectKind, open_local_store
@@ -202,6 +204,47 @@ def _selection(source_digest: str = "unused") -> ThreadCompositionSelection:
         environment_run_extension_ids=(),
         mcp_server_ids=("mcp-docs",),
     )
+
+
+async def test_duplicate_mcp_prefixes_compare_normalized_names(tmp_path: Path) -> None:
+    path = _write_source(tmp_path)
+    document = tmp_path / "mcp/docs.yaml"
+    server = yaml.safe_load(document.read_text())
+    document.write_text(yaml.safe_dump({**server, "tool_prefix": "foo_bar"}))
+    (tmp_path / "mcp/other.yaml").write_text(yaml.safe_dump({**server, "id": "mcp-other", "tool_prefix": "foo-bar"}))
+    source = await load_harness_ui_configuration(path)
+    with pytest.raises(CompositionError) as exc:
+        AgentCompositionResolver(_catalog()).resolve_run(
+            source, replace(_selection(), mcp_server_ids=("mcp-docs", "mcp-other"))
+        )
+    assert exc.value.code == "mcp_tool_prefix_conflict"
+    assert exc.value.details["server_ids"] == ["mcp-docs", "mcp-other"]
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+async def test_mcp_app_owner_checks_canonical_and_native_selections(tmp_path: Path, grouped: bool) -> None:
+    path = _write_source(tmp_path)
+    agent = tmp_path / "agents/assistant.yaml"
+    document = yaml.safe_load(agent.read_text())
+    if grouped:
+        document["tool_search"] = {"groups": {"knowledge": {"description": "Docs", "mcp_servers": ["mcp-docs"]}}}
+    document["tools"] = ["knowledge__docs_lookup" if grouped else "docs_lookup"]
+    agent.write_text(yaml.safe_dump(document))
+    source = await load_harness_ui_configuration(path)
+    root = AgentCompositionResolver(_catalog()).resolve_run(source, _selection()).root
+    recipe = root.mcp_servers[0]
+    assert recipe.tool_prefix == "docs" and not recipe.tool_prefix_explicit
+    captured = ResolvedMcpRecipe.model_validate(recipe.model_dump(exclude={"tool_prefix"}))
+    assert captured.tool_prefix is None
+    recipe = recipe.model_copy(
+        update={"apps_enabled": True, "tools": ("lookup", "other"), "tool_prefix_explicit": True}
+    )
+    owner = AppOwner("thread-1", "thread-1", root.model_copy(update={"mcp_servers": (recipe,)}), ())
+    owner.require_tool("lookup", "mcp-docs")
+    with pytest.raises(HarnessUiError, match="current Agent selection"):
+        owner.require_tool("other", "mcp-docs")
+    with pytest.raises(HarnessUiError, match="MCP server selection"):
+        owner.require_tool("docs_lookup", "mcp-docs")
 
 
 async def test_resolves_complete_credential_free_run_composition(tmp_path: Path) -> None:

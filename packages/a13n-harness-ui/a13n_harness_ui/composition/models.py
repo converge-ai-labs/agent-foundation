@@ -6,6 +6,7 @@ from typing import ClassVar, Literal, Self, get_args, get_origin
 
 from a13n_harness import RunConfiguration, ToolExecutionConfig
 from a13n_harness.spec import FileUnderstandingPolicy
+from a13n_harness.tools.prefix import ToolPrefix
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from pydantic_ai.messages import Authority
@@ -161,6 +162,8 @@ class ResolvedMcpRecipe(CompositionModel):
     authority: Authority = Field(default="operator", exclude_if=lambda value: value == "operator")
     oauth_binding: OAuthBinding | None = Field(default=None, exclude_if=lambda value: value is None)
     tools: tuple[str, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
+    tool_prefix: ToolPrefix | None = Field(default=None, exclude_if=lambda value: value is None)
+    tool_prefix_explicit: bool = Field(default=False, exclude_if=lambda value: not value)
     apps_enabled: bool = Field(default=False, exclude_if=lambda value: not value)
     # Historical recipes were all generically selected, including Apps-enabled ones.
     generic_selected: bool = Field(default=True, exclude_if=lambda value: value)

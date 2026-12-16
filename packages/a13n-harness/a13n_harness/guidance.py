@@ -119,14 +119,11 @@ def _render_tool_guidance(
 
 
 def _source_chain(tool: ToolsetTool[AgentContext]) -> Iterator[ToolsetTool[AgentContext]]:
-    from a13n_harness.tools._retained_toolsets import _GenerationTool
-    from a13n_harness.toolsets.codeact import CodeActSourceToolCarrier
+    from a13n_harness.tools.prefix import PreparedSourceTool
 
     while True:
         yield tool
-        if isinstance(tool, _GenerationTool):
-            tool = tool.source
-        elif isinstance(tool, CodeActSourceToolCarrier):
+        if isinstance(tool, PreparedSourceTool):
             tool = tool.source_tool
         else:
             return
@@ -160,9 +157,11 @@ def _belongs_to(tool: ToolsetTool[AgentContext], owners: tuple[AbstractToolset[A
     from pydantic_ai.toolsets import FunctionToolset, PrefixedToolset, RenamedToolset
     from pydantic_ai.toolsets.function import FunctionToolsetTool
 
+    from a13n_harness.tools.prefix import BoundedPrefixToolset
+
     if any(tool.toolset is owner for owner in owners):
         return True
-    if not isinstance(tool.toolset, PrefixedToolset | RenamedToolset):
+    if not isinstance(tool.toolset, PrefixedToolset | RenamedToolset | BoundedPrefixToolset):
         return False
     # Native name wrappers replace the owner on the prepared tool. Recover the
     # owner without undoing the name change or asking the Toolset to prepare again.

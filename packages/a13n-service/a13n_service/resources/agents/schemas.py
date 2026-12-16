@@ -511,6 +511,8 @@ def freeze_override(override: AgentOverride, validated: AgentConfig) -> AgentOve
     changes: dict[str, object] = {}
     if override.plugins is not None:
         changes["plugins"] = validated.plugins
+    if override.connection_tools is not None:
+        changes["connection_tools"] = validated.connection_tools
     if override.skills is not None:
         changes["skills"] = validated.skills
     if override.subagents is not None:

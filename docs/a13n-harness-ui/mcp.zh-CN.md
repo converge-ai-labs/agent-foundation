@@ -45,6 +45,7 @@ transport:
 | `id`、`name`             | 唯一 `mcp-` 前缀 ID 与显示名称                                                                                                         |
 | `transport`              | `{url, init_timeout_seconds, headers, oauth}`（HTTPS 或无请求头的本机回环 HTTP）或 `{command, arguments, environment}`（在宿主机启动） |
 | `tools`                  | `null`/省略（允许全部工具，含后续新增）、`[]`（禁用全部）或 `[exact_name, ...]` 精确工具名白名单                                       |
+| `tool_prefix`            | `true` 根据服务器 ID 生成前缀，也可以填入自定义前缀字符串，或设为 `false` 保留原始工具名。                                             |
 | `object_ref_tools`       | 启用[对象引用传输](../a13n-harness/capabilities.md#object-reference-transport)的工具名称或通配模式列表                                 |
 | `expose_roots`           | 共享 Thread 已保存的本地根目录。stdio 默认为 `true`，HTTP 默认为 `false`。                                                             |
 | `on_error`               | 启动失败策略（如 `fail` 或 `skip`）                                                                                                    |
@@ -59,6 +60,18 @@ MCP Roots 通过目录名和 `file://` URI 向服务器提供 Thread 已保存�
 ### 字面量与密钥引用
 
 在 `transport.headers` 与 `transport.environment` 中，请使用 `{env: VAR_NAME}` 或 `{credential_ref: key-id}`（或受支持的字符串环境变量插值）引用凭据，切勿将明文密钥写入 YAML。
+
+## 工具名称与前缀
+
+在 WebUI 中打开服务器的**工具设置 → 工具前缀**，也可以在 YAML 服务器资源或 `mcpServers` 条目中设置 `tool_prefix`。例如，`mcp-openviking` 默认把 `write` 显示为 `openviking_write`。要区分名称相近的服务器，可以自定义前缀；要保留 `write`，请选择**无前缀（原始名称）**。
+
+| 配置位置                               | 填写的名称                                                |
+| -------------------------------------- | --------------------------------------------------------- |
+| 服务器的 `tools` 和 `object_ref_tools` | 服务器的原始工具名，例如 `write`。                        |
+| 工具权限规则                           | 服务器 ID 和原始工具名，例如 `mcp/mcp-openviking/write`。 |
+| Agent 的 `tools`                       | 模型看到的规范名称，例如 `openviking_write`。             |
+
+工具搜索分组会取代自动前缀。在 `openviking` 组中，模型按组名和组内名称调用 `write`；Agent 的 `tools` 白名单则填写 `openviking__write`。不同于组名的自定义前缀仍会保留在组内名称中；与组名相同的前缀只显示一次。
 
 ## OAuth 授权
 

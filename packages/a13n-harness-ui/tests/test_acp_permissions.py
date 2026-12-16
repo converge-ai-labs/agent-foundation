@@ -588,7 +588,7 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
         assert reply.get("result", {}).get("stopReason") == "end_turn", reply
         assert reply["result"]["_meta"][PROFILE]["finalOutput"] == "MCP worked"
         updates = [frame["params"]["update"] for frame in frames if frame.get("method") == "session/update"]
-        call = next(update for update in updates if update.get("name") == "opt_echo")
+        call = next(update for update in updates if update.get("name") == "opted_opt_echo")
         assert any(
             update.get("toolCallId") == call["toolCallId"] and update.get("status") == "completed" for update in updates
         )
@@ -607,6 +607,6 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
         await rpc.send("session/prompt", id=3, sessionId=session_id, prompt=[{"type": "text", "text": "show tools"}])
         reply, frames = await rpc.response(3)
         assert reply.get("result", {}).get("stopReason") == "end_turn", reply
-        assert not any(frame.get("params", {}).get("update", {}).get("name") == "opt_echo" for frame in frames)
+        assert not any(frame.get("params", {}).get("update", {}).get("name") == "opted_opt_echo" for frame in frames)
     assert not started.exists() and not skipped.exists()
     assert all(b"transient-token" not in file.read_bytes() for file in (tmp_path / "data").rglob("*") if file.is_file())

@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Self
 
 from a13n_harness.providers.connector.contracts import ConnectorKey
 from a13n_harness.tools import ToolPermissionSetting
+from a13n_harness.tools.prefix import ToolPrefix, derive_tool_prefix
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -12,6 +13,7 @@ from pydantic import (
     Field,
     JsonValue,
     SecretStr,
+    StrictBool,
     StringConstraints,
     field_validator,
     model_validator,
@@ -37,9 +39,19 @@ class ConnectorConfig(BaseModel):
     app: ConnectorKey
     actions: Annotated[tuple[ActionName, ...], AfterValidator(unique)] = Field(max_length=MAX_TOOLS)
     setup: dict[str, JsonValue] = Field(default_factory=dict)
+    tool_prefix: ToolPrefix | StrictBool = True
 
 
 type ConnectionConfig = McpConfig | ConnectorConfig
+
+
+def connection_tool_prefix(config: ConnectionConfig, name: str, connection_id: str) -> str | Literal[False]:
+    """Resolve an automatic connection prefix without changing its transport or authorization."""
+    if config.tool_prefix is True:
+        return derive_tool_prefix(
+            name, stable_key=connection_id, fallback_kind="mcp" if isinstance(config, McpConfig) else config.app
+        )
+    return config.tool_prefix
 
 
 def exposed_tools(config: ConnectionConfig) -> tuple[str, ...] | None:
@@ -217,6 +229,9 @@ class ConnectionSelection(BaseModel):
     # The permission of every tool of the connection without its own entry in `permissions`.
     permission: ToolPermissionSetting = "inherit"
     permissions: dict[ToolName, ToolPermissionSetting] = Field(default_factory=dict, max_length=MAX_TOOLS)
+    tool_prefix: ToolPrefix | StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
+    # A pinned inherited string carries False, so copying a saved revision does not turn it into an override.
+    tool_prefix_explicit: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def permissions_of_selected(self) -> Self:

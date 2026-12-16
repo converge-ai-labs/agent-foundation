@@ -9,6 +9,7 @@ import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import timedelta
 from types import MappingProxyType
@@ -24,7 +25,7 @@ from fastmcp.client.roots import RootsHandler, RootsList
 from fastmcp.client.transports import ClientTransport
 from mcp import MCPError
 from mcp.types import CONNECTION_CLOSED, CallToolResult
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP as NativeMCP
 from pydantic_ai.capabilities import AbstractCapability
@@ -44,6 +45,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError, RunError
 from a13n_harness.events import ToolProgressPayload, emit_harness_event
 from a13n_harness.http import outbound_tls_verify
+from a13n_harness.tools.prefix import BoundedPrefixToolset, ToolPrefix, derive_tool_prefix
 
 _TRANSIENT_HTTP_STATUS = {408, 429, 502, 503, 504}
 type StartupErrorPolicy = Literal["skip", "raise"]
@@ -154,6 +156,29 @@ class _MCPRecipe:
     description: str | None
     defer_loading: bool
     roots: RootsList | RootsHandler | None
+    tool_prefix: str | None
+
+
+def _resolve_mcp_prefix(server_id: str, tool_prefix: str | bool | None) -> str | None:
+    if tool_prefix is True:
+        return derive_tool_prefix(server_id.removeprefix("mcp-"), stable_key=server_id)
+    if tool_prefix is False or tool_prefix is None:
+        return None
+    try:
+        return TypeAdapter(ToolPrefix).validate_python(tool_prefix)
+    except ValidationError as exc:
+        raise DefinitionError("Invalid MCP tool prefix.", code="mcp_definition_invalid") from exc
+
+
+class _BoundedLocalMCP(NativeMCP[AgentContext]):
+    # Keep the upstream native allowlist and local filtering, then project only local names.
+    local_prefix: str | None = None
+
+    def get_toolset(self) -> AbstractToolset[AgentContext] | None:
+        local = super().get_toolset()
+        if local is not None and self.local_prefix is not None:
+            return BoundedPrefixToolset(local, self.local_prefix)
+        return local
 
 
 class ContextualMCP(NativeMCP[AgentContext]):
@@ -173,6 +198,7 @@ class ContextualMCP(NativeMCP[AgentContext]):
         description: str | None = None,
         defer_loading: bool = False,
         roots: RootsList | RootsHandler | None = None,
+        tool_prefix: str | bool | None = None,
     ) -> None:
         if not isinstance(url, str) or not url.strip():
             raise DefinitionError("Contextual MCP url must be a non-blank string.", code="mcp_definition_invalid")
@@ -210,6 +236,7 @@ class ContextualMCP(NativeMCP[AgentContext]):
             description=description,
             defer_loading=defer_loading,
             roots=roots.copy() if isinstance(roots, list) else roots,
+            tool_prefix=_resolve_mcp_prefix(id, tool_prefix),
         )
         self._recipe = recipe
         self._headers_factory = headers_factory
@@ -292,7 +319,7 @@ class ContextualMCP(NativeMCP[AgentContext]):
                 message_handler=upstream._base_message_handler,
             )
 
-        replacement = NativeMCP[AgentContext](
+        replacement = _BoundedLocalMCP(
             self._recipe.url,
             id=self._recipe.capability_id,
             native=self._recipe.native,
@@ -303,6 +330,7 @@ class ContextualMCP(NativeMCP[AgentContext]):
             description=self._recipe.description,
             defer_loading=self._recipe.defer_loading,
         )
+        replacement.local_prefix = self._recipe.tool_prefix
         replacement = replacement.with_authority(self._effective_authority)
         ctx.deps._record_run_capability(cache_id, replacement)
         return replacement
@@ -645,6 +673,7 @@ class MCPServer(NativeMCP[AgentContext]):
         tools: tuple[str, ...] | None = None,
         project: ProjectToolset | None = None,
         defer_loading: bool = False,
+        tool_prefix: str | bool | None = None,
     ) -> None:
         if not id or on_error not in {"skip", "raise"}:
             raise DefinitionError("Invalid MCP startup policy.", code="mcp_definition_invalid")
@@ -660,6 +689,26 @@ class MCPServer(NativeMCP[AgentContext]):
         self._on_error = on_error
         self._selected_tools = tools
         self._project = project
+        self._local_prefix = self._resolve_local_prefix(tool_prefix)
+
+    def _resolve_local_prefix(self, tool_prefix: str | bool | None) -> str | None:
+        if self._project is not None and tool_prefix is not None:
+            raise DefinitionError(
+                "Cannot combine a custom MCP projection with tool_prefix.", code="mcp_definition_invalid"
+            )
+        assert self.id is not None
+        return _resolve_mcp_prefix(self.id, tool_prefix)
+
+    @property
+    def local_tool_prefix(self) -> str | None:
+        """The resolved prefix for local tool names, if any."""
+        return self._local_prefix
+
+    def with_tool_prefix(self, tool_prefix: str | bool | None) -> Self:
+        """Return a copy with a different prefix and the same source identity."""
+        replacement = copy(self)
+        replacement._local_prefix = self._resolve_local_prefix(tool_prefix)
+        return replacement
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
         return (await self._started(ctx)).capability
@@ -708,17 +757,18 @@ class MCPServer(NativeMCP[AgentContext]):
                 await toolset.__aexit__(None, None, None)
 
             ctx.deps._register_run_cleanup(f"a13n.mcp.startup.{server_id}", close_projection)
-            replacement = (
-                self._project(toolset)
-                if self._project is not None
-                else NativeMCP[AgentContext](
+            if self._project is not None:
+                replacement = self._project(toolset)
+            else:
+                default = _BoundedLocalMCP(
                     id=self.id,
                     native=False,
                     local=toolset,
                     allowed_tools=list(self._selected_tools) if self._selected_tools is not None else None,
                     defer_loading=self.defer_loading,
                 )
-            )
+                default.local_prefix = self._local_prefix
+                replacement = default
             bound = replacement.with_authority(self._effective_authority)
             if isinstance(local := bound.local, AbstractToolset):
                 # Follow only known dispatch delegates. A Host can reuse a wrapped
@@ -728,6 +778,7 @@ class MCPServer(NativeMCP[AgentContext]):
                     WrapperToolset.call_tool,
                     ApprovalRequiredToolset.call_tool,
                     PrefixedToolset.call_tool,
+                    BoundedPrefixToolset.call_tool,
                     RenamedToolset.call_tool,
                 ):
                     scoped = scoped.wrapped

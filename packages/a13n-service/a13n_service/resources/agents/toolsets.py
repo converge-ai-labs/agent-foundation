@@ -26,6 +26,7 @@ from a13n_harness.environment.configuration import ComputerConfiguration
 from a13n_harness.providers.web.domains import DomainRestrictions
 from a13n_harness.providers.web.options import MAX_SCRAPE_CONTENT_BYTES
 from a13n_harness.tools import ToolIdentity, ToolPermissionMode, ToolPermissionSetting, source_tool_id
+from a13n_harness.tools.prefix import RESERVED_TOOL_PREFIXES, normalize_prefix_key
 from a13n_harness.toolsets.web_contracts import validate_web_backends
 from pydantic import (
     AfterValidator,
@@ -687,26 +688,45 @@ class DiscoverySource(_Frozen):
     description: str
     # Category entries have no group name.
     group_name: str | None
+    fallback_group_name: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    default_tool_prefix: str | Literal[False] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 @dataclass(frozen=True, slots=True)
 class ConnectionInfo:
     name: str
     type: str
+    tool_prefix: str | Literal[False] | None = None
 
 
-def connection_discovery(connection_id: str, name: str) -> DiscoverySource:
-    """A connection's stable group identity, independent of ordering and display name."""
+def connection_group_name(connection_id: str, prefix: str | bool | None = None) -> str:
+    return prefix if isinstance(prefix, str) else "conn-" + blake2s(connection_id.encode(), digest_size=12).hexdigest()
+
+
+def connection_discovery(
+    connection_id: str, name: str, *, prefix: str | Literal[False] | None = None, use_fallback: bool = False
+) -> DiscoverySource:
+    """Describe a connection's group and provide its stable raw-name fallback."""
     return DiscoverySource(
         kind="connections",
         id=connection_id,
         display_name=name,
         description=f"Tools from {name}.",
-        group_name="conn-" + blake2s(connection_id.encode(), digest_size=12).hexdigest(),
+        group_name=connection_group_name(connection_id, None if use_fallback else prefix),
+        fallback_group_name=connection_group_name(connection_id),
+        default_tool_prefix=prefix,
     )
 
 
 def discovery_sources(connections: Mapping[str, ConnectionInfo]) -> tuple[DiscoverySource, ...]:
+    used = set(RESERVED_TOOL_PREFIXES)
+    duplicate: set[str] = set()
+    for item in connections.values():
+        if isinstance(item.tool_prefix, str):
+            key = normalize_prefix_key(item.tool_prefix)
+            if key in used:
+                duplicate.add(key)
+            used.add(key)
     return (
         *(
             DiscoverySource(
@@ -744,7 +764,15 @@ def discovery_sources(connections: Mapping[str, ConnectionInfo]) -> tuple[Discov
             description="Tools from connected MCP servers.",
             group_name=None,
         ),
-        *(connection_discovery(id, item.name) for id, item in connections.items()),
+        *(
+            connection_discovery(
+                id,
+                item.name,
+                prefix=item.tool_prefix,
+                use_fallback=isinstance(item.tool_prefix, str) and normalize_prefix_key(item.tool_prefix) in duplicate,
+            )
+            for id, item in connections.items()
+        ),
     )
 
 

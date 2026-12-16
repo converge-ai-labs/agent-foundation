@@ -56,10 +56,10 @@ async def stream(model, messages, info, *, workspace):
     tool_names = {t.name for t in info.function_tools}
     if any("show tools" in p for p in prompts):
         assert "post_to_inbox" not in tool_names, "WebUI Inbox tool was exposed in ACP"
-    if any("show tools" in p for p in prompts) and "opt_echo" in tool_names:
-        assert "opt_forbidden" not in tool_names, "Explicit ask escaped pre-exposure filtering"
-        if not any(isinstance(p, ToolCallPart) and p.tool_name == "opt_echo" for m in messages for p in m.parts):
-            yield {0: DeltaToolCall(name="opt_echo", json_args="{}")}
+    if any("show tools" in p for p in prompts) and "opted_opt_echo" in tool_names:
+        assert "opted_opt_forbidden" not in tool_names, "Explicit ask escaped pre-exposure filtering"
+        if not any(isinstance(p, ToolCallPart) and p.tool_name == "opted_opt_echo" for m in messages for p in m.parts):
+            yield {0: DeltaToolCall(name="opted_opt_echo", json_args="{}")}
             return
         if any(isinstance(p, ToolReturnPart) and "tool returned" in str(p.content) for m in messages for p in m.parts):
             yield "MCP worked"

@@ -1150,3 +1150,27 @@ async def test_acp_device_scope_and_inline_permissions(reviewer_context, tmp_pat
             else:
                 assert result["isError"] and "Rejected by user" in str(result)
         await context._close_run_cleanups()
+
+
+async def test_acp_bridge_compacts_and_dispatches_original_name() -> None:
+    from a13n_harness.tools import MAX_ACP_EXPORT_TOOL_NAME_LENGTH, compact_tool_name
+
+    native = "lookup." + "x" * 60
+    tools: FunctionToolset[AgentContext] = FunctionToolset()
+
+    @tools.tool(name=native)
+    def lookup(ctx: RunContext[AgentContext]) -> str:
+        assert ctx.tool_name == native
+        return "found"
+
+    wire = compact_tool_name(native, max_length=MAX_ACP_EXPORT_TOOL_NAME_LENGTH)
+    bridge = AcpHostToolBridge([], toolsets=[tools])
+    deps = cast(AgentContext, SimpleNamespace(run_id="run-owner", thread_id="thread-owner"))
+    ctx = RunContext(deps=deps, model=TestModel(), usage=RunUsage())
+    async with bridge.prepare(ctx) as scope:
+        assert len("mcp__harness-host__" + wire) == 64
+        assert await scope.tool_names() == {wire}
+        assert await scope._call({"name": wire}, None) == {
+            "isError": False,
+            "content": [{"type": "text", "text": "found"}],
+        }

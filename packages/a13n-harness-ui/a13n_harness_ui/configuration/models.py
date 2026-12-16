@@ -24,6 +24,7 @@ from a13n_harness.providers.environment.remote_envd.configuration import (
     WebSocketEnvdConnectionConfiguration,
 )
 from a13n_harness.spec import FileUnderstandingPolicy, HarnessModelCharacteristics
+from a13n_harness.tools.prefix import ToolPrefix, derive_tool_prefix
 from a13n_harness.tools.tool_search import ToolSearchConfiguration, validate_group
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from pydantic import (
@@ -32,6 +33,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StrictBool,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -1149,6 +1151,17 @@ class McpServerResource(ConfigurationModel):
     on_error: Literal["skip", "raise"] = Field(default="skip", exclude_if=lambda value: value == "skip")
     authority: Authority = Field(default="operator", exclude_if=lambda value: value == "operator")
     tools: tuple[McpToolName, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
+    tool_prefix: ToolPrefix | StrictBool = Field(default=True, exclude_if=lambda value: value is True)
+
+    @property
+    def default_tool_prefix(self) -> str:
+        return derive_tool_prefix(self.id.removeprefix("mcp-"), stable_key=self.id)
+
+    @property
+    def resolved_tool_prefix(self) -> str | None:
+        if self.tool_prefix is True:
+            return self.default_tool_prefix
+        return self.tool_prefix if isinstance(self.tool_prefix, str) else None
 
     @model_validator(mode="after")
     def _valid_resource(self) -> Self:

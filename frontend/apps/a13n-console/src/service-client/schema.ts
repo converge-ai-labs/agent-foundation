@@ -8880,6 +8880,10 @@ export interface components {
       permissions?: {
         [key: string]: components["schemas"]["ToolPermissionSetting"];
       };
+      /** Tool Prefix */
+      tool_prefix?: string | boolean | null;
+      /** Tool Prefix Explicit */
+      tool_prefix_explicit?: boolean | null;
       /** Tools */
       tools?: string[] | null;
     };
@@ -9000,6 +9004,11 @@ export interface components {
       setup?: {
         [key: string]: components["schemas"]["JsonValue"];
       };
+      /**
+       * Tool Prefix
+       * @default true
+       */
+      tool_prefix?: string | boolean;
     };
     /** ConnectorEvent */
     ConnectorEvent: {
@@ -9978,10 +9987,14 @@ export interface components {
     };
     /** DiscoverySource */
     DiscoverySource: {
+      /** Default Tool Prefix */
+      default_tool_prefix?: string | false | null;
       /** Description */
       description: string;
       /** Display Name */
       display_name: string;
+      /** Fallback Group Name */
+      fallback_group_name?: string | null;
       /** Group Name */
       group_name: string | null;
       /** Id */
@@ -12434,6 +12447,11 @@ export interface components {
       };
       /** @default raise */
       on_error?: components["schemas"]["StartupErrorPolicy"];
+      /**
+       * Tool Prefix
+       * @default true
+       */
+      tool_prefix?: string | boolean;
       /** Tools */
       tools?: string[] | null;
       /** Url */

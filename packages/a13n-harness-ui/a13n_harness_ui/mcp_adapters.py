@@ -23,14 +23,16 @@ from a13n_harness.mcp import (
 )
 from a13n_harness.mcp_tasks import has_tasks, supervise_mcp_task, task_server_id, task_value
 from a13n_harness.tool_execution import StoredToolExecution
+from a13n_harness.tools.prefix import BoundedPrefixToolset
 from anyio import CancelScope, to_thread
 from fastmcp.client.transports import ClientTransport, StdioTransport, StreamableHttpTransport
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.mcp import MCPToolset
-from pydantic_ai.toolsets import ToolsetTool, WrapperToolset
+from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
 
+from a13n_harness_ui.composition.mcp_presentation import McpPresentation
 from a13n_harness_ui.composition.models import ResolvedMcpRecipe, ResolvedRunComposition
 from a13n_harness_ui.configuration.loader import read_mcp_file_values
 from a13n_harness_ui.configuration.models import (
@@ -63,10 +65,12 @@ class HarnessUiMCP(MCPServer):
         private_values: Callable[[McpPrivateValueSource], Awaitable[str]] | None = None,
         operation_guard: Callable[[], Awaitable[None]] | None = None,
         oauth: McpOAuth | None = None,
+        presentation: McpPresentation | None = None,
     ) -> None:
         if not isinstance(recipe, ResolvedMcpRecipe):
             raise TypeError("recipe must be a ResolvedMcpRecipe")
         self._recipe = recipe.model_copy(deep=True)
+        self._resolved_prefix = presentation.prefix if presentation is not None else recipe.tool_prefix
         self._oauth = oauth
         self._configuration_root = configuration_root
         self._private_values = private_values
@@ -102,14 +106,20 @@ class HarnessUiMCP(MCPServer):
         from a13n_harness.capabilities.object_store import ObjectRefToolset
 
         references = ObjectRefToolset(toolset, object_ref_tools=dict(self._recipe.object_ref_tools))
-        local = _GuardedToolset(references, self._operation_guard) if self._operation_guard is not None else references
+        local: AbstractToolset[AgentContext] = (
+            _GuardedToolset(references, self._operation_guard) if self._operation_guard is not None else references
+        )
+        if self._recipe.tools is not None:
+            selected = frozenset(self._recipe.tools)
+            local = local.filtered(lambda _, tool: tool.name in selected)
+        if self._resolved_prefix is not None:
+            local = BoundedPrefixToolset(local, self._resolved_prefix)
         capability = AppMCP if self._apps is not None else MCP[AgentContext]
         return capability(
             id=self._recipe.server_id,
             native=False,
             # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
             local=local,  # ty: ignore[invalid-argument-type]
-            allowed_tools=list(self._recipe.tools) if self._recipe.tools is not None else None,
         )
 
     async def _start_toolset(

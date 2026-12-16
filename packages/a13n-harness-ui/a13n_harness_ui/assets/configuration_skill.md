@@ -17,4 +17,6 @@ Use the bundled documentation for this installed Harness UI release. This is a r
 
 ## Reading the documentation
 
+For MCP tool naming, start with [MCP servers](docs/mcp.md). MCP prefixes apply to model-visible names; the server's `tools` selection still uses native names.
+
 The map is generated from the website navigation and current document headings. The detailed section index uses one-based inclusive line numbers in the bundled Markdown; convert these to your file tool's offset/count convention. Documentation links within `docs/` remain relative to their source page. Cross-topic links outside the bundled Harness UI subtree are listed with online counterparts in the section index; they require web access and may describe a different release.

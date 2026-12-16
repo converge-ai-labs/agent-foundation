@@ -17,6 +17,7 @@ import {
   serializeHeaders,
   type HeaderDraft,
 } from "../../shared/forms";
+import { ToolPrefixField, validToolPrefix } from "../connections/tool-prefix";
 import { MCPCredentialFields } from "./credentials";
 import { useMcpAuthorityChoice, type McpAuthority } from "./authority";
 
@@ -42,6 +43,7 @@ export function CreateMCP({
     [endpoint, setEndpoint] = useState(preset?.url ?? initialEndpoint),
     [mode, setMode] = useState<Schema["McpAuth"]>(preset?.auth ?? "oauth"),
     [authority, setAuthority] = useState<McpAuthority>("operator"),
+    [toolPrefix, setToolPrefix] = useState<string | boolean>(true),
     [headerRows, setHeaderRows] = useState<HeaderDraft[]>(() =>
       (preset?.header_names ?? [""]).map((name) => ({
         id: crypto.randomUUID(),
@@ -64,7 +66,11 @@ export function CreateMCP({
       ? !!bearer.trim()
       : mode !== "headers" ||
         (!!named.length && named.every((row) => !!row.value)));
-  const ready = !!name.trim() && !!endpoint.trim() && credentialReady;
+  const ready =
+    !!name.trim() &&
+    !!endpoint.trim() &&
+    credentialReady &&
+    validToolPrefix(toolPrefix);
   const connect = useMutation({
     gcTime: 0,
     mutationFn: async () => {
@@ -99,6 +105,7 @@ export function CreateMCP({
               config: {
                 url: endpoint,
                 authority,
+                ...(toolPrefix === true ? {} : { tool_prefix: toolPrefix }),
                 headers: mode === "headers" ? headerNames : [],
               },
               auth: mode,
@@ -173,6 +180,11 @@ export function CreateMCP({
           />
         </FormField>
         <ChoiceField {...authorityField} disabled={started} />
+        <ToolPrefixField
+          value={toolPrefix}
+          onChange={setToolPrefix}
+          disabled={started}
+        />
       </FormSection>
       <FormSection title={t("Authentication")}>
         {preset ? (

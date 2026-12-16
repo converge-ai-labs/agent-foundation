@@ -102,3 +102,5 @@ Missing remote-origin configuration fails startup. A sandbox socket bind failure
 5. Context and messages reach model input only through explicit selection/confirmation and ordinary root admission.
 6. Uncertain writes are read-reconciled, never automatically resent; receipts do not promise crash recovery.
 7. App HTML cannot access authenticated Host APIs, top-level navigation or trusted confirmation controls.
+
+App tool authorization compares the MCP server allowlist against the native name and the current Agent allowlist against the canonical name, including the effective [MCP prefix and Tool Search group](02-agent-composition-and-snapshots.md#mcp-tool-prefixes). The actual MCP call uses the native name.

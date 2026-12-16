@@ -49,6 +49,7 @@ import {
   type AuthorizationRemovalResult,
 } from "./api";
 import styles from "./connections.module.css";
+import { ToolPrefixField, validToolPrefix } from "./tool-prefix";
 import { ConnectionStatus } from "./status";
 
 /** One connection, inspected beside the collection instead of over it. */
@@ -392,7 +393,10 @@ function ConnectionSettings({
     { t } = useTranslation(),
     nameId = useId(),
     [name, setName] = useState(connection.name),
-    [authority, setAuthority] = useState<McpAuthority>();
+    [authority, setAuthority] = useState<McpAuthority>(),
+    [prefixDraft, setPrefixDraft] = useState<string | boolean>();
+  const savedPrefix = connection.config.tool_prefix ?? true;
+  const prefix = prefixDraft ?? savedPrefix;
   const mcpConfig = "url" in connection.config ? connection.config : undefined;
   const savedAuthority = mcpConfig?.authority ?? "operator";
   const save = useMutation({
@@ -411,7 +415,14 @@ function ConnectionSettings({
         updated,
       );
       void cache.invalidateQueries({ queryKey: ["connections"] });
-      if (body.config) setAuthority(undefined);
+      if (body.config && body.config.tool_prefix !== savedPrefix)
+        setPrefixDraft(undefined);
+      if (
+        body.config &&
+        "url" in body.config &&
+        body.config.authority !== mcpConfig?.authority
+      )
+        setAuthority(undefined);
     },
   });
   const check = useMutation({
@@ -519,6 +530,49 @@ function ConnectionSettings({
           />
         )}
       </SettingsSection>
+      {manage ? (
+        <SettingsSection variant="outlined" title={t("Tool names")}>
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (
+                !save.isPending &&
+                prefix !== savedPrefix &&
+                validToolPrefix(prefix)
+              )
+                save.mutate({
+                  config: { ...connection.config, tool_prefix: prefix },
+                });
+            }}
+          >
+            <ToolPrefixField
+              value={prefix}
+              onChange={setPrefixDraft}
+              disabled={save.isPending}
+            />
+            {prefix !== savedPrefix && (
+              <Button
+                type="submit"
+                className="self-end"
+                disabled={save.isPending || !validToolPrefix(prefix)}
+              >
+                {t("Save")}
+              </Button>
+            )}
+          </form>
+        </SettingsSection>
+      ) : (
+        <SettingsSection variant="outlined">
+          <SettingsRow label={t("Tool prefix")}>
+            {savedPrefix === true
+              ? t("Automatic")
+              : savedPrefix === false
+                ? t("None (raw names)")
+                : savedPrefix}
+          </SettingsRow>
+        </SettingsSection>
+      )}
       <ErrorNotice error={save.error} retry={() => void reload()} />
       <SettingsSection variant="outlined" title={t("Connection check")}>
         <SettingsRow

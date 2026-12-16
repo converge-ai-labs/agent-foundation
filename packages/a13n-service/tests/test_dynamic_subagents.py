@@ -6,13 +6,17 @@ import pytest
 from a13n_harness.capabilities import AsyncResumeRequest, SubagentOperatorContext
 from a13n_service.infra.db import short_session
 from a13n_service.resources.agents.schemas import AgentConfig, AgentOverride, ToolSearch, apply_override
+from a13n_service.resources.agents.tables import AgentRevisionRow
 from a13n_service.runs.attempts import AttemptControl
 from a13n_service.runs.claim import claim
-from a13n_service.runs.dynamic_subagents import Spawn
+from a13n_service.runs.dynamic_subagents import Spawn, derive
 from a13n_service.runs.subagents import ChildRuns
 from a13n_service.runs.tables import ThreadRow
+from a13n_service.tenancy.authorize import execution_authority
 from pydantic import ValidationError
 from pydantic_ai.exceptions import ToolFailed
+
+from .test_connections import admin, scope
 
 
 def test_unified_subagents_replace_the_whole_policy() -> None:
@@ -294,6 +298,44 @@ async def test_spawn_rejects_capability_expansion_and_preserves_parent_overrides
         await ChildRuns(service.runtime, child_lease, AttemptControl(), {}).spawn(
             Spawn(name="grandchild", instructions="No", prompt="No"), "nested"
         )
+
+
+@pytest.mark.anyio
+async def test_dynamic_child_keeps_explicit_and_historical_tool_prefixes(service, scripted_model, runs_kit):
+    ids = []
+    for name in ("Historical", "Current"):
+        response = await service.client.post(
+            f"{service.api}/connections",
+            json={"name": name, "type": "mcp", "config": {"url": "https://example.test/mcp"}},
+            headers=runs_kit.fresh_key(),
+        )
+        assert response.status_code == 201, response.text
+        ids.append(response.json()["id"])
+    historical = {"connection_id": ids[0]}
+    explicit = {"connection_id": ids[1], "tool_prefix": "docs"}
+    parent = await runs_kit.create_agent(
+        service, scripted_model, subagents={"dynamic": {"enabled": True}}, connection_tools=[historical, explicit]
+    )
+    actor, workspace = admin(service), scope(service)
+    async with short_session(service.runtime.storage) as session:
+        revision = await session.get_one(AgentRevisionRow, parent["default_revision_id"])
+        selected = revision.config["connection_tools"]
+        assert selected[0]["tool_prefix"] == "historical"
+        assert selected[1]["tool_prefix"] == "docs"
+        config = AgentConfig.model_validate({**revision.config, "connection_tools": [historical, selected[1]]})
+        child = await derive(
+            session,
+            service.runtime,
+            actor,
+            workspace,
+            execution_authority(actor, workspace),
+            config,
+            Spawn(name="worker", instructions="Use the available tools", prompt="Work"),
+        )
+    assert child.connection_tools == config.connection_tools
+    first, second = child.model_dump(mode="json")["connection_tools"]
+    assert "tool_prefix" not in first
+    assert second["tool_prefix"] == "docs"
 
 
 @pytest.mark.anyio

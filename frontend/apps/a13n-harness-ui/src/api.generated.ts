@@ -8449,6 +8449,11 @@ export interface components {
              * @enum {string}
              */
             authority?: "operator" | "user" | "none";
+            /**
+             * Tool Prefix
+             * @default true
+             */
+            tool_prefix?: string | boolean;
             /** Server Id */
             server_id: string;
             /** Name */
@@ -8458,6 +8463,8 @@ export interface components {
              * @default false
              */
             oauth?: boolean;
+            /** Default Tool Prefix */
+            default_tool_prefix: string;
         };
         /**
          * MediaProfileOverride
@@ -14223,6 +14230,11 @@ export interface components {
              * @enum {string}
              */
             authority?: "operator" | "user" | "none";
+            /**
+             * Tool Prefix
+             * @default true
+             */
+            tool_prefix?: string | boolean;
         };
         /** AcpPresetAuthRequest */
         AcpPresetAuthRequest: {

@@ -24507,6 +24507,21 @@
             "title": "Authority",
             "default": "operator"
           },
+          "tool_prefix": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "title": "Tool Prefix",
+            "default": true
+          },
           "server_id": {
             "type": "string",
             "title": "Server Id"
@@ -24519,6 +24534,10 @@
             "type": "boolean",
             "title": "Oauth",
             "default": false
+          },
+          "default_tool_prefix": {
+            "type": "string",
+            "title": "Default Tool Prefix"
           }
         },
         "additionalProperties": false,
@@ -24527,7 +24546,8 @@
           "resource_digest",
           "tools",
           "server_id",
-          "name"
+          "name",
+          "default_tool_prefix"
         ],
         "title": "McpToolSettings"
       },
@@ -40540,6 +40560,21 @@
             ],
             "title": "Authority",
             "type": "string"
+          },
+          "tool_prefix": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "default": true,
+            "title": "Tool Prefix"
           }
         },
         "required": [

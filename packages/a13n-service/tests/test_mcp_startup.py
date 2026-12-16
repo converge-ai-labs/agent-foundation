@@ -224,11 +224,13 @@ async def test_worker_startup_policy_preserves_attempt_recovery(service, scripte
 
     await runs_kit.pause_sweeps(service)
     async with remote() as failed, remote() as healthy:
-        config = {"url": failed.url + "/mcp", "tools": ["ping"]}
+        config = {"url": failed.url + "/mcp", "tools": ["ping"], "tool_prefix": False}
         if on_error is not None:
             config["on_error"] = on_error
         broken = await create(service, {"config": config})
-        ready = await create(service, {"config": {"url": healthy.url + "/mcp", "tools": ["echo"]}})
+        ready = await create(
+            service, {"config": {"url": healthy.url + "/mcp", "tools": ["echo"], "tool_prefix": False}}
+        )
         original = failed.app
         unavailable = True
         refusals = 0

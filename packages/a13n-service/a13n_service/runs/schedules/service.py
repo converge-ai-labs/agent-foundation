@@ -115,6 +115,7 @@ async def validate_invocation(
             verb="run",
             authority=authority,
             held=revision.config,
+            pin_connection_tools=False,
         )
     if payload_size(invocation.payload.model_dump(mode="json")) > runtime.settings.control.inbox_bytes:
         raise invalid("invocation.payload", "inbox_bytes_exceeded")

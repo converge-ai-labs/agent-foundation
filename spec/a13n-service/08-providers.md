@@ -121,6 +121,8 @@ Remote and internal platform MCP tool lists are read on first use in each logica
 
 **Composio.** Composio is a connector provider: a workspace configures it once as a connector provider resource, with the platform's API key as its credential. Each connector connection names one app and its actions and binds one external account through Composio's hosted setup; the connection's credential is the account reference, and Composio keeps and refreshes the app's own tokens ([04](04-resources.md#connections)).
 
+MCP and connector Connection configurations accept `tool_prefix: true` (derive from the Connection name), `false` (raw), or a `ToolPrefix` string. Connection creation and configuration updates materialize an automatic prefix in the saved configuration. Renaming without changing configuration preserves the prefix. New revisions resolve a missing prefix from a pre-existing Connection's name when they pin the selection. Projection wraps native tool selection, permissions, Apps, and task recovery: each still dispatches by the original tool name.
+
 ### MCP Apps
 
 Remote MCP discovery retains declaration `metadata`, including `_meta.ui.resourceUri` and visibility. Worker clients advertise `io.modelcontextprotocol/ui` with `text/html;profile=mcp-app`; the native projection omits tools whose UI visibility excludes `model`. Before model conversion or truncation, the worker captures an App tool's arguments, complete MCP result (`content`, `structuredContent`, `_meta`, and error status), declaration, resource URI, connection, source Agent revision and native Run/tool-call identity. It never reads HTML during execution. The [display contract](07-facts-and-delivery.md#mcp-app-originals) owns persistence and references.
