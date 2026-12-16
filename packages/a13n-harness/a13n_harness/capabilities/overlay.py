@@ -121,7 +121,7 @@ class OverlayCapability(AbstractCapability[AgentContext]):
 
 @dataclass(init=False)
 class _OverlayRunCapability(OverlayCapability):
-    def __init__(self, context: AgentContext, *, target: OverlayTarget | None) -> None:
+    def __init__(self, context: AgentContext, *, target: OverlayTarget | None = None) -> None:
         self._context = context
         self.updates_paused = False
         self._items: dict[str, OverlayItem] = {}
