@@ -1822,7 +1822,17 @@ it("repairs a failed creation preview and omits followed directories and the res
     expect(defaults).not.toHaveProperty(field);
 });
 
-it("preserves inherited project directories after applying projectless settings without editing the profile", async () => {
+it("keeps inherited Project directories after materializing a draft with remote bindings", async () => {
+  const projectDirectories = {
+    default_environment: "workspace",
+    environment_bindings: [
+      {
+        device_id: "device-build",
+        alias: "build",
+        working_directory: "/remote-project",
+      },
+    ],
+  };
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (input) => {
     const request = input as Request;
@@ -1833,17 +1843,21 @@ it("preserves inherited project directories after applying projectless settings 
           project_id: "project-one",
           name: "Example project",
           roots: ["/project-root"],
+          defaults: projectDirectories,
         },
       ]);
     }
     if (pathname.endsWith("configuration-preview")) {
       const defaults = await request.clone().json();
       if (defaults.project_id === "project-one") {
+        if (defaults.default_environment === null)
+          return json({ error: { code: "thread_environment_invalid" } }, 400);
         const response = await original(request);
         const result = await response.json();
         return json({
           configuration: {
             ...result.configuration,
+            ...projectDirectories,
             local_roots: defaults.local_roots ?? ["/project-root"],
             working_directory_mode: [
               "local_roots",
@@ -1885,6 +1899,7 @@ it("preserves inherited project directories after applying projectless settings 
   expect(screen.getByText("/project-root")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await materialize();
+  await waitFor(() => expect(send.disabled).toBe(false));
   await user.click(send);
   await waitFor(() =>
     expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
