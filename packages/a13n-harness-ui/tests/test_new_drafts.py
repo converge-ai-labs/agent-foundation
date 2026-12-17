@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from copy import copy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,6 +14,7 @@ from a13n_harness_ui.errors import AppStateError, StoreConflictError
 from a13n_harness_ui.shared_drafts import (
     DraftCommand,
     NewDraftCreate,
+    NewDraftDetail,
     NewDraftPromoteRequest,
     composer_document,
     composer_values,
@@ -26,8 +28,9 @@ from pycrdt import Map, Text
 from websockets.asyncio.client import connect
 from websockets.typing import Origin
 
+from .app_test_support import _write_configuration, asgi_app
 from .protocol_test_support import draft_document, frame_until, join_draft, listener_with_app, sync_draft
-from .test_app import _write_configuration
+from .test_device_configuration import binding, device
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -71,6 +74,84 @@ async def test_unsent_listing_excludes_hidden_app_threads(tmp_path: Path) -> Non
         (reply,) = response.json()
         assert reply["thread_id"] == visible.thread_id
         assert set(reply) == {"thread_id", "draft_id", "unsent_since"}
+
+
+async def test_new_draft_detail_keeps_explicit_nulls_and_acp_options(tmp_path: Path) -> None:
+    defaults = {
+        "project_id": None,
+        "local_roots": [str(tmp_path)],
+        "environment_bindings": [],
+        "default_environment": None,
+    }
+    acp_options = {"scope": "acp-scope", "values": {"mode": "review"}}
+    async with asgi_app(tmp_path, configuration_path=_write_configuration(tmp_path)) as (api, _):
+        created = await api.post("/api/new-drafts", json={"defaults": defaults, "acp_options": acp_options})
+        assert created.status_code == 201, created.text
+        detail = created.json()
+        route = f"/api/new-drafts/{detail['draft_id']}"
+        loaded = await api.get(route)
+        assert loaded.status_code == 200, loaded.text
+        patched = await api.patch(route, json={"expected_version": detail["config_version"], "defaults": defaults})
+        assert patched.status_code == 200, patched.text
+        for reply in (detail, loaded.json(), patched.json()):
+            assert reply.keys() == NewDraftDetail.model_fields.keys()
+            assert reply["defaults"] == defaults
+            assert reply["acp_options"] == {**acp_options, "labels": {}, "roles": {}}
+
+
+@pytest.mark.parametrize("defaults", [{"project_id": "project-main"}, {}], ids=["selected-project", "global-project"])
+async def test_new_draft_round_trip_keeps_inherited_project_directories(
+    tmp_path: Path, defaults: dict[str, str]
+) -> None:
+    configuration = _write_configuration(tmp_path)
+    devices = tmp_path / "devices"
+    devices.mkdir()
+    (devices / "build.yaml").write_text(device().model_dump_json())
+    bindings = [binding().model_dump(mode="json")]
+    project = tmp_path / "projects/main.yaml"
+    with project.open("a") as file:
+        file.write(f"defaults: {json.dumps({'environment_bindings': bindings, 'default_environment': 'workspace'})}\n")
+
+    async with asgi_app(tmp_path, configuration_path=configuration) as (api, _):
+        seed = composer_document()
+        seed.get("text", type=Text).insert(0, "Use the Project's directories")
+        created = await api.post(
+            "/api/new-drafts",
+            json={"defaults": defaults, "update_base64": base64.b64encode(seed.get_update()).decode()},
+        )
+        assert created.status_code == 201, created.text
+        detail = created.json()
+        route = f"/api/new-drafts/{detail['draft_id']}"
+        loaded = await api.get(route)
+        assert loaded.status_code == 200, loaded.text
+        patched = await api.patch(
+            route, json={"expected_version": detail["config_version"], "defaults": loaded.json()["defaults"]}
+        )
+        assert patched.status_code == 200, patched.text
+
+        expected_directories = {
+            "project_id": "project-main",
+            "working_directory_mode": "project",
+            "local_roots": [str(tmp_path / "workspace")],
+            "environment_bindings": bindings,
+            "default_environment": "workspace",
+        }
+        for reply in (detail, loaded.json(), patched.json()):
+            preview = await api.post("/api/threads/configuration-preview", json=reply["defaults"])
+            assert preview.status_code == 200, preview.text
+            effective = preview.json()["configuration"]
+            assert {key: effective[key] for key in expected_directories} == expected_directories
+            assert reply["defaults"] == defaults
+            assert reply["acp_options"] is None
+
+        promoted = await api.post(f"{route}/promote", json={"expected_version": patched.json()["config_version"]})
+        assert promoted.status_code == 201, promoted.text
+        effective = promoted.json()["thread"]["configuration"]
+        assert {key: effective[key] for key in expected_directories} == expected_directories
+
+        rejected = await api.post("/api/threads/configuration-preview", json={**defaults, "default_environment": None})
+        assert rejected.status_code == 400, rejected.text
+        assert rejected.json()["error"]["code"] == "thread_environment_invalid"
 
 
 async def test_new_draft_crud_cas_and_discard(tmp_path: Path) -> None:

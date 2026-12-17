@@ -1383,9 +1383,11 @@ def create_webui(
     async def list_new_drafts() -> tuple[NewDraftSummary, ...]:
         return await app().list_new_drafts()
 
+    # Draft defaults round-trip into requests where omission means inheritance and null can clear a choice.
     @server.post(
         "/api/new-drafts",
         response_model=NewDraftDetail,
+        response_model_exclude_unset=True,
         responses={201: {"model": NewDraftDetail, "description": "Draft created"}},
         openapi_extra=_body(NewDraftCreate),
     )
@@ -1398,11 +1400,16 @@ def create_webui(
         response.status_code = 201 if created else 200
         return detail
 
-    @server.get("/api/new-drafts/{draft_id}", response_model=NewDraftDetail)
+    @server.get("/api/new-drafts/{draft_id}", response_model=NewDraftDetail, response_model_exclude_unset=True)
     async def get_new_draft(draft_id: str) -> NewDraftDetail:
         return await app().get_new_draft(draft_id)
 
-    @server.patch("/api/new-drafts/{draft_id}", response_model=NewDraftDetail, openapi_extra=_body(NewDraftPatch))
+    @server.patch(
+        "/api/new-drafts/{draft_id}",
+        response_model=NewDraftDetail,
+        response_model_exclude_unset=True,
+        openapi_extra=_body(NewDraftPatch),
+    )
     async def update_new_draft(draft_id: str, request: Request) -> NewDraftDetail:
         patch = await _document(request, NewDraftPatch)
         try:
