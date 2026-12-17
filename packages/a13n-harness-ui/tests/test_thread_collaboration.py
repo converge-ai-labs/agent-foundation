@@ -120,16 +120,19 @@ async def test_create_selects_project_defaults_without_copying_source_tools(
         assert (await app.list_threads()).total == 2
 
 
-@pytest.mark.parametrize("model_id", ["", "x" * 129])
-async def test_invalid_model_override_has_no_creation_or_admission_effect(tmp_path: Path, model_id: str) -> None:
+async def test_invalid_model_or_empty_message_has_no_creation_or_admission_effect(tmp_path: Path) -> None:
     root = configuration(tmp_path)
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root) as app:
         source = await app.create_thread()
         target = await app.create_thread()
         capability = ThreadCollaborationCapability(controller=controller(app), source_thread_id=source.thread_id)
         ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=source.thread_id))
-        created = await capability.create_thread(ctx, prompt="Work", model=model_id)
-        assert created["ok"] is False and created["error"]["code"] == "creation_model_not_allowed"
+        for model_id in ("", "x" * 129):
+            created = await capability.create_thread(ctx, prompt="Work", model=model_id)
+            assert created["ok"] is False and created["error"]["code"] == "creation_model_not_allowed"
+            assert (await app.list_threads()).total == 2
+        result = await capability.send_thread_message(ctx, target.thread_id, " ")
+        assert result["error"]["code"] == "thread_message_empty"
         assert (await app.list_threads()).total == 2
         assert await app._root_runs.active(target.thread_id) is None
 
@@ -641,19 +644,6 @@ async def test_follow_up_input_preserves_attribution_through_execution_and_histo
         }
         assert body.metadata.display is True
         assert any(part.text == "Applied the feedback" for part in parts)
-
-
-async def test_hidden_context_does_not_admit_empty_cross_thread_input(tmp_path: Path) -> None:
-    root = configuration(tmp_path)
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root) as app:
-        source = await app.create_thread()
-        target = await app.create_thread()
-        capability = ThreadCollaborationCapability(controller=controller(app), source_thread_id=source.thread_id)
-        result = await capability.send_thread_message(
-            SimpleNamespace(deps=SimpleNamespace(thread_id=source.thread_id)), target.thread_id, " "
-        )
-        assert result["error"]["code"] == "thread_message_empty"
-        assert await app._root_runs.active(target.thread_id) is None
 
 
 async def test_create_thread_enforces_agent_creation_policy_and_filters_list_agents(tmp_path: Path) -> None:

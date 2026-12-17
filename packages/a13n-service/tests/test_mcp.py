@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import Any, get_args
 
 import pytest
-from a13n_service.api_tools import api_tools, tool_name
+from a13n_service.api_tools import tool_name
 from a13n_service.app import build_app
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.audit import AuditEventRow
@@ -23,6 +23,7 @@ from a13n_service.tenancy.requests import Actor
 from fastapi import APIRouter, Request, Response
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.tools import Tool
 from sqlalchemy import select
 
 from .mcp_support import HEADERS, MCP, call, client, key, rpc
@@ -309,12 +310,12 @@ def test_operations_take_route_names_and_a_duplicate_fails_assembly(service_app)
         build_app(replace(distribution, routers=(*distribution.routers, router)), role="control", settings=settings)
 
 
-def test_worker_has_no_mcp_and_unmarked_routes_are_absent() -> None:
-    settings = Settings()
-    worker = build_app(role="worker", settings=settings)
+def test_worker_has_no_api_routes() -> None:
+    worker = build_app(role="worker", settings=Settings())
     assert not any(route.path.startswith("/api/v1") for route in worker.routes)
-    app = build_app(role="control", settings=settings)
-    schema = app.openapi()
+
+
+def assert_mcp_schema_and_tools(schema: dict[str, Any], tools: list[Tool]) -> None:
     selected = {
         (path, method) for path, item in schema["paths"].items() for method, op in item.items() if op.get("x-a13n-mcp")
     }
@@ -405,9 +406,6 @@ def test_worker_has_no_mcp_and_unmarked_routes_are_absent() -> None:
     assert monitoring
     assert monitoring.isdisjoint(selected)
     assert all(schema["paths"][path][method].get("x-a13n-mcp") is None for path, method in monitoring)
-    tools = api_tools(
-        app, schema, settings.server.public_origin, [route for router in OSS.routers for route in router.routes]
-    )
     assert len(tools) == len(selected) == len({tool.name for tool in tools})
     assert all(schema["paths"][path][method].get(MCP_EFFECT) in {"read", "write"} for path, method in selected)
     assert all(len(tool.name) <= 64 for tool in tools)

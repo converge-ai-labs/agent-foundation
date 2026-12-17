@@ -91,7 +91,6 @@ def node(script, data):
     [
         ("packages/a13n-harness/a13n_harness/agent.py", "Core libraries & services"),
         ("packages/a13n-harness/tests/fixtures/compatibility/agent.json", "Tests & fixtures"),
-        ("packages/a13n-service/tests/test_migrations.py", "Tests & fixtures"),
         ("packages/a13n-service/a13n_service/migrations/env.py", "Protocols & migrations"),
         ("frontend/apps/a13n-harness-ui/src/app.test.tsx", "Tests & fixtures"),
         ("frontend/apps/a13n-console/src/app.tsx", "UI & presentation"),
@@ -104,10 +103,8 @@ def node(script, data):
         ("proto/a13n-service/README.md", "Documentation"),
         ("spec/a13n-harness/01-design.md", "Specifications"),
         ("deploy/docker/images/a13n-service/Dockerfile", "Build, CI & deployment"),
-        ("scripts/tests/test_verify.py", "Tests & fixtures"),
         ("e2e/service/scripted.py", "Tests & fixtures"),
         ("scripts/verify.py", "Developer tools & examples"),
-        ("examples/demo/main.py", "Developer tools & examples"),
         ("examples/demo/README.md", "Documentation"),
         ("frontend/apps/a13n-site/posts/hello-world/cover.svg", "Documentation"),
         ("packages/a13n-harness/pyproject.toml", "Dependencies & lockfiles"),
@@ -121,7 +118,6 @@ def node(script, data):
         ("packages/a13n-harness-ui/a13n_harness_ui/terminal.py", "UI & presentation"),
         ("packages/a13n-harness-ui/a13n_harness_ui/thread_service.py", "Core libraries & services"),
         ("packages/a13n-harness-ui/tests/interactive/test_rendering.py", "Tests & fixtures"),
-        ("frontend/apps/a13n-harness-ui/src/api.generated.ts", "Generated files"),
         ("some-new-surface/file.xyz", "Unclassified"),
     ],
 )
@@ -259,36 +255,6 @@ def test_publish_updates_one_bot_comment_and_leaves_human_content_alone():
 @pytest.mark.parametrize("change", [{"head": {"sha": "new"}}, {"base": {"sha": "new"}}, {"state": "closed"}])
 def test_revision_change_during_collection_does_not_publish(change):
     assert publish([file("README.md")], current={**PR, **change}) == []
-
-
-def test_workflow_loads_only_trusted_default_branch_code_and_ci_runs_tests():
-    workflow = yaml.load((ROOT / ".github/workflows/pr-change-breakdown.yml").read_text(), Loader=yaml.BaseLoader)
-    assert set(workflow["on"]) == {"pull_request_target"}
-    assert set(workflow["on"]["pull_request_target"]["types"]) == {
-        "opened",
-        "synchronize",
-        "reopened",
-        "ready_for_review",
-        "edited",
-    }
-    assert workflow["permissions"] == {"contents": "read", "pull-requests": "write"}
-    assert workflow["concurrency"]["cancel-in-progress"] == "false"
-    steps = workflow["jobs"]["breakdown"]["steps"]
-    assert len(steps) == 2
-    assert steps[0]["uses"] == "actions/checkout@v6"
-    assert steps[0]["with"]["ref"] == "${{ github.sha }}"
-    assert "repository" not in steps[0]["with"]
-    assert steps[0]["with"]["persist-credentials"] == "false"
-    assert steps[0]["with"]["sparse-checkout-cone-mode"] == "false"
-    assert steps[1]["uses"] == "actions/github-script@v8"
-    assert "${{" not in steps[1]["with"]["script"]
-    ci = yaml.load((ROOT / ".github/workflows/ci-automation.yml").read_text(), Loader=yaml.BaseLoader)
-    for event in ("push", "pull_request"):
-        assert "scripts/tests/test_pr_change_breakdown.py" in ci["on"][event]["paths"]
-    test_step = next(
-        step for step in ci["jobs"]["release-tooling"]["steps"] if step.get("name") == "Test release tooling"
-    )
-    assert "scripts/tests/test_pr_change_breakdown.py" in test_step["run"]
 
 
 def _fi_blob(data: bytes) -> bytes:

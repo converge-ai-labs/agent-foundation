@@ -124,12 +124,13 @@ async def test_heartbeat_is_coalesced_text_is_visible_and_pause_still_allows_cha
         assert len((await bot.snapshot()).messages) == 5
 
 
-@pytest.mark.parametrize("state", ["dispatching", "admitted"])
-async def test_pending_limit_includes_active_inputs_and_allows_idempotent_retry(tmp_path: Path, state) -> None:
+async def test_pending_limit_includes_active_inputs_and_allows_idempotent_retry(tmp_path: Path) -> None:
     async with open_local_store(_settings(tmp_path / "data").storage) as store:
         repository = store.bot
         active = await repository.retain(
-            BotInput(input_id="active", source="user", text="In progress", created_at=datetime.now(UTC), state=state)
+            BotInput(
+                input_id="active", source="user", text="In progress", created_at=datetime.now(UTC), state="dispatching"
+            )
         )
         for index in range(15):
             await repository.retain(
@@ -138,11 +139,14 @@ async def test_pending_limit_includes_active_inputs_and_allows_idempotent_retry(
                 )
             )
         overflow = BotInput(input_id="overflow", source="user", text="One more", created_at=datetime.now(UTC))
-        with pytest.raises(HarnessUiError) as error:
-            await repository.retain(overflow)
-        assert error.value.code == "bot_input_full"
-        assert await repository.retain(active) == active
-        assert len(await repository.inputs(pending_only=True)) == 16
+        for state in ("dispatching", "admitted"):
+            active = active.model_copy(update={"state": state})
+            await repository.save_input(active)
+            with pytest.raises(HarnessUiError) as error:
+                await repository.retain(overflow)
+            assert error.value.code == "bot_input_full"
+            assert await repository.retain(active) == active
+            assert len(await repository.inputs(pending_only=True)) == 16
         await repository.save_input(active.model_copy(update={"state": "completed"}))
         assert await repository.retain(overflow) == overflow
         assert len(await repository.inputs(pending_only=True)) == 16

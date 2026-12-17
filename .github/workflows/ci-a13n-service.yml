@@ -18,7 +18,11 @@ on:
       - "docs/a13n-service/**"
       - "frontend/apps/a13n-console/**"
       - "frontend/packages/a13n-ui/**"
+      - "frontend/package.json"
       - "frontend/pnpm-lock.yaml"
+      - "frontend/pnpm-workspace.yaml"
+      - "frontend/tsconfig.base.json"
+      - "frontend/patches/**"
       - "packages/a13n-logging/**"
       - "pyproject.toml"
       - "Makefile"
@@ -60,6 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      packaging: ${{ github.event_name != 'pull_request' || steps.filter.outputs.packaging == 'true' || steps.console.outputs.shipped == 'true' }}
       browser_native: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.browser_native == 'true' }}
     steps:
       - name: Checkout
@@ -68,8 +73,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Bundled documentation and package README/license text retain the checks
-      # job (wheel builds and documentation search) without database-backed tests.
       - name: Classify Service inputs
         id: filter
         if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -92,7 +95,11 @@ jobs:
               - 'docs/a13n-service/**'
               - 'frontend/apps/a13n-console/**'
               - 'frontend/packages/a13n-ui/**'
+              - 'frontend/package.json'
               - 'frontend/pnpm-lock.yaml'
+              - 'frontend/pnpm-workspace.yaml'
+              - 'frontend/tsconfig.base.json'
+              - 'frontend/patches/**'
               - 'packages/a13n-logging/**'
               - 'pyproject.toml'
               - 'Makefile'
@@ -182,6 +189,45 @@ jobs:
               - 'packages/a13n-stream-protocol/pyproject.toml'
               - 'packages/a13n-stream-protocol/*.py'
               - 'packages/a13n-stream-protocol/a13n_stream_protocol/**'
+            packaging:
+              - '.github/workflows/ci-a13n-service.yml'
+              - '.github/workflows/release-a13n-service.yml'
+              - 'Makefile'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'packages/a13n-logging/pyproject.toml'
+              - 'packages/a13n-logging/README.md'
+              - 'packages/a13n-logging/LICENSE'
+              - 'packages/a13n-service/pyproject.toml'
+              - 'packages/a13n-service/*.py'
+              - 'packages/a13n-service/README.md'
+              - 'packages/a13n-service/LICENSE'
+              - 'packages/a13n-service/a13n_service/builtin_skills/**'
+              - 'packages/a13n-service/a13n_service/console_sdk.py'
+              - 'packages/a13n-service/a13n_service/documentation.py'
+              - 'docs/a13n-service/**'
+              - 'scripts/export-a13n-service-openapi.py'
+              - 'frontend/package.json'
+              - 'frontend/pnpm-lock.yaml'
+              - 'frontend/pnpm-workspace.yaml'
+              - 'frontend/tsconfig.base.json'
+              - 'frontend/patches/**'
+
+      - name: Detect shipped Console inputs
+        id: console
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          predicate-quantifier: every
+          filters: |
+            shipped:
+              - 'frontend/{apps/a13n-console,packages/a13n-ui}/**'
+              - '!**/tests/**'
+              - '!**/*.test.*'
+              - '!**/*.spec.*'
+              - '!**/vitest.config.*'
+              - '!**/test-durations.json'
+              - '!**/*.md'
 
       - name: Build validation matrix
         id: matrix
@@ -450,13 +496,13 @@ jobs:
           retention-days: 7
 
       - name: Set up pnpm
-        if: matrix.task.name == 'checks'
+        if: matrix.task.name == 'checks' && needs.changes.outputs.packaging == 'true'
         uses: pnpm/action-setup@v4
         with:
           package_json_file: frontend/package.json
 
       - name: Set up Node.js
-        if: matrix.task.name == 'checks'
+        if: matrix.task.name == 'checks' && needs.changes.outputs.packaging == 'true'
         uses: actions/setup-node@v6
         with:
           node-version: "24"
@@ -464,7 +510,7 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
 
       - name: Build a13n Service Python distributions
-        if: matrix.task.name == 'checks'
+        if: matrix.task.name == 'checks' && needs.changes.outputs.packaging == 'true'
         env:
           UV_NO_SYNC: "true"
         run: |

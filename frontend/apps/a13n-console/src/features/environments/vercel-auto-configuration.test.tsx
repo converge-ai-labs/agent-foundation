@@ -48,7 +48,7 @@ function Editor({ initial = {} }: { initial?: Record<string, unknown> }) {
 }
 const configuration = () =>
   JSON.parse(screen.getByTestId("config").textContent ?? "{}");
-it("one desktop toggle enables direct target preparation and human control", async () => {
+it("toggles managed desktop preparation and switches the active Envd transport", async () => {
   render(<Editor />);
   const user = userEvent.setup();
   await user.click(screen.getByRole("switch", { name: "Desktop environment" }));
@@ -62,60 +62,6 @@ it("one desktop toggle enables direct target preparation and human control", asy
   expect(
     screen.getByText(/installed directly on each persistent Vercel sandbox/),
   ).toBeTruthy();
-});
-it("retains a custom snapshot and resource choices when enabling desktop", async () => {
-  render(
-    <Editor initial={{ snapshot: "custom", request_timeout_seconds: 80 }} />,
-  );
-  await userEvent
-    .setup()
-    .click(screen.getByRole("switch", { name: "Desktop environment" }));
-  expect(configuration()).toMatchObject({
-    snapshot: "custom",
-    request_timeout_seconds: 80,
-    desktop: true,
-  });
-});
-it("preserves the custom draft when switching between automatic and custom", async () => {
-  render(<Editor initial={{ desktop: true, snapshot: "im-custom" }} />);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Automatic Envd" }));
-  expect(configuration().snapshot).toBe("auto");
-  await user.click(screen.getByRole("button", { name: "Custom snapshot" }));
-  expect(configuration().snapshot).toBe("im-custom");
-});
-
-it("switching desktop off restores the native configuration", async () => {
-  render(
-    <Editor
-      initial={{
-        desktop: true,
-        execution: "envd_http",
-        snapshot: "auto",
-        desktop_assistance: true,
-        envd_management: "managed",
-      }}
-    />,
-  );
-  await userEvent
-    .setup()
-    .click(screen.getByRole("switch", { name: "Desktop environment" }));
-  expect(configuration()).toMatchObject({
-    desktop: false,
-    snapshot: null,
-    execution: "native",
-    desktop_assistance: false,
-    envd_management: "preinstalled",
-  });
-});
-
-it("lets a managed desktop select outbound WebSocket", async () => {
-  render(
-    <Editor
-      initial={{ desktop: true, execution: "envd_http", snapshot: "auto" }}
-    />,
-  );
-  const user = userEvent.setup();
   await user.click(
     screen.getByRole("combobox", { name: "Execution connection" }),
   );
@@ -124,6 +70,33 @@ it("lets a managed desktop select outbound WebSocket", async () => {
     execution: "envd_ws",
     desktop: true,
     snapshot: "auto",
+  });
+  await user.click(screen.getByRole("switch", { name: "Desktop environment" }));
+  expect(configuration()).toMatchObject({
+    desktop: false,
+    snapshot: null,
+    execution: "native",
+    desktop_assistance: false,
+    envd_management: "preinstalled",
+  });
+});
+it("retains a custom snapshot and resource choices when enabling desktop", async () => {
+  render(
+    <Editor initial={{ snapshot: "custom", request_timeout_seconds: 80 }} />,
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("switch", { name: "Desktop environment" }));
+  expect(configuration()).toMatchObject({
+    snapshot: "custom",
+    request_timeout_seconds: 80,
+    desktop: true,
+  });
+  await user.click(screen.getByRole("button", { name: "Automatic Envd" }));
+  expect(configuration().snapshot).toBe("auto");
+  await user.click(screen.getByRole("button", { name: "Custom snapshot" }));
+  expect(configuration()).toMatchObject({
+    snapshot: "custom",
+    request_timeout_seconds: 80,
   });
 });
 
@@ -155,7 +128,7 @@ it("selects direct headless preparation without enabling desktop and preserves s
   expect(configuration().envd_management).toBe("preinstalled");
 });
 
-it("round-trips authored snapshot startup through automatic preparation", async () => {
+it("preserves authored startup across automatic preparation and Native transport", async () => {
   const startup = ["/opt/team/start-envd", "--background"];
   render(
     <Editor
@@ -176,6 +149,22 @@ it("round-trips authored snapshot startup through automatic preparation", async 
   expect(configuration().startup_command).toBeUndefined();
   await user.click(screen.getByRole("button", { name: "Custom snapshot" }));
   expect(configuration()).toMatchObject({
+    snapshot: "snap-team",
+    envd_management: "preinstalled",
+    startup_command: startup,
+  });
+  await user.click(
+    screen.getByRole("combobox", { name: "Execution connection" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "Native" }));
+  expect(configuration().snapshot).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Snapshot" })).toBeNull();
+  expect(configuration().startup_command).toBeUndefined();
+  screen.getByRole("combobox", { name: "Execution connection" }).focus();
+  await user.keyboard("{ArrowDown}");
+  await user.click(await screen.findByRole("option", { name: "Envd HTTP" }));
+  expect(configuration()).toMatchObject({
+    execution: "envd_http",
     snapshot: "snap-team",
     envd_management: "preinstalled",
     startup_command: startup,
@@ -228,37 +217,6 @@ it("restores a saved custom snapshot and authored startup after toggling desktop
   await user.click(screen.getByRole("switch", { name: "Desktop environment" }));
   expect(configuration()).toMatchObject({
     desktop: true,
-    execution: "envd_http",
-    snapshot: "snap-team",
-    envd_management: "preinstalled",
-    startup_command: startup,
-  });
-});
-
-it("restores authored startup when switching from Native back to Envd", async () => {
-  const startup = ["/opt/team/start-envd", "--background"];
-  render(
-    <Editor
-      initial={{
-        execution: "envd_http",
-        snapshot: "snap-team",
-        envd_management: "preinstalled",
-        startup_command: startup,
-      }}
-    />,
-  );
-  const user = userEvent.setup();
-  await user.click(
-    screen.getByRole("combobox", { name: "Execution connection" }),
-  );
-  await user.click(await screen.findByRole("option", { name: "Native" }));
-  expect(configuration().snapshot).toBeNull();
-  expect(screen.queryByRole("textbox", { name: "Snapshot" })).toBeNull();
-  expect(configuration().startup_command).toBeUndefined();
-  screen.getByRole("combobox", { name: "Execution connection" }).focus();
-  await user.keyboard("{ArrowDown}");
-  await user.click(await screen.findByRole("option", { name: "Envd HTTP" }));
-  expect(configuration()).toMatchObject({
     execution: "envd_http",
     snapshot: "snap-team",
     envd_management: "preinstalled",

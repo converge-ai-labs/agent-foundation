@@ -36,7 +36,6 @@ on:
       - "packages/a13n-stream-protocol/pyproject.toml"
       - "packages/a13n-harness-ui/pyproject.toml"
       - "packages/a13n-service/*"
-      - "docs/a13n-service/**"
       - "packages/a13n-service/a13n_service/**"
       - "packages/a13n-logging/*"
       - "packages/a13n-logging/a13n_logging/**"
@@ -68,6 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       images: ${{ steps.matrix.outputs.images }}
+      sandbox_binaries: ${{ steps.matrix.outputs.sandbox_binaries }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -77,6 +77,7 @@ jobs:
 
       - name: Classify image inputs
         id: filter
+        if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@v3
         with:
           filters: |
@@ -95,7 +96,6 @@ jobs:
               - 'packages/a13n-stream-protocol/pyproject.toml'
               - 'packages/a13n-harness-ui/pyproject.toml'
               - 'packages/a13n-service/*'
-              - 'docs/a13n-service/**'
               - 'packages/a13n-service/a13n_service/**'
               - 'packages/a13n-logging/*'
               - 'packages/a13n-logging/a13n_logging/**'
@@ -139,6 +139,17 @@ jobs:
               - 'deploy/docker/images/sandbox/**'
               - 'packages/a13n-service/a13n_service/providers/environment/desktop_guest.py'
               - 'LICENSE'
+            arm64:
+              - 'deploy/docker/**'
+              - '.dockerignore'
+              - '.github/workflows/ci-containers.yml'
+              - '.github/workflows/sandbox-binary.yml'
+              - '.github/workflows/browser-image.yml'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'crates/a13n-envd/Cargo.toml'
+              - 'crates/a13n-envd/build.rs'
+              - 'crates/a13n-envd/build_support/**'
 
       - name: Build image matrix
         id: matrix
@@ -146,13 +157,19 @@ jobs:
           A13N_SERVICE_CHANGED: ${{ steps.filter.outputs.service }}
           SANDBOX_CHANGED: ${{ steps.filter.outputs.sandbox }}
           BROWSER_CHANGED: ${{ steps.filter.outputs.browser }}
+          ARM64_CHANGED: ${{ steps.filter.outputs.arm64 }}
         run: |
           python - <<'PY'
           import json
           import os
 
+          dispatch = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+          platforms = {"amd64": "ubuntu-24.04"}
+          if dispatch or os.environ["ARM64_CHANGED"] == "true":
+              platforms["arm64"] = "ubuntu-24.04-arm"
+
           images = []
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" or os.environ["A13N_SERVICE_CHANGED"] == "true":
+          if dispatch or os.environ["A13N_SERVICE_CHANGED"] == "true":
               images.append({
                   "name": "a13n-service",
                   "runner": "ubuntu-latest",
@@ -163,8 +180,8 @@ jobs:
                   # The single-host stack's first run: Console, first administrator, sign-in and its generated key.
                   "smoke_target": "compose-smoke",
               })
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" or os.environ["BROWSER_CHANGED"] == "true":
-              for arch, runner in (("amd64", "ubuntu-24.04"), ("arm64", "ubuntu-24.04-arm")):
+          if dispatch or os.environ["BROWSER_CHANGED"] == "true":
+              for arch, runner in platforms.items():
                   images.append({
                       "name": f"a13n-browser-{arch}",
                       "runner": runner,
@@ -173,8 +190,8 @@ jobs:
                       "cache_scope": f"ci-browser-{arch}",
                       "check_target": "image-check-browser",
                   })
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" or os.environ["SANDBOX_CHANGED"] == "true":
-              for arch, runner in (("amd64", "ubuntu-24.04"), ("arm64", "ubuntu-24.04-arm")):
+          if dispatch or os.environ["SANDBOX_CHANGED"] == "true":
+              for arch, runner in platforms.items():
                   for variant in ("standard", "slim", "desktop"):
                       envd_variant = "default" if variant == "desktop" else "slim"
                       suffix = "" if variant == "standard" else f"-{variant}"
@@ -189,23 +206,24 @@ jobs:
                           "cache_scope": f"ci-sandbox-{variant}-{arch}",
                           "check_target": f"image-check-sandbox{suffix}",
                       })
+          sandbox_binaries = {
+              (image["envd_variant"], image["arch"]): {
+                  "variant": image["envd_variant"], "arch": image["arch"], "runner": image["runner"],
+              }
+              for image in images if "envd_variant" in image
+          }
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"images={json.dumps(images, separators=(',', ':'))}\n")
+              print(f"images={json.dumps(images, separators=(',', ':'))}", file=output)
+              print(f"sandbox_binaries={json.dumps(list(sandbox_binaries.values()), separators=(',', ':'))}", file=output)
           PY
 
   sandbox-binaries:
     needs: changes
-    if: contains(needs.changes.outputs.images, 'a13n-sandbox-')
+    if: needs.changes.outputs.sandbox_binaries != '[]'
     strategy:
       fail-fast: false
       matrix:
-        variant: [slim, default]
-        arch: [amd64, arm64]
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        include: ${{ fromJSON(needs.changes.outputs.sandbox_binaries) }}
     uses: ./.github/workflows/sandbox-binary.yml
     with:
       variant: ${{ matrix.variant }}

@@ -16,7 +16,7 @@ Consider runtime, recovery, operational, and maintenance costs. Support performa
 
 ## Test coverage and runtime
 
-Test each behavior at the cheapest layer that can expose its regression. Keep real integrations where correctness depends on a transport, process, platform, or persistent store.
+Test each behavior at the cheapest layer that can expose its regression. Judge coverage across the repository: retain a higher-layer case when a real transport, process, platform, or store exposes a failure the cheaper layer cannot. Validate declarative workflows and configuration with linters, schemas, and contract exports; reserve tests for executable behavior and material failure propagation.
 
 | Surface                              | Behavior to protect                                                                                      | Integration to retain                                                                                                                                     |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |

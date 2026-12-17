@@ -398,25 +398,31 @@ async def test_catalog_pricing_revision_backfills_existing_models_and_validates_
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("waiting", [False, True])
-async def test_ordered_browser_migration_retains_legacy_thread_and_run(service, scripted_model, runs_kit, waiting):
+async def test_ordered_browser_migration_retains_legacy_waiting_and_completed_runs(service, scripted_model, runs_kit):
     from .test_browsers import setup
 
     _, browser = await setup(service, runs_kit)
-    agent = await runs_kit.create_agent(service, scripted_model, user_questions=waiting)
-    submitted = await runs_kit.start_thread(service, agent, "Keep legacy browser")
-    run_id = submitted["run"]["id"]
-    thread_id = submitted["thread"]["id"]
-    if waiting:
-        scripted_model.call("ask_user_question", {"questions": [runs_kit.QUESTION]}, call_id="call_question")
-    else:
-        scripted_model.say("Done")
-    await (await runs_kit.attempt(service))
+    model = await runs_kit.create_model(service, scripted_model)
+    subjects = {}
+    for waiting in (False, True):
+        agent = await runs_kit.add_agent(service, f"legacy {waiting}", model, user_questions=waiting)
+        submitted = await runs_kit.start_thread(service, agent, "Keep legacy browser")
+        run_id = submitted["run"]["id"]
+        thread_id = submitted["thread"]["id"]
+        if waiting:
+            scripted_model.call("ask_user_question", {"questions": [runs_kit.QUESTION]}, call_id="call_question")
+        else:
+            scripted_model.say("Done")
+        await (await runs_kit.attempt(service))
+        subjects["waiting" if waiting else "completed"] = (run_id, thread_id)
     database = service.runtime.settings.database
     with migration_connection(database, OSS) as config:
         command.downgrade(config, "b684f589e53b")
         connection = config.attributes["connection"]
-        params = {"workspace": browser["workspace_id"], "thread": thread_id, "browser": browser["id"], "run": run_id}
+        params = [
+            {"workspace": browser["workspace_id"], "thread": thread_id, "browser": browser["id"], "run": run_id}
+            for run_id, thread_id in subjects.values()
+        ]
         connection.execute(
             text(
                 "INSERT INTO thread_browsers (workspace_id, thread_id, browser_id, tab_access, preparation) "
@@ -437,17 +443,21 @@ async def test_ordered_browser_migration_retains_legacy_thread_and_run(service, 
         connection.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
         connection.execute(text("ALTER TABLE runs ENABLE TRIGGER guard_run"))
         connection.commit()
-    snapshot = f"SELECT browser_binding::text, version::text, updated_at::text FROM runs WHERE id='{run_id}'"
-    before = rows(database, snapshot)
+    snapshots = {
+        status: f"SELECT browser_binding::text, version::text, updated_at::text FROM runs WHERE id='{run_id}'"
+        for status, (run_id, _) in subjects.items()
+    }
+    before = {status: rows(database, query) for status, query in snapshots.items()}
     upgrade(database, OSS)
-    assert rows(database, snapshot) == before
-    assert rows(database, f"SELECT position::text FROM thread_browsers WHERE thread_id='{thread_id}'") == [("0",)]
-    result = await runs_kit.get_run(service, run_id)
-    assert result["status"] == ("waiting" if waiting else "completed")
+    assert {status: rows(database, query) for status, query in snapshots.items()} == before
     expected = {"browser_id": browser["id"], "tab_access": "global", "preparation": "first_use"}
-    assert result["browser_bindings"] == [expected] and result["browser_binding"] == expected
-    thread = await service.client.get(f"{service.api}/threads/{thread_id}/browsers")
-    assert thread.json() == {"items": [expected]}
+    for status, (run_id, thread_id) in subjects.items():
+        assert rows(database, f"SELECT position::text FROM thread_browsers WHERE thread_id='{thread_id}'") == [("0",)]
+        result = await runs_kit.get_run(service, run_id)
+        assert result["status"] == status
+        assert result["browser_bindings"] == [expected] and result["browser_binding"] == expected
+        thread = await service.client.get(f"{service.api}/threads/{thread_id}/browsers")
+        assert thread.json() == {"items": [expected]}
 
 
 @pytest.mark.anyio

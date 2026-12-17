@@ -1813,36 +1813,31 @@ it("restores the native account login across navigation and respects completed c
   expect(screen.queryByText("Login: cancelled")).toBeNull();
 });
 
-it.each([
-  ["kind: agent\ncapabilities: null\n", /Fix the tool and subagent lists/],
-])(
-  "keeps incomplete advanced YAML repairable: %s",
-  async (content, message) => {
-    window.history.replaceState(
-      null,
-      "",
-      "/settings/source?path=agents%2Fassistant.yaml",
-    );
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((request: Request) =>
-        Promise.resolve(
-          decodeURIComponent(new URL(request.url).pathname) ===
-            "/api/configuration/sources/agents/assistant.yaml"
-            ? json({ ...source, content })
-            : fixture(request),
-        ),
+it("keeps incomplete advanced YAML repairable", async () => {
+  window.history.replaceState(
+    null,
+    "",
+    "/settings/source?path=agents%2Fassistant.yaml",
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((request: Request) =>
+      Promise.resolve(
+        decodeURIComponent(new URL(request.url).pathname) ===
+          "/api/configuration/sources/agents/assistant.yaml"
+          ? json({ ...source, content: "kind: agent\ncapabilities: null\n" })
+          : fixture(request),
       ),
-    );
-    render(<BrowserApp />);
-    await screen.findByText(message);
-    fireEvent.click(screen.getByRole("tab", { name: "YAML" }));
-    expect(
-      screen.getByRole("tab", { name: "YAML", selected: true }),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Check settings" })).toBeTruthy();
-  },
-);
+    ),
+  );
+  render(<BrowserApp />);
+  await screen.findByText(/Fix the tool and subagent lists/);
+  fireEvent.click(screen.getByRole("tab", { name: "YAML" }));
+  expect(
+    screen.getByRole("tab", { name: "YAML", selected: true }),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Check settings" })).toBeTruthy();
+});
 
 it("adds a configurable capability to the chosen agent and preserves unrelated configuration on save", async () => {
   window.history.replaceState(null, "", "/settings/agents");

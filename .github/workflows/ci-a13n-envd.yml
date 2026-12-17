@@ -14,7 +14,7 @@ on:
       - "Makefile"
       - "conftest.py"
       - "crates/a13n-envd/**"
-      - "dev/fixtures/linux-desktop/**"
+      - "dev/fixtures/*desktop/**"
       - "packages/a13n-harness/tests/test_accessibility_linux_native.py"
       - "packages/a13n-envd-client/**"
       - "packages/a13n-harness/a13n_harness/providers/environment/eip/**"
@@ -53,7 +53,7 @@ on:
       - "Makefile"
       - "conftest.py"
       - "crates/a13n-envd/**"
-      - "dev/fixtures/linux-desktop/**"
+      - "dev/fixtures/*desktop/**"
       - "packages/a13n-harness/tests/test_accessibility_linux_native.py"
       - "packages/a13n-envd-client/**"
       - "packages/a13n-harness/a13n_harness/providers/environment/eip/**"
@@ -91,7 +91,8 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # A client-only push must not cancel the preceding daemon and release-size jobs.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_id) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -100,10 +101,10 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     outputs:
-      client: ${{ steps.filter.outputs.client }}
-      daemon: ${{ steps.filter.outputs.daemon }}
-      protocol: ${{ steps.filter.outputs.protocol }}
-      size: ${{ steps.filter.outputs.size }}
+      client: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.client == 'true' }}
+      daemon: ${{ steps.matrix.outputs.daemon }}
+      protocol: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.protocol == 'true' }}
+      size: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.size == 'true' || (github.event_name == 'push' && steps.filter.outputs.size-source == 'true') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -124,7 +125,7 @@ jobs:
               - 'conftest.py'
               - '.github/workflows/release-a13n-envd.yml'
               - 'crates/a13n-envd/**'
-              - 'dev/fixtures/linux-desktop/**'
+              - 'dev/fixtures/*desktop/**'
               - 'packages/a13n-harness/tests/test_accessibility_linux_native.py'
               - 'spec/a13n-envd/01-daemon-lifecycle-and-configuration.md'
               - 'spec/a13n-envd/05-command-and-process-execution.md'
@@ -134,6 +135,33 @@ jobs:
               - 'Cargo.lock'
               - 'pyproject.toml'
               - 'uv.lock'
+            desktop:
+              - '.github/workflows/ci-a13n-envd.yml'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'crates/a13n-envd/Cargo.toml'
+              - 'crates/a13n-envd/src/computer.rs'
+              - 'crates/a13n-envd/src/computer/**'
+              - 'crates/a13n-envd/src/daemon/{computer,accessibility}.rs'
+              - 'crates/a13n-envd/src/accessibility*'
+              - 'crates/a13n-envd/src/{config,daemon,main,variant}.rs'
+              - 'crates/a13n-envd/src/eip/**'
+              - 'crates/a13n-envd/protocol/**'
+              - 'proto/a13n-envd/eip/**'
+              - 'dev/fixtures/*desktop/**'
+              - 'packages/a13n-harness/tests/test_accessibility_linux_native.py'
+            vm:
+              - '.github/workflows/ci-a13n-envd.yml'
+              - '.github/actions/cache-ci-microsandbox/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'crates/a13n-envd/Cargo.toml'
+              - 'crates/a13n-envd/build.rs'
+              - 'crates/a13n-envd/build_support/**'
+              - 'crates/a13n-envd/src/variant.rs'
+              - 'crates/a13n-envd/src/vm/**'
+              - 'crates/a13n-envd/src/execution.rs'
+              - 'crates/a13n-envd/src/execution/**'
             size:
               - '.github/workflows/ci-a13n-envd.yml'
               - '.github/workflows/ci-envd-size-build.yml'
@@ -142,10 +170,11 @@ jobs:
               - 'scripts/envd_size.py'
               - 'Cargo.toml'
               - 'Cargo.lock'
-              # Release binary build inputs only; tests, docs, Python locks, and the Swift launcher do not affect binary size.
               - 'crates/a13n-envd/Cargo.toml'
               - 'crates/a13n-envd/build.rs'
               - 'crates/a13n-envd/build_support/**'
+            # Ordinary source changes check release size after merge.
+            size-source:
               - 'crates/a13n-envd/src/**'
               - 'crates/a13n-envd/protocol/**'
               - 'proto/a13n-envd/eip/**'
@@ -175,7 +204,7 @@ jobs:
               - 'crates/a13n-envd/src/**'
               - 'crates/a13n-envd/protocol/**'
               - 'crates/a13n-envd/tests/**'
-              - 'dev/fixtures/linux-desktop/**'
+              - 'dev/fixtures/*desktop/**'
               - 'packages/a13n-harness/tests/test_accessibility_linux_native.py'
               - 'packages/a13n-envd-client/**'
               - 'packages/a13n-harness/a13n_harness/providers/environment/eip/**'
@@ -199,13 +228,66 @@ jobs:
               - 'pyproject.toml'
               - 'uv.lock'
 
+      - name: Build daemon matrix
+        id: matrix
+        env:
+          FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          WIDE: ${{ github.event_name != 'pull_request' }}
+          DAEMON: ${{ steps.filter.outputs.daemon }}
+          DESKTOP: ${{ steps.filter.outputs.desktop }}
+          VM: ${{ steps.filter.outputs.vm }}
+        run: |
+          python3 - <<'PYCODE'
+          import json
+          import os
+
+          platforms = {
+              "linux-x86_64": ("Linux x86_64", "ubuntu-24.04", "x86_64-unknown-linux-gnu"),
+              "linux-aarch64": ("Linux ARM64", "ubuntu-24.04-arm", "aarch64-unknown-linux-gnu"),
+              "windows": ("Windows", "windows-2025", "x86_64-pc-windows-msvc"),
+              "macos": ("macOS", "macos-15", "aarch64-apple-darwin"),
+          }
+          variants = {
+              "slim": ("", tuple(platforms)),
+              "default": ("desktop", ("linux-x86_64", "windows", "macos")),
+              "vm": ("vm", ("linux-x86_64", "linux-aarch64")),
+          }
+          matrix = []
+          if os.environ["FULL"] == "true" or os.environ["DAEMON"] == "true":
+              for variant, (features, keys) in variants.items():
+                  if (variant != "slim" and os.environ["WIDE"] != "true" and
+                      os.environ[features.upper()] != "true"):
+                      continue
+                  for key in keys:
+                      name, runner, target = platforms[key]
+                      complete = variant == "slim" and key == "linux-x86_64"
+                      components = ""
+                      if key == "linux-x86_64":
+                          components = "clippy" if variant == "vm" else "clippy, rustfmt"
+                      prefix = "slim-" if variant == "slim" else ""
+                      suffix = "-vm" if variant == "vm" else ""
+                      matrix.append({
+                          "name": name,
+                          "runner": runner,
+                          "target": target,
+                          "envd-variant": variant,
+                          "features": features,
+                          "cache-key": f"{prefix}{key}{suffix}",
+                          "complete": complete,
+                          "linux": key.startswith("linux-"),
+                          "components": components,
+                      })
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"daemon={json.dumps(matrix, separators=(',', ':'))}", file=output)
+          PYCODE
+
   protocol:
     name: EIP protocol
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.protocol == 'true'
+    if: needs.changes.outputs.protocol == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -271,7 +353,7 @@ jobs:
     env:
       UV_PYTHON: ${{ matrix.python-version }}
     needs: changes
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -320,95 +402,11 @@ jobs:
       BOXLITE_DEPS_STUB: "2"
       BOXLITE_EMBED_RUNTIME: "1"
     needs: changes
-    if: >-
-      github.event_name == 'workflow_dispatch' || needs.changes.outputs.daemon == 'true'
+    if: needs.changes.outputs.daemon != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Linux x86_64
-            runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            envd-variant: slim
-            features: ""
-            cache-key: slim-linux-x86_64
-            complete: true
-            linux: true
-            components: clippy, rustfmt
-          - name: Linux ARM64
-            runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            envd-variant: slim
-            features: ""
-            cache-key: slim-linux-aarch64
-            complete: false
-            linux: true
-            components: ""
-          - name: Windows
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            envd-variant: slim
-            features: ""
-            cache-key: slim-windows
-            complete: false
-            linux: false
-            components: ""
-          # macOS exercises the Seatbelt-backed execution-isolation path.
-          - name: macOS
-            runner: macos-15
-            target: aarch64-apple-darwin
-            envd-variant: slim
-            features: ""
-            cache-key: slim-macos
-            complete: false
-            linux: false
-            components: ""
-          - name: Linux x86_64
-            runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            envd-variant: default
-            features: desktop
-            cache-key: linux-x86_64
-            complete: false
-            linux: true
-            components: clippy, rustfmt
-          - name: Windows
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            envd-variant: default
-            features: desktop
-            cache-key: windows
-            complete: false
-            linux: false
-            components: ""
-          # macOS exercises the Seatbelt-backed execution-isolation path.
-          - name: macOS
-            runner: macos-15
-            target: aarch64-apple-darwin
-            envd-variant: default
-            features: desktop
-            cache-key: macos
-            complete: false
-            linux: false
-            components: ""
-          - name: Linux x86_64
-            runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            envd-variant: vm
-            features: vm
-            cache-key: linux-x86_64-vm
-            complete: false
-            linux: true
-            components: clippy
-          - name: Linux ARM64
-            runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            envd-variant: vm
-            features: vm
-            cache-key: linux-aarch64-vm
-            complete: false
-            linux: true
-            components: ""
+        include: ${{ fromJSON(needs.changes.outputs.daemon) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
@@ -618,7 +616,7 @@ jobs:
 
   size:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true'
+    if: needs.changes.outputs.size == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -652,7 +650,7 @@ jobs:
 
   size-slim-x86-64:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true'
+    if: needs.changes.outputs.size == 'true'
     uses: ./.github/workflows/ci-envd-size-build.yml
     with:
       runner: ubuntu-24.04
@@ -674,7 +672,7 @@ jobs:
 
   size-slim-aarch64:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true'
+    if: needs.changes.outputs.size == 'true'
     uses: ./.github/workflows/ci-envd-size-build.yml
     with:
       runner: ubuntu-24.04-arm
@@ -712,10 +710,10 @@ jobs:
           SIZE_SLIM_AARCH64_RESULT: ${{ needs.size-slim-aarch64.result }}
           SIZE_VM_X86_64_RESULT: ${{ needs.size-vm-x86-64.result }}
           SIZE_VM_AARCH64_RESULT: ${{ needs.size-vm-aarch64.result }}
-          PROTOCOL_SELECTED: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.protocol == 'true' }}
-          CLIENT_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.client == 'true' }}
-          SIZE_SELECTED: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true' }}
-          DAEMON_SELECTED: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.daemon == 'true' }}
+          PROTOCOL_SELECTED: ${{ needs.changes.outputs.protocol == 'true' }}
+          CLIENT_SELECTED: ${{ needs.changes.outputs.client == 'true' }}
+          SIZE_SELECTED: ${{ needs.changes.outputs.size == 'true' }}
+          DAEMON_SELECTED: ${{ needs.changes.outputs.daemon != '[]' }}
         run: |
           test "$CHANGES_RESULT" = success
           for component in PROTOCOL CLIENT DAEMON SIZE; do

@@ -32,6 +32,7 @@ from starlette.routing import Match
 
 from . import mcp_support, platform_support
 from .conftest import ScriptedModel, _include_individual_routes, _LazyMCP, _MatchedRouter, _serve
+from .test_mcp import assert_mcp_schema_and_tools
 
 
 @pytest.mark.anyio
@@ -146,6 +147,7 @@ async def test_service_apps_copy_the_contract_without_recompiling_it(
     async with _serve(settings, "control", service_app) as first:
         assert first.app.openapi() == expected
         assert len(created_tools) == 1  # Only the direct production build above.
+        assert_mcp_schema_and_tools(expected, created_tools[0])
         response = await first.client.post(mcp_support.MCP)
         assert response.status_code == 401
         assert [tool.model_dump() for tool in created_tools[-1]] == expected_tools

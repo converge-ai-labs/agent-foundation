@@ -205,55 +205,71 @@ async def test_presets_coexist_and_finder_writes_only_findings(service, scripted
 
 
 async def test_builtin_models_are_selected_initially_and_never_silently_replaced(service, scripted_model, runs_kit):
-    model = await runs_kit.create_model(service, scripted_model)
-    original = (await service.client.get(f"/api/v1/models/{model}")).json()
-    alternative = await service.client.post(
-        "/api/v1/models",
-        json={
-            "key": "alternative",
-            "name": "Alternative",
-            "provider_id": original["provider_id"],
-            "config": original["config"],
-        },
-    )
-    assert alternative.status_code == 201, alternative.text
+    endpoints = ("/api/v1/finding-agent", "/api/v1/agent-composer")
+    for prepare in endpoints:
+        refused = await service.client.post(prepare)
+        assert refused.status_code == 409 and refused.json()["error"]["details"]["reason"] == "model_required"
+    fallback = await runs_kit.create_model(service, scripted_model)
+    original = (await service.client.get(f"/api/v1/models/{fallback}")).json()
+
+    async def add_model(key):
+        added = await service.client.post(
+            "/api/v1/models",
+            json={
+                "key": key,
+                "name": key.title(),
+                "provider_id": original["provider_id"],
+                "config": original["config"],
+            },
+        )
+        assert added.status_code == 201, added.text
+
+    model = "alternative"
+    await add_model(model)
     prepared_by_endpoint = {}
-    for endpoint in ("finding-agent", "agent-composer"):
-        prepare = f"/api/v1/{endpoint}"
+    for prepare in endpoints:
         prepared = await service.client.post(prepare)
         assert prepared.status_code == 200, prepared.text
         head = prepared.json()
         path = f"/api/v1/agents/{head['id']}"
-        revision = (await service.client.get(f"{path}/revisions/{head['default_revision_id']}")).json()
-        assert revision["config"]["model"] == "alternative"
+        revision_path = f"{path}/revisions/{head['default_revision_id']}"
+        revision = (await service.client.get(revision_path)).json()
+        assert revision["config"]["model"] == model
+        prepared_by_endpoint[prepare] = (prepared, path, revision)
+
+    selected = await service.client.get(f"/api/v1/models/{model}")
+    backup = "aardvark"  # Would win initial selection over alternative.
+    await add_model(backup)
+    for prepare, (prepared, _, _) in prepared_by_endpoint.items():
         repeated = await service.client.post(prepare)
-        assert repeated.json()["default_revision_id"] == head["default_revision_id"]
+        assert repeated.status_code == 200, repeated.text
+        assert repeated.json()["default_revision_id"] == prepared.json()["default_revision_id"]
         assert repeated.headers["etag"] == prepared.headers["etag"]
-        prepared_by_endpoint[endpoint] = (prepare, path, revision)
-    # A disabled selected model remains selected; preparation never silently replaces a user's version.
-    current_model = await service.client.get("/api/v1/models/alternative")
+
     disabled = await service.client.patch(
-        "/api/v1/models/alternative", json={"enabled": False}, headers={"If-Match": current_model.headers["etag"]}
+        f"/api/v1/models/{model}", json={"enabled": False}, headers={"If-Match": selected.headers["etag"]}
     )
     assert disabled.status_code == 200, disabled.text
-    for prepare, path, revision in prepared_by_endpoint.values():
+    for prepare, (prepared, path, revision) in prepared_by_endpoint.items():
         refreshed = await service.client.post(prepare)
         assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["version"] == prepared.json()["version"]
+        assert refreshed.headers["etag"] == prepared.headers["etag"]
         current_revision = (
             await service.client.get(f"{path}/revisions/{refreshed.json()['default_revision_id']}")
         ).json()
         assert current_revision["id"] == revision["id"]
-        assert current_revision["config"]["model"] == "alternative"
+        assert current_revision["config"]["model"] == model
         assert current_revision["config"]["model_settings"] == {}
         denied = await service.client.post(f"{path}/archive", headers={"If-Match": refreshed.headers["etag"]})
         assert denied.status_code == 409
         changed = await service.client.post(
             f"{path}/revisions",
-            json={"config": {**revision["config"], "model": model}},
+            json={"config": {**revision["config"], "model": backup}},
             headers={"If-Match": refreshed.headers["etag"]},
         )
         assert changed.status_code == 201, changed.text
-        assert changed.json()["config"]["model"] == model
+        assert changed.json()["config"]["model"] == backup
 
 
 async def test_native_analysis_validates_evidence_and_derives_counts(service, scripted_model, runs_kit):
@@ -995,28 +1011,36 @@ async def test_sweep_uses_current_editor_grants_without_widening_saved_authority
         assert set(run.authority["verbs"]) == {"read", "run", "write"}
 
 
-@pytest.mark.parametrize(
-    ("assessment", "after_close"),
-    [("confirmed", True), ("confirmed", False), ("expected", True), ("false_positive", True), ("unreviewed", True)],
-)
-async def test_recurrence_records_once_and_preserves_human_review(
-    service, scripted_model, runs_kit, assessment, after_close
-):
+@pytest.mark.parametrize("after_close", [True, False], ids=["new-evidence", "old-evidence"])
+async def test_recurrence_records_once_and_preserves_human_review(service, scripted_model, runs_kit, after_close):
     from a13n_service.runs.claim import claim
     from a13n_service.runs.findings import recurrences
     from a13n_service.runs.findings.schemas import Evidence
 
     agent, original = await target(service, scripted_model, runs_kit)
-    if after_close:
-        row = await reviewed(service, runs_kit, finding(agent, original), assessment=assessment, note="Human note")
+
+    async def review(assessment):
+        return await reviewed(
+            service,
+            runs_kit,
+            {**finding(agent, original), "source_key": f"review-{assessment}"},
+            assessment=assessment,
+            note="Human note",
+        )
+
+    rows = (
+        [await review(assessment) for assessment in ("confirmed", "expected", "false_positive", "unreviewed")]
+        if after_close
+        else []
+    )
     scripted_model.say("Again.")
     evidence_run = (await runs_kit.start_thread(service, agent, "new occurrence"))["run"]
     await (await runs_kit.attempt(service))
     if not after_close:
-        row = await reviewed(service, runs_kit, finding(agent, original), assessment=assessment, note="Human note")
-    assert row["closed_at"] is not None
+        rows.append(await review("confirmed"))
+    assert all(row["closed_at"] is not None for row in rows)
     other_revision_run = None
-    if assessment == "confirmed" and after_close:
+    if after_close:
         base = f"/api/v1/agents/{agent['id']}"
         prior = (await service.client.get(f"{base}/revisions/{agent['default_revision_id']}")).json()
         created = await service.client.post(
@@ -1041,7 +1065,7 @@ async def test_recurrence_records_once_and_preserves_human_review(
     workspace = service.tenant.workspace_id
     evidence = Evidence(run_id=evidence_run["id"], trace_id=TRACE)
 
-    async def record(evidence):
+    async def record(row, evidence):
         return await recurrences.record_recurrence(
             runtime,
             actor(service),
@@ -1054,30 +1078,33 @@ async def test_recurrence_records_once_and_preserves_human_review(
         )
 
     with pytest.raises(ServiceError, match="read a trace"):
-        await record(evidence)
+        await record(rows[0], evidence)
     await analysis.record_read(runtime, actor(service), workspace, lease.run_id, TRACE)
     with pytest.raises(ServiceError, match="named Run"):
-        await record(Evidence(run_id=original["id"], trace_id=TRACE))
+        await record(rows[0], Evidence(run_id=original["id"], trace_id=TRACE))
     if other_revision_run is not None:
         root = backend.root
         backend.root = Backend(service, other_revision_run["id"]).root
         with pytest.raises(ServiceError, match="same Agent revision"):
-            await record(Evidence(run_id=other_revision_run["id"], trace_id=TRACE))
+            await record(rows[0], Evidence(run_id=other_revision_run["id"], trace_id=TRACE))
         backend.root = root
-    result = await record(evidence)
-    reopened = assessment == "confirmed" and after_close
-    assert result.created and result.reopened == reopened
-    assert result.reopen_skipped_reason == (
-        None if reopened else "not_confirmed" if after_close else "evidence_predates_close"
-    )
-    replay = await record(evidence)
-    assert replay.recurrence == result.recurrence and not replay.created
-    current = (await service.client.get(f"/api/v1/findings/{row['id']}")).json()
-    assert current["assessment_note"] == row["assessment_note"] and current["assessment"] == assessment
-    assert current["closed"] == (not reopened)
-    assert current["closed_at"] == (None if reopened else row["closed_at"])
-    assert current["version"] == row["version"] + int(reopened)
+    for row in rows:
+        assessment = row["assessment"]
+        result = await record(row, evidence)
+        reopened = assessment == "confirmed" and after_close
+        assert result.created and result.reopened == reopened
+        assert result.reopen_skipped_reason == (
+            None if reopened else "not_confirmed" if after_close else "evidence_predates_close"
+        )
+        replay = await record(row, evidence)
+        assert replay.recurrence == result.recurrence and not replay.created
+        current = (await service.client.get(f"/api/v1/findings/{row['id']}")).json()
+        assert current["assessment_note"] == row["assessment_note"] and current["assessment"] == assessment
+        assert current["closed"] == (not reopened)
+        assert current["closed_at"] == (None if reopened else row["closed_at"])
+        assert current["version"] == row["version"] + int(reopened)
+        history = (await service.client.get(f"/api/v1/findings/{row['id']}/recurrences")).json()
+        assert [item["id"] for item in history["items"]] == [result.recurrence.id]
+
     detail = (await service.client.get(f"/api/v1/finding-analyses/{investigation['id']}")).json()
-    assert detail["finding_count"] == 0 and detail["recurrence_count"] == detail["cited_trace_count"] == 1
-    history = (await service.client.get(f"/api/v1/findings/{row['id']}/recurrences")).json()
-    assert [item["id"] for item in history["items"]] == [result.recurrence.id]
+    assert (detail["finding_count"], detail["recurrence_count"], detail["cited_trace_count"]) == (0, len(rows), 1)

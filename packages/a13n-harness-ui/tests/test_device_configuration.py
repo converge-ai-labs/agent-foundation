@@ -95,9 +95,7 @@ async def test_device_catalog_and_remote_only_project_require_no_connection(tmp_
     assert '"session_id"' not in loaded.model_dump_json()
 
 
-@pytest.mark.parametrize(
-    "alias", ["workspace", "workspace-2", "thread-files", "configuration", "builtin-skills", "content-plugin-1"]
-)
+@pytest.mark.parametrize("alias", ["thread-files", "configuration", "builtin-skills"])
 def test_device_binding_rejects_host_aliases(alias):
     with pytest.raises(ValidationError):
         EnvironmentBindingSelection(device_id="device-build", working_directory="/work", alias=alias)

@@ -593,8 +593,7 @@ async def test_repeated_resume_returns_tool_error_without_failing_parent(
             release.set()
 
 
-@pytest.mark.parametrize("first,second", [("delegate", "spawn_subagent")])
-async def test_concurrency_limit_is_shared_by_declared_and_dynamic(tmp_path, monkeypatch, first, second):
+async def test_concurrency_limit_is_shared_by_declared_and_dynamic(tmp_path, monkeypatch):
     release = Event()
 
     def args(tool):
@@ -611,7 +610,7 @@ async def test_concurrency_limit_is_shared_by_declared_and_dynamic(tmp_path, mon
             return
         results = returned(messages)
         if len(results) < 2:
-            tool = first if not results else second
+            tool = "delegate" if not results else "spawn_subagent"
             yield {0: DeltaToolCall(name=tool, json_args=json.dumps(args(tool)))}
         else:
             assert "subagents.max_concurrent" in str(results[-1].content)

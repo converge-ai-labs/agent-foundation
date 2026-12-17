@@ -1053,8 +1053,7 @@ async def test_root_candidates_do_not_reconstruct_active_child_executions(tmp_pa
         assert await store.restarts.get() == batch
 
 
-@pytest.mark.parametrize("conflict", ["checkpoint", "composition", "execution"])
-async def test_process_loss_validates_selected_checkpoint_and_execution_before_action(tmp_path, monkeypatch, conflict):
+async def test_process_loss_validates_selected_checkpoint_and_execution_before_action(tmp_path, monkeypatch):
     from a13n_harness_ui.storage.objects import ObjectKind, ObjectRef
 
     root = _write_configuration(tmp_path)
@@ -1065,35 +1064,44 @@ async def test_process_loss_validates_selected_checkpoint_and_execution_before_a
     async def model(messages, info):
         nonlocal calls
         calls += 1
-        started.set()
+        if calls == 3:
+            started.set()
         await Event().wait()
         return ModelResponse(parts=[TextPart("Never")])
 
     install_model(monkeypatch, model)
+    conflicts = {}
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-        thread = await app.create_thread()
-        await app.submit_thread(thread_id=thread.thread_id, prompt="Work")
+        for conflict in ("checkpoint", "composition", "execution"):
+            thread = await app.create_thread()
+            conflicts[thread.thread_id] = conflict
+            await app.submit_thread(thread_id=thread.thread_id, prompt="Work")
         with fail_after(10):
             await started.wait()
     async with open_local_store(settings.storage) as store:
         batch = await store.restarts.get()
-        item = batch.items[0]
-        if conflict == "execution":
-            item = item.model_copy(update={"cause": "process_loss"})
-        else:
-            kind = ObjectKind.continuation if conflict == "checkpoint" else ObjectKind.run_composition
-            item = item.model_copy(
-                update={conflict: ObjectRef(object_kind=kind, object_schema_version="1", logical_digest="c" * 64)}
-            )
-        # The original execution is now cancelled by graceful shutdown. A raw
-        # cancelled summary, unlike a running original Run, grants no authority.
-        await store.restarts.replace(batch, batch.model_copy(update={"state": "watching", "items": (item,)}))
+        assert {item.thread_id for item in batch.items} == conflicts.keys()
+        candidates = []
+        for item in batch.items:
+            conflict = conflicts[item.thread_id]
+            if conflict == "execution":
+                # The graceful shutdown cancelled this execution; the raw
+                # cancelled summary grants no authority to resume process loss.
+                update = {"cause": "process_loss"}
+            else:
+                kind = ObjectKind.continuation if conflict == "checkpoint" else ObjectKind.run_composition
+                update = {conflict: ObjectRef(object_kind=kind, object_schema_version="1", logical_digest="c" * 64)}
+            candidates.append(item.model_copy(update=update))
+        await store.restarts.replace(batch, batch.model_copy(update={"state": "watching", "items": tuple(candidates)}))
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-        assert calls == 1
+        assert calls == 3
         report = await app._store.restarts.get()
-        assert all(result.state == "blocked" for result in report.results)
-    async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui"):
-        assert calls == 1
+        assert {result.thread_id: result.state for result in report.results} == dict.fromkeys(conflicts, "blocked")
+        for thread_id in conflicts:
+            assert await app.tool_executions(thread_id, active=True) == ()
+    async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
+        assert calls == 3
+        assert (await app._store.restarts.get()).results == report.results
 
 
 async def test_terminal_retirement_keeps_the_admission_slot_until_old_registration_is_gone(tmp_path, monkeypatch):

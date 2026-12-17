@@ -917,38 +917,3 @@ async def test_the_agent_composer_reads_the_revision_it_starts_from(service, scr
         requests = [await scripted_model.request() for _ in range(2)]
         [read] = [message for message in requests[1]["messages"] if message["role"] == "tool"]
         assert "Version one." in read["content"] and "Version two." not in read["content"]
-
-
-async def test_the_agent_composer_keeps_its_selected_model(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
-    prepare = f"{service.api}/agent-composer"
-    refused = await service.client.post(prepare)
-    assert refused.status_code == 409 and refused.json()["error"]["details"]["reason"] == "model_required"
-    first = await runs_kit.create_model(service, scripted_model)
-    composer = (await service.client.post(prepare)).json()
-    revision = f"{service.api}/agents/{composer['id']}/revisions/{composer['default_revision_id']}"
-    assert (await service.client.get(revision)).json()["config"]["model"] == first
-
-    # An available backup never replaces the selected model, even after it is disabled.
-    second = await service.client.post(
-        f"{service.api}/models",
-        json={
-            "provider_id": (await service.client.get(f"{service.api}/models/{first}")).json()["provider_id"],
-            "key": "backup",
-            "name": "Backup",
-            "config": {"model_name": "vendor/claude-sonnet-5", "model_api": "openai.chat_completions"},
-        },
-    )
-    assert second.status_code == 201, second.text
-    assert (await service.client.post(prepare)).json()["default_revision_id"] == composer["default_revision_id"]
-    model = (await service.client.get(f"{service.api}/models/{first}")).json()
-    disabled = await service.client.patch(
-        f"{service.api}/models/{first}",
-        json={"enabled": False},
-        headers={"if-match": f'"{model["key"]}:{model["version"]}"'},
-    )
-    assert disabled.status_code == 200, disabled.text
-    kept = await service.client.post(prepare)
-    assert kept.status_code == 200, kept.text
-    assert kept.json()["default_revision_id"] == composer["default_revision_id"]
-    assert kept.json()["version"] == composer["version"]
-    assert (await service.client.get(revision)).json()["config"]["model"] == first

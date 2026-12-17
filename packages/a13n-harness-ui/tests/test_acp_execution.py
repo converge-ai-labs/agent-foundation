@@ -1617,7 +1617,7 @@ async def test_acp_recovers_when_open_leaves_less_than_the_catalog_grace(tmp_pat
                 opens += 1
                 if opens == 1:
                     for reply in replies:
-                        asyncio.get_running_loop().call_later(0.4, connection.incoming.put_nowait, reply)
+                        asyncio.get_running_loop().call_later(0.15, connection.incoming.put_nowait, reply)
                     return []
             if frame["method"] == "session/prompt":
                 prompts += 1
@@ -1626,10 +1626,10 @@ async def test_acp_recovers_when_open_leaves_less_than_the_catalog_grace(tmp_pat
         connection = FramePeer(slow_first_open)
         return connection
 
-    monkeypatch.setattr(acp_sessions, "_CATALOG_ATTEMPT_SECONDS", 0.6)
+    monkeypatch.setattr(acp_sessions, "_CATALOG_ATTEMPT_SECONDS", 0.30)
     monkeypatch.setattr(acp_sessions, "_CATALOG_RECOVERY_SECONDS", 2.5)
     monkeypatch.setattr(acp_sessions, "_CATALOG_REOPEN_DELAYS", (0, 0, 0, 0))
-    monkeypatch.setattr(acp_sessions, "PROMPT_MODEL_OPTION_GRACE_SECONDS", 1.0)
+    monkeypatch.setattr(acp_sessions, "PROMPT_MODEL_OPTION_GRACE_SECONDS", 0.50)
     async with _scripted_acp_webui(tmp_path, monkeypatch, peer=peer) as (app, client), asyncio.timeout(5):
         if surface == "run":
             thread = await app.create_thread()

@@ -7,13 +7,15 @@ import subprocess
 import tarfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from graphlib import TopologicalSorter
 from pathlib import Path
 
 import pytest
 import yaml
 
-WORKFLOW = Path(__file__).parents[2] / ".github/workflows/release-a13n-envd.yml"
+ROOT = Path(__file__).parents[2]
+WORKFLOW = ROOT / ".github/workflows/release-a13n-envd.yml"
+SIZE_WORKFLOW = WORKFLOW.with_name("ci-envd-size-build.yml")
+MICROSANDBOX_CACHE = WORKFLOW.parents[1] / "actions/cache-ci-microsandbox/action.yml"
 
 
 @pytest.fixture(scope="module")
@@ -87,26 +89,6 @@ def shared_stubs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
         "cargo_bin": cargo_bin,
         "version_binary": dispatcher,
     }
-
-
-def test_client_publication_waits_for_downloads_without_a_registry_cycle(jobs: dict) -> None:
-    graph = {}
-    for name, job in jobs.items():
-        needs = job.get("needs", [])
-        graph[name] = {needs} if isinstance(needs, str) else set(needs)
-        assert graph[name] <= jobs.keys()
-    order = list(TopologicalSorter(graph).static_order())
-
-    assert graph["create-release"] == {"prepare", "build-client", "build-binaries"}
-    assert "create-release" in graph["publish-client"]
-    assert order.index("create-release") < order.index("publish-client")
-    assert {"publish-crate", "publish-client"} <= graph["publish-image"]
-    assert "if" not in jobs["publish-client"]
-    release_steps = jobs["create-release"]["steps"]
-    assert release_steps[-1]["name"] == "Create release with channel-scoped notes"
-    assert "if" not in release_steps[-1]
-    assert "continue-on-error" not in release_steps[-1]
-    assert "continue-on-error" not in jobs["create-release"]
 
 
 _PARALLEL_WORKFLOW_TESTS = frozenset(
@@ -391,38 +373,124 @@ def test_windows_release_preserves_feature_arguments_and_archive_bytes(jobs, tmp
         assert archive.read("LICENSE") == b"license"
 
 
-def test_release_publishes_three_flavors_without_a_cartesian_vm_matrix(jobs):
-    rows = jobs["build-binaries"]["strategy"]["matrix"]["include"]
-    targets = {
-        "x86_64-unknown-linux-gnu",
-        "aarch64-unknown-linux-gnu",
-        "x86_64-apple-darwin",
-        "aarch64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-        "aarch64-pc-windows-msvc",
-    }
-    assert len(rows) == 14
-    assert {(row["target"], row["envd-variant"]) for row in rows} == {
-        *((target, variant) for target in targets for variant in ("default", "slim")),
-        *((target, "vm") for target in targets if "linux" in target),
-    }
-    windows = next(step for step in jobs["build-binaries"]["steps"] if step["name"] == "Build Windows binary archive")
-    assert windows["env"]["ENVD_VARIANT"] == "${{ matrix.envd-variant }}"
-    assert "--no-default-features" in windows["run"]
-    assert "$env:TARGET$suffix.zip" in windows["run"]
+def test_microsandbox_cache_key_tracks_only_the_selected_pin(tmp_path):
+    steps = yaml.safe_load(MICROSANDBOX_CACHE.read_text())["runs"]["steps"]
+    script = next(step["run"] for step in steps if step.get("id") == "microsandbox")
+    output = tmp_path / "output"
+    build = tmp_path / "crates/a13n-envd/build.rs"
+    build.parent.mkdir(parents=True)
+    source = (ROOT / "crates/a13n-envd/build.rs").read_text()
+    build.write_text(source)
+
+    def key(arch: str) -> str:
+        output.write_text("")
+        target = f"{arch}-unknown-linux-gnu"
+        subprocess.run(
+            ["bash", "-e", "-c", script],
+            cwd=tmp_path,
+            env={**os.environ, "TARGET": target, "GITHUB_OUTPUT": str(output), "GITHUB_ENV": str(tmp_path / "env")},
+            check=True,
+        )
+        prefix = f"key=envd-microsandbox-{target}-"
+        actual = output.read_text().strip()
+        assert actual.startswith(prefix)
+        return actual.removeprefix(prefix)
+
+    amd, arm = key("x86_64"), key("aarch64")
+    for pin in (amd, arm):
+        version, digest = pin.rsplit("-", 1)
+        assert f'"{version}"' in source and f'"{digest}"' in source and len(digest) == 64
+    build.write_text(source.replace(arm.rsplit("-", 1)[-1], "c" * 64) + "\n// Unrelated edit\n")
+    assert key("x86_64") == amd
+    assert key("aarch64") == arm.rsplit("-", 1)[0] + "-" + "c" * 64
 
 
-def test_stable_metadata_is_published_only_after_all_release_channels_succeed(jobs: dict) -> None:
-    job = jobs["update-release-metadata"]
-    assert set(job["needs"]) == {"prepare", "create-release", "publish-crate", "publish-client", "publish-image"}
-    assert job["if"] == "${{ !contains(needs.prepare.outputs.version, '-rc.') }}"
-    assert job["permissions"] == {"contents": "write"}
-    assert "continue-on-error" not in job
-    checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
-    assert checkout["with"]["persist-credentials"] is False
-    step = job["steps"][-1]
-    assert step["env"] == {
-        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
-        "VERSION": "${{ needs.prepare.outputs.version }}",
+@pytest.mark.parametrize("invalid", [None, "missing", "checksum", "revision", "architecture"])
+def test_vm_size_build_uses_only_the_verified_slim_guest(tmp_path, invalid):
+    steps = yaml.safe_load(SIZE_WORKFLOW.read_text())["jobs"]["build"]["steps"]
+    produce = next(step["run"] for step in steps if step["name"] == "Prepare the Linux slim guest worker for reuse")
+    build = next(step["run"] for step in steps if step.get("id") == "release")
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    guest = tmp_path / "envd-guest"
+    binary = tmp_path / "target/release/a13n-envd"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("original slim binary")
+    binary.chmod(0o755)
+    for name, body in {
+        "git": 'printf "%s\\n" "$GITHUB_SHA"',
+        "cargo": 'test -x "$A13N_ENVD_GUEST_WORKER_BINARY" && cat "$A13N_ENVD_GUEST_WORKER_BINARY" > embedded && printf "%s\\n" "$@" > cargo-args',
+    }.items():
+        stub = tmp_path / name
+        stub.write_text(f"#!/bin/bash\n{body}\n")
+        stub.chmod(0o755)
+    env = {
+        **os.environ,
+        "GITHUB_SHA": revision,
+        "TARGET": "x86_64-unknown-linux-gnu",
+        "RUNNER_TEMP": str(tmp_path),
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
-    assert step["run"] == 'python3 scripts/envd_release_metadata.py "$VERSION"'
+    if invalid != "missing":
+        subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", produce], env={**env, "ENVD_VARIANT": "slim"}, cwd=tmp_path, check=True
+        )
+    if invalid == "checksum":
+        (guest / "a13n-envd").write_text("changed slim binary")
+    if invalid == "revision":
+        env["GITHUB_SHA"] = "bad-sha"
+    if invalid == "architecture":
+        env["TARGET"] = "aarch64-unknown-linux-gnu"
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", build], env={**env, "ENVD_VARIANT": "vm"}, cwd=tmp_path, check=False
+    )
+    assert (result.returncode == 0) == (invalid is None)
+    if invalid is None:
+        assert (tmp_path / "embedded").read_text() == "original slim binary"
+        assert (tmp_path / "cargo-args").read_text().splitlines() == [
+            "build",
+            "--release",
+            "--locked",
+            "--package",
+            "a13n-envd",
+            "--no-default-features",
+            "--features",
+            "vm",
+        ]
+    else:
+        assert not (tmp_path / "cargo-args").exists()
+
+
+@pytest.mark.parametrize(
+    "goals,full,subset",
+    [
+        (["eip-test"], True, False),
+        (["eip-integration-test"], False, True),
+        (["eip-integration-test", "eip-test"], True, True),
+    ],
+)
+def test_eip_full_suite_does_not_repeat_the_rust_protocol_subset(goals, full, subset):
+    result = subprocess.run(["make", "--dry-run", *goals], cwd=ROOT, capture_output=True, text=True, check=True)
+    cargo = [line for line in result.stdout.splitlines() if line.startswith("cargo test ")]
+    assert sum("--no-run" in line for line in cargo) == 1
+    assert any("--lib eip::tests::" in line for line in cargo) == subset
+    assert any("--no-run" not in line and "--lib eip::tests::" not in line for line in cargo) == full
+    assert "test_generated_protocol.py" in result.stdout and "test_environments_envd.py" in result.stdout
+
+
+@pytest.mark.parametrize("features", ["", "vm"])
+@pytest.mark.parametrize("profile,directory", [("release", "release"), ("dev", "debug")])
+def test_native_accessibility_make_target_uses_the_selected_profile(features: str, profile: str, directory: str):
+    completed = subprocess.run(
+        ["make", "--dry-run", "accessibility-linux-test", f"ENVD_FEATURES={features}", f"ENVD_CARGO_PROFILE={profile}"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    commands = completed.stdout
+    assert f'cargo build --profile "{profile}" --locked --package a13n-envd --features "{features}"' in commands
+    assert (
+        f'cargo test --profile "{profile}" --locked --package a13n-envd --features "{features}" --lib accessibility::linux'
+        in commands
+    )
+    assert f'/target/{directory}/a13n-envd"' in commands
