@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import socket
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -135,7 +136,9 @@ async def running_device(
                 "default_working_directory": str(root),
                 "limits": {"max_sessions": 2, **(limits or {})},
                 "monitoring": monitoring,
-                "trusted_executable_roots": ["/usr/bin", "/bin"] if os.name != "nt" else [],
+                "trusted_executable_roots": [str(Path(sys.executable).resolve().parent)]
+                if os.name == "nt"
+                else ["/usr/bin", "/bin"],
             }
         )
     )
@@ -260,7 +263,7 @@ def test_real_text_byte_budget_and_continuation(tmp_path: Path, carrier: str):
         async with running_device(tmp_path, carrier) as device:
             path = tmp_path / "alpha" / "guidance.txt"
             content = ("x" * 79 + "\n") * 1000
-            path.write_text(content)
+            path.write_text(content, newline="\n")
             async with await device.open_session() as session:
                 params = FileReadTextParams(
                     context=EIPCallContext(operation_id="op-bounded-context"),
@@ -947,8 +950,8 @@ def test_real_document_discovery_order_limits_and_read_failures(tmp_path: Path, 
             root = tmp_path / "alpha"
             for name in ("z-last", "a-first", "invalid", "missing", ".hidden"):
                 (root / name).mkdir()
-            (root / "SKILL.md").write_text("root\n")
-            (root / "z-last" / "SKILL.md").write_text("last\n")
+            (root / "SKILL.md").write_text("root\n", newline="\n")
+            (root / "z-last" / "SKILL.md").write_text("last\n", newline="\n")
             (root / "a-first" / "SKILL.md").write_bytes("\ufeff---\r\nname: 中\r\n---\r\n".encode())
             (root / "invalid" / "SKILL.md").write_bytes(b"not\x00text")
             (root / ".hidden" / "SKILL.md").write_text("hidden")

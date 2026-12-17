@@ -217,18 +217,19 @@ impl Native {
                 "bounds" => {
                     let array = OwnedArray(b.call(|| unsafe { range.GetBoundingRectangles() })?);
                     let values = array.rectangles(b)?;
-                    if values.len() % 4 != 0 {
+                    let (rectangles, remainder) = values.as_chunks::<4>();
+                    if !remainder.is_empty() {
                         return Err(error(
                             ErrorType::ProviderUnavailable,
                             "invalid UIA rectangle array",
                         ));
                     }
-                    for rect in values.chunks_exact(4).take(b.limit("max_items").min(512)) {
+                    for rect in rectangles.iter().take(b.limit("max_items").min(512)) {
                         if rect.iter().all(|v| v.is_finite()) && rect[2] >= 0.0 && rect[3] >= 0.0 {
                             result["bounds"].as_array_mut().unwrap().push(json!({"frame":"uia_physical_screen","x":rect[0],"y":rect[1],"width":rect[2],"height":rect[3]}));
                         }
                     }
-                    if values.len() / 4 > b.limit("max_items").min(512) {
+                    if rectangles.len() > b.limit("max_items").min(512) {
                         b.mark("item_limit");
                     }
                 }

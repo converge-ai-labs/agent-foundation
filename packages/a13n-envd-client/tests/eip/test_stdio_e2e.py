@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -86,6 +87,8 @@ async def start_daemon(
     config_path: Path | None = None,
     runtime_dir: Path | None = None,
     startup_arguments: tuple[str, ...] = (),
+    *,
+    isolated_console: bool = False,
 ) -> asyncio.subprocess.Process:
     arguments = [str(binary), *startup_arguments]
     if config_path is not None:
@@ -100,6 +103,12 @@ async def start_daemon(
         # Windows process startup requires its trusted system directory even
         # when the rest of the test environment is intentionally isolated.
         environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    startupinfo = None
+    creationflags = 0
+    if sys.platform == "win32" and isolated_console:
+        # Only signal the daemon's console, including when pytest has none.
+        startupinfo = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE)
+        creationflags = subprocess.CREATE_NEW_CONSOLE
     owned_runtime = runtime_dir is None
     if runtime_dir is None:
         runtime_dir = Path(tempfile.mkdtemp(prefix="a13n-envd-e2e-"))
@@ -110,6 +119,8 @@ async def start_daemon(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=environment,
+        creationflags=creationflags,
+        startupinfo=startupinfo,
     )
     if owned_runtime:
         _OWNED_RUNTIME_DIRECTORIES[id(process)] = runtime_dir
@@ -172,29 +183,36 @@ def test_real_daemon_session_round_trip_and_fresh_generations() -> None:
         concurrent = await asyncio.gather(*(session.describe() for _ in range(8)))
         assert all(item.generation == descriptor.generation for item in concurrent)
 
-        listener = await asyncio.start_server(lambda _reader, writer: writer.close(), "127.0.0.1", 0)
-        port = listener.sockets[0].getsockname()[1]
-        target = PortTarget(protocol="tcp", address=PortAddress.LOOPBACK, port=port)
-        listening = await session.client.port_inspect(
-            PortInspectParams(
-                context=EIPCallContext(operation_id="port-inspect-e2e"),
-                target=target,
+        for family, host in [("ipv4", "127.0.0.1"), ("ipv6", "::1")]:
+            listener = await asyncio.start_server(lambda _reader, writer: writer.close(), host, 0)
+            async with listener:
+                port = listener.sockets[0].getsockname()[1]
+                target = PortTarget(protocol="tcp", address=PortAddress.LOOPBACK, port=port)
+                listening = await session.client.port_inspect(
+                    PortInspectParams(context=EIPCallContext(operation_id=f"inspect-open-{family}"), target=target)
+                )
+                assert listening.observation.status is PortStatus.LISTENING
+                opened = await session.client.port_wait(
+                    PortWaitParams(
+                        context=EIPCallContext(operation_id=f"wait-open-{family}", timeout_ms=500),
+                        target=target,
+                        desired_status=DesiredPortStatus.LISTENING,
+                    )
+                )
+                assert opened.observation.status is PortStatus.LISTENING
+
+            closed = await session.client.port_inspect(
+                PortInspectParams(context=EIPCallContext(operation_id=f"inspect-closed-{family}"), target=target)
             )
-        )
-        assert listening.observation.status is PortStatus.LISTENING
-        listener.close()
-        await listener.wait_closed()
-        not_listening = await session.client.port_wait(
-            PortWaitParams(
-                context=EIPCallContext(
-                    operation_id="port-wait-e2e",
-                    timeout_ms=2_000,
-                ),
-                target=target,
-                desired_status=DesiredPortStatus.NOT_LISTENING,
+            assert closed.observation.status is PortStatus.NOT_LISTENING
+            not_listening = await session.client.port_wait(
+                PortWaitParams(
+                    context=EIPCallContext(operation_id=f"wait-closed-{family}", timeout_ms=500),
+                    target=target,
+                    desired_status=DesiredPortStatus.NOT_LISTENING,
+                )
             )
-        )
-        assert not_listening.observation.status is PortStatus.NOT_LISTENING
+            assert not_listening.observation.status is PortStatus.NOT_LISTENING
 
         waiting = asyncio.create_task(
             session.client.port_wait(
@@ -1043,7 +1061,7 @@ def test_configured_daemon_resource_and_transfer_plane(tmp_path: Path) -> None:
         (native / "src").mkdir()
         (native / "ignored").mkdir()
         (native / ".gitignore").write_text("ignored/\n")
-        (native / "src" / "match.py").write_text("before\nneedle one\nafter\nneedle two\n")
+        (native / "src" / "match.py").write_text("before\nneedle one\nafter\nneedle two\n", newline="\n")
         (native / "src" / "other.txt").write_text("needle\n")
         (native / "ignored" / "hidden.py").write_text("needle\n")
         filtered_find = await session.client.file_find(
@@ -1365,9 +1383,40 @@ def test_malformed_or_oversized_frame_fails_transport(header: bytes) -> None:
     asyncio.run(scenario())
 
 
-def test_sigterm_remains_bounded_when_stdout_is_backpressured() -> None:
+async def request_daemon_shutdown(process: asyncio.subprocess.Process) -> None:
+    if sys.platform != "win32":
+        process.terminate()
+        return
+
+    # Windows terminate() kills the process before it can drain. Attach a
+    # disposable helper to the dedicated console to deliver CTRL+BREAK instead.
+    command = """
+import ctypes
+import signal
+import sys
+
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+if not kernel.AttachConsole(int(sys.argv[1])):
+    raise ctypes.WinError(ctypes.get_last_error())
+signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+if not kernel.GenerateConsoleCtrlEvent(signal.CTRL_BREAK_EVENT, 0):
+    raise ctypes.WinError(ctypes.get_last_error())
+"""
+    sender = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        command,
+        str(process.pid),
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr = await asyncio.wait_for(sender.communicate(), timeout=5)
+    assert sender.returncode == 0, stderr.decode(errors="replace")
+
+
+def test_operator_shutdown_remains_bounded_when_stdout_is_backpressured() -> None:
     async def scenario() -> None:
-        process = await start_daemon(a13n_envd_binary())
+        process = await start_daemon(a13n_envd_binary(), isolated_console=True)
         stdout_transport = None
         stdout_paused = False
         try:
@@ -1419,7 +1468,7 @@ def test_sigterm_remains_bounded_when_stdout_is_backpressured() -> None:
                     break
             assert input_backpressured, "stdio request input did not backpressure behind blocked stdout"
 
-            process.terminate()
+            await request_daemon_shutdown(process)
             async with asyncio.timeout(5):
                 while process.returncode is None:
                     await asyncio.sleep(0.01)
@@ -1448,22 +1497,22 @@ def test_sigterm_remains_bounded_when_stdout_is_backpressured() -> None:
     asyncio.run(scenario())
 
 
-def test_parent_eof_before_initialization_and_sigterm_after_readiness_exit_cleanly() -> None:
+def test_parent_eof_before_initialization_and_operator_shutdown_after_readiness_exit_cleanly() -> None:
     async def eof() -> None:
         process = await start_daemon(a13n_envd_binary())
         assert process.stdin is not None
         process.stdin.close()
         await wait_for_exit(process)
 
-    async def sigterm() -> None:
-        process = await start_daemon(a13n_envd_binary())
+    async def shutdown() -> None:
+        process = await start_daemon(a13n_envd_binary(), isolated_console=True)
         requester, _ = await initialize_direct(process)
-        process.terminate()
+        await request_daemon_shutdown(process)
         await wait_for_exit(process)
         await requester.close()
 
     asyncio.run(eof())
-    asyncio.run(sigterm())
+    asyncio.run(shutdown())
 
 
 async def read_raw_frame(reader: asyncio.StreamReader) -> dict[str, object]:

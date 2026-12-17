@@ -15,6 +15,7 @@ from scripts.eip_codegen.__main__ import (
     MANIFEST_PATH,
     PYTHON_PATH,
     _write_manifest,
+    generate_tree,
     verify_generated,
 )
 
@@ -55,6 +56,20 @@ def test_generated_manifest_uses_portable_paths(tmp_path: Path) -> None:
     manifest = json.loads((tmp_path / MANIFEST_PATH).read_text(encoding="utf-8"))
     assert manifest["files"] == sorted([relative.as_posix(), MANIFEST_PATH.as_posix()])
     assert all("\\" not in path for path in manifest["files"])
+
+
+def test_generated_text_uses_lf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(REPOSITORY_ROOT)
+    generate_tree(tmp_path)
+
+    generated = snapshot(tmp_path)
+    assert PYTHON_PATH / "models.py" in generated
+    assert ARTIFACT_PATH / "schema.json" in generated
+    assert MANIFEST_PATH in generated
+    for path, content in generated.items():
+        if path.suffix in {".json", ".py"}:
+            assert b"\r" not in content, path
+            assert content.endswith(b"\n"), path
 
 
 def test_generated_protocol_version_components_match_schema_identifier() -> None:

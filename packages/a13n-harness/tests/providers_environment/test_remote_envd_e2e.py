@@ -78,6 +78,8 @@ async def daemon(binary, tmp_path, transport, address):
         "A13N_ENVD_RUNTIME_DIR": str(runtime),
         "A13N_ENVD_TRANSPORT": transport,
     }
+    if os.name == "nt":
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     if transport == "http":
         env.update(
             A13N_ENVD_HTTP_BIND=address,
@@ -103,14 +105,16 @@ async def daemon(binary, tmp_path, transport, address):
                     break
         yield process, workspace
     finally:
-        if process.returncode is None:
+        terminated_by_test = process.returncode is None
+        if terminated_by_test:
             process.terminate()
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=5)
         except TimeoutError:
             process.kill()
             stdout, stderr = await process.communicate()
-        assert process.returncode == 0, stderr.decode(errors="replace")
+        expected_code = 1 if os.name == "nt" and terminated_by_test else 0
+        assert process.returncode == expected_code, stderr.decode(errors="replace")
         assert TOKEN.encode() not in stdout + stderr
 
 
