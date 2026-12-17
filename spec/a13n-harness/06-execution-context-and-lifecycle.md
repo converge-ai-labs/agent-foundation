@@ -225,17 +225,17 @@ Model-request failures that are not retried and recognized terminal Pydantic exe
 | Provider authentication or authorization rejection, missing configured model or endpoint, provider quota or billing limit, or unsupported model feature | `dependency_change`                                                                                                       |
 | Provider rejection of a complex request schema or context-window overflow outside the dedicated recovery outcome                                        | `none`                                                                                                                    |
 | Other provider request rejection                                                                                                                        | `none`; the message suggests adjusting model settings or switching models before continuing the conversation in a new Run |
-| Native tool or output retry exhaustion                                                                                                                  | `none`; the message identifies the retry limit and includes the tool name when available from structured retry feedback   |
+| Native tool or output retry exhaustion                                                                                                                  | `none`; the message identifies the retry limit and includes the tool name for tool-call exhaustion when available         |
 | Other failures mapped to `agent_run_failed`                                                                                                             | `dependency_change`; the message is `Agent execution failed.`                                                             |
 
-Native retry exhaustion is an `UnexpectedModelBehavior` directly caused by `ToolRetryError`, or by `ValidationError` or `ModelRetry` outside the primary model-request boundary. Model API errors that also inherit from `UnexpectedModelBehavior` retain provider failure attribution. A `ToolRetryError` that carries a tool return supports tool-specific attribution and supplies the tool name when allowed. Other validation and retry failures in this category use a general tool or output message.
+Native `ToolRetriesExceeded` and `OutputRetriesExceeded` identify tool-call and output retry exhaustion, respectively. For custom `UnexpectedModelBehavior`, a direct `ToolRetryError` cause identifies exhaustion; a tool return in that cause supports tool-specific attribution. A direct `ValidationError` or `ModelRetry` cause identifies exhaustion outside the primary model-request boundary. Model API errors retain provider failure attribution.
 
 Safe failure details for these failures and `model_recovery_exhausted` use an allowlist:
 
 - `exception_type`, plus `status_code` for HTTP errors.
 - Boolean `in_stream` for model API errors, and optional `provider_error_type` and `provider_error_code`.
 - `transport_phase` for connection errors (`pool`, `connect`, `write`, `read`) and `timeout_setting` for request timeouts (`request_timeout`, `first_event_timeout`).
-- `feature` for unsupported model features and `tool_name` from structured native tool retry feedback when present.
+- `feature` for unsupported model features and `tool_name` from structured native tool or output retry exhaustion or chained tool retry feedback. Model-authored names from typed unknown-tool failures are omitted.
 
 The provider type, provider code, feature, and tool name must each match the whole identifier pattern `[A-Za-z0-9_.:/-]{1,64}`. Unknown enum values and invalid identifiers are omitted. Details and operational logs exclude provider bodies, exception messages, model names, and tool arguments. Local diagnostic logs correlate the same details with Thread and Run IDs and retain exception types and stack locations without locals or source lines.
 

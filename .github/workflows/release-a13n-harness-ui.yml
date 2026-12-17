@@ -64,6 +64,14 @@ jobs:
       - name: Build Harness UI distribution
         run: make a13n-harness-ui-release-build
 
+      - name: Smoke-test Harness UI wheel against published dependencies
+        run: |
+          env_path="$RUNNER_TEMP/harness-ui-wheel-smoke"
+          uv venv --python 3.13 "$env_path"
+          uv pip install --no-sources --python "$env_path/bin/python" dist/a13n_harness_ui-*.whl
+          "$env_path/bin/a13n-harness-ui" --help
+          "$env_path/bin/python" -c 'import a13n_harness_ui.webui'
+
       - name: Upload Harness UI distribution
         uses: actions/upload-artifact@v4
         with:

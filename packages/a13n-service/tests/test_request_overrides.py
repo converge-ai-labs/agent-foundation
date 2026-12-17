@@ -65,6 +65,13 @@ def test_override_schema_is_api_qualified(api: str) -> None:
             check_settings(schema, raw, field="settings")
 
 
+def test_openai_responses_schema_excludes_persistent_reasoning_deadline() -> None:
+    schema = settings_schema("openai.responses")
+    assert "openai_reasoning_deadline" not in schema["properties"]
+    with pytest.raises(ServiceError):
+        check_settings(schema, {"openai_reasoning_deadline": "24h"}, field="settings")
+
+
 @pytest.mark.parametrize("api", ["openai.responses", "openai.chat_completions"])
 def test_raw_body_cannot_replace_host_owned_fields(api: str) -> None:
     schema = settings_schema(api)

@@ -104,7 +104,7 @@ def test_pydantic_ai_dependencies_pin_the_reviewed_minor_line(manifest: str) -> 
         if re.match(r"pydantic-ai(?:-slim)?(?:\[|[<>=!~;\s]|$)", requirement)
     ]
     assert len(requirements) == 1
-    assert re.fullmatch(r"pydantic-ai(?:-slim)?(?:\[[^\]]+\])?==2\.81\.\*", requirements[0])
+    assert re.fullmatch(r"pydantic-ai(?:-slim)?(?:\[[^\]]+\])?==2\.82\.\*", requirements[0])
 
 
 def copy_release_files(destination: Path, *, full_locks: bool = False) -> None:
@@ -914,6 +914,55 @@ def test_changed_harness_pin_consumers_on_pull_request_synchronize(tmp_path: Pat
 
     expected = () if pin_on_base else ("a13n-harness-ui",)
     assert changed_harness_pin_consumers(tmp_path, event_name="pull_request", before_push=before) == expected
+
+
+@pytest.mark.parametrize(
+    "sdk_bumps,advance_pin,expected",
+    [
+        ((), False, ("a13n-harness-ui", "a13n-service")),
+        (("a13n-harness",), False, ()),
+        (("a13n-stream-protocol",), False, ()),
+        (("a13n-harness", "a13n-stream-protocol"), True, ("a13n-service",)),
+    ],
+    ids=["consumer-only", "harness-line", "stream-protocol-line", "shared-line-and-advanced-pin"],
+)
+def test_published_harness_smoke_selection_on_sdk_minor_change(tmp_path, sdk_bumps, advance_pin, expected) -> None:
+    from scripts.release_version import changed_harness_pin_consumers
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", *args],
+            cwd=tmp_path,
+            text=True,
+        ).strip()
+
+    def manifest(component: str, line: str) -> None:
+        package = "pydantic-ai[retries]" if component == "a13n-harness" else "pydantic-ai-slim"
+        path = tmp_path / "packages" / component / "pyproject.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'[project]\ndependencies = ["{package}=={line}.*"]\n', encoding="utf-8")
+
+    git("init", "--quiet", "--initial-branch=main")
+    consumers = ("a13n-harness-ui", "a13n-service")
+    for component in ("a13n-harness", "a13n-stream-protocol", *consumers):
+        manifest(component, "2.17")
+    pins = tmp_path / "release-dependencies.toml"
+    original = (REPOSITORY_ROOT / pins.name).read_text(encoding="utf-8")
+    pins.write_text(original, encoding="utf-8")
+    git("add", ".")
+    git("commit", "--quiet", "-m", "Baseline")
+    base = git("rev-parse", "HEAD")
+
+    for component in (*sdk_bumps, *consumers):
+        manifest(component, "2.18")
+    if advance_pin:
+        updated = original
+        for package in ("a13n-harness", "a13n-stream-protocol"):
+            updated = _replace_dep_text(updated, "a13n-service", package, "==4.5.6")
+        pins.write_text(updated, encoding="utf-8")
+    git("commit", "--quiet", "-am", "Change SDK constraints")
+
+    assert changed_harness_pin_consumers(tmp_path, event_name="push", before_push=base) == expected
 
 
 def test_changed_harness_pin_consumers_handles_initial_file_and_invalid_pins(

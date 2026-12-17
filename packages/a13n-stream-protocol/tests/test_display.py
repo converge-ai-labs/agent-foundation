@@ -1,10 +1,11 @@
 """Compact snapshots preserve raw-event continuation at every semantic cut."""
 
 import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 import pytest
-from a13n_harness import HarnessEvent, HarnessExtensionEvent
+from a13n_harness import HarnessBuilder, HarnessEvent, HarnessExtensionEvent, RunBindings
 from a13n_stream_protocol import DESKTOP_OVERLAY_EVENT, AguiObservationError, HarnessAguiObserver
 from a13n_stream_protocol.display import (
     MAX_FIELD_CHARS,
@@ -16,7 +17,13 @@ from a13n_stream_protocol.display import (
     apply_item_patch,
     bounded_live_item,
 )
+from pydantic_ai.agent.spec import AgentSpec
+from pydantic_ai.capabilities import Capability, ModelFallback
 from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ModelResponseRejectedEvent,
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
@@ -27,7 +34,9 @@ from pydantic_ai.messages import (
     ThinkingPart,
     ThinkingPartDelta,
     ToolCallPart,
+    ToolReturnPart,
 )
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
 
 def _argument_delta(text: str) -> dict:
@@ -41,6 +50,123 @@ def _argument_delta(text: str) -> dict:
             "event": {"index": 1, "delta": {"part_delta_kind": "tool_call", "args_delta": text}},
         },
     }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("call_ids", [("call_0", "call_0"), ("call_0", "call_1"), ("call_0", "call_0", "call_0")])
+async def test_streaming_fallback_interrupts_rejected_tools_and_restarts_reused_ids(call_ids):
+    executed = []
+    accepted = len(call_ids) - 1
+
+    def lookup(number: int) -> int:
+        executed.append(number)
+        return number
+
+    def model(number: int, call_id: str) -> FunctionModel:
+        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+            if any(
+                isinstance(part, ToolReturnPart)
+                for msg in messages
+                if isinstance(msg, ModelRequest)
+                for part in msg.parts
+            ):
+                yield "done"
+            else:
+                args = json.dumps({"number": number}, separators=(",", ":"))
+                yield {0: DeltaToolCall(name="lookup", json_args=args, tool_call_id=call_id)}
+
+        return FunctionModel(stream_function=stream)
+
+    def rejects(response: ModelResponse) -> bool:
+        return any(part.args_as_dict().get("number") != accepted for part in response.tool_calls)
+
+    primary, *secondary = [model(index, call_id) for index, call_id in enumerate(call_ids)]
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=primary,
+        capabilities=(Capability(tools=[lookup]), ModelFallback(*secondary, fallback_on=rejects)),
+    )
+    rejection_count = 0
+    async with executable.stream("start", bindings=RunBindings.embedded()) as stream:
+        fold = DisplayFold(stream.run_id)
+        restored = None
+        async for source in stream:
+            rejection = isinstance(source, HarnessEvent) and isinstance(source.event, ModelResponseRejectedEvent)
+            if rejection:
+                # Cut just before the rejection so the restored suffix must settle the persisted key.
+                snapshot = DisplaySnapshot.model_validate_json(fold.export().model_dump_json())
+                restored = DisplayFold.restore(snapshot)
+                [current] = [
+                    item for item in fold.items.values() if item.kind == "tool_call" and item.state == "in_progress"
+                ]
+                assert current.content["toolCallId"] == call_ids[rejection_count]
+            fold.fold(fold.events(source), source)
+            if restored is not None:
+                restored.fold(restored.events(source), source)
+                assert restored.export() == fold.export()
+            if rejection:
+                assert fold.items[current.id].state == "interrupted"
+                rejection_count += 1
+
+    assert rejection_count == accepted
+    assert executed == [accepted]
+    calls = {item.content["toolCallId"]: item for item in fold.items.values() if item.kind == "tool_call"}
+    result = calls.pop(call_ids[-1])
+    assert result.state == "completed"
+    assert result.content["arguments"] == json.dumps({"number": accepted}, separators=(",", ":"))
+    assert result.content["result"] == str(accepted)
+    assert all(item.state == "interrupted" for item in calls.values())
+
+
+def test_rejection_interrupts_only_the_current_requests_tools_and_clears_progress():
+    fold = DisplayFold("run")
+    fold.fold(
+        [
+            {"type": "TOOL_CALL_START", "toolCallId": "earlier"},
+            {
+                "type": "CUSTOM",
+                "name": "a13n.harness.lifecycle",
+                "value": {"event": {"payload": {"type": "model_request_completed"}}},
+            },
+            {"type": "TOOL_CALL_START", "toolCallId": "current"},
+            {"type": "TOOL_CALL_START", "toolCallId": "current", "subagentRunId": "child"},
+        ]
+    )
+    progress_source = HarnessEvent(
+        thread_id="thread",
+        run_id="run",
+        sequence=1,
+        occurred_at=datetime.now(UTC),
+        event=HarnessExtensionEvent(kind="tool_progress", payload={"tool_call_id": "current", "message": "working"}),
+    )
+    fold.fold(fold.events(progress_source), progress_source)
+    earlier, current, child = (item for item in fold.items.values() if item.kind == "tool_call")
+    assert "progress" in fold.live_item(current.id).content
+    fold.fold([{"type": "CUSTOM", "name": "a13n.pydantic_ai.model_response_rejected", "value": {}}])
+    assert fold.items[earlier.id] == earlier
+    assert fold.items[child.id] == child
+    assert fold.items[current.id].state == "interrupted"
+    assert "progress" not in fold.live_item(current.id).content
+    assert fold.export_continuation().open_request_tools == {"child": [child.id]}
+
+
+def test_older_display_continuation_can_restore_an_open_tool_without_request_keys():
+    fold = DisplayFold("run")
+    fold.fold(
+        [
+            {"type": "TOOL_CALL_START", "toolCallId": "call_0", "toolCallName": "lookup"},
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "call_0", "delta": '{"number":1}'},
+        ]
+    )
+    snapshot = fold.export().model_dump(mode="json")
+    snapshot["continuation"].pop("open_request_tools")
+    restored = DisplayFold.restore(DisplaySnapshot.model_validate(snapshot))
+    restored.fold([{"type": "TOOL_CALL_RESULT", "toolCallId": "call_0", "content": "1"}])
+    [result] = restored.items.values()
+    assert result.state == "completed"
+    assert result.content["arguments"] == '{"number":1}'
+    assert result.content["result"] == "1"
 
 
 @pytest.mark.anyio

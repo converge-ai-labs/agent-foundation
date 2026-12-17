@@ -34,8 +34,10 @@ from pydantic_ai.exceptions import (
     ModelRequestTimeout,
     ModelRetry,
     ModelSchemaTooComplexError,
+    OutputRetriesExceeded,
     OutputTokenLimitExceeded,
     RunCancelled,
+    ToolRetriesExceeded,
     ToolRetryError,
     UnexpectedModelBehavior,
     UsageLimitExceeded,
@@ -196,9 +198,15 @@ def _report_model_failure(
         details["timeout_setting"] = error.setting
     if isinstance(error, ModelFeatureUnsupportedError) and (feature := _failure_identifier(error.feature)) is not None:
         details["feature"] = feature
-    if (cause := _tool_retry_cause(error)) is not None and isinstance(cause.tool_retry, ToolReturnPart):
-        if (tool_name := _failure_identifier(cause.tool_retry.tool_name)) is not None:
-            details["tool_name"] = tool_name
+    tool_name = None
+    if isinstance(error, ToolRetriesExceeded | OutputRetriesExceeded):
+        # An unknown tool name is model-authored text, not a registered identifier.
+        if error.last_cause != "unknown_tool":
+            tool_name = _failure_identifier(error.tool_name)
+    elif (cause := _tool_retry_cause(error)) is not None and isinstance(cause.tool_retry, ToolReturnPart):
+        tool_name = _failure_identifier(cause.tool_retry.tool_name)
+    if tool_name is not None:
+        details["tool_name"] = tool_name
 
     locations: list[str] = []
     current: BaseException | None = error
@@ -243,8 +251,10 @@ def _terminal_agent_failure(
             "or switching models.",
             "none",
         )
+    if isinstance(error, OutputRetriesExceeded):
+        return "Output validation reached its retry limit. The Run stopped.", "none"
     cause = _tool_retry_cause(error)
-    if cause is not None and isinstance(cause.tool_retry, ToolReturnPart):
+    if isinstance(error, ToolRetriesExceeded) or (cause is not None and isinstance(cause.tool_retry, ToolReturnPart)):
         tool_name = details.get("tool_name")
         tool = f"Tool '{tool_name}'" if isinstance(tool_name, str) else "A tool"
         return f"{tool} reached its validation retry limit. The Run stopped.", "none"

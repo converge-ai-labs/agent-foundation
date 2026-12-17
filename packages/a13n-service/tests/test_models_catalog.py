@@ -13,7 +13,6 @@ import pytest
 from a13n_harness import ModelCapability, RunConfiguration
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.model.builtins import BUILT_IN_MODEL_PROVIDERS
-from a13n_harness.providers.model.openrouter import supports_catalog_audio
 from a13n_harness.spec import HarnessModelCharacteristics
 from a13n_service.resources.models import catalog as catalog_module
 from a13n_service.resources.models.catalog import (
@@ -31,8 +30,6 @@ from a13n_service.resources.models.models_dev import (
 )
 from a13n_service.resources.models.schemas import CatalogModel, CatalogRef, ModelCatalog
 from fastapi import FastAPI, Response
-from pydantic_ai.models.openai import OpenAIResponsesModel
-from pydantic_ai.providers.openai import OpenAIProvider
 
 CHANNELS = frozenset({"openai", "anthropic", "amazon-bedrock", "google-vertex", "openrouter"})
 LOOPBACK = EndpointPolicy()
@@ -847,7 +844,7 @@ async def test_catalog_authoring_media_defaults_follow_available_calling_apis(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("channel", ["openai", "openrouter"])
-async def test_astra_catalog_and_discovery_audio_defaults_follow_sdk(catalog_api, channel):
+async def test_astra_catalog_and_discovery_expose_audio_only_for_openai(catalog_api, channel):
     app, http = catalog_api
     name = "gpt-6.3-astra" if channel == "openai" else "openai/gpt-6.3-astra"
     [entry] = parse_catalog(
@@ -864,16 +861,8 @@ async def test_astra_catalog_and_discovery_audio_defaults_follow_sdk(catalog_api
     catalog.refresh_after = float("inf")
     app.state.model_catalog = catalog
 
-    if channel == "openai":
-        profile = OpenAIResponsesModel(name, provider=OpenAIProvider(api_key="offline-test")).profile
-        audio = (
-            profile.get("supports_audio_file_input") is True
-            and profile.get("supported_audio_media_types") != frozenset()
-        )
-    else:
-        audio = supports_catalog_audio(name)
     expected = {ModelCapability.IMAGE_UNDERSTANDING}
-    if audio:
+    if channel == "openai":
         expected.add(ModelCapability.AUDIO_UNDERSTANDING)
 
     response = await http.get("/api/v1/model-catalog", params={"provider": channel, "model": name})

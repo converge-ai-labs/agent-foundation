@@ -19,12 +19,14 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTCredentials, OpenAIChatGPTProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 
+_RESPONSES_AUDIO = {"audio/wav", "audio/mpeg", "audio/ogg", "audio/mp4", "audio/webm"}
+
 
 @pytest.mark.parametrize(
     "definition,kind,api,name,override,accepted",
     [
         (openai.DEFINITION, "openai", "openai.responses", "gpt-6.2-sol", None, set()),
-        (openai.DEFINITION, "openai", "openai.responses", "gpt-6.3-astra", None, None),
+        (openai.DEFINITION, "openai", "openai.responses", "gpt-6.3-astra", None, _RESPONSES_AUDIO),
         (openai.DEFINITION, "openai", "openai.responses", "gpt-audio", {"supports_audio_file_input": True}, None),
         (openai.DEFINITION, "openai", "openai.chat_completions", "gpt-audio-1.5", None, {"audio/wav", "audio/mpeg"}),
         (openai.DEFINITION, "openai", "openai.chat_completions", "gpt-5", None, set()),
@@ -54,7 +56,7 @@ from pydantic_ai.providers.openrouter import OpenRouterProvider
             {"audio/wav", "audio/mpeg"},
         ),
         (openai_chatgpt.DEFINITION, "chatgpt", "openai.responses", "gpt-5.4", None, set()),
-        (openai_chatgpt.DEFINITION, "chatgpt", "openai.responses", "gpt-6.3-astra", None, None),
+        (openai_chatgpt.DEFINITION, "chatgpt", "openai.responses", "gpt-6.3-astra", None, _RESPONSES_AUDIO),
         (openrouter.DEFINITION, "openrouter", "openrouter.chat_completions", "openai/gpt-5", None, set()),
         (
             openrouter.DEFINITION,
@@ -90,15 +92,17 @@ def test_static_audio_admission_matches_native_adapter_profile(definition, kind,
     assert definition.model_profile is not None
     static = transport.transport_media_profile(profile, provider_profile=definition.model_profile(name))
     real = (definition.build_model or transport.build)(name, provider, profile=profile).profile
-    mimes = {"audio/wav", "audio/mpeg", "audio/ogg", "audio/mp4"}
+    mimes = _RESPONSES_AUDIO
     native_accepted = {mime for mime in mimes if not explicitly_unsupported(real, "audio", mime)}
     assert {mime for mime in mimes if not explicitly_unsupported(static, "audio", mime)} == native_accepted
     if accepted is not None:
         assert native_accepted == accepted
     if name == "gpt-6.3-astra":
         native = OpenAIResponsesModel(name, provider=provider).profile
-        assert static.get("supports_audio_file_input") is native.get("supports_audio_file_input")
-        assert static.get("supported_audio_media_types") == native.get("supported_audio_media_types")
+        assert static.get("supports_audio_file_input") is native.get("supports_audio_file_input") is True
+        assert (
+            static.get("supported_audio_media_types") == native.get("supported_audio_media_types") == _RESPONSES_AUDIO
+        )
 
 
 @pytest.mark.parametrize("model_api", ["openai.responses", "bedrock_mantle.responses"])

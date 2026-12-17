@@ -347,6 +347,7 @@ class DisplayContinuation(BaseModel):
     full_content: bool = False
     response_groups: dict[str, str] = Field(default_factory=dict)
     open_request_items: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    open_request_tools: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     memory_sources: dict[str, tuple[MemorySource, ...]] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
@@ -471,6 +472,7 @@ class DisplayFold:
         self.retain_content = retain_content
         self.response_groups: dict[str, str] = {}
         self.open_request_items: dict[str, list[str]] = {}
+        self.open_request_tools: dict[str, list[str]] = {}
         self.memory_sources: dict[str, tuple[MemorySource, ...]] = {}
 
         def process(source: HarnessStreamEvent[Any], event: Event) -> Event | None:
@@ -488,6 +490,7 @@ class DisplayFold:
             self.response_groups, self.arguments = state.response_groups, state.arguments
             self.memory_sources = state.memory_sources
             self.open_request_items = state.open_request_items
+            self.open_request_tools = state.open_request_tools
             self.assembler = CustomEventAssembler.restore(state.fragments)
             self.observer = HarnessAguiStreamObserver.restore(state.observer, processor=process)
 
@@ -583,6 +586,7 @@ class DisplayFold:
             full_content=self.full_content,
             response_groups=self.response_groups,
             open_request_items=self.open_request_items,
+            open_request_tools=self.open_request_tools,
             memory_sources=self.memory_sources,
             arguments=self.arguments,
             fragments=self.assembler.export(),
@@ -759,8 +763,10 @@ class DisplayFold:
             scope = payload.get("subagentRunId")
             if scope is None:
                 self.open_request_items.clear()
+                self.open_request_tools.clear()
             else:
                 self.open_request_items.pop(scope, None)
+                self.open_request_tools.pop(scope, None)
             self._settle_scope(payload)
             for key in tuple(self._progress):
                 item = self._items.get(key)
@@ -787,7 +793,8 @@ class DisplayFold:
         key = _event_item_id(self.run_id, kind, source_id, payload)
         self._flush_item(key)
         previous = self._items.get(key)
-        content: dict[str, JsonValue] = dict(previous.content) if previous is not None else {}
+        starting_tool = event_type == "TOOL_CALL_START"
+        content: dict[str, JsonValue] = dict(previous.content) if previous is not None and not starting_tool else {}
         content.update({name: payload[name] for name in _COPIED if name in payload})
         group = self.response_groups.get(str(content.get("subagentRunId") or "root"))
         if group is not None and "responseGroup" not in content:
@@ -804,6 +811,11 @@ class DisplayFold:
             sources = self.memory_sources.get(scope)
             if sources is not None:
                 content["memory_sources"] = [item.model_dump(mode="json") for item in sources]
+        if starting_tool:
+            self.clear_progress(key)
+            tools = self.open_request_tools.setdefault(scope, [])
+            if key not in tools:
+                tools.append(key)
         if event_type == "TOOL_CALL_END":
             content["arguments_complete"] = True
         if (accumulated := _ACCUMULATED.get(event_type)) is not None:
@@ -811,6 +823,11 @@ class DisplayFold:
         if event_type == "REASONING_ENCRYPTED_VALUE":
             content["encrypted_value"] = payload.get("encryptedValue")
         if event_type == "TOOL_CALL_RESULT":
+            tools = self.open_request_tools.get(scope)
+            if tools is not None and key in tools:
+                tools.remove(key)
+                if not tools:
+                    self.open_request_tools.pop(scope)
             result = payload.get("content", "")
             if isinstance(result, list):
                 content["result_parts"] = (
@@ -832,7 +849,7 @@ class DisplayFold:
         elif event_type in _ENDS:
             state = "completed"
         else:
-            state = "in_progress" if previous is None else previous.state
+            state = "in_progress" if previous is None or starting_tool else previous.state
         return self._put(key, kind, state, content, at=_occurred(payload))
 
     def _observation(self, payload: dict[str, Any]) -> Item | None:
@@ -892,13 +909,25 @@ class DisplayFold:
             return self._put(key, "text_message", state, content, at=_occurred(assembled))
         if assembled.get("name") == TEXT_CITATIONS_EVENT and isinstance(input_event, dict):
             return self._citations(assembled, input_event)
+        scope = str(assembled.get("subagentRunId") or "root")
+        if assembled.get("name") == "a13n.pydantic_ai.model_response_rejected":
+            for key in self.open_request_tools.pop(scope, ()):
+                self.clear_progress(key)
+                if (item := self._items.get(key)) is not None and item.state == "in_progress":
+                    self._flush_item(key)
+                    item = self._items[key]
+                    self._put(key, "tool_call", "interrupted", item.content, at=_occurred(assembled))
+                    # Keep the item in the active tail: a fallback can reuse this provider call ID.
+                    open_items = self.open_request_items.setdefault(scope, [])
+                    if key not in open_items:
+                        open_items.append(key)
         lifecycle = input_event.get("payload") if isinstance(input_event, dict) else None
         if assembled.get("name") == "a13n.harness.lifecycle" and isinstance(lifecycle, dict):
-            scope = str(assembled.get("subagentRunId") or "root")
             lifecycle_type = lifecycle.get("type")
             # A new request can be announced before the previous native stream drains.
             if lifecycle_type in {"model_request_completed", "model_request_failed"}:
                 self.open_request_items.pop(scope, None)
+                self.open_request_tools.pop(scope, None)
             if lifecycle_type == "model_request_started":
                 self.open_request_items.setdefault(scope, [])
                 self.response_groups[scope] = f"{self.run_id}:{self.attempt}:{self.sequence}"

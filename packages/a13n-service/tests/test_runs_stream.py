@@ -564,6 +564,43 @@ async def test_failed_checkpoint_publication_never_enqueues_a_boundary_or_trims(
     assert not trimmed
 
 
+def test_display_keeps_rejected_tool_revisable_across_page_commit() -> None:
+    fold = DisplayFold(RUN, Tail(), attempt=1, page_items=1, page_bytes=1048576)
+    start = {"type": "TOOL_CALL_START", "toolCallId": "same", "toolCallName": "lookup"}
+    fold.fold(
+        [
+            start,
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "same", "delta": '{"number":0}'},
+            {"type": "CUSTOM", "name": "a13n.pydantic_ai.model_response_rejected", "value": {}},
+        ]
+    )
+    rejected = fold.snapshot()
+    assert not rejected.pages
+    tool = rejected.tail.items[0]
+    assert tool.state == "interrupted"
+    fold.committed(rejected)
+    restored = DisplayFold(
+        RUN, Tail.model_validate_json(rejected.tail.model_dump_json()), attempt=1, page_items=1, page_bytes=1048576
+    )
+    restored.fold(
+        [
+            start,
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "same", "delta": '{"number":1}'},
+            {
+                "type": "CUSTOM",
+                "name": "a13n.harness.lifecycle",
+                "value": {"event": {"payload": {"type": "model_request_completed"}}},
+            },
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "same", "content": "1"},
+        ]
+    )
+    [published] = restored.snapshot().pages[0].items
+    assert published.id == tool.id and published.ordinal == tool.ordinal
+    assert published.state == "completed"
+    assert published.content["arguments"] == '{"number":1}'
+    assert published.content["result"] == "1"
+
+
 async def test_display_retains_standard_interrupt_and_scopes_child_native_ids() -> None:
     fold = DisplayFold(RUN, Tail(), attempt=1, page_items=256, page_bytes=1048576)
     events = [

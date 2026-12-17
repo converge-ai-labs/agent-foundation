@@ -50,6 +50,8 @@ from pydantic_ai.exceptions import (
     ModelRequestTimeout,
     ModelRetry,
     ModelSchemaTooComplexError,
+    OutputRetriesExceeded,
+    ToolRetriesExceeded,
     ToolRetryError,
     UnexpectedModelBehavior,
 )
@@ -1175,7 +1177,7 @@ _PRIVATE_MODEL = "tenant-internal-model"
 _PRIVATE_MESSAGE = "private-error-message"
 _PRIVATE_BODY = "private-provider-body"
 _GENERIC_FAILURE = "Agent execution failed."
-_VALIDATION_LIMIT = "Tool or output validation reached its retry limit. The Run stopped."
+_OUTPUT_LIMIT = "Output validation reached its retry limit. The Run stopped."
 _TOOL_LIMIT = "reached its validation retry limit. The Run stopped."
 
 
@@ -1200,6 +1202,10 @@ def _assert_safe_failure(
 def _with_cause(error: Exception, cause: Exception) -> Exception:
     error.__cause__ = cause
     return error
+
+
+class _LegacyToolFailure(UnexpectedModelBehavior):
+    pass
 
 
 def _tool_retry(tool_name: str) -> ToolRetryError:
@@ -1263,7 +1269,7 @@ _rejected_fields = {
             {"feature": "native_schema"},
         ),
         (
-            _with_cause(UnexpectedModelBehavior(_PRIVATE_MESSAGE), _tool_retry("check_count")),
+            _with_cause(_LegacyToolFailure(_PRIVATE_MESSAGE), _tool_retry("check_count")),
             f"Tool 'check_count' {_TOOL_LIMIT}",
             "none",
             {"tool_name": "check_count"},
@@ -1273,6 +1279,24 @@ _rejected_fields = {
             f"A tool {_TOOL_LIMIT}",
             "none",
             {},
+        ),
+        (
+            ToolRetriesExceeded(_PRIVATE_MESSAGE, "private-invalid tool name", 0, "validation_error"),
+            f"A tool {_TOOL_LIMIT}",
+            "none",
+            {},
+        ),
+        (
+            ToolRetriesExceeded(_PRIVATE_MESSAGE, "private-model-generated-name", 0, "unknown_tool"),
+            f"A tool {_TOOL_LIMIT}",
+            "none",
+            {},
+        ),
+        (
+            OutputRetriesExceeded(_PRIVATE_MESSAGE, "final_result", 0, "validation_error"),
+            _OUTPUT_LIMIT,
+            "none",
+            {"tool_name": "final_result"},
         ),
         (
             _with_cause(ModelInvalidResponseError(_PRIVATE_MODEL, _PRIVATE_MESSAGE), _tool_retry("not_a_tool_failure")),
@@ -1375,7 +1399,16 @@ async def test_native_validation_retry_limit(cause_type, caplog) -> None:
         capabilities=() if prompted_output else (Capability(tools=[Tool(check_count, max_retries=0)]),),
     )
     result = await executable.run("start")
-    _assert_safe_failure(result, caplog, _VALIDATION_LIMIT, "none", {"exception_type": "UnexpectedModelBehavior"})
+    if prompted_output:
+        _assert_safe_failure(result, caplog, _OUTPUT_LIMIT, "none", {"exception_type": OutputRetriesExceeded.__name__})
+    else:
+        _assert_safe_failure(
+            result,
+            caplog,
+            f"Tool 'check_count' {_TOOL_LIMIT}",
+            "none",
+            {"exception_type": ToolRetriesExceeded.__name__, "tool_name": "check_count"},
+        )
     assert f"\n{cause_type.__name__}\n" in caplog.text
 
 
