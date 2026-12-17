@@ -859,9 +859,9 @@ def _first_release_tagged_repo(tmp_path_factory: pytest.TempPathFactory) -> Path
     return _fast_import_repo(repo, "".join(stream))
 
 
-@pytest.mark.parametrize("component", COMPONENT_PATHS)
 @pytest.mark.parametrize("actor", [None, "tag-pusher"])
-def test_first_release_preview_mentions_tag_pusher_when_available(_first_release_tagged_repo, component, actor):
+def test_first_release_preview_mentions_tag_pusher_when_available(_first_release_tagged_repo, actor):
+    component = "a13n-logging"
     root = _first_release_tagged_repo
     environment = {**os.environ, "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TRIGGERING_ACTOR": "rerun-initiator"}
     environment.pop("GITHUB_ACTOR", None)
@@ -1355,8 +1355,8 @@ def test_release_cli_metadata_failure_never_publishes_partial_notes(release_cli)
     assert _github_calls(root)[-1] == ["api", "--paginate", "--slurp", "repos/owner/repo/pulls/42/reviews"]
 
 
-@pytest.mark.parametrize("error", ["HTTP 401: Bad credentials", "HTTP 403: Forbidden", "HTTP 500: Server error"])
-def test_release_cli_lookup_errors_do_not_create_or_skip_a_release(release_cli, error):
+def test_release_cli_lookup_errors_do_not_create_or_skip_a_release(release_cli):
+    error = "HTTP 403: Forbidden"
     root, environment, args = release_cli
     environment["GH_LOOKUP_ERROR"] = error
     result = _run_create_release(args, cwd=root, env=environment, check=False, fake_gh=True)

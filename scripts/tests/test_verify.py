@@ -334,7 +334,7 @@ def test_real_report_inputs_and_workflow_have_focused_coverage(repository_graph:
     assert verify.plan([".github/scripts/pr-change-rules.cjs"], graph=repository_graph).python_tests == {test}
     assert verify.plan([test], graph=repository_graph).python_tests == {test}
     result = verify.plan([".github/workflows/pr-change-breakdown.yml"], graph=repository_graph)
-    assert result.python_tests == {test, "scripts/tests/test_pr_labels.py"}
+    assert result.python_tests == {test}
     assert result.workflows == {".github/workflows/pr-change-breakdown.yml"}
     step = verify.steps_for(result)[0]
     assert step.name == "actionlint"

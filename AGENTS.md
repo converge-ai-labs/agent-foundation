@@ -47,10 +47,12 @@ Retain these constraints and read [DEVELOPMENT.md](DEVELOPMENT.md) for the full 
 - Build one non-root service image with runtime role selection. Libraries use namespaced `a13n-logging` loggers; executables configure logging once.
 - Keep model-visible and user-trace identifiers concise and kind-prefixed. Preserve entropy where unpredictability is part of a security or protocol contract.
 
-## Validation
+## Testing and Validation
 
-Follow [CONTRIBUTING.md](CONTRIBUTING.md#local-validation) for validation scope, required gates, and Make targets. Reuse successful checks whose relevant inputs remain unchanged. Report commands, outcomes, and unavailable checks accurately; do not claim a gate passed when it did not run.
+- Count coverage across the repository. Keep tests that protect user-visible behavior, wire or persistence contracts, security or isolation boundaries, or platform and process seams. Remove cross-layer duplicates, dead or manual-only tests, and tests that only exercise fixtures, mocks, or static literals.
+- Choose the [cheapest layer that exposes the regression](DEVELOPMENT.md#test-coverage-and-runtime). Test input combinations, state transitions, and serialization in process; use real databases, subprocesses, browsers, containers, and multiple workers for the boundaries they alone exercise.
+- Validate workflows and static configuration with actionlint, schema validators, type checks, and contract exports. Test executable routing and failure propagation where they matter; do not mirror YAML expressions, step names, or path lists.
+- Wait for observable lifecycle transitions or use injected clocks. Fix races and lock order at the source; longer sleeps and speculative retries hide failures.
+- Scope expensive PR jobs to direct inputs: release-size builds, multi-architecture images, native browser, desktop and VM runtimes, frontend bundling, and Kubernetes or Helm deployments. Keep full cross-platform coverage on their owning `main`, scheduled, or release workflows. Cover transitive internal changes in fast shards.
 
-For visual changes, inspect affected rendered states and viewport sizes. Small copy or style edits need a focused check; exhaustive visual audits and full suites are not routine prerequisites.
-
-Choose local validation from the changed behavior and its actual dependency impact. Use `make verify VERIFY_ARGS=--dry-run` to inspect automatic selection, or run focused Make targets/test files directly when the necessary scope is already known. Review broad fallbacks before executing them. Include downstream tests when a shared behavior or contract affects them; a shared-package path alone does not require all consumer suites. Reuse passing checks and stop once the affected risks are covered. Do not add full suites, builds, image smoke tests, or impact-map recording merely for handoff or because a file is included in a shipped artifact. CI retains the complete applicable gates. See the owning validation policy for cache controls and cases requiring broader checks.
+Follow [Local Validation](CONTRIBUTING.md#local-validation). Use `make verify VERIFY_ARGS=--dry-run` to inspect automatic selection or run focused checks when the scope is known. Include affected consumers of shared behavior, inspect rendered states for visual changes, reuse passing checks, and report unavailable checks accurately.

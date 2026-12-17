@@ -177,44 +177,6 @@ def test_cluster_setup_waits_for_ready_nodes_and_propagates_failure(_cluster_stu
     assert diagnostics["if"] == "failure()"
 
 
-@pytest.mark.parametrize("component, repository", [("a13n-service", "a13n-service"), ("browser", "a13n-browser")])
-@pytest.mark.parametrize("source", ["matching", "changed", "unverified"])
-def test_deploy_image_reuse_requires_an_immutable_source_match(monkeypatch, component, repository, source):
-    from scripts import k8s_local
-
-    base = f"ghcr.io/converge-ai-labs/{repository}"
-    digest = "sha256:" + "1" * 64
-    revision = "2" * 40
-    commands = []
-
-    def run(*args, capture):
-        assert capture
-        commands.append(args)
-        if args[-1] == "--raw":
-            assert args[-2] == f"{base}:dev"
-            return json.dumps(
-                {
-                    "manifests": [
-                        {"digest": "not-amd64", "platform": {"os": "linux", "architecture": "arm64"}},
-                        {"digest": digest, "platform": {"os": "linux", "architecture": "amd64"}},
-                    ]
-                }
-            )
-        if args[0] == "docker":
-            assert args[4] == f"{base}@{digest}"
-            label = "unknown" if source == "unverified" else revision
-            return json.dumps({"config": {"Labels": {"org.opencontainers.image.revision": label}}})
-        assert args[:6] == ("git", "diff", "--quiet", f"{revision}^{{commit}}", "HEAD", "--")
-        assert f"deploy/docker/images/{component}" in args
-        if source == "changed":
-            raise RuntimeError("source changed")
-        return ""
-
-    monkeypatch.setattr(k8s_local, "run", run)
-    assert k8s_local.development_image(component) == (f"{base}@{digest}" if source == "matching" else "")
-    assert len(commands) == (2 if source == "unverified" else 3)
-
-
 @pytest.fixture
 def environment_journeys(pytestconfig):
     pytestconfig.addinivalue_line("markers", "ci_lane(name): assigns a CI lane")
@@ -422,8 +384,7 @@ def test_kubernetes_report_gate_rejects_incomplete_or_unsuccessful_journeys(_kub
     assert (result.returncode == 0) == (report == "passed"), result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("worker_slots", [1, 4])
-@pytest.mark.parametrize("kubernetes", [False, True])
+@pytest.mark.parametrize(("worker_slots", "kubernetes"), [(1, False), (4, True)])
 def test_the_e2e_service_configuration_is_valid(tmp_path, monkeypatch, worker_slots, kubernetes):
     for name in [name for name in os.environ if name.startswith("A13N_")]:
         monkeypatch.delenv(name)

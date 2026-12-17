@@ -28,7 +28,6 @@ helm = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not inst
         ("a13n-service", "frontend/packages/a13n-ui/tests/fixtures/samples.json", True),
         ("a13n-service", "frontend/packages/a13n-ui/test-durations.json", True),
         ("a13n-service", "packages/a13n-service/tests/test_main.py", True),
-        ("a13n-service", "packages/a13n-harness/tests/conftest.py", True),
         ("a13n-service", "frontend/apps/a13n-console/src/routes/app.tsx", False),
         ("a13n-service", "frontend/patches/package.patch", False),
         ("a13n-service", "packages/a13n-service/a13n_service/providers/environment/desktop_guest.py", False),

@@ -1,12 +1,10 @@
 """Notify SDKs for consumed contract inputs, not unrelated source revisions."""
 
-import fnmatch
 import json
 import os
 import subprocess
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,63 +13,6 @@ WORKFLOW = ROOT / ".github/workflows/notify-service-contract.yml"
 
 def workflow() -> dict:
     return yaml.safe_load(WORKFLOW.read_text())
-
-
-@pytest.mark.parametrize(
-    "changed",
-    [
-        "proto/a13n-service/openapi.json",
-        "proto/a13n-service/session-stream.schema.json",
-        "proto/a13n-service/thread-stream.schema.json",
-        "proto/a13n-service/realtime-stream.schema.json",
-        "proto/a13n-service/sdk-overlay.json",
-        "spec/api-conventions.md",
-        "spec/a13n-service/05-runs.md",
-        "spec/a13n-service/07-facts-and-delivery.md",
-        "spec/a13n-service/09-runtime.md",
-        "spec/a13n-service/10-api.md",
-    ],
-)
-def test_consumed_contract_changes_notify(changed: str) -> None:
-    assert (ROOT / changed).is_file()
-    assert any(fnmatch.fnmatchcase(changed, pattern) for pattern in workflow()[True]["push"]["paths"])
-
-
-@pytest.mark.parametrize(
-    "changed",
-    [
-        "packages/a13n-service/a13n_service/runs/routes.py",
-        "packages/a13n-service/a13n_service/runs/stream.py",
-        "packages/a13n-service/a13n_service/runs/display.py",
-        "packages/a13n-harness/a13n_harness/stream.py",
-        "packages/a13n-stream-protocol/a13n_stream_protocol/events.py",
-        "uv.lock",
-        "pyproject.toml",
-        "proto/a13n-service/README.md",
-        "spec/a13n-service/README.md",
-        "scripts/export-a13n-service-openapi.py",
-        ".github/workflows/notify-service-contract.yml",
-    ],
-)
-def test_unconsumed_changes_do_not_notify(changed: str) -> None:
-    assert not any(fnmatch.fnmatchcase(changed, pattern) for pattern in workflow()[True]["push"]["paths"])
-
-
-def test_notification_is_configured_main_only_and_target_scoped() -> None:
-    definition = workflow()
-    assert definition[True]["push"]["branches"] == ["main"]
-    assert "pull_request" not in definition[True]
-    assert definition["permissions"] == {"contents": "read"}
-    job = definition["jobs"]["notify"]
-    assert "refs/heads/main" in job["if"] and "SERVICE_CONTRACT_APP_CLIENT_ID != ''" in job["if"]
-    assert job["strategy"]["fail-fast"] is False
-    assert set(job["strategy"]["matrix"]["repository"]) == {
-        f"a13n-sdk-{language}" for language in ("python", "go", "rust", "typescript")
-    }
-    app = next(step for step in job["steps"] if "create-github-app-token" in step.get("uses", ""))["with"]
-    assert app["repositories"] == "${{ matrix.repository }}" and app["permission-contents"] == "write"
-    assert app["owner"] == "converge-ai-labs"
-    assert not any("sdk/" in step.get("run", "") or "make " in step.get("run", "") for step in job["steps"])
 
 
 def test_notification_payload_uses_service_identity_and_no_sdk_execution(tmp_path: Path) -> None:

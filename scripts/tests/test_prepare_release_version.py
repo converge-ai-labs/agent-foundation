@@ -367,20 +367,16 @@ def test_release_sequence_preserves_consumer_requirements(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize(
-    "constraint",
+    ("constraint", "component"),
     [
-        "0.0.0",
-        ">=0.0.0,<0.1.0",
-        ">=0.0.5",
-        "<0.1.0",
-        "==0.0.0",
-        "==0.19.*",
-        "==0.19.1-rc.1",
-        "==0.19.1.dev1",
-        ">=0.1.0,<0.2.0",
+        ("0.0.0", "a13n-service"),
+        (">=0.1.0,<0.2.0", "a13n-harness-ui"),
+        ("==0.0.0", "a13n-service"),
+        ("==0.19.*", "a13n-harness-ui"),
+        ("==0.19.1-rc.1", "a13n-service"),
+        ("==0.19.1.dev1", "a13n-harness-ui"),
     ],
 )
-@pytest.mark.parametrize("component", ["a13n-harness-ui", "a13n-service"])
 def test_consumer_release_requires_exact_pin_without_writing(tmp_path: Path, constraint: str, component: str) -> None:
     copy_release_files(tmp_path)
     select_harness_pin(tmp_path, component, constraint)

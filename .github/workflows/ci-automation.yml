@@ -28,12 +28,16 @@ on:
       - "scripts/deploy_smoke.py"
       - "e2e/service/deployed_kubernetes.py"
       - "scripts/tests/test_deploy_smoke.py"
-      - "scripts/tests/test_harness_ui_release_workflow.py"
-      - "scripts/tests/test_service_contract_notification.py"
+      - "scripts/tests/test_contract_dispatch.py"
       - "deploy/docker/images/**/Dockerfile"
+      - "deploy/docker/compose/**"
+      - "crates/a13n-envd/build.rs"
+      - "proto/a13n-envd/eip/v1/artifacts/generated-files.json"
       - "deploy/kubernetes/**"
       - "scripts/run_python_tests.py"
       - "conftest.py"
+      - "scripts/tests/test_ci_inputs.py"
+      - "scripts/tests/test_image_workflows.py"
       - "scripts/tests/test_local_validation.py"
       - "dev/observability/**"
       - "scripts/tests/test_observability_tooling.py"
@@ -45,7 +49,7 @@ on:
       - "scripts/tests/test_prepare_release_version.py"
       - "scripts/tests/test_release_notes.py"
       - "scripts/envd_size.py"
-      - "scripts/tests/test_envd_release_workflow.py"
+      - "scripts/tests/test_envd_artifact_steps.py"
       - "scripts/tests/test_envd_release_metadata.py"
       - "scripts/tests/test_envd_size*.py"
       - "scripts/sandbox_smoke.py"
@@ -53,7 +57,7 @@ on:
       - "deploy/docker/images/sandbox/*.sh"
       - "scripts/tests/test_pr_labels.py"
       - "scripts/tests/test_pr_change_breakdown.py"
-      - "scripts/tests/test_welcome_contributor.py"
+      - "scripts/tests/test_first_pr_welcome.py"
   push:
     branches: [main]
     paths:
@@ -81,12 +85,16 @@ on:
       - "scripts/deploy_smoke.py"
       - "e2e/service/deployed_kubernetes.py"
       - "scripts/tests/test_deploy_smoke.py"
-      - "scripts/tests/test_harness_ui_release_workflow.py"
-      - "scripts/tests/test_service_contract_notification.py"
+      - "scripts/tests/test_contract_dispatch.py"
       - "deploy/docker/images/**/Dockerfile"
+      - "deploy/docker/compose/**"
+      - "crates/a13n-envd/build.rs"
+      - "proto/a13n-envd/eip/v1/artifacts/generated-files.json"
       - "deploy/kubernetes/**"
       - "scripts/run_python_tests.py"
       - "conftest.py"
+      - "scripts/tests/test_ci_inputs.py"
+      - "scripts/tests/test_image_workflows.py"
       - "scripts/tests/test_local_validation.py"
       - "dev/observability/**"
       - "scripts/tests/test_observability_tooling.py"
@@ -98,7 +106,7 @@ on:
       - "scripts/tests/test_prepare_release_version.py"
       - "scripts/tests/test_release_notes.py"
       - "scripts/envd_size.py"
-      - "scripts/tests/test_envd_release_workflow.py"
+      - "scripts/tests/test_envd_artifact_steps.py"
       - "scripts/tests/test_envd_release_metadata.py"
       - "scripts/tests/test_envd_size*.py"
       - "scripts/sandbox_smoke.py"
@@ -106,7 +114,7 @@ on:
       - "deploy/docker/images/sandbox/*.sh"
       - "scripts/tests/test_pr_labels.py"
       - "scripts/tests/test_pr_change_breakdown.py"
-      - "scripts/tests/test_welcome_contributor.py"
+      - "scripts/tests/test_first_pr_welcome.py"
   workflow_dispatch:
 
 env:
@@ -197,7 +205,9 @@ jobs:
           scripts/tests/test_release_notes.py
           scripts/tests/test_pr_labels.py
           scripts/tests/test_pr_change_breakdown.py
-          scripts/tests/test_welcome_contributor.py
+          scripts/tests/test_first_pr_welcome.py
+          scripts/tests/test_ci_inputs.py
+          scripts/tests/test_image_workflows.py
           scripts/tests/test_local_validation.py
           scripts/tests/test_observability_tooling.py
           scripts/tests/test_verify.py
@@ -205,13 +215,12 @@ jobs:
           scripts/tests/test_verify_cache.py
           scripts/tests/test_impact.py
           scripts/tests/test_sandbox_init.py
-          scripts/tests/test_envd_release_workflow.py
+          scripts/tests/test_envd_artifact_steps.py
           scripts/tests/test_envd_release_metadata.py
           scripts/tests/test_envd_size.py
           scripts/tests/test_envd_size_report.py
           scripts/tests/test_deploy_smoke.py
-          scripts/tests/test_harness_ui_release_workflow.py
-          scripts/tests/test_service_contract_notification.py
+          scripts/tests/test_contract_dispatch.py
 
       - name: Retain automation test reports
         if: always()

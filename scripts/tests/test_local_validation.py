@@ -2,14 +2,12 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
 
 import pytest
-import yaml
 
 from scripts.run_python_tests import balanced_shards, default_workers, main
 
@@ -230,38 +228,6 @@ def test_logging_and_service_build_targets_publish_only_their_own_package(compon
 
 
 @pytest.mark.parametrize(
-    "path,regenerates",
-    [
-        ("packages/a13n-service/tests/test_foundation.py", False),
-        ("packages/a13n-harness/tests/test_agent.py", False),
-        ("packages/a13n-harness-ui/a13n_harness_ui/app.py", False),
-        ("packages/a13n-harness-ui/pyproject.toml", False),
-        ("packages/a13n-harness/a13n_harness/builder.py", True),
-        ("packages/a13n-envd-client/pyproject.toml", True),
-        ("packages/a13n-stream-protocol/pyproject.toml", True),
-        ("packages/a13n-logging/pyproject.toml", True),
-        ("packages/a13n-service/a13n_service/app.py", True),
-        ("packages/a13n-service/pyproject.toml", True),
-        ("scripts/export-a13n-service-openapi.py", True),
-        ("frontend/generation-cache.mjs", True),
-        ("uv.lock", True),
-    ],
-)
-def test_service_contract_hook_skips_package_tests_but_keeps_contract_inputs(path: str, regenerates: bool) -> None:
-    config = yaml.safe_load((REPOSITORY_ROOT / ".pre-commit-config.yaml").read_text())
-    hook = next(hook for repo in config["repos"] for hook in repo["hooks"] if hook["id"] == "service-contract-generate")
-    selected = bool(re.search(hook["files"], path)) and not re.search(hook.get("exclude", "^$"), path)
-    assert bool(selected) is regenerates
-
-
-def test_makefile_exports_service_contract_without_ambient_settings() -> None:
-    makefile = (REPOSITORY_ROOT / "Makefile").read_text()
-    invocations = re.findall(r"^\t.*scripts/export-a13n-service-openapi\.py.*$", makefile, re.MULTILINE)
-    assert len(invocations) >= 3
-    assert all("--clean-env" in line.split() for line in invocations), invocations
-
-
-@pytest.mark.parametrize(
     "targets,hygiene_sync_count,workspace_sync_count",
     [
         (["check"], 0, 1),
@@ -346,14 +312,6 @@ def test_file_hooks_only_receive_existing_nonignored_files(tmp_path, monkeypatch
         assert len(hooks) == (6 if pr_scope else 10)
         assert all(call[call.index("--files") + 1 :] == sorted(files) for call in hooks)
         assert markdown == [["uv", "run", "--no-sync", "mdformat", "--check", "--number", kept]]
-
-
-def test_automation_ci_covers_markdown_hook_configuration() -> None:
-    workflow = yaml.safe_load((REPOSITORY_ROOT / ".github/workflows/ci-automation.yml").read_text())
-    for event in ("pull_request", "push"):
-        patterns = workflow[True][event]["paths"]
-        for path in (".pre-commit-config.yaml", ".mdformat.toml"):
-            assert any(Path(path).full_match(pattern) for pattern in patterns), (event, path)
 
 
 @pytest.mark.parametrize("target", ["install", "format", "check", "check-all", "build", "clean"])
