@@ -1291,6 +1291,9 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
     first = ToolExecutionRuntime(store=store, on_completed=completions.append)
     context = EnvdSessionRecovery()
     async with daemon(binary, tmp_path, "http", endpoint.removeprefix("http://")) as (_, workspace):
+        if disclosure:
+            # Exercise large output without exceeding Windows' command-line limit.
+            (workspace / "payload").write_bytes(payload.encode())
 
         def environment(provider_runtime, recovery):
             connection = HTTP_ENVD.execution_connector(
@@ -1326,7 +1329,7 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
                         + (
                             "print('finished')"
                             if failure == "publication_cancel"
-                            else f"sys.stdin.readline(); print({payload!r})"
+                            else "sys.stdin.readline(); print(open('payload', encoding='utf-8').read())"
                             if disclosure
                             else "print(sys.stdin.readline().strip())"
                         ),
@@ -1352,9 +1355,17 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
             )
             original_identity = None
             if failure == "cancelled_start":
-                await start_returned.wait()
-                await first.cancel("thread-a", record.execution_id)
-                lose_start_reply.set()
+                try:
+                    async with asyncio.timeout(5):
+                        await start_returned.wait()
+                        # process.start can return before Python reaches its entry point.
+                        # Cancel after the child records admission, but before the reply.
+                        admissions = workspace / "admissions"
+                        while not admissions.exists() or admissions.stat().st_size == 0:
+                            await asyncio.sleep(0.01)
+                    await first.cancel("thread-a", record.execution_id)
+                finally:
+                    lose_start_reply.set()
             elif failure == "publication_cancel":
                 await publication_started.wait()
                 await first.cancel("thread-a", record.execution_id)
