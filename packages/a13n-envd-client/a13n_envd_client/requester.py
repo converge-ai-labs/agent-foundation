@@ -97,6 +97,7 @@ class _PendingRequest:
     context: Context
     response_budget: int
     session_id: str | None
+    session_acquisition: bool
     send_task: asyncio.Task[None] | None = None
     open_params: SessionOpenParams | None = None
     session_result: SessionOpenResult | None = None
@@ -333,6 +334,7 @@ class RequestCoordinator(EIPRequester):
                 copy_context(),
                 response_budget,
                 envelope.eip_session,
+                session_acquisition=method is SESSION_OPEN or method is SESSION_ATTACH,
                 open_params=params if isinstance(params, SessionOpenParams) else None,
             )
             self._pending[request_id] = pending
@@ -353,6 +355,8 @@ class RequestCoordinator(EIPRequester):
         try:
             async with asyncio.timeout(response_timeout(payload, self._request_timeout)):
                 result = cast(R, await asyncio.shield(future))
+            if pending.session_result is not None and self.is_closed:
+                raise EIPSessionStateError("Device connection is closed")
             claimed = result if consume is None else consume(result)
             if pending.session_result is not None and self._pending.get(request_id) is pending:
                 self._release_pending(request_id)
@@ -515,11 +519,7 @@ class RequestCoordinator(EIPRequester):
 
     def _settle(self, request_id: str | int, *, result: object = None, error: BaseException | None = None) -> None:
         pending = self._pending[request_id]
-        if (
-            isinstance(result, SessionOpenResult)
-            and error is None
-            and (pending.open_params is not None or pending.method is SESSION_ATTACH)
-        ):
+        if pending.session_acquisition and isinstance(result, SessionOpenResult) and error is None:
             # Delivery is not ownership: cancellation may win after set_result
             # but before the caller resumes. Hold admission through that race.
             pending.session_result = result
@@ -619,12 +619,12 @@ class RequestCoordinator(EIPRequester):
         await asyncio.shield(self._close_task)
 
     async def _close(self) -> None:
-        # Keep the reader alive briefly for in-flight opens and their exact
-        # cleanup. In particular HTTP carrier closure does not destroy a Device.
+        # Drain acquisitions through their rekeyed exact cleanup. Closing an
+        # HTTP transport does not detach native Session owners.
         if self._terminal_error is None:
             try:
                 async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
-                    while any(pending.open_params is not None for pending in self._pending.values()):
+                    while any(pending.session_acquisition for pending in self._pending.values()):
                         self._pending_changed.clear()
                         await self._pending_changed.wait()
             except TimeoutError:

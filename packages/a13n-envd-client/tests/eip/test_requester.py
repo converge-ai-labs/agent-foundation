@@ -1175,6 +1175,50 @@ def test_device_shutdown_drains_open_response_and_cleanup_before_carrier_close(c
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("phase", ["cancelled-attach", "cancelled-detach", "live-attach"])
+def test_device_shutdown_drains_reattachment_through_exact_detach(phase: str, monkeypatch):
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        incoming = asyncio.create_task(device.attach_session(descriptor()))
+        attach = await transport.request()
+        if phase != "live-attach":
+            incoming.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await incoming
+        result = {"descriptor": descriptor().model_copy(update={"owner_epoch": 2}).model_dump(mode="json")}
+        detach = None
+        if phase == "cancelled-detach":
+            transport.reply(attach, result)
+            detach = await transport.request()
+
+        closing = asyncio.Event()
+        coordinator = device._requester
+        original_close = coordinator._close
+
+        async def close_carrier():
+            closing.set()
+            await original_close()
+
+        monkeypatch.setattr(coordinator, "_close", close_carrier)
+        shutdown = asyncio.create_task(device.close())
+        await asyncio.wait_for(closing.wait(), 1)
+        assert not transport.closed
+        if detach is None:
+            transport.reply(attach, result)
+            if phase == "live-attach":
+                with pytest.raises(EIPSessionStateError, match="closed"):
+                    await incoming
+            detach = await transport.request()
+        assert (detach.method, detach.eip_session, detach.eip_owner_epoch) == ("session.detach", "ses-a", 2)
+        assert not shutdown.done() and not transport.closed and transport.sent.empty()
+        transport.reply(detach, {"detached": True})
+        await asyncio.wait_for(shutdown, 1)
+        assert transport.closed and not coordinator._pending and transport.sent.empty()
+
+    asyncio.run(scenario())
+
+
 def test_abandoned_open_cannot_close_a_duplicate_live_session_descriptor():
     async def scenario():
         transport = FakeTransport()
