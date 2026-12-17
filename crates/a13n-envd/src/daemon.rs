@@ -1598,6 +1598,11 @@ impl Drop for SessionWorkGuard<'_> {
 }
 
 impl Session {
+    fn page_resources(&self) -> ResourceRegistry {
+        self.resources
+            .with_page_response_budget(RESPONSE_BUDGET.try_with(|limit| *limit).ok())
+    }
+
     fn new(
         daemon: &Daemon,
         config: &Config,
@@ -3114,7 +3119,7 @@ impl EipSessionHandler for Session {
                 BeginOutcome::ReplayFailure(error) => return Err(*error),
                 BeginOutcome::New(operation) => operation,
             };
-        let resources = self.resources.clone();
+        let resources = self.page_resources();
         let filesystem = self.filesystem.clone();
         let call = params.clone();
         let result =
@@ -3136,7 +3141,7 @@ impl EipSessionHandler for Session {
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let resources = self.resources.clone();
+        let resources = self.page_resources();
         let filesystem = self.filesystem.clone();
         let call = params.clone();
         let result = tokio::task::spawn_blocking(move || resources.list(&filesystem, &call))
@@ -3157,7 +3162,7 @@ impl EipSessionHandler for Session {
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let resources = self.resources.clone();
+        let resources = self.page_resources();
         let filesystem = self.filesystem.clone();
         let call = params.clone();
         let result = tokio::task::spawn_blocking(move || resources.tree(&filesystem, &call))
@@ -3178,7 +3183,7 @@ impl EipSessionHandler for Session {
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let resources = self.resources.clone();
+        let resources = self.page_resources();
         let filesystem = self.filesystem.clone();
         let call = params.clone();
         let result = tokio::task::spawn_blocking(move || resources.find(&filesystem, &call))
@@ -3199,7 +3204,7 @@ impl EipSessionHandler for Session {
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let resources = self.resources.clone();
+        let resources = self.page_resources();
         let filesystem = self.filesystem.clone();
         let call = params.clone();
         let result = tokio::task::spawn_blocking(move || resources.search(&filesystem, &call))

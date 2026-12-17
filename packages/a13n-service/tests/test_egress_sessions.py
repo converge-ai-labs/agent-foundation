@@ -8,6 +8,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from a13n_envd_client import SessionSelector
 from a13n_envd_client.eip import v1 as eip
 from a13n_envd_client.errors import EIPMethodError
 from a13n_harness.environment.models import EnvironmentError
@@ -39,11 +40,27 @@ class Device:
         self.session = Session(self, configuration)
         return self.session
 
-    async def attach_session(self, descriptor, *, owner_epoch):
+    async def attach_session(self, selector: SessionSelector):
         self.attaches += 1
         assert self.session is not None
-        assert descriptor.session_id == self.session.session_id
-        self.session.descriptor = self.session.descriptor.model_copy(update={"owner_epoch": owner_epoch})
+        assert (selector.device_id, selector.generation, selector.session_id) == (
+            self.session.descriptor.device_id,
+            self.session.descriptor.generation,
+            self.session.session_id,
+        )
+        if self.session.is_closed:
+            raise EIPMethodError(
+                eip.EIPError(
+                    code=eip.EIP_ERROR_CODES[eip.ErrorType.SESSION_NOT_FOUND],
+                    message="Session no longer exists",
+                    data=eip.EIPErrorData(
+                        error_type=eip.ErrorType.SESSION_NOT_FOUND,
+                        retry_hint=eip.RetryHint.NEVER,
+                        dispatch_stage=eip.DispatchStage.PRE_DISPATCH,
+                    ),
+                )
+            )
+        self.session.descriptor = self.session.descriptor.model_copy(update={"owner_epoch": selector.owner_epoch})
         return self.session
 
 
@@ -319,8 +336,8 @@ async def test_new_native_incarnation_cannot_inherit_previous_application_succes
     async with p.borrower.borrow(p.device, **p.options):
         original = p.device.session.session_id
     assert (await applied(p)).applied_credential_version == 1
-    # A Device restart proves the old native Session cannot be reused.
-    p.device.descriptor.generation -= 1
+    # Recovery replaces a definitively missing Session on the same Device generation.
+    await p.device.session.close()
     open_session = p.device.open_session
 
     async def lost_response():

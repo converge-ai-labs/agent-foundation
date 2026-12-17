@@ -5,7 +5,6 @@ No root, Homebrew runtime, or browser is required.
 """
 
 import argparse
-import base64
 import json
 import os
 import shlex
@@ -203,10 +202,7 @@ def verify_https(binary):
             boundary = device.call("environment.describe", {"context": context("https")})["descriptor"]["boundary"]
             assert boundary["backend"] == "macos_seatbelt" and boundary["egress"] == "inherit", boundary
             result = device.shell(shlex.join(curl))
-            stdout, stderr = (
-                base64.b64decode(result["output"][stream]["preview"]["data"] + "===").decode()
-                for stream in ("stdout", "stderr")
-            )
+            stdout, stderr = (device.read_shell_output(result, stream) for stream in ("stdout", "stderr"))
             assert (result["status"]["exit_code"], stdout) == (0, "200"), (result["status"], stdout, stderr)
             device.close()
         finally:

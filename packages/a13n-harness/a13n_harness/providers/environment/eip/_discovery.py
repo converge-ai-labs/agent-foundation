@@ -20,7 +20,13 @@ from a13n_harness.environment.files import (
     FileTextResult,
 )
 from a13n_harness.environment.models import EnvironmentError
-from a13n_harness.providers.environment.eip._common import convert_error, invoke, new_context, session_client
+from a13n_harness.providers.environment.eip._common import (
+    RESPONSE_ENVELOPE_RESERVE_BYTES,
+    convert_error,
+    invoke,
+    new_context,
+    session_client,
+)
 
 
 def _invalid() -> Never:
@@ -46,7 +52,7 @@ async def discover_documents(
     if "file.discover_documents" not in session.descriptor.available_methods:
         raise EnvironmentError("EIP document discovery is not supported.", code="environment_unsupported")
     # Leave space for correlation and the JSON-RPC envelope; never raise a carrier ceiling.
-    page_bytes = session.max_response_bytes - 4096
+    page_bytes = session.max_response_bytes - RESPONSE_ENVELOPE_RESERVE_BYTES
     if page_bytes < 1:
         raise EnvironmentError("Document discovery response budget is too small.", code="environment_too_large")
     max_prefix_bytes = min(

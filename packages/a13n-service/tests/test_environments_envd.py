@@ -2227,9 +2227,11 @@ async def test_session_head_io_is_independent_of_binding_history(service, daemon
 async def test_session_replacement_recovers_from_durable_head(
     service, daemons, scripted_model, runs_kit, monkeypatch, failure
 ):
-    from a13n_envd_client import EIPDeviceConnection, EIPSession, HttpTransport
+    from a13n_envd_client import EIPDeviceConnection, HttpTransport
     from a13n_envd_client.eip.v1 import SessionConfiguration as NativeConfiguration
+    from a13n_envd_client.eip.v1.methods import SESSION_CLOSE
     from a13n_envd_client.errors import EIPMethodError
+    from a13n_envd_client.requester import SessionRequester
     from a13n_service.infra.db import transaction
     from a13n_service.runs.claim import claim
     from a13n_service.runs.environments.bindings import SessionHead
@@ -2285,18 +2287,18 @@ async def test_session_replacement_recovers_from_durable_head(
             required_methods=frozenset(),
             expected_boundary=None,
         )
-        original_close = EIPSession.close
+        original_request = SessionRequester.request
         attempted = []
 
-        async def uncertain_close(session):
-            attempted.append(session.session_id)
-            if failure == "close_after":
-                await original_close(session)
-            raise TimeoutError("Injected lost close response")
+        async def uncertain_close(requester, method, params, **kwargs):
+            if method is SESSION_CLOSE:
+                attempted.append(requester.session_id)
+                raise TimeoutError("Injected lost close response")
+            return await original_request(requester, method, params, **kwargs)
 
         with monkeypatch.context() as patch:
-            if failure != "open_rejected":
-                patch.setattr(EIPSession, "close", uncertain_close)
+            if failure == "close_before":
+                patch.setattr(SessionRequester, "request", uncertain_close)
             with pytest.raises(EIPMethodError if failure == "open_rejected" else TimeoutError):
                 async with borrower.borrow(device, **arguments):
                     pytest.fail("A failed replacement must not publish a successor")

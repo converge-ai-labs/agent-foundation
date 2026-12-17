@@ -943,6 +943,98 @@ def test_exact_session_reattachment_does_not_initialize_or_replay_operations():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("failure", ["attach-result", "attach-identity", "readiness-result", "readiness-identity"])
+def test_reattachment_protocol_failure_detaches_only_exact_owner(failure: str):
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        sibling = await opened(device, transport, "ses-sibling")
+        task = asyncio.create_task(device.attach_session(descriptor()))
+        attach = await transport.request()
+        observed = descriptor("ses-sibling" if failure == "attach-identity" else "ses-a").model_copy(
+            update={"owner_epoch": 2}
+        )
+        transport.reply(attach, {} if failure == "attach-result" else {"descriptor": observed.model_dump(mode="json")})
+        if failure.startswith("readiness"):
+            probe = await transport.request()
+            assert probe.method == "environment.readiness"
+            transport.reply(probe, {} if failure == "readiness-result" else readiness("ses-sibling"))
+        detach = await transport.request()
+        assert (detach.method, detach.eip_session, detach.eip_owner_epoch) == ("session.detach", "ses-a", 2)
+        transport.reply(detach, {"detached": True})
+        with pytest.raises(EIPProtocolError):
+            await task
+        await device._requester.wait_session_released("ses-a", owner_epoch=2, timeout=1)
+        assert not device.is_closed and transport.sent.empty()
+        alive = asyncio.create_task(sibling.readiness())
+        transport.reply(await transport.request(), readiness("ses-sibling"))
+        assert (await alive).ready
+        await closed(sibling, transport)
+        await device.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reply_first", [False, True])
+def test_cancelled_session_attach_releases_late_reply_without_touching_sibling(reply_first: bool):
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        sibling = await opened(device, transport, "ses-sibling")
+        task = asyncio.create_task(device.attach_session(descriptor()))
+        attach = await transport.request()
+        result = {"descriptor": descriptor().model_copy(update={"owner_epoch": 2}).model_dump(mode="json")}
+        if reply_first:
+            device._requester._handle_control(
+                ControlFrame(
+                    json.dumps({"jsonrpc": "2.0", "id": attach.id, "eip_session": "ses-a", "result": result}).encode()
+                )
+            )
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        if not reply_first:
+            transport.reply(attach, result)
+        await device._requester.wait_session_released("ses-a", owner_epoch=3, timeout=1)
+        alive = asyncio.create_task(sibling.readiness())
+        probe = await transport.request()
+        assert (probe.method, probe.eip_session) == ("environment.readiness", "ses-sibling")
+        transport.reply(probe, readiness("ses-sibling"))
+        assert (await alive).ready and not device.is_closed and transport.sent.empty()
+        await closed(sibling, transport)
+        await device.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("bad_limits", [{"max_response_bytes": 4095}, {"max_transfer_frame_bytes": 128 * 1024 - 1}])
+def test_open_with_invalid_framing_releases_device_admission_after_exact_close(bad_limits: dict[str, int]):
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        sibling = await opened(device, transport, "ses-sibling")
+        coordinator = device._requester
+        coordinator._device_admission.limit = 1
+        task = asyncio.create_task(device.open_session())
+        request = await transport.request()
+        rejected = descriptor("ses-rejected").model_copy(update={"limits": limits().model_copy(update=bad_limits)})
+        transport.reply(request, {"descriptor": rejected.model_dump(mode="json")})
+        with pytest.raises(EIPProtocolError, match="framing"):
+            await task
+        cleanup = await transport.request()
+        assert (cleanup.method, cleanup.eip_session, cleanup.eip_owner_epoch) == ("session.close", "ses-rejected", 1)
+        assert cleanup.eip_max_response_bytes == device.effective_limits.max_response_bytes
+        assert coordinator._device_admission.active == 1
+        transport.reply(cleanup, {"closed": True})
+        replacement = await opened(device, transport, "ses-replacement")
+        assert coordinator._device_admission.active == 0 and not device.is_closed
+        await closed(replacement, transport)
+        await closed(sibling, transport)
+        await device.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("abandon", ["cancel", "timeout", "response-race"])
 def test_abandoned_session_open_keeps_capacity_through_exact_cleanup(abandon: str):
     async def scenario():

@@ -81,7 +81,9 @@ const MAX_SEARCH_BYTES_PER_OPERATION: u64 = 256 * 1024 * 1024;
 
 type IgnoreStack = Arc<Vec<Arc<IgnoreSpec>>>;
 type TraversalEntry = (PathBuf, String, u32, IgnoreStack, bool);
-const RESPONSE_RESERVE_BYTES: u64 = 4096;
+// Covers the maximally escaped 128-byte request ID (768 bytes), compact
+// daemon-issued Session selector, JSON-RPC envelope, and page result metadata.
+const RESPONSE_RESERVE_BYTES: u64 = 1024;
 const MAX_GIT_IGNORE_BYTES: u64 = 1024 * 1024;
 
 struct IgnoreSpec {
@@ -92,6 +94,7 @@ struct IgnoreSpec {
 #[derive(Clone)]
 pub(crate) struct ResourceRegistry {
     inner: Arc<ResourceInner>,
+    page_response_bytes: u64,
 }
 
 struct ResourceInner {
@@ -154,6 +157,14 @@ impl ResourceRegistry {
                 max_response_bytes: config.limits.max_response_bytes,
                 operations,
             }),
+            page_response_bytes: config.limits.max_response_bytes,
+        }
+    }
+
+    pub(crate) fn with_page_response_budget(&self, budget: Option<u64>) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            page_response_bytes: self.page_response_bytes.min(budget.unwrap_or(u64::MAX)),
         }
     }
 
@@ -379,8 +390,7 @@ impl ResourceRegistry {
 
     fn discovery_byte_limit(&self, params: &FileDiscoverDocumentsParams) -> u64 {
         params.result_byte_limit.min(
-            self.inner
-                .max_response_bytes
+            self.page_response_bytes
                 .saturating_sub(RESPONSE_RESERVE_BYTES),
         )
     }
@@ -1102,8 +1112,7 @@ impl ResourceRegistry {
         self.inner
             .max_inline_bytes
             .min(
-                self.inner
-                    .max_response_bytes
+                self.page_response_bytes
                     .saturating_sub(RESPONSE_RESERVE_BYTES),
             )
             .max(1)
@@ -1724,6 +1733,7 @@ impl<T: Serialize> PageCollector<T> {
             let size = serde_json::to_vec(&item)
                 .map_err(|_| ResourceError::Internal)?
                 .len() as u64;
+            let size = size + u64::from(!selected.is_empty()); // comma between entries
             if encoded.saturating_add(size) > self.max_bytes {
                 if selected.is_empty() {
                     return Err(ResourceError::OutputLimit);

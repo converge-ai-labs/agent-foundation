@@ -23,12 +23,13 @@ from a13n_envd_client.eip.v1 import (
     MethodSpec,
     SessionCloseParams,
     SessionDescriptor,
+    SessionDetachParams,
     SessionOpenParams,
     SessionOpenResult,
     decode_response,
     encode_model,
 )
-from a13n_envd_client.eip.v1.methods import SESSION_CLOSE, SESSION_OPEN
+from a13n_envd_client.eip.v1.methods import SESSION_CLOSE, SESSION_DETACH, SESSION_OPEN
 from a13n_envd_client.errors import (
     EIPClientError,
     EIPMethodError,
@@ -94,6 +95,7 @@ class _PendingRequest:
     admissions: tuple[_AdmissionLimiter, ...]
     context: Context
     response_budget: int
+    session_id: str | None
     send_task: asyncio.Task[None] | None = None
     open_params: SessionOpenParams | None = None
     open_result: SessionOpenResult | None = None
@@ -191,14 +193,22 @@ class RequestCoordinator(EIPRequester):
         return cast(T, await self._request(SESSION_OPEN, params, None, consume=lambda result: bind(result.descriptor)))
 
     def session(
-        self, session_id: str, *, limits: EIPLimits, max_in_flight: int = 32, owner_epoch: int = 1
+        self,
+        session_id: str,
+        *,
+        limits: EIPLimits,
+        max_in_flight: int = 32,
+        owner_epoch: int = 1,
+        detach_on_failure: bool = False,
     ) -> SessionRequester:
         self._ensure_open()
         if not session_id or session_id in self._sessions:
             raise EIPSessionStateError("Session is empty or already attached locally")
         if len(self._sessions) >= self._max_sessions:
             raise EIPSessionStateError("local Device Session capacity exhausted")
-        requester = SessionRequester(self, session_id, limits, max_in_flight, owner_epoch=owner_epoch)
+        requester = SessionRequester(
+            self, session_id, limits, max_in_flight, owner_epoch=owner_epoch, detach_on_failure=detach_on_failure
+        )
         self._sessions[session_id] = requester
         return requester
 
@@ -321,6 +331,7 @@ class RequestCoordinator(EIPRequester):
                 admissions,
                 copy_context(),
                 response_budget,
+                envelope.eip_session,
                 open_params=params if isinstance(params, SessionOpenParams) else None,
             )
             self._pending[request_id] = pending
@@ -450,20 +461,22 @@ class RequestCoordinator(EIPRequester):
                 return
             raise EIPProtocolError("uncorrelated Device response")
         assert response.id is not None
-        expected = None if pending.owner is None else pending.owner.session_id
+        expected = pending.session_id
         if response.eip_session != expected:
             error = EIPProtocolError("response changed its request's Session selector")
-            if pending.owner is None:
+            if expected is None:
                 raise error
             self._settle(response.id, error=error)
-            pending.owner.fail(error)
+            if pending.owner is not None:
+                pending.owner.fail(error)
             return
         if len(frame.payload) > pending.response_budget:
             error = EIPProtocolError("response exceeds its EIP request budget")
-            if pending.owner is None:
+            if expected is None:
                 raise error
             self._settle(response.id, error=error)
-            pending.owner.fail(error)
+            if pending.owner is not None:
+                pending.owner.fail(error)
             return
         if isinstance(response, JsonRpcErrorResponse):
             self._settle(response.id, error=EIPMethodError(response.error))
@@ -473,9 +486,10 @@ class RequestCoordinator(EIPRequester):
         except Exception as error:
             failure = EIPProtocolError(f"invalid {pending.method.name} result")
             self._settle(response.id, error=failure)
-            if pending.owner is None:
+            if expected is None:
                 raise failure from error
-            pending.owner.fail(failure)
+            if pending.owner is not None:
+                pending.owner.fail(failure)
             return
         self._settle(response.id, result=result)
 
@@ -490,7 +504,7 @@ class RequestCoordinator(EIPRequester):
 
     def _settle(self, request_id: str | int, *, result: object = None, error: BaseException | None = None) -> None:
         pending = self._pending[request_id]
-        if isinstance(result, SessionOpenResult) and error is None:
+        if pending.open_params is not None and isinstance(result, SessionOpenResult) and error is None:
             # Delivery is not ownership: cancellation may win after set_result
             # but before the caller resumes. Hold admission through that race.
             pending.open_result = result
@@ -518,28 +532,38 @@ class RequestCoordinator(EIPRequester):
             # An invalid/duplicate descriptor must not close a live sibling.
             self._release_pending(request_id)
             return
-        # Replace the open correlation with its exact Session close. It keeps
-        # the original Device admission until the cleanup response or loss;
-        # no unbounded background tasks, Session slots, or tombstones are needed.
+        # The rejected Session descriptor may itself contain invalid framing limits.
+        # Correlate the exact close using the established Device carrier instead.
+        limits = self.effective_limits
+        try:
+            self.validate_limits()
+            cleanup_id = self._allocate_id()
+            envelope = JsonRpcRequest(
+                jsonrpc="2.0",
+                id=cleanup_id,
+                method=SESSION_CLOSE.name,
+                params={},
+                eip_session=descriptor.session_id,
+                eip_owner_epoch=descriptor.owner_epoch,
+                eip_max_response_bytes=limits.max_response_bytes,
+            )
+            frame = ControlFrame(encode_model(envelope))
+        except (EIPClientError, ValueError):
+            self._release_pending(request_id)
+            return
+        if len(frame.payload) > limits.max_request_bytes:
+            self._release_pending(request_id)
+            return
+        # Transfer the original Device admission only after the close is encodable.
         del self._pending[request_id]
         pending.method = SESSION_CLOSE
-        pending.owner = SessionRequester(
-            self, descriptor.session_id, descriptor.limits, 1, owner_epoch=descriptor.owner_epoch
-        )
+        pending.session_id = descriptor.session_id
+        pending.response_budget = limits.max_response_bytes
         pending.open_result = None
         pending.future.cancel()
-        cleanup_id = self._allocate_id()
         self._pending[cleanup_id] = pending
-        envelope = JsonRpcRequest(
-            jsonrpc="2.0",
-            id=cleanup_id,
-            method="session.close",
-            params={},
-            eip_session=descriptor.session_id,
-            eip_owner_epoch=descriptor.owner_epoch,
-        )
         pending.send_task = asyncio.create_task(
-            self._send(cleanup_id, pending, ControlFrame(encode_model(envelope)), _SEND_TIMEOUT),
+            self._send(cleanup_id, pending, frame, _SEND_TIMEOUT),
             context=pending.context.copy(),
         )
         self._send_tasks.add(pending.send_task)
@@ -598,11 +622,13 @@ class SessionRequester(EIPRequester):
         max_in_flight: int,
         *,
         owner_epoch: int = 1,
+        detach_on_failure: bool = False,
     ) -> None:
         _validate_positive_integer("max_in_flight", max_in_flight)
         self._device = device
         self.session_id = session_id
         self.owner_epoch = owner_epoch
+        self._detach_on_failure = detach_on_failure
         self._admission = _AdmissionLimiter(min(max_in_flight, limits.max_concurrent_operations))
         self._control_admission = _AdmissionLimiter(4)
         self._reconcile_admission = _AdmissionLimiter(2)
@@ -648,6 +674,9 @@ class SessionRequester(EIPRequester):
         self._limits = self._limits.narrow(_framing_limits(limits))
         self._admission.limit = min(self._admission.limit, limits.max_concurrent_operations)
         self._max_transfers = min(self._max_transfers, limits.max_concurrent_file_transfers)
+
+    def confirm_attachment(self) -> None:
+        self._detach_on_failure = False
 
     def begin_close(self) -> None:
         self._closing = True
@@ -695,12 +724,15 @@ class SessionRequester(EIPRequester):
         self.begin_close()
         for channel in self._transfers.values():
             channel.fail(error)
-        self._failure_task = asyncio.create_task(self._close_failed(), name="eip-session-failure-close")
+        self._failure_task = asyncio.create_task(self._teardown_failed(), name="eip-session-failure-teardown")
 
-    async def _close_failed(self) -> None:
+    async def _teardown_failed(self) -> None:
         try:
             async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
-                await self.request(SESSION_CLOSE, SessionCloseParams())
+                if self._detach_on_failure:
+                    await self.request(SESSION_DETACH, SessionDetachParams())
+                else:
+                    await self.request(SESSION_CLOSE, SessionCloseParams())
         except (EIPClientError, TimeoutError):
             pass
         finally:

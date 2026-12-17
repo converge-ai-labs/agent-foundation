@@ -418,8 +418,6 @@ class EnvdSessionRecovery:
                 except EIPMethodError as error:
                     if error.error.data.error_type not in _SESSION_GONE:
                         raise
-                finally:
-                    await session.detach()
             assert self.state is not None
             await self._save(self.state.model_copy(update={"status": "retired"}))
 

@@ -267,10 +267,14 @@ class EIPDeviceConnection:
             limits=self._descriptor.limits,
             max_in_flight=self._max_in_flight,
             owner_epoch=selector.owner_epoch,
+            detach_on_failure=True,
         )
         client = EIPClient(requester)
         try:
             result = await client.session_attach(SessionAttachParams())
+        except EIPProtocolError as error:
+            await requester.close_for_protocol_error(error)
+            raise
         except BaseException:
             requester.finish(EIPSessionStateError("Session attach did not confirm ownership"))
             raise
@@ -297,11 +301,17 @@ class EIPDeviceConnection:
                 await session._become_ready(readiness_timeout)
             except EIPMethodError as error:
                 raise EIPSessionStateError("Attached Session did not establish readiness") from error
+            requester.confirm_attachment()
             return session
-        except BaseException:
-            # A readiness failure is not proof that the Session is gone. Release this owner only.
+        except BaseException as error:
+            # Protocol teardown may already be detaching this owner. Share that
+            # cleanup rather than sending a second Session detach.
             with suppress(EIPClientError, TimeoutError):
-                if session is not None:
+                if isinstance(error, EIPProtocolError):
+                    await requester.close_for_protocol_error(error)
+                    if session is not None and not session._closed:
+                        session._finish(error)
+                elif session is not None:
                     await session.detach()
                 else:
                     async with asyncio.timeout(5):
