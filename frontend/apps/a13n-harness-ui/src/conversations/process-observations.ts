@@ -110,7 +110,7 @@ export class ProcessObservations {
     if (typeof processId !== "string") return;
     const item = this.observe(runId, processId);
     if (startsProcess && object(input) && typeof input.command === "string")
-      item.command = input.command.replace(/\s+/g, " ").trim().slice(0, 500);
+      item.command = input.command.trim().slice(0, 500);
     if (!object(value.status) || typeof value.status.phase !== "string") return;
     if (value.status.phase === "running") item.background = true;
     this.status(runId, processId, value.status.phase, value.status.exit_code);
@@ -133,6 +133,9 @@ export class ProcessObservations {
     this.omitted = false;
   }
   get background() {
-    return [...this.entries.values()].filter((item) => item.background);
+    // Only the background list needs a flat label. Transcript lookups need line boundaries.
+    return [...this.entries.values()]
+      .filter((item) => item.background)
+      .map((item) => ({ ...item, command: item.command.replace(/\s+/g, " ") }));
   }
 }

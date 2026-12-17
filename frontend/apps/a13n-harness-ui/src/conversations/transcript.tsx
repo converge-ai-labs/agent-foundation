@@ -42,6 +42,7 @@ import {
   ArrowClockwise,
   CalendarBlank,
   CaretRight,
+  Sparkle,
   CheckCircle,
   Circle,
   CircleHalf,
@@ -1119,6 +1120,7 @@ function Reasoning({
       }}
     >
       <summary>
+        <Sparkle className={styles.stepIcon} aria-hidden="true" />
         {running ? (
           <ActiveLabel running>
             {t("Thinking", { context: "active" })}
@@ -1128,7 +1130,9 @@ function Reasoning({
         )}
         {duration && (
           <span className={styles.executionDuration}>
-            {t("for {{duration}}", { duration })}
+            {duration === "<1s"
+              ? duration
+              : t("for {{duration}}", { duration })}
           </span>
         )}
         <CaretRight aria-hidden="true" className={styles.logCaret} />
@@ -2515,7 +2519,9 @@ function ExecutionReader({
       }}
     >
       <div ref={start} aria-hidden="true" />
-      <div ref={content}>{children}</div>
+      <div ref={content} className={styles.executionSteps}>
+        {children}
+      </div>
       <div ref={end} aria-hidden="true" />
     </div>
   );

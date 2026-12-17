@@ -41,6 +41,10 @@ it("retains the command from a Host execution receipt for shell_wait observation
       status: "running",
     }),
   );
+  // Keep line breaks for transcript previews, even though the background title is flat.
+  expect(
+    processes.command("run-one", "shell_wait", { process_id: "exec-one" }),
+  ).toBe("pnpm   dev\n--host");
   // A runtime receipt alone is not a running process observation.
   expect(processes.background).toEqual([]);
   processes.result(

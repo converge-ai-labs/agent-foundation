@@ -7,6 +7,7 @@ import {
   activitySummary,
   describeTool,
   savedToolGroups,
+  stepKind,
   type ToolView,
 } from "./tool-presentation";
 import { SavedEntry } from "./transcript";
@@ -368,6 +369,61 @@ it("keeps execution failures and cancellation requests visible without interpret
   ).toMatchObject({ issue: true, status: "Unavailable" });
 });
 
+it("previews the same first command line for native and ACP calls without flattening scripts", () => {
+  const command = "python3 - <<'PY'\nprint('body')\nPY";
+  const native = completed("shell_exec", { command });
+  const peer = {
+    ...completed("run_command", { CommandLine: command }),
+    acp: { kind: "execute", title: command },
+  };
+  const view = render(<ToolActivity tools={[native]} />);
+  for (const tool of [native, peer]) {
+    view.rerender(<ToolActivity tools={[tool]} />);
+    const toggle = screen.getByRole("button", {
+      name: "Run python3 - <<'PY' …",
+    });
+    fireEvent.click(toggle);
+    expect(
+      screen.getByRole("region", { name: "Command" }).textContent,
+    ).toContain("print('body')");
+    fireEvent.click(toggle);
+  }
+});
+
+it.each([
+  [" pytest -q\r\n", "pytest -q", "pytest -q"],
+  ["python3 -\nprint(1)", "python3 - …", "python3 - …"],
+  ["python3 -\rprint(1)", "python3 -\rprint(1)", "python3 - …"],
+])("does not repeat an ACP execute title for %s", (command, title, preview) => {
+  const tool = {
+    ...completed("bash", { command }),
+    acp: { kind: "execute", title },
+  };
+  expect(describeTool(tool)).toMatchObject({
+    label: "Run",
+    generatedLabel: true,
+    summary: preview,
+    command,
+  });
+  render(<ToolActivity tools={[tool]} />);
+  expect(screen.getByRole("button", { name: `Run ${preview}` })).toBeTruthy();
+});
+
+it("keeps step categories independent of grouping and skipped outcomes", () => {
+  const cases: [ToolView, string][] = [
+    [completed("spawn_subagent"), "subagents"],
+    [{ ...completed("invoke_subagent"), acp: {} }, "subagents"],
+    [completed("note_write"), "work"],
+    [{ ...completed("tool_execution_wait"), shellCommand: "pytest" }, "shell"],
+    [completed("tool_execution_wait"), "executions"],
+    [completed("view"), "file"],
+  ];
+  for (const [tool, category] of cases) {
+    for (const item of [tool, { ...tool, outcome: "skipped" as const }])
+      expect(stepKind(item, describeTool(item))).toBe(category);
+  }
+});
+
 it("does not label a queued receipt as a finished command", () => {
   const tool = {
     ...completed("shell_exec", { command: "pytest -q" }),
@@ -445,7 +501,7 @@ it("renders saved Shell retrieval failures and output with exact receipt provena
   ] as Schema<"TranscriptEntry">[];
   const groups = savedToolGroups(entries);
   expect(describeTool(groups.get(entries[0].parts[0])![1]).summary).toBe(
-    "exec-one - pytest -q",
+    "pytest -q",
   );
   const result = groups.get(entries[0].parts[4])![0];
   expect(describeTool(result)).toMatchObject({
@@ -454,7 +510,15 @@ it("renders saved Shell retrieval failures and output with exact receipt provena
     label: "Retrieve tool result",
   });
   render(<ToolActivity tools={[result]} />);
-  fireEvent.click(screen.getByRole("button", { name: /Tool calls/ }));
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "Retrieve tool result pytest -q Failed",
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Input & result" }));
+  expect(screen.getByRole("region", { name: "Input" }).textContent).toContain(
+    "exec-one",
+  );
   expect(screen.getByText("test failed")).toBeTruthy();
   expect(screen.getByText(/Exit 7/)).toBeTruthy();
   expect(screen.getByText(/Partial process output/)).toBeTruthy();
