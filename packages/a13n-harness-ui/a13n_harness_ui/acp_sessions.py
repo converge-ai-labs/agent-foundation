@@ -6,8 +6,8 @@ import asyncio
 import os
 import shutil
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -317,17 +317,17 @@ async def open_local_acp(
         )
     npx = availability == "npx_fallback"
     extended_start = npx and (discovery is None or discovery.attempt == 1)
-    start = monotonic()
     timeout = (
         ACP_NPX_START_SECONDS
         if extended_start
         else (discovery.remaining() if discovery is not None else ACP_LOCAL_START_SECONDS)
     )
     try:
-        async with asyncio.timeout(timeout):
-            return await resources.enter_async_context(
-                AcpSessionRuntime.open(transport, client=client, host_tools=host_tools, capabilities=capabilities)
-            )
+        with discovery.outside_peer_budget() if extended_start and discovery is not None else nullcontext():
+            async with asyncio.timeout(timeout):
+                return await resources.enter_async_context(
+                    AcpSessionRuntime.open(transport, client=client, host_tools=host_tools, capabilities=capabilities)
+                )
     except TimeoutError as exc:
         raise AcpError(
             "acp_start_timeout",
@@ -339,9 +339,6 @@ async def open_local_acp(
         raise AcpError(
             "acp_launch_failed", "The ACP Agent could not start. Check the executable and arguments on the Host."
         ) from exc
-    finally:
-        if extended_start and discovery is not None:
-            discovery.extend_for_npx(monotonic() - start)
 
 
 @asynccontextmanager
@@ -451,9 +448,16 @@ class AcpModelDiscovery:
     def remaining(self) -> float:
         return max(0, min(self._deadline, self._attempt_deadline) - monotonic())
 
-    def extend_for_npx(self, elapsed: float) -> None:
-        self._deadline += elapsed
-        self._attempt_deadline += elapsed
+    @contextmanager
+    def outside_peer_budget(self) -> Iterator[None]:
+        """Exclude Host work from both the attempt and recovery deadlines."""
+        start = monotonic()
+        try:
+            yield
+        finally:
+            elapsed = monotonic() - start
+            self._deadline += elapsed
+            self._attempt_deadline += elapsed
 
     async def open[T](self, stack: AsyncExitStack, prepare: Callable[[AsyncExitStack], Awaitable[T]]) -> T:
         self._deadline = monotonic() + _CATALOG_RECOVERY_SECONDS
@@ -649,8 +653,8 @@ class _Resident:
     runtime: AcpSessionRuntime
     host_tools: AcpHostToolBridge
     resources: AsyncExitStack
+    advertised_tools: frozenset[str] | None = None
     schedule_tools: bool = False
-    device_tools: bool = False
     catalog_generation: int = 0
     unrestored_options: frozenset[str] = frozenset()
     settled: bool = False
@@ -1084,13 +1088,13 @@ class AcpSessions:
         cwd: str,
         saved_session_id: str | None,
         saved_prompted: bool,
+        saved_explicit_options: frozenset[str],
         discovery: AcpModelDiscovery,
         channel: AcpChannel | None = None,
         interactive: bool = False,
         schedule_tools: bool = False,
         scratch: bool = False,
-        device_tools: bool = False,
-    ) -> AsyncIterator[_Resident]:
+    ) -> AsyncIterator[tuple[_Resident, Callable[[frozenset[str]], Awaitable[_Resident]]]]:
         if self._closed:
             raise AcpError("acp_sessions_closed", "The ACP session owner is closed.")
         key = _catalog_key(resource, None if scratch else cwd)
@@ -1105,23 +1109,21 @@ class AcpSessions:
                     reason = "session_mismatch"
                 elif not resident.runtime.connected:
                     reason = "disconnected"
-                # The bridge does not advertise tools/list_changed. Reopen to announce added
-                # tools where possible; the bound Run scope handles removals.
+                # Preserve the Schedule refresh for supplied channels; other catalog
+                # refreshes can only restart an adapter the Host launched itself.
                 elif (
-                    device_tools
-                    and not resident.device_tools
-                    and channel is None
+                    channel is not None
+                    and schedule_tools
+                    and not resident.schedule_tools
                     and (not saved_prompted or resident.recoverable)
                 ):
-                    reason = "device_tools_added"
-                elif schedule_tools and not resident.schedule_tools and (not saved_prompted or resident.recoverable):
                     reason = "schedule_tools_added"
                 if reason is not None:
                     await entry.retire(reason, discovery)
                     resident = None
-            if resident is None:
+
+            async def open_resident(bridge: AcpHostToolBridge) -> _Resident:
                 generation = self._catalog_generation
-                bridge = AcpHostToolBridge(())
 
                 def options_changed() -> None:
                     current = entry.resident
@@ -1181,19 +1183,37 @@ class AcpSessions:
                                 channel, client=client, host_tools=bridge, same_network=False, capabilities=capabilities
                             )
                         )
-                    resident = entry.resident = _Resident(
+                    entry.resident = _Resident(
                         digest,
                         key,
                         runtime,
                         bridge,
                         resources.pop_all(),
                         schedule_tools=schedule_tools,
-                        device_tools=device_tools,
                         catalog_generation=generation,
                     )
+                    return entry.resident
+
+            active = resident or await open_resident(AcpHostToolBridge(()))
+
+            async def refresh_tools(tool_names: frozenset[str]) -> _Resident:
+                nonlocal active
+                # Additions need a fresh setup catalog; the bound Run scope handles removals.
+                # Before the first prompt, keep explicit choices confirmed on this peer.
+                if (
+                    channel is None
+                    and active.advertised_tools is not None
+                    and not tool_names.issubset(active.advertised_tools)
+                    and (active.recoverable if saved_prompted else not saved_explicit_options)
+                ):
+                    bridge = active.host_tools  # The prepared scope is bound to this bridge.
+                    await entry.retire("host_tools_added", discovery)
+                    active = await open_resident(bridge)
+                return active
+
             retire_reason = None
             try:
-                yield resident
+                yield active, refresh_tools
             except BaseException as exc:
                 # A rejected attachment never reaches the peer. Other failures
                 # may have changed the external session, so retire the connection.
@@ -1204,11 +1224,13 @@ class AcpSessions:
                     retire_reason = "catalog_missing" if isinstance(exc, _MissingCatalog) else "failed"
                 raise
             finally:
-                if resident.runtime.connected:
-                    self._remember_catalog(key, acp_options(resident.runtime), resident.catalog_generation)
-                if retire_reason is not None:
-                    await entry.retire(retire_reason, discovery)
-                resident.observe_extension = None
+                current = entry.resident
+                if current is not None:
+                    if current.runtime.connected:
+                        self._remember_catalog(key, acp_options(current.runtime), current.catalog_generation)
+                    if retire_reason is not None:
+                        await entry.retire(retire_reason, discovery)
+                    current.observe_extension = None
                 entry.last_used = monotonic()
 
     def idle_candidates(self) -> list[str]:

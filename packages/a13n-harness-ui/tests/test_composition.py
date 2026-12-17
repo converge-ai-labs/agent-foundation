@@ -345,6 +345,27 @@ async def test_new_run_summary_reminder_excludes_acp(tmp_path: Path) -> None:
     assert composition.new_run_summary_reminder.threshold == 0.75
 
 
+async def test_acp_root_uses_only_generic_mcp_even_when_webui_apps_are_enabled(tmp_path: Path) -> None:
+    path = _write_source(tmp_path)
+    path.write_text(path.read_text() + "webui: {mcp_apps: {enabled: true, servers: [mcp-docs, mcp-app]}}\n")
+    (tmp_path / "acp_agents").mkdir()
+    (tmp_path / "acp_agents/acp.yaml").write_text(
+        'schema_version: "1"\nkind: acp_agent\nid: acp-test\nname: ACP test\ncommand: peer\n'
+    )
+    (tmp_path / "mcp/app.yaml").write_text(
+        "schema_version: '1'\nkind: mcp_server\nid: mcp-app\nname: App\ntransport: {url: 'https://example.test/app'}\n"
+    )
+    source = await load_harness_ui_configuration(path)
+    resolver = AgentCompositionResolver(_catalog(), host_mode="webui")
+    selection = replace(_selection(), agent_source_kind="acp_agent", agent_source_id="acp-test", mcp_server_ids=())
+    assert resolver.resolve_run(source, selection).root.mcp_servers == ()
+
+    root = resolver.resolve_run(source, replace(selection, mcp_server_ids=("mcp-docs",))).root
+    assert isinstance(root, ResolvedAcpNode)
+    (recipe,) = root.mcp_servers
+    assert recipe.server_id == "mcp-docs" and recipe.generic_selected and not recipe.apps_enabled
+
+
 async def test_environment_selection_and_reference_report_missing_provider(tmp_path: Path):
     from a13n_harness_ui.configuration.models import EnvironmentProfileResource
 

@@ -47,6 +47,7 @@ from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.mcp_apps.connections import AppMCP, AppToolset, Connections
 from a13n_harness_ui.mcp_oauth.models import OAuthError
 from a13n_harness_ui.mcp_oauth.service import McpOAuth
+from a13n_harness_ui.mcp_runtime import connections as mcp_runtime_connections
 from a13n_harness_ui.mcp_runtime.connections import Connections as HostConnections
 from a13n_harness_ui.mcp_runtime.connections import HostClient, Operation
 from a13n_harness_ui.mcp_runtime.projection import HostToolset
@@ -166,7 +167,12 @@ class HarnessUiMCP(MCPServer):
             ctx.deps._register_run_cleanup(cache_id, partial(self._connections.close_run_connection, connection))
             await connection.start()
             return HostToolset(connection)
-        client = InitializationRetryClient(client_transport, mode=self._recipe.protocol, init_timeout=init_timeout)
+        client = InitializationRetryClient(
+            client_transport,
+            mode=self._recipe.protocol,
+            init_timeout=init_timeout,
+            timeout=mcp_runtime_connections.DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        )
         return MCPToolset(client, id=self._recipe.server_id)
 
 
