@@ -1,8 +1,8 @@
 use std::{
     collections::BTreeMap,
     error::Error,
-    fmt,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    fmt, io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -4143,9 +4143,59 @@ fn effective_deadline(
     Ok(now + requested.min(hard_duration))
 }
 
-async fn inspect_port(target: &eip::PortTarget, deadline: Instant) -> eip::PortObservation {
-    use std::net::Ipv6Addr;
+fn port_connect_error(ip: IpAddr, error: &io::Error) -> eip::PortStatus {
+    use io::ErrorKind::{AddrNotAvailable, ConnectionRefused, Unsupported};
 
+    if error.kind() == ConnectionRefused {
+        return eip::PortStatus::NotListening;
+    }
+    if ip == IpAddr::V6(Ipv6Addr::LOCALHOST) {
+        // An unavailable IPv6 loopback cannot host a TCP listener.
+        #[cfg(unix)]
+        let family_unavailable = matches!(
+            error.raw_os_error(),
+            Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT)
+        );
+        #[cfg(windows)]
+        let family_unavailable = {
+            use windows_sys::Win32::Networking::WinSock::{WSAEAFNOSUPPORT, WSAEPROTONOSUPPORT};
+            matches!(
+                error.raw_os_error(),
+                Some(WSAEAFNOSUPPORT | WSAEPROTONOSUPPORT)
+            )
+        };
+        #[cfg(not(any(unix, windows)))]
+        let family_unavailable = false;
+
+        if matches!(error.kind(), AddrNotAvailable | Unsupported) || family_unavailable {
+            return eip::PortStatus::NotListening;
+        }
+    }
+    eip::PortStatus::Unknown
+}
+
+async fn loopback_probe_status<F: Future<Output = eip::PortStatus>>(
+    v4: F,
+    v6: F,
+) -> eip::PortStatus {
+    use eip::PortStatus::{Listening, NotListening, Unknown};
+
+    tokio::pin!(v4, v6);
+    let (first, other) = tokio::select! {
+        status = &mut v4 => (status, v6.as_mut()),
+        status = &mut v6 => (status, v4.as_mut()),
+    };
+    if first == Listening {
+        return Listening;
+    }
+    match other.await {
+        Listening => Listening,
+        NotListening if first == NotListening => NotListening,
+        _ => Unknown,
+    }
+}
+
+async fn inspect_port(target: &eip::PortTarget, deadline: Instant) -> eip::PortObservation {
     async fn connect(ip: IpAddr, port: u16, deadline: Instant) -> eip::PortStatus {
         let timeout = deadline
             .saturating_duration_since(Instant::now())
@@ -4160,17 +4210,8 @@ async fn inspect_port(target: &eip::PortTarget, deadline: Instant) -> eip::PortO
         .await
         {
             Ok(Ok(_)) => eip::PortStatus::Listening,
-            Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-                eip::PortStatus::NotListening
-            }
-            // A disabled IPv6 loopback cannot host a listener.
-            Ok(Err(error))
-                if ip == IpAddr::V6(Ipv6Addr::LOCALHOST)
-                    && error.kind() == std::io::ErrorKind::AddrNotAvailable =>
-            {
-                eip::PortStatus::NotListening
-            }
-            Ok(Err(_)) | Err(_) => eip::PortStatus::Unknown,
+            Ok(Err(error)) => port_connect_error(ip, &error),
+            Err(_) => eip::PortStatus::Unknown,
         }
     }
 
@@ -4235,35 +4276,23 @@ async fn inspect_port(target: &eip::PortTarget, deadline: Instant) -> eip::PortO
     }
 
     async fn loopback(port: u16, deadline: Instant) -> eip::PortStatus {
-        use eip::PortStatus::{Listening, NotListening, Unknown};
-
         // A refused Windows loopback connect can take seconds. A successful
         // table lookup can establish absence quickly. A listed socket still
         // needs a connect from this worker to honor its network boundary.
         #[cfg(windows)]
         if Instant::now() < deadline && no_loopback_listener(port) {
             return if Instant::now() < deadline {
-                NotListening
+                eip::PortStatus::NotListening
             } else {
-                Unknown
+                eip::PortStatus::Unknown
             };
         }
 
-        let v4 = connect(Ipv4Addr::LOCALHOST.into(), port, deadline);
-        let v6 = connect(Ipv6Addr::LOCALHOST.into(), port, deadline);
-        tokio::pin!(v4, v6);
-        let (first, other) = tokio::select! {
-            status = &mut v4 => (status, v6.as_mut()),
-            status = &mut v6 => (status, v4.as_mut()),
-        };
-        if first == Listening {
-            return Listening;
-        }
-        match other.await {
-            Listening => Listening,
-            NotListening if first == NotListening => NotListening,
-            _ => Unknown,
-        }
+        loopback_probe_status(
+            connect(Ipv4Addr::LOCALHOST.into(), port, deadline),
+            connect(Ipv6Addr::LOCALHOST.into(), port, deadline),
+        )
+        .await
     }
 
     let port = target.port as u16;
@@ -4770,6 +4799,60 @@ mod tests {
     };
 
     use super::{Daemon, mutation_receipt};
+
+    #[tokio::test]
+    async fn loopback_probe_distinguishes_unavailable_ipv6_from_unknown() {
+        use std::{
+            future::ready,
+            io,
+            net::{Ipv4Addr, Ipv6Addr},
+        };
+
+        use super::{loopback_probe_status, port_connect_error};
+        use crate::eip::PortStatus::{NotListening, Unknown};
+
+        let v4 = Ipv4Addr::LOCALHOST.into();
+        let v6 = Ipv6Addr::LOCALHOST.into();
+        let refused = port_connect_error(v4, &io::ErrorKind::ConnectionRefused.into());
+        let unavailable = [
+            io::ErrorKind::AddrNotAvailable.into(),
+            io::ErrorKind::Unsupported.into(),
+            #[cfg(unix)]
+            io::Error::from_raw_os_error(libc::EAFNOSUPPORT),
+            #[cfg(unix)]
+            io::Error::from_raw_os_error(libc::EPROTONOSUPPORT),
+            #[cfg(windows)]
+            io::Error::from_raw_os_error(windows_sys::Win32::Networking::WinSock::WSAEAFNOSUPPORT),
+            #[cfg(windows)]
+            io::Error::from_raw_os_error(
+                windows_sys::Win32::Networking::WinSock::WSAEPROTONOSUPPORT,
+            ),
+        ];
+        for error in unavailable {
+            assert_eq!(
+                loopback_probe_status(ready(refused), ready(port_connect_error(v6, &error))).await,
+                NotListening,
+                "IPv6 probe: {error}"
+            );
+            assert_eq!(
+                port_connect_error(v4, &error),
+                Unknown,
+                "IPv4 probe: {error}"
+            );
+        }
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::Other,
+        ] {
+            assert_eq!(
+                loopback_probe_status(ready(refused), ready(port_connect_error(v6, &kind.into())))
+                    .await,
+                Unknown,
+                "IPv6 probe: {kind:?}"
+            );
+        }
+    }
 
     #[test]
     fn command_error_with_four_full_previews_fits_minimum_response_budget() {
