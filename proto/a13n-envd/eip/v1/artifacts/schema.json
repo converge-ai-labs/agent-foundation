@@ -429,7 +429,6 @@
       "type": "object"
     },
     "AccessibilityAttributeMetadata": {
-      "additionalProperties": false,
       "properties": {
         "name": {
           "maxLength": 1024,
@@ -462,7 +461,6 @@
       "type": "object"
     },
     "AccessibilityAttributeRun": {
-      "additionalProperties": false,
       "properties": {
         "properties": {
           "default": [],
@@ -484,7 +482,6 @@
       "type": "object"
     },
     "AccessibilityBoundsValue": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "bounds",
@@ -506,7 +503,6 @@
       "type": "object"
     },
     "AccessibilityCapability": {
-      "additionalProperties": false,
       "properties": {
         "action": {
           "anyOf": [
@@ -575,7 +571,6 @@
       "type": "string"
     },
     "AccessibilityCompleteness": {
-      "additionalProperties": false,
       "properties": {
         "complete": {
           "title": "Complete",
@@ -629,7 +624,6 @@
       "type": "string"
     },
     "AccessibilityContent": {
-      "additionalProperties": false,
       "properties": {
         "attributes": {
           "default": [],
@@ -737,7 +731,6 @@
       "type": "object"
     },
     "AccessibilityDescription": {
-      "additionalProperties": false,
       "properties": {
         "backend": {
           "$ref": "#/$defs/AccessibilityDescriptionBackend"
@@ -841,7 +834,6 @@
       "type": "object"
     },
     "AccessibilityFieldError": {
-      "additionalProperties": false,
       "properties": {
         "field": {
           "maxLength": 128,
@@ -1000,7 +992,6 @@
       "type": "object"
     },
     "AccessibilityImageProjection": {
-      "additionalProperties": false,
       "properties": {
         "bottom": {
           "anyOf": [
@@ -1182,7 +1173,6 @@
       "type": "object"
     },
     "AccessibilityMutationResult": {
-      "additionalProperties": false,
       "properties": {
         "application_outcome": {
           "const": "unverified",
@@ -1235,7 +1225,6 @@
       "type": "string"
     },
     "AccessibilityNativeBounds": {
-      "additionalProperties": false,
       "properties": {
         "display_id": {
           "anyOf": [
@@ -1411,7 +1400,6 @@
       "type": "string"
     },
     "AccessibilityNode": {
-      "additionalProperties": false,
       "properties": {
         "bounds": {
           "anyOf": [
@@ -1600,7 +1588,6 @@
       "type": "object"
     },
     "AccessibilityNodesValue": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "nodes",
@@ -1622,7 +1609,6 @@
       "type": "object"
     },
     "AccessibilityProperty": {
-      "additionalProperties": false,
       "properties": {
         "name": {
           "maxLength": 128,
@@ -2395,7 +2381,6 @@
       "type": "string"
     },
     "AccessibilityRangeResult": {
-      "additionalProperties": false,
       "properties": {
         "actual_movement": {
           "anyOf": [
@@ -2545,7 +2530,6 @@
       "type": "object"
     },
     "AccessibilityRangesValue": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "ranges",
@@ -2756,7 +2740,6 @@
       "type": "object"
     },
     "AccessibilityScalarsValue": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "scalars",
@@ -2843,7 +2826,6 @@
       "type": "object"
     },
     "AccessibilitySpecialValueMixed": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "mixed",
@@ -2856,7 +2838,6 @@
       "type": "object"
     },
     "AccessibilitySpecialValueProtected": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "protected",
@@ -2869,7 +2850,6 @@
       "type": "object"
     },
     "AccessibilitySpecialValueUnavailable": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "unavailable",
@@ -2882,7 +2862,6 @@
       "type": "object"
     },
     "AccessibilitySpecialValueUnsupported": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "unsupported",
@@ -2946,7 +2925,6 @@
       "type": "object"
     },
     "AccessibilityTextContent": {
-      "additionalProperties": false,
       "properties": {
         "source": {
           "maxLength": 128,
@@ -3023,7 +3001,6 @@
       "type": "object"
     },
     "AccessibilityTree": {
-      "additionalProperties": false,
       "properties": {
         "backend": {
           "$ref": "#/$defs/AccessibilityDescriptionBackend"
@@ -3098,6 +3075,16 @@
           "$ref": "#/$defs/AccessibilitySpecialValueUnsupported"
         }
       ]
+    },
+    "AdmissionClass": {
+      "enum": [
+        "ordinary",
+        "keepalive",
+        "control",
+        "reconcile"
+      ],
+      "title": "AdmissionClass",
+      "type": "string"
     },
     "AllowlistDestinations": {
       "additionalProperties": false,
@@ -3831,7 +3818,6 @@
       "type": "object"
     },
     "CgroupMetrics": {
-      "additionalProperties": false,
       "properties": {
         "cpu_max": {
           "anyOf": [
@@ -4897,7 +4883,6 @@
       "type": "object"
     },
     "ComputerActionResult": {
-      "additionalProperties": false,
       "properties": {
         "effect": {
           "$ref": "#/$defs/ComputerEffect"
@@ -5768,7 +5753,6 @@
       "type": "object"
     },
     "ComputerCloseScreenStreamResult": {
-      "additionalProperties": false,
       "properties": {
         "closed": {
           "title": "Closed",
@@ -5795,7 +5779,6 @@
       "type": "object"
     },
     "ComputerDescribeResult": {
-      "additionalProperties": false,
       "properties": {
         "input_ready": {
           "title": "Input Ready",
@@ -5901,7 +5884,6 @@
       "type": "object"
     },
     "ComputerObservation": {
-      "additionalProperties": false,
       "properties": {
         "captured_at": {
           "format": "date-time",
@@ -5980,7 +5962,6 @@
       "type": "object"
     },
     "ComputerObserveResult": {
-      "additionalProperties": false,
       "properties": {
         "expires_at": {
           "format": "date-time",
@@ -6055,7 +6036,6 @@
       "type": "object"
     },
     "ComputerOpenScreenStreamResult": {
-      "additionalProperties": false,
       "properties": {
         "display_height": {
           "maximum": 4294967295,
@@ -6157,7 +6137,6 @@
       "type": "object"
     },
     "ComputerReadClipboardResult": {
-      "additionalProperties": false,
       "properties": {
         "status": {
           "$ref": "#/$defs/ComputerClipboardStatus"
@@ -6275,7 +6254,6 @@
       "type": "string"
     },
     "ComputerTarget": {
-      "additionalProperties": false,
       "properties": {
         "height": {
           "maximum": 4294967295,
@@ -7177,7 +7155,6 @@
       "type": "object"
     },
     "ComputerWriteClipboardResult": {
-      "additionalProperties": false,
       "properties": {
         "cleanup_complete": {
           "title": "Cleanup Complete",
@@ -7199,7 +7176,6 @@
       "type": "object"
     },
     "ComputerZoomImage": {
-      "additionalProperties": false,
       "properties": {
         "captured_at": {
           "format": "date-time",
@@ -7293,7 +7269,6 @@
       "type": "object"
     },
     "ComputerZoomResult": {
-      "additionalProperties": false,
       "properties": {
         "expires_at": {
           "format": "date-time",
@@ -7323,7 +7298,6 @@
       "type": "object"
     },
     "ConnectionMetrics": {
-      "additionalProperties": false,
       "properties": {
         "tcp_states": {
           "additionalProperties": {
@@ -7406,7 +7380,6 @@
       ]
     },
     "CpuTimeSeconds": {
-      "additionalProperties": false,
       "properties": {
         "idle": {
           "anyOf": [
@@ -7517,7 +7490,6 @@
       "type": "object"
     },
     "DaemonMetrics": {
-      "additionalProperties": false,
       "properties": {
         "connections": {
           "maximum": 18446744073709551615,
@@ -7596,7 +7568,6 @@
       "type": "object"
     },
     "DeviceDescribeResult": {
-      "additionalProperties": false,
       "properties": {
         "descriptor": {
           "$ref": "#/$defs/DeviceDescriptor"
@@ -7609,7 +7580,6 @@
       "type": "object"
     },
     "DeviceDescriptor": {
-      "additionalProperties": false,
       "properties": {
         "available_methods": {
           "default": [],
@@ -7725,7 +7695,6 @@
       "type": "object"
     },
     "DeviceMetricsResult": {
-      "additionalProperties": false,
       "properties": {
         "device_id": {
           "minLength": 1,
@@ -7765,7 +7734,6 @@
       "type": "object"
     },
     "DirectoryEntry": {
-      "additionalProperties": false,
       "properties": {
         "name": {
           "title": "Name",
@@ -7827,7 +7795,6 @@
       "type": "object"
     },
     "DirectoryListResult": {
-      "additionalProperties": false,
       "properties": {
         "entries": {
           "default": [],
@@ -7892,7 +7859,6 @@
       "type": "object"
     },
     "DiskIoMetrics": {
-      "additionalProperties": false,
       "properties": {
         "busy_time_ms": {
           "anyOf": [
@@ -8033,7 +7999,6 @@
       "type": "object"
     },
     "DiskMetrics": {
-      "additionalProperties": false,
       "properties": {
         "devices": {
           "additionalProperties": {
@@ -8115,7 +8080,6 @@
       "type": "object"
     },
     "EIPError": {
-      "additionalProperties": false,
       "properties": {
         "code": {
           "maximum": 2147483647,
@@ -8140,8 +8104,21 @@
       "type": "object"
     },
     "EIPErrorData": {
-      "additionalProperties": false,
       "properties": {
+        "accepted_stdin_bytes": {
+          "anyOf": [
+            {
+              "maximum": 18446744073709551615,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Accepted Stdin Bytes"
+        },
         "device_id": {
           "anyOf": [
             {
@@ -8337,7 +8314,6 @@
       "type": "object"
     },
     "EIPLimits": {
-      "additionalProperties": false,
       "properties": {
         "max_concurrent_file_transfers": {
           "maximum": 18446744073709551615,
@@ -8438,7 +8414,6 @@
       "type": "object"
     },
     "EIPServerInfo": {
-      "additionalProperties": false,
       "properties": {
         "name": {
           "const": "a13n-envd",
@@ -8539,7 +8514,6 @@
       "type": "object"
     },
     "EgressSecretStatus": {
-      "additionalProperties": false,
       "properties": {
         "env": {
           "title": "Env",
@@ -8566,7 +8540,6 @@
       "type": "object"
     },
     "EgressStatus": {
-      "additionalProperties": false,
       "properties": {
         "destinations": {
           "$ref": "#/$defs/EgressDestinations"
@@ -8639,7 +8612,6 @@
       "type": "object"
     },
     "EgressUpdateResult": {
-      "additionalProperties": false,
       "properties": {
         "egress": {
           "$ref": "#/$defs/EgressStatus"
@@ -8686,7 +8658,6 @@
       "type": "object"
     },
     "EnvironmentDescribeResult": {
-      "additionalProperties": false,
       "properties": {
         "descriptor": {
           "$ref": "#/$defs/SessionDescriptor"
@@ -8712,7 +8683,6 @@
       "type": "object"
     },
     "EnvironmentReadinessResult": {
-      "additionalProperties": false,
       "properties": {
         "device_id": {
           "minLength": 1,
@@ -8771,7 +8741,11 @@
         "cleanup_failed",
         "command_start_failed",
         "conflict",
-        "integrity_mismatch"
+        "integrity_mismatch",
+        "session_expired",
+        "session_not_found",
+        "not_ready",
+        "response_too_large"
       ],
       "title": "ErrorType",
       "type": "string"
@@ -8847,7 +8821,6 @@
       "type": "string"
     },
     "ExecutionBoundary": {
-      "additionalProperties": false,
       "properties": {
         "backend": {
           "$ref": "#/$defs/ExecutionBackend"
@@ -8915,7 +8888,6 @@
       "type": "object"
     },
     "ExecutionFeatures": {
-      "additionalProperties": false,
       "properties": {
         "cpu_time_limit": {
           "title": "Cpu Time Limit",
@@ -8949,7 +8921,6 @@
       "type": "object"
     },
     "ExecutionIdentity": {
-      "additionalProperties": false,
       "properties": {
         "gid": {
           "maximum": 4294967295,
@@ -9026,7 +8997,6 @@
       "type": "object"
     },
     "FileCopyResult": {
-      "additionalProperties": false,
       "properties": {
         "bytes_copied": {
           "maximum": 18446744073709551615,
@@ -9126,7 +9096,6 @@
       "type": "object"
     },
     "FileDiscoverDocumentsResult": {
-      "additionalProperties": false,
       "properties": {
         "documents": {
           "default": [],
@@ -9206,7 +9175,6 @@
       ]
     },
     "FileDocumentFailure": {
-      "additionalProperties": false,
       "properties": {
         "error": {
           "$ref": "#/$defs/EIPError"
@@ -9241,7 +9209,6 @@
       "type": "string"
     },
     "FileDocumentText": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "text",
@@ -9337,7 +9304,6 @@
       "type": "object"
     },
     "FileFindResult": {
-      "additionalProperties": false,
       "properties": {
         "entries": {
           "default": [],
@@ -9373,7 +9339,6 @@
       "type": "object"
     },
     "FileInfo": {
-      "additionalProperties": false,
       "properties": {
         "executable": {
           "anyOf": [
@@ -9439,7 +9404,6 @@
       "type": "string"
     },
     "FileListEntry": {
-      "additionalProperties": false,
       "properties": {
         "info": {
           "$ref": "#/$defs/FileInfo"
@@ -9493,7 +9457,6 @@
       "type": "object"
     },
     "FileListResult": {
-      "additionalProperties": false,
       "properties": {
         "entries": {
           "default": [],
@@ -9556,7 +9519,6 @@
       "type": "object"
     },
     "FileMkdirResult": {
-      "additionalProperties": false,
       "properties": {
         "created_directories": {
           "maximum": 18446744073709551615,
@@ -9606,7 +9568,6 @@
       "type": "object"
     },
     "FileMoveResult": {
-      "additionalProperties": false,
       "properties": {
         "destination": {
           "$ref": "#/$defs/FileInfo"
@@ -9651,7 +9612,6 @@
       "type": "object"
     },
     "FilePatchTextResult": {
-      "additionalProperties": false,
       "properties": {
         "hunks_applied": {
           "maximum": 18446744073709551615,
@@ -9675,7 +9635,6 @@
       "type": "object"
     },
     "FileReadCompletion": {
-      "additionalProperties": false,
       "properties": {
         "digest": {
           "$ref": "#/$defs/ContentDigest"
@@ -9747,7 +9706,6 @@
       "type": "object"
     },
     "FileReadTextResult": {
-      "additionalProperties": false,
       "properties": {
         "has_more": {
           "title": "Has More",
@@ -9811,7 +9769,6 @@
       "type": "object"
     },
     "FileReaderCloseResult": {
-      "additionalProperties": false,
       "properties": {
         "completion": {
           "$ref": "#/$defs/FileReadCompletion"
@@ -9871,7 +9828,6 @@
       "type": "object"
     },
     "FileReaderOpenResult": {
-      "additionalProperties": false,
       "properties": {
         "expires_at": {
           "format": "date-time",
@@ -9927,7 +9883,6 @@
       "type": "object"
     },
     "FileRemoveResult": {
-      "additionalProperties": false,
       "properties": {
         "receipt": {
           "$ref": "#/$defs/OperationReceipt"
@@ -9947,7 +9902,6 @@
       "type": "object"
     },
     "FileSearchMatch": {
-      "additionalProperties": false,
       "properties": {
         "context": {
           "default": "",
@@ -10098,7 +10052,6 @@
       "type": "object"
     },
     "FileSearchResult": {
-      "additionalProperties": false,
       "properties": {
         "has_more": {
           "title": "Has More",
@@ -10156,7 +10109,6 @@
       "type": "object"
     },
     "FileStatResult": {
-      "additionalProperties": false,
       "properties": {
         "info": {
           "$ref": "#/$defs/FileInfo"
@@ -10233,7 +10185,6 @@
       "type": "object"
     },
     "FileTreeResult": {
-      "additionalProperties": false,
       "properties": {
         "directory_calls": {
           "maximum": 4294967295,
@@ -10310,7 +10261,6 @@
       "type": "object"
     },
     "FileWriteTextResult": {
-      "additionalProperties": false,
       "properties": {
         "bytes_written": {
           "maximum": 18446744073709551615,
@@ -10351,7 +10301,6 @@
       "type": "object"
     },
     "FileWriterAbortResult": {
-      "additionalProperties": false,
       "properties": {
         "status": {
           "$ref": "#/$defs/FileWriterAbortStatus"
@@ -10402,7 +10351,6 @@
       "type": "object"
     },
     "FileWriterCommitResult": {
-      "additionalProperties": false,
       "properties": {
         "info": {
           "$ref": "#/$defs/FileInfo"
@@ -10482,7 +10430,6 @@
       "type": "object"
     },
     "FileWriterOpenResult": {
-      "additionalProperties": false,
       "properties": {
         "expires_at": {
           "format": "date-time",
@@ -10508,7 +10455,6 @@
       "type": "object"
     },
     "FilesystemInventory": {
-      "additionalProperties": false,
       "properties": {
         "filesystems": {
           "additionalProperties": {
@@ -10530,7 +10476,6 @@
       "type": "object"
     },
     "FilesystemMetrics": {
-      "additionalProperties": false,
       "properties": {
         "available_bytes": {
           "maximum": 18446744073709551615,
@@ -10602,7 +10547,6 @@
       "type": "object"
     },
     "FilesystemObservation": {
-      "additionalProperties": false,
       "properties": {
         "metrics": {
           "anyOf": [
@@ -10677,7 +10621,6 @@
       "type": "object"
     },
     "InitializeResult": {
-      "additionalProperties": false,
       "properties": {
         "descriptor": {
           "$ref": "#/$defs/DeviceDescriptor"
@@ -10694,7 +10637,6 @@
       "type": "object"
     },
     "LimitedCpuLimit": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "limited",
@@ -10723,7 +10665,6 @@
       "type": "object"
     },
     "LimitedMemoryLimit": {
-      "additionalProperties": false,
       "properties": {
         "bytes": {
           "maximum": 18446744073709551615,
@@ -10745,7 +10686,6 @@
       "type": "object"
     },
     "MemoryEvents": {
-      "additionalProperties": false,
       "properties": {
         "high": {
           "anyOf": [
@@ -10853,7 +10793,6 @@
       ]
     },
     "MetricsSample": {
-      "additionalProperties": false,
       "properties": {
         "cgroup_v2": {
           "anyOf": [
@@ -10981,7 +10920,6 @@
       "type": "object"
     },
     "NetworkInterfaceMetrics": {
-      "additionalProperties": false,
       "properties": {
         "identity": {
           "maxLength": 128,
@@ -11108,7 +11046,6 @@
       "type": "object"
     },
     "NetworkMetrics": {
-      "additionalProperties": false,
       "properties": {
         "interfaces": {
           "additionalProperties": {
@@ -11159,7 +11096,6 @@
       "type": "object"
     },
     "OperationCancelResult": {
-      "additionalProperties": false,
       "properties": {
         "status": {
           "$ref": "#/$defs/OperationCancelStatus"
@@ -11182,7 +11118,6 @@
       "type": "string"
     },
     "OperationReceipt": {
-      "additionalProperties": false,
       "properties": {
         "device_id": {
           "minLength": 1,
@@ -11249,14 +11184,21 @@
       "type": "object"
     },
     "OutputInfo": {
-      "additionalProperties": false,
       "properties": {
         "content_complete": {
           "title": "Content Complete",
           "type": "boolean"
         },
         "preview": {
-          "$ref": "#/$defs/EncodedBytes"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EncodedBytes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "produced_bytes": {
           "maximum": 18446744073709551615,
@@ -11283,8 +11225,7 @@
         "producer_complete",
         "content_complete",
         "produced_bytes",
-        "retained_bytes",
-        "preview"
+        "retained_bytes"
       ],
       "title": "OutputInfo",
       "type": "object"
@@ -11294,6 +11235,13 @@
       "properties": {
         "context": {
           "$ref": "#/$defs/EIPCallContext"
+        },
+        "max_bytes": {
+          "default": 65536,
+          "maximum": 1048576,
+          "minimum": 1,
+          "title": "Max Bytes",
+          "type": "integer"
         },
         "reference": {
           "$ref": "#/$defs/OutputReference"
@@ -11321,7 +11269,6 @@
       "type": "object"
     },
     "OutputReadResult": {
-      "additionalProperties": false,
       "properties": {
         "data": {
           "$ref": "#/$defs/EncodedBytes"
@@ -11374,7 +11321,6 @@
       "type": "object"
     },
     "OutputReleaseResult": {
-      "additionalProperties": false,
       "properties": {
         "receipt": {
           "$ref": "#/$defs/OperationReceipt"
@@ -11425,7 +11371,6 @@
       "type": "object"
     },
     "PortInspectResult": {
-      "additionalProperties": false,
       "properties": {
         "observation": {
           "$ref": "#/$defs/PortObservation"
@@ -11438,7 +11383,6 @@
       "type": "object"
     },
     "PortObservation": {
-      "additionalProperties": false,
       "properties": {
         "managed_process": {
           "anyOf": [
@@ -11528,7 +11472,6 @@
       "type": "object"
     },
     "PortWaitResult": {
-      "additionalProperties": false,
       "properties": {
         "observation": {
           "$ref": "#/$defs/PortObservation"
@@ -11541,7 +11484,6 @@
       "type": "object"
     },
     "Pressure": {
-      "additionalProperties": false,
       "properties": {
         "full": {
           "anyOf": [
@@ -11570,7 +11512,6 @@
       "type": "object"
     },
     "PressureLevel": {
-      "additionalProperties": false,
       "properties": {
         "avg10_percent": {
           "maximum": 100.0,
@@ -11607,7 +11548,6 @@
       "type": "object"
     },
     "Pressures": {
-      "additionalProperties": false,
       "properties": {
         "cpu": {
           "anyOf": [
@@ -11664,7 +11604,6 @@
       "type": "object"
     },
     "ProcessCloseStdinResult": {
-      "additionalProperties": false,
       "properties": {
         "receipt": {
           "$ref": "#/$defs/OperationReceipt"
@@ -11688,7 +11627,6 @@
       "type": "string"
     },
     "ProcessInfo": {
-      "additionalProperties": false,
       "properties": {
         "device_id": {
           "minLength": 1,
@@ -11750,7 +11688,6 @@
       "type": "object"
     },
     "ProcessInspectResult": {
-      "additionalProperties": false,
       "properties": {
         "process": {
           "$ref": "#/$defs/ProcessInfo"
@@ -11780,7 +11717,6 @@
       "type": "object"
     },
     "ProcessKillResult": {
-      "additionalProperties": false,
       "properties": {
         "process": {
           "$ref": "#/$defs/ProcessInfo"
@@ -11797,7 +11733,6 @@
       "type": "object"
     },
     "ProcessOutput": {
-      "additionalProperties": false,
       "properties": {
         "stderr": {
           "$ref": "#/$defs/OutputInfo"
@@ -11844,7 +11779,6 @@
       "type": "object"
     },
     "ProcessReleaseResult": {
-      "additionalProperties": false,
       "properties": {
         "receipt": {
           "$ref": "#/$defs/OperationReceipt"
@@ -11912,7 +11846,6 @@
       "type": "object"
     },
     "ProcessSignalResult": {
-      "additionalProperties": false,
       "properties": {
         "accepted": {
           "title": "Accepted",
@@ -11951,7 +11884,6 @@
       "type": "object"
     },
     "ProcessStartResult": {
-      "additionalProperties": false,
       "properties": {
         "process": {
           "$ref": "#/$defs/ProcessInfo"
@@ -11968,7 +11900,6 @@
       "type": "object"
     },
     "ProcessStatus": {
-      "additionalProperties": false,
       "properties": {
         "cleanup": {
           "$ref": "#/$defs/CleanupOutcome"
@@ -12076,7 +12007,6 @@
       "type": "object"
     },
     "ProcessWaitResult": {
-      "additionalProperties": false,
       "properties": {
         "process": {
           "$ref": "#/$defs/ProcessInfo"
@@ -12115,7 +12045,6 @@
       "type": "object"
     },
     "ProcessWriteStdinResult": {
-      "additionalProperties": false,
       "properties": {
         "accepted_bytes": {
           "maximum": 18446744073709551615,
@@ -12175,7 +12104,6 @@
       "type": "object"
     },
     "ReceiptGetResult": {
-      "additionalProperties": false,
       "properties": {
         "receipt": {
           "$ref": "#/$defs/OperationReceipt"
@@ -12317,7 +12245,6 @@
       "type": "object"
     },
     "SessionCloseResult": {
-      "additionalProperties": false,
       "properties": {
         "closed": {
           "const": true,
@@ -12419,7 +12346,6 @@
       "type": "object"
     },
     "SessionDescriptor": {
-      "additionalProperties": false,
       "properties": {
         "available_methods": {
           "default": [],
@@ -12517,7 +12443,6 @@
       "type": "object"
     },
     "SessionDetachResult": {
-      "additionalProperties": false,
       "properties": {
         "detached": {
           "const": true,
@@ -12555,7 +12480,6 @@
       "type": "object"
     },
     "SessionKeepaliveResult": {
-      "additionalProperties": false,
       "properties": {
         "alive": {
           "const": true,
@@ -12634,7 +12558,6 @@
       "type": "object"
     },
     "SessionOpenResult": {
-      "additionalProperties": false,
       "properties": {
         "descriptor": {
           "$ref": "#/$defs/SessionDescriptor"
@@ -12695,7 +12618,6 @@
       "type": "object"
     },
     "ShellExecResult": {
-      "additionalProperties": false,
       "properties": {
         "output": {
           "$ref": "#/$defs/ProcessOutput"
@@ -12716,7 +12638,6 @@
       "type": "object"
     },
     "ShellProfileDescriptor": {
-      "additionalProperties": false,
       "properties": {
         "display_name": {
           "title": "Display Name",
@@ -12748,7 +12669,6 @@
       "type": "object"
     },
     "SystemInfo": {
-      "additionalProperties": false,
       "properties": {
         "architecture": {
           "anyOf": [
@@ -12813,7 +12733,6 @@
       "type": "object"
     },
     "SystemMetrics": {
-      "additionalProperties": false,
       "properties": {
         "commit_limit_bytes": {
           "anyOf": [
@@ -13044,7 +12963,9 @@
         "timeout",
         "cancelled",
         "output_limit",
-        "backend_lost"
+        "backend_lost",
+        "session_closed",
+        "session_expired"
       ],
       "title": "TerminationReason",
       "type": "string"
@@ -13693,7 +13614,6 @@
       "type": "string"
     },
     "UnlimitedCpuLimit": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "unlimited",
@@ -13708,7 +13628,6 @@
       "type": "object"
     },
     "UnlimitedMemoryLimit": {
-      "additionalProperties": false,
       "properties": {
         "kind": {
           "const": "unlimited",

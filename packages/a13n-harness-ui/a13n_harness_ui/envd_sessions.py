@@ -10,8 +10,8 @@ from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.session_recovery import (
     EnvdSessionRecovery,
-    EnvdSessionState,
     SessionConfigurationSource,
+    SessionRecoveryRecord,
     configuration_digest,
     resolve_configuration,
 )
@@ -33,7 +33,7 @@ class SessionBinding:
         repository: EnvdSessionRepository,
         owners: OwnershipLocks,
         require_idle: Callable[[str | None], Awaitable[None]],
-        retirement_device: Callable[[SessionTarget, EnvdSessionState], Awaitable[EIPDeviceConnection | None]],
+        retirement_device: Callable[[SessionTarget, SessionRecoveryRecord], Awaitable[EIPDeviceConnection | None]],
     ) -> None:
         self.thread_id = thread_id
         self.device_key = device_key
@@ -106,7 +106,7 @@ class SessionBinding:
             await self._repository.select(self.thread_id, self.device_key, expected=self._head, replacement=replacement)
             self._head = replacement
 
-    async def _checkpoint(self, state: EnvdSessionState) -> None:
+    async def _checkpoint(self, state: SessionRecoveryRecord) -> None:
         assert self._head is not None
         await self._save(self._head.model_copy(update={"session": state}))
 

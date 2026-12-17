@@ -16,7 +16,9 @@ from a13n_envd_client._transfer_window import TransferWindow
 from a13n_envd_client.eip.v1 import DataFrame, DataFrameKind
 from a13n_envd_client.errors import (
     EIPConnectionError,
+    EIPHttpAdmissionError,
     EIPProtocolError,
+    EIPRequestTooLargeError,
     EIPTransferTransportError,
     EIPTransportClosedError,
     EIPTransportError,
@@ -103,6 +105,10 @@ class HttpTransport:
     def max_response_bytes(self) -> int:
         return self._max_response_bytes
 
+    @property
+    def max_transfer_frame_bytes(self) -> int:
+        return self._max_transfer_frame_bytes
+
     def set_limits(
         self,
         *,
@@ -154,7 +160,7 @@ class HttpTransport:
 
     async def _send_control(self, frame: ControlFrame) -> None:
         if len(frame.payload) > self._max_request_bytes:
-            raise EIPTransportError("EIP control request exceeds its negotiated byte limit")
+            raise EIPRequestTooLargeError("EIP control request exceeds its negotiated byte limit")
         headers = self._headers("application/json")
         try:
             params = json.loads(frame.payload).get("params", {})
@@ -168,6 +174,8 @@ class HttpTransport:
                     read=response_timeout(params, self._request_timeout),
                 ),
             ) as response:
+                if response.status_code in {400, 401, 403, 413, 415, 429}:
+                    raise EIPHttpAdmissionError(response.status_code)
                 if response.status_code != 200:
                     raise EIPTransportError(f"EIP HTTP control request failed with status {response.status_code}")
                 _validate_response_headers(response, "application/json")

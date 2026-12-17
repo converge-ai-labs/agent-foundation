@@ -65,40 +65,40 @@ boxd and kosa8 use the same configuration model for execution and management and
 
 Daemon budgets, with the same defaults and constraints as config.rs.
 
-| Field                              | Required | Type / choices | Constraints and default                                     |
-| ---------------------------------- | -------- | -------------- | ----------------------------------------------------------- |
-| `max_device_spool_bytes`           | false    | integer        | minimum=1; maximum=2305843009213693951; default=17179869184 |
-| `max_device_spool_objects`         | false    | integer        | minimum=1; maximum=2305843009213693951; default=65536       |
-| `max_device_staged_file_bytes`     | false    | integer        | minimum=1; maximum=2305843009213693951; default=34359738368 |
-| `max_device_staged_file_objects`   | false    | integer        | minimum=1; maximum=2305843009213693951; default=2048        |
-| `max_device_concurrent_operations` | false    | integer        | minimum=1; maximum=2305843009213693951; default=512         |
-| `max_device_processes`             | false    | integer        | minimum=1; maximum=2305843009213693951; default=512         |
-| `max_device_operation_records`     | false    | integer        | minimum=1; maximum=2305843009213693951; default=65536       |
-| `max_device_process_records`       | false    | integer        | minimum=1; maximum=2305843009213693951; default=4096        |
-| `max_device_file_transfers`        | false    | integer        | minimum=1; maximum=2305843009213693951; default=128         |
-| `max_device_file_transfer_records` | false    | integer        | minimum=1; maximum=2305843009213693951; default=2048        |
-| `max_sessions`                     | false    | integer        | minimum=1; maximum=2305843009213693951; default=128         |
-| `max_file_bytes`                   | false    | integer        | minimum=1; maximum=2305843009213693951; default=8589934592  |
-| `max_request_bytes`                | false    | integer        | minimum=1; maximum=2305843009213693951; default=16777216    |
-| `max_response_bytes`               | false    | integer        | minimum=1; maximum=2305843009213693951; default=16777216    |
-| `max_concurrent_operations`        | false    | integer        | minimum=1; maximum=2305843009213693951; default=128         |
-| `max_processes`                    | false    | integer        | minimum=1; maximum=2305843009213693951; default=128         |
-| `max_operation_duration_ms`        | false    | integer        | minimum=1; maximum=2305843009213693951; default=86400000    |
-| `max_output_preview_bytes`         | false    | integer        | minimum=1; maximum=2305843009213693951; default=2097152     |
-| `max_output_bytes_per_stream`      | false    | integer        | minimum=1; maximum=2305843009213693951; default=134217728   |
-| `max_spool_bytes`                  | false    | integer        | minimum=1; maximum=2305843009213693951; default=4294967296  |
-| `max_spool_objects`                | false    | integer        | minimum=1; maximum=2305843009213693951; default=16384       |
-| `max_operation_records`            | false    | integer        | minimum=1; maximum=2305843009213693951; default=16384       |
-| `operation_record_ttl_ms`          | false    | integer        | minimum=1; maximum=2305843009213693951; default=86400000    |
-| `max_process_records`              | false    | integer        | minimum=1; maximum=2305843009213693951; default=1024        |
-| `max_transfer_frame_bytes`         | false    | integer        | minimum=26; maximum=2305843009213693951; default=4194304    |
-| `max_concurrent_file_transfers`    | false    | integer        | minimum=1; maximum=2305843009213693951; default=32          |
-| `max_file_transfer_records`        | false    | integer        | minimum=1; maximum=2305843009213693951; default=512         |
-| `file_transfer_record_ttl_ms`      | false    | integer        | minimum=1; maximum=2305843009213693951; default=86400000    |
-| `max_staged_file_bytes`            | false    | integer        | minimum=1; maximum=2305843009213693951; default=8589934592  |
-| `max_staged_file_objects`          | false    | integer        | minimum=1; maximum=2305843009213693951; default=512         |
-| `file_transfer_idle_ttl_ms`        | false    | integer        | minimum=1; maximum=2305843009213693951; default=600000      |
-| `max_file_transfer_duration_ms`    | false    | integer        | minimum=1; maximum=2305843009213693951; default=7200000     |
+| Field                              | Required | Type / choices | Constraints and default                                      |
+| ---------------------------------- | -------- | -------------- | ------------------------------------------------------------ |
+| `max_device_spool_bytes`           | false    | integer        | minimum=1; maximum=2305843009213693951; default=17179869184  |
+| `max_device_spool_objects`         | false    | integer        | minimum=1; maximum=2305843009213693951; default=65536        |
+| `max_device_staged_file_bytes`     | false    | integer        | minimum=1; maximum=2305843009213693951; default=34359738368  |
+| `max_device_staged_file_objects`   | false    | integer        | minimum=1; maximum=2305843009213693951; default=2048         |
+| `max_device_concurrent_operations` | false    | integer        | minimum=1; maximum=2305843009213693951; default=512          |
+| `max_device_processes`             | false    | integer        | minimum=1; maximum=2305843009213693951; default=512          |
+| `max_device_operation_records`     | false    | integer        | minimum=1; maximum=2305843009213693951; default=65536        |
+| `max_device_process_records`       | false    | integer        | minimum=1; maximum=2305843009213693951; default=4096         |
+| `max_device_file_transfers`        | false    | integer        | minimum=1; maximum=2305843009213693951; default=128          |
+| `max_device_file_transfer_records` | false    | integer        | minimum=1; maximum=2305843009213693951; default=2048         |
+| `max_sessions`                     | false    | integer        | minimum=1; maximum=2305843009213693951; default=128          |
+| `max_file_bytes`                   | false    | integer        | minimum=1; maximum=2305843009213693951; default=8589934592   |
+| `max_request_bytes`                | false    | integer        | minimum=1; maximum=2305843009213693951; default=16777216     |
+| `max_response_bytes`               | false    | integer        | minimum=4096; maximum=2305843009213693951; default=16777216  |
+| `max_concurrent_operations`        | false    | integer        | minimum=1; maximum=2305843009213693951; default=128          |
+| `max_processes`                    | false    | integer        | minimum=1; maximum=2305843009213693951; default=128          |
+| `max_operation_duration_ms`        | false    | integer        | minimum=1; maximum=2305843009213693951; default=86400000     |
+| `max_output_preview_bytes`         | false    | integer        | minimum=1; maximum=2305843009213693951; default=2097152      |
+| `max_output_bytes_per_stream`      | false    | integer        | minimum=1; maximum=2305843009213693951; default=134217728    |
+| `max_spool_bytes`                  | false    | integer        | minimum=1; maximum=2305843009213693951; default=4294967296   |
+| `max_spool_objects`                | false    | integer        | minimum=1; maximum=2305843009213693951; default=16384        |
+| `max_operation_records`            | false    | integer        | minimum=1; maximum=2305843009213693951; default=16384        |
+| `operation_record_ttl_ms`          | false    | integer        | minimum=1; maximum=2305843009213693951; default=86400000     |
+| `max_process_records`              | false    | integer        | minimum=1; maximum=2305843009213693951; default=1024         |
+| `max_transfer_frame_bytes`         | false    | integer        | minimum=131072; maximum=2305843009213693951; default=4194304 |
+| `max_concurrent_file_transfers`    | false    | integer        | minimum=1; maximum=2305843009213693951; default=32           |
+| `max_file_transfer_records`        | false    | integer        | minimum=1; maximum=2305843009213693951; default=512          |
+| `file_transfer_record_ttl_ms`      | false    | integer        | minimum=1; maximum=2305843009213693951; default=86400000     |
+| `max_staged_file_bytes`            | false    | integer        | minimum=1; maximum=2305843009213693951; default=8589934592   |
+| `max_staged_file_objects`          | false    | integer        | minimum=1; maximum=2305843009213693951; default=512          |
+| `file_transfer_idle_ttl_ms`        | false    | integer        | minimum=1; maximum=2305843009213693951; default=600000       |
+| `max_file_transfer_duration_ms`    | false    | integer        | minimum=1; maximum=2305843009213693951; default=7200000      |
 
 ## `EnvdSettings`
 

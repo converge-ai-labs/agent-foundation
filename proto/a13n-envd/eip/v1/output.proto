@@ -16,7 +16,7 @@ message OutputInfo {
   bool content_complete = 3;
   uint64 produced_bytes = 4;
   uint64 retained_bytes = 5;
-  EncodedBytes preview = 6;
+  optional EncodedBytes preview = 6;
 }
 
 message OutputReadParams {
@@ -27,6 +27,7 @@ message OutputReadParams {
   OutputReference reference = 2;
   uint64 start_offset = 4;
   optional uint64 wait_ms = 6 [(eip_field).default_uint = 0];
+  optional uint64 max_bytes = 7 [(eip_field).minimum = 1, (eip_field).maximum = 1048576, (eip_field).default_uint = 65536];
 }
 
 message OutputReadResult {

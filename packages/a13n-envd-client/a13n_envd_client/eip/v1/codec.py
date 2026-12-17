@@ -22,12 +22,21 @@ def encode_model(value: BaseModel) -> bytes:
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
-def decode_model[T](payload: bytes | str, model_type: type[T]) -> T:
+def _decode_json(payload: bytes | str) -> object:
     if isinstance(payload, bytes):
         payload = payload.decode("utf-8")
-    data = json.loads(
+    return json.loads(
         payload,
         object_pairs_hook=_object_without_duplicates,
         parse_constant=lambda value: (_ for _ in ()).throw(ValueError(f"invalid JSON number: {value}")),
     )
-    return TypeAdapter(model_type).validate_python(data)
+
+
+def decode_model[T](payload: bytes | str, model_type: type[T]) -> T:
+    return TypeAdapter(model_type).validate_python(_decode_json(payload))
+
+
+def decode_response[T](payload: bytes | str | dict[str, object], model_type: type[T]) -> T:
+    # Recognized response members are typed, but may contain additive fields even in shared request types.
+    data = _decode_json(payload) if isinstance(payload, (bytes, str)) else payload
+    return TypeAdapter(model_type).validate_python(data, extra="ignore")

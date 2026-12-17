@@ -11,7 +11,7 @@ EIP_PROTOCOL_VERSION: Final = "0.5"
 EIP_PROTOCOL_MAJOR: Final = 0
 EIP_PROTOCOL_MINOR: Final = 5
 EIP_PROTO_PACKAGE: Final = "a13n.agent_envd.eip.v1"
-EIP_DESCRIPTOR_SHA256: Final = "d7dc10f17ffbaad09e3dfe6e852cf82dcbd65497ceb9e2b9f70c33d069b0d428"
+EIP_DESCRIPTOR_SHA256: Final = "2a56c0d9f974dc82e52afed33b7e558ce0dd901972ad69a89bfeb79aed86a986"
 
 type JsonRpcId = StrictStr | Annotated[StrictInt, Field(ge=-(2**63), le=2**63 - 1)]
 
@@ -33,6 +33,7 @@ class JsonRpcEnvelope(BaseModel):
 
 class JsonRpcRequest(JsonRpcEnvelope):
     eip_owner_epoch: Annotated[StrictInt, Field(ge=1, le=2**64 - 1)] | None = None
+    eip_max_response_bytes: Annotated[StrictInt, Field(ge=4096, le=2**64 - 1)] | None = None
     jsonrpc: Literal["2.0"]
     id: JsonRpcId
     method: StrictStr

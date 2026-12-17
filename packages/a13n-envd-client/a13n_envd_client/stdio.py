@@ -85,6 +85,10 @@ class StdioTransport:
     def max_response_bytes(self) -> int:
         return self._max_response_bytes
 
+    @property
+    def max_transfer_frame_bytes(self) -> int:
+        return self._max_transfer_frame_bytes
+
     def set_limits(
         self,
         *,

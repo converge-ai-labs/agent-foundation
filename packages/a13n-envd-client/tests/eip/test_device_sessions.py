@@ -390,6 +390,56 @@ def test_real_shared_device_independent_sessions_and_transfers(tmp_path: Path, c
     asyncio.run(scenario())
 
 
+@pytest.mark.anyio
+@pytest.mark.skipif(os.name == "nt", reason="uses a Unix executable to generate retained output")
+async def test_websocket_framing_budget_does_not_disconnect_sibling(tmp_path: Path):
+    from a13n_envd_client import EIPRequestTooLargeError
+    from a13n_envd_client.eip.v1 import FilePatchTextParams, OutputReadParams
+
+    async with running_device(tmp_path, "websocket") as device:
+        alpha, beta = await asyncio.gather(device.open_session(), device.open_session())
+        assert alpha.max_response_bytes == 2**20
+        assert (await beta.readiness()).ready
+        result = await alpha.client.shell_exec(
+            ShellExecParams(
+                context=EIPCallContext(operation_id="large-output"),
+                request=CommandRequest(
+                    command=ArgvCommand(
+                        kind="argv",
+                        executable_spec=ExecutableName(kind="name", name="head"),
+                        arguments=("-c", str(2**21), "/dev/zero"),
+                    )
+                ),
+            )
+        )
+        assert result.output.stdout.retained_bytes == 2**21
+        page = await alpha.client.output_read(
+            OutputReadParams(
+                context=EIPCallContext(operation_id="large-page"),
+                reference=result.output.stdout.reference,
+                start_offset=0,
+                max_bytes=2**20,
+            )
+        )
+        assert 0 < page.next_offset < 2**20 and page.output.preview is None
+        path = tmp_path / "alpha" / "owned.txt"
+        path.write_text("unchanged")
+        with pytest.raises(EIPRequestTooLargeError) as failure:
+            await alpha.client.file_patch_text(
+                FilePatchTextParams(
+                    context=EIPCallContext(operation_id="oversize-patch"),
+                    path=EIPPath(path=device_path(path)),
+                    patch_format="unified_diff",
+                    patch="x" * (2**20),
+                )
+            )
+        assert not failure.value.dispatched
+        assert (await alpha.readiness()).ready and (await beta.readiness()).ready
+        assert path.read_text() == "unchanged"
+        await alpha.close()
+        await beta.close()
+
+
 def test_bad_session_open_does_not_break_existing_session(tmp_path: Path):
     async def scenario():
         async with running_device(tmp_path, "stdio") as device:
@@ -482,7 +532,7 @@ def test_slow_transfer_backpressures_without_stalling_sibling(tmp_path: Path, ca
         limits = {
             "max_concurrent_file_transfers": 1,
             "max_device_file_transfers": 2,
-            "max_transfer_frame_bytes": 65_536,
+            "max_transfer_frame_bytes": 128 * 1024,
         }
         async with running_device(tmp_path, carrier, limits=limits) as device:
             async with asyncio.timeout(15):
@@ -811,7 +861,7 @@ def test_real_idle_session_expiry_is_reported_to_python(tmp_path: Path):
             await asyncio.sleep(policy.idle_timeout_ms / 1000)
             with pytest.raises(EIPMethodError) as expired:
                 await session.readiness()
-            assert expired.value.error.data.error_type is ErrorType.NOT_INITIALIZED
+            assert expired.value.error.data.error_type in {ErrorType.SESSION_EXPIRED, ErrorType.SESSION_NOT_FOUND}
             await session.abort()
             replacement = await device.open_session()
             assert replacement.session_id != session.session_id
@@ -931,7 +981,7 @@ def test_owned_native_job_lives_and_unowned_job_expires(tmp_path: Path):
                 await asyncio.sleep(0.18)
                 with pytest.raises(EIPMethodError) as expired:
                     await device.attach_session(saved)
-                assert expired.value.error.data.error_type is ErrorType.NOT_INITIALIZED
+                assert expired.value.error.data.error_type in {ErrorType.SESSION_EXPIRED, ErrorType.SESSION_NOT_FOUND}
 
             await asyncio.gather(verify_job(False), verify_job(True))
 

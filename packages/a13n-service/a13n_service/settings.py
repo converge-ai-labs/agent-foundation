@@ -14,6 +14,7 @@ from types import MappingProxyType
 from typing import Annotated, Any, Literal, cast, get_args, get_origin
 from urllib.parse import urlsplit
 
+from a13n_envd_client.transport import MIN_RESPONSE_BYTES
 from a13n_harness.http import (
     FORWARD_CONTEXT_HEADERS_ENV,
     OUTBOUND_TLS_VERIFY_ENV,
@@ -582,7 +583,7 @@ class ClientEnvironments(Section):
     heartbeat_seconds: float = Field(default=5, gt=0, le=60)
     allow_loopback_ws: bool = False
     max_requests: int = Field(default=128, ge=1, le=10000)
-    message_bytes: int = Field(default=4 * 1024 * 1024, ge=1024, le=32 * 1024 * 1024)
+    message_bytes: int = Field(default=4 * 1024 * 1024, ge=MIN_RESPONSE_BYTES, le=32 * 1024 * 1024)
     request_seconds: float = Field(default=60, gt=5, le=3600)
     response_margin_seconds: float = Field(default=2, gt=0, le=30)
 

@@ -565,13 +565,13 @@ impl Runtime {
         }
         Ok(env)
     }
-    pub async fn close(&self) -> bool {
+    pub async fn close(&self, cause: crate::daemon::CloseCause) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(policy) = &self.policy {
             policy.close();
         }
         if let Ok(Ok(true)) =
-            tokio::time::timeout(Duration::from_secs(4), self.client.close_worker()).await
+            tokio::time::timeout(Duration::from_secs(4), self.client.close_worker(cause)).await
         {
             self.clean.store(true, std::sync::atomic::Ordering::Release);
         }

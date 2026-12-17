@@ -14,7 +14,7 @@ The first stdio/WebSocket application request is `initialize`, with the expected
 
 A device-ready requester calls `session.open` with the selected device/generation, required Session configuration and required methods. Admission resolves and checks the configured working directory and reserves one Session slot. Success returns a fresh unpredictable generation-bound session selector and descriptor. A failed open changes neither sibling Sessions nor the carrier; partial allocations are cleaned conservatively.
 
-A Session is open/attached, detached, closing or closed. Before the first successful `environment.readiness`, only readiness, keepalive and close are admitted. No provider/model operation scope is published until readiness succeeds. A lost open response can leave an unclaimed Session until idle expiry; clients do not retry open automatically or interpret loss as non-creation.
+A Session is open/attached, detached, closing or closed. Before the first successful `environment.readiness`, admission follows the [pre-readiness whitelist](02-eip-protocol.md#readiness-and-session-control). No provider/model operation scope is published until readiness succeeds. A lost open response can leave an unclaimed Session until idle expiry; clients do not retry open automatically or interpret loss as non-creation.
 
 Every session-scoped control envelope carries `eip_session`; responses echo it. Requests also carry `eip_owner_epoch`, which must match the installed owner except when `session.attach` installs a strictly newer epoch. `initialize`, `device.describe`, `directory.list` and `session.open` requests omit it. JSON-RPC IDs are unique among outstanding calls within their scope; device calls use a separate scope. Binary frames carry the same Session selector. HTTP raw transfers use the `EIP-Session` header. Selectors are never URL/query/cookie values or model-facing credentials. A selector is usable only through the authenticated Host that owns the Session.
 
@@ -33,6 +33,8 @@ Closing/expiring one Session fences its new calls and cleans its operations, tra
 A caller abandoning a sent request does not immediately free all tracking for that request. The client keeps bounded in-flight ownership until a late response, deadline-driven logical Session teardown or carrier loss settles it. Request IDs are not reused while ambiguity exists. Repeated cancellation cannot exhaust an abandoned-ID cache and force unrelated healthy Sessions off a shared carrier. A routeable Session-local violation closes that Session; corruption that prevents trustworthy frame/session routing may require closing the carrier.
 
 Carrier liveness, Session inactivity and operation/transfer deadlines are distinct. Ping/pong proves only carrier liveness. Session keepalive runs independently of long operations and binary traffic. Native work/output does not establish owner activity. All durations use the owning daemon's monotonic clock; a lost response never proves cancellation or non-dispatch.
+
+The client reports the minimum local, proxy, Device and Session response limit in each control request. Effective request, response and binary frame limits are transport state; native descriptors remain unchanged. A request that exceeds the effective byte limit fails before send without closing any Session. Initialization requires at least 128 KiB of complete binary frame capacity for a 64 KiB payload and its header/selectors.
 
 ## Binary Data-Frame Profile
 
@@ -108,14 +110,15 @@ Missing/malformed token, upgrade 401/403, invalid TLS/hostname, endpoint policy,
 
 ## Host and Browser Boundary
 
-The listener and HTTP requester belong to trusted Host code. The Host owns product-user authorization, device registration, directory selection and cross-process placement. Browser UI does not receive daemon credentials, raw Session/transfer selectors or native operation authority. Product IDs in an EIP parameter cannot replace this trust boundary. Generic EIP is independent of any Host routing or storage design.
+The listener and HTTP requester belong to trusted Host code. The Host owns product-user authorization, device registration, directory selection and cross-process placement. Browser UI does not receive daemon credentials, raw Session/transfer selectors or native operation authority. Product IDs in an EIP parameter cannot replace this trust boundary. Generic EIP is independent of any Host routing or storage design. In Service, a routed scope advertises the intersection of native methods and the scope transport's supported methods. Scope creation checks required methods against this intersection. Routed file tree and document discovery enforce their file actions on each request; document discovery requires list, stat and text-read authorization. Service preserves native stages and retry hints and forwards the downlink budget separately from operation parameters.
 
 ## Failures and Compatibility
 
 | Failure                                                            | Effect                                                                                 |
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
 | Device authentication/identity fails                               | No usable device connection or Session                                                 |
-| One Session open/readiness fails                                   | Close that Session; preserve carrier and siblings unless the carrier itself is corrupt |
+| New Session open/readiness fails                                   | Close that Session; preserve carrier and siblings unless the carrier itself is corrupt |
+| Existing Session attaches but readiness fails                      | Detach that owner; preserve the native Session and siblings                            |
 | Session idle/maximum-lifetime deadline expires                     | Clean that Session and its resources; preserve siblings and carrier                    |
 | Local caller timeout/cancel                                        | End that observation; bound correlation and preserve possible-dispatch evidence        |
 | Carrier fails after possible mutation dispatch                     | Unknown outcome unless stronger evidence; no replay                                    |

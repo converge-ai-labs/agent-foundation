@@ -76,7 +76,7 @@ class EIPOutputRegistry:
                 observed=output,
             )
         else:
-            self._records[token].observed = output
+            self._observe(self._records[token], output)
         return self._capture(token, policy)
 
     async def read(
@@ -119,16 +119,17 @@ class EIPOutputRegistry:
                 capture=self._capture(output_token, policy),
             )
         try:
-            reader = self._session.open_output(
+            page = await self._session.read_output_page(
                 record.reference,
                 start_offset=offset,
                 observed=record.observed,
+                wait_ms=0 if wait_seconds == 0 else seconds_to_milliseconds(wait_seconds),
+                max_bytes=min(allowed, 1048576),
             )
-            page = await reader.read_page(wait_ms=0 if wait_seconds == 0 else seconds_to_milliseconds(wait_seconds))
-        except BaseException as error:
+        except Exception as error:
             raise_converted(error)
-        record.observed = page.output
-        data = page.data[:allowed]
+        self._observe(record, page.output)
+        data = page.data
         returned_end = page.start_offset + len(data)
         terminal = page.output.producer_complete and returned_end >= page.output.retained_bytes
         next_cursor = None
@@ -243,7 +244,7 @@ class EIPOutputRegistry:
             result = await self._session.client.output_release(
                 eip.OutputReleaseParams(context=new_context(), reference=reference)
             )
-        except BaseException as error:
+        except Exception as error:
             raise_converted(error)
         receipt = convert_receipt(
             result.receipt,
@@ -252,6 +253,19 @@ class EIPOutputRegistry:
             generation=self._generation,
         )
         return result.released, receipt
+
+    @staticmethod
+    def _observe(record: _OutputRecord, output: eip.OutputInfo) -> None:
+        previous = record.observed
+        if (
+            output.retained_bytes < previous.retained_bytes
+            or output.produced_bytes < previous.produced_bytes
+            or (previous.producer_complete and not output.producer_complete)
+        ):
+            return
+        if output.preview is None and previous.preview is not None:
+            output = output.model_copy(update={"preview": previous.preview})
+        record.observed = output
 
     def _capture(
         self,
@@ -264,7 +278,9 @@ class EIPOutputRegistry:
         output = record.observed
         if policy.overflow == "fail" and output.producer_complete and output.produced_bytes > record.max_output_bytes:
             raise EnvironmentError("Command output exceeds the model projection limit", code="environment_too_large")
-        preview = decode_bytes(output.preview)[: min(policy.max_inline_bytes, record.max_output_bytes)]
+        preview = (decode_bytes(output.preview) if output.preview is not None else b"")[
+            : min(policy.max_inline_bytes, record.max_output_bytes)
+        ]
         fully_inline = (
             output.producer_complete
             and output.content_complete

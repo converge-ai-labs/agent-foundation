@@ -6320,6 +6320,13 @@
           "schema": {
             "$ref": "schema.json#/$defs/OutputReadParams/properties/wait_ms"
           }
+        },
+        {
+          "name": "max_bytes",
+          "required": false,
+          "schema": {
+            "$ref": "schema.json#/$defs/OutputReadParams/properties/max_bytes"
+          }
         }
       ],
       "result": {

@@ -197,6 +197,23 @@ def real_oneofs(message: descriptor_pb2.DescriptorProto) -> dict[int, tuple[desc
     return {index: tuple(fields) for index, fields in grouped.items()}
 
 
+def response_only_messages(index: SchemaIndex) -> set[str]:
+    def closure(roots: list[str]) -> set[str]:
+        seen: set[str] = set()
+        while roots:
+            name = roots.pop()
+            message = index.messages.get(name) or index.map_entries.get(name)
+            if name in seen or message is None:
+                continue
+            seen.add(name)
+            roots.extend(field.type_name for field in message.field if field.type_name)
+        return seen
+
+    requests = closure([method.input_type for method in index.methods])
+    responses = closure([method.output_type for method in index.methods] + [f"{EIP_PREFIX}EIPError"])
+    return responses - requests
+
+
 def topological_messages(index: SchemaIndex) -> tuple[tuple[str, descriptor_pb2.DescriptorProto], ...]:
     remaining = dict(index.messages)
     ordered: list[tuple[str, descriptor_pb2.DescriptorProto]] = []

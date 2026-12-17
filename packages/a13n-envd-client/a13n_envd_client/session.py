@@ -5,6 +5,7 @@ import math
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from types import TracebackType
 
@@ -50,10 +51,22 @@ from a13n_envd_client.file_transfer import (
     EIPFileReader,
     EIPFileWriter,
 )
-from a13n_envd_client.output import EIPOutputReader
+from a13n_envd_client.output import EIPOutputPage, EIPOutputReader, read_output_page
 from a13n_envd_client.requester import RequestCoordinator, SessionRequester
 from a13n_envd_client.screen_stream import EIPScreenStream, _open_screen_stream
-from a13n_envd_client.transport import EIPTransport
+from a13n_envd_client.transport import EffectiveLimits, EIPTransport
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSelector:
+    device_id: str
+    generation: int
+    session_id: str
+    owner_epoch: int
+
+    def __post_init__(self) -> None:
+        if not 0 < self.generation < 2**64 or not 0 < self.owner_epoch < 2**64:
+            raise ValueError("Session generation and owner epoch must be positive uint64 values")
 
 
 class EIPDeviceConnection:
@@ -62,7 +75,7 @@ class EIPDeviceConnection:
     def __init__(self, requester: RequestCoordinator, descriptor: DeviceDescriptor, *, max_in_flight: int) -> None:
         self._requester = requester
         self._client = EIPClient(requester)
-        self._descriptor = descriptor
+        self._descriptor = _known_descriptor(descriptor)
         self._max_in_flight = max_in_flight
         self._sessions: dict[str, EIPSession] = {}
         self._closed = False
@@ -86,6 +99,7 @@ class EIPDeviceConnection:
             raise ValueError("max_in_flight must be a positive integer")
         requester = RequestCoordinator(transport, request_timeout=request_timeout)
         try:
+            requester.validate_limits()
             async with asyncio.timeout(initialization_timeout):
                 result = await EIPClient(requester).initialize(
                     InitializeParams(
@@ -108,6 +122,10 @@ class EIPDeviceConnection:
         return self._descriptor
 
     @property
+    def effective_limits(self) -> EffectiveLimits:
+        return self._requester.effective_limits
+
+    @property
     def is_closed(self) -> bool:
         """Whether this connection is terminal, not a network liveness probe."""
         return self._closed or self._requester.is_closed
@@ -115,7 +133,7 @@ class EIPDeviceConnection:
     async def describe(self) -> DeviceDescriptor:
         self._ensure_open()
         result = await self._client.device_describe(DeviceDescribeParams())
-        observed = result.descriptor
+        observed = _known_descriptor(result.descriptor)
         if (observed.device_id, observed.generation) != (self._descriptor.device_id, self._descriptor.generation):
             await self.close()
             raise EIPProtocolError("Device identity or generation changed on its connection")
@@ -155,6 +173,9 @@ class EIPDeviceConnection:
     ) -> EIPSession:
         self._ensure_open()
         _finite_timeout_ms(readiness_timeout, name="readiness_timeout")
+        _validate_methods(required_methods)
+        if set(required_methods) - METHODS.keys():
+            raise ValueError("an unknown method cannot be required")
         configuration = configuration or SessionConfiguration()
         mode = configuration.egress_mode or self._descriptor.boundary.egress
         controlled = mode == EgressMode.CONTROLLED
@@ -216,25 +237,77 @@ class EIPDeviceConnection:
             raise
 
     async def attach_session(
-        self, descriptor: SessionDescriptor, *, owner_epoch: int | None = None, readiness_timeout: float = 10.0
+        self,
+        descriptor: SessionDescriptor | SessionSelector,
+        *,
+        owner_epoch: int | None = None,
+        readiness_timeout: float = 10.0,
     ) -> EIPSession:
-        """Explicit same-Session/generation attachment; never creates or replays work."""
+        """Attach one same-generation Session using a prior descriptor or a reserved selector."""
         self._ensure_open()
-        epoch = descriptor.owner_epoch + 1 if owner_epoch is None else owner_epoch
-        if epoch <= descriptor.owner_epoch:
-            raise ValueError("attachment requires a newer Session owner epoch")
+        if isinstance(descriptor, SessionSelector):
+            if owner_epoch is not None:
+                raise ValueError("a reserved Session selector already supplies its owner epoch")
+            selector = descriptor
+        else:
+            epoch = descriptor.owner_epoch + 1 if owner_epoch is None else owner_epoch
+            if epoch <= descriptor.owner_epoch:
+                raise ValueError("attachment requires a newer Session owner epoch")
+            selector = SessionSelector(descriptor.device_id, descriptor.generation, descriptor.session_id, epoch)
+        if (selector.device_id, selector.generation) != (self._descriptor.device_id, self._descriptor.generation):
+            raise EIPProtocolError("Session does not belong to this Device generation")
         _finite_timeout_ms(readiness_timeout, name="readiness_timeout")
-        await self._requester.wait_session_released(descriptor.session_id, owner_epoch=epoch, timeout=readiness_timeout)
-        session = self._bind(descriptor.model_copy(update={"owner_epoch": epoch}))
+        await self._requester.wait_session_released(
+            selector.session_id,
+            owner_epoch=selector.owner_epoch,
+            timeout=readiness_timeout,
+        )
+        requester = self._requester.session(
+            selector.session_id,
+            limits=self._descriptor.limits,
+            max_in_flight=self._max_in_flight,
+            owner_epoch=selector.owner_epoch,
+        )
+        client = EIPClient(requester)
         try:
-            result = await session._client.session_attach(SessionAttachParams())
-            _validate_descriptor_refresh(session.descriptor, result.descriptor)
-            self._validate_session_boundary(result.descriptor)
-            session._descriptor = result.descriptor
-            await session._become_ready(readiness_timeout)
+            result = await client.session_attach(SessionAttachParams())
+        except BaseException:
+            requester.finish(EIPSessionStateError("Session attach did not confirm ownership"))
+            raise
+        session = None
+        try:
+            observed = _known_descriptor(result.descriptor)
+            if (observed.device_id, observed.generation, observed.session_id, observed.owner_epoch) != (
+                selector.device_id,
+                selector.generation,
+                selector.session_id,
+                selector.owner_epoch,
+            ):
+                raise EIPProtocolError("Session attachment returned a different identity or owner epoch")
+            _validate_descriptor_structure(observed)
+            if isinstance(descriptor, SessionDescriptor):
+                _validate_descriptor_refresh(
+                    descriptor.model_copy(update={"owner_epoch": selector.owner_epoch}), observed
+                )
+            self._validate_session_boundary(observed)
+            requester.narrow_limits(observed.limits)
+            session = EIPSession(self, requester, observed)
+            self._sessions[selector.session_id] = session
+            try:
+                await session._become_ready(readiness_timeout)
+            except EIPMethodError as error:
+                raise EIPSessionStateError("Attached Session did not establish readiness") from error
             return session
         except BaseException:
-            session._finish(EIPSessionStateError("Session attachment failed"))
+            # A readiness failure is not proof that the Session is gone. Release this owner only.
+            with suppress(EIPClientError, TimeoutError):
+                if session is not None:
+                    await session.detach()
+                else:
+                    async with asyncio.timeout(5):
+                        await client.session_detach(SessionDetachParams())
+            if session is None:
+                requester.finish(EIPSessionStateError("Session attachment validation failed"))
             raise
 
     async def bind_open_session(
@@ -278,6 +351,7 @@ class EIPDeviceConnection:
 
     def _bind(self, descriptor: SessionDescriptor) -> EIPSession:
         self._ensure_open()
+        descriptor = _known_descriptor(descriptor)
         if (descriptor.device_id, descriptor.generation) != (self._descriptor.device_id, self._descriptor.generation):
             raise EIPProtocolError("Session does not belong to this Device generation")
         _validate_descriptor_structure(descriptor)
@@ -364,16 +438,16 @@ class EIPSession:
         return self._descriptor
 
     @property
+    def effective_limits(self) -> EffectiveLimits:
+        return self._requester.effective_limits
+
+    @property
     def max_request_bytes(self) -> int:
-        """The encoded control request ceiling, including the local limit when exposed."""
-        limit = self._descriptor.limits.max_request_bytes
-        local = self._device._requester.max_request_bytes
-        return limit if local is None else min(limit, local)
+        return self.effective_limits.max_request_bytes
 
     @property
     def max_response_bytes(self) -> int:
-        """Effective encoded-response ceiling, including the local carrier bound."""
-        return min(self._descriptor.limits.max_response_bytes, self._device._requester.max_response_bytes)
+        return self.effective_limits.max_response_bytes
 
     @property
     def detached(self) -> bool:
@@ -496,8 +570,6 @@ class EIPSession:
             await self._requester.close_for_protocol_error(error)
             self._finish(error)
             raise error
-        if not result.ready:
-            await self.abort()
         return result
 
     async def describe(self) -> SessionDescriptor:
@@ -505,14 +577,15 @@ class EIPSession:
         result = await self._client.environment_describe(
             EnvironmentDescribeParams(context=EIPCallContext(operation_id=_operation_id()))
         )
+        observed = _known_descriptor(result.descriptor)
         try:
-            _validate_descriptor_refresh(self._descriptor, result.descriptor)
+            _validate_descriptor_refresh(self._descriptor, observed)
         except EIPProtocolError as error:
             await self._requester.close_for_protocol_error(error)
             self._finish(error)
             raise
-        self._requester.narrow_limits(result.descriptor.limits)
-        self._descriptor = result.descriptor
+        self._requester.narrow_limits(observed.limits)
+        self._descriptor = observed
         return self._descriptor
 
     def open_reader(
@@ -577,7 +650,7 @@ class EIPSession:
             mode if isinstance(mode, FileWriteMode) else FileWriteMode(mode),
             executable=executable,
             transfer_timeout_ms=transfer_timeout_ms,
-            max_transfer_frame_bytes=self._descriptor.limits.max_transfer_frame_bytes,
+            max_transfer_frame_bytes=self.effective_limits.max_transfer_frame_bytes,
         )
 
     def open_output(
@@ -591,6 +664,27 @@ class EIPSession:
             start_offset=start_offset,
             observed=observed,
             max_wait_ms=self._descriptor.limits.max_operation_duration_ms,
+        )
+
+    async def read_output_page(
+        self,
+        reference: OutputReference,
+        *,
+        start_offset: int = 0,
+        observed: OutputInfo | None = None,
+        wait_ms: int = 0,
+        max_bytes: int = 65536,
+    ) -> EIPOutputPage:
+        self._require_method("output.read")
+        return await read_output_page(
+            self._requester,
+            self._client,
+            reference,
+            start_offset=start_offset,
+            observed=observed,
+            max_wait_ms=self._descriptor.limits.max_operation_duration_ms,
+            wait_ms=wait_ms,
+            max_bytes=max_bytes,
         )
 
     async def detach(self) -> None:
@@ -700,9 +794,13 @@ def _finite_timeout_ms(timeout: float, *, name: str) -> int:
 def _validate_methods(methods: tuple[str, ...]) -> None:
     if len(set(methods)) != len(methods):
         raise EIPProtocolError("descriptor contains duplicate available methods")
-    unknown = set(methods) - METHODS.keys()
-    if unknown:
-        raise EIPProtocolError(f"descriptor contains unknown method: {min(unknown)}")
+
+
+def _known_descriptor[D: (DeviceDescriptor, SessionDescriptor)](descriptor: D) -> D:
+    _validate_methods(descriptor.available_methods)
+    return descriptor.model_copy(
+        update={"available_methods": tuple(name for name in descriptor.available_methods if name in METHODS)}
+    )
 
 
 def _validate_descriptor_structure(descriptor: SessionDescriptor) -> None:
@@ -734,10 +832,10 @@ def _validate_descriptor_refresh(previous: SessionDescriptor, observed: SessionD
     ):
         if old[field] != new[field]:
             raise EIPProtocolError(f"Session {field} changed")
-    if not set(observed.available_methods).issubset(previous.available_methods):
+    if (set(observed.available_methods) & METHODS.keys()) - set(previous.available_methods):
         raise EIPProtocolError("available methods widened within a Session")
     old_limits = previous.limits.model_dump()
-    if any(value > old_limits[name] for name, value in observed.limits.model_dump().items()):
+    if any(value > old_limits[name] for name, value in observed.limits.model_dump().items() if name in old_limits):
         raise EIPProtocolError("limits widened within a Session")
 
 

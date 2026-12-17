@@ -39,6 +39,8 @@ use crate::{
     transfer::{TransferError, TransferRegistry},
 };
 
+tokio::task_local! { static RESPONSE_BUDGET: u64; }
+
 const MAX_STRING_REQUEST_ID_BYTES: usize = 128;
 mod accessibility;
 mod computer;
@@ -55,6 +57,22 @@ enum SessionState {
     Closed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CloseCause {
+    Closed,
+    Expired,
+}
+
+impl CloseCause {
+    fn stop_reason(self) -> crate::supervisor::StopReason {
+        match self {
+            Self::Closed => crate::supervisor::StopReason::SessionClosed,
+            Self::Expired => crate::supervisor::StopReason::SessionExpired,
+        }
+    }
+}
+
 struct SessionAdmission {
     state: Mutex<SessionAdmissionState>,
     idle: Notify,
@@ -68,6 +86,7 @@ struct SessionAdmissionState {
     idle_timeout: Duration,
     max_lifetime: Option<Duration>,
     lifecycle: SessionState,
+    close_cause: Option<CloseCause>,
     active_session_work: usize,
 }
 
@@ -400,11 +419,18 @@ impl Daemon {
 
     pub(crate) fn busy_response(&self, payload: &str) -> Vec<u8> {
         let request = eip::decode::<JsonRpcRequest>(payload).ok();
-        self.error_response(
-            request.as_ref().map(|request| request.id.clone()),
-            request.and_then(|request| request.eip_session),
-            protocol_error(ErrorType::Busy, "request capacity is exhausted"),
-        )
+        let error = protocol_error(ErrorType::Busy, "request capacity is exhausted");
+        let Some(request) = request else {
+            return self.error_response(recover_request_id(payload), None, error);
+        };
+        let budget = self.response_budget(&request);
+        let bytes =
+            self.error_response(Some(request.id.clone()), request.eip_session, error.clone());
+        if bytes.len() as u64 <= budget {
+            bytes
+        } else {
+            self.error_response(None, None, error)
+        }
     }
 
     /// Reserve before spawning a carrier task. Lifecycle traffic has bounded Session-local
@@ -415,31 +441,46 @@ impl Daemon {
             .as_ref()
             .and_then(|request| request.eip_session.as_deref())
             .and_then(|id| self.lookup(id).ok());
-        if let (Some(request), Some(session)) = (&request, &session) {
-            let lane = match request.method.as_str() {
-                "session.keepalive" => Some(&session.keepalive_capacity),
-                "session.attach"
-                | "session.detach"
-                | "session.close"
-                | "operation.cancel"
-                | "process.kill"
-                | "process.release"
-                | "output.release"
-                | "file.abort_writer"
-                | "file.close_reader"
-                | "computer.close_screen_stream" => Some(&session.cleanup_capacity),
-                _ => None,
+        let admission = request
+            .as_ref()
+            .and_then(|request| {
+                eip::METHODS
+                    .iter()
+                    .find(|method| method.name == request.method)
+            })
+            .map(|method| method.admission)
+            .unwrap_or(eip::AdmissionClass::Ordinary);
+        use eip::AdmissionClass::{Control, Keepalive, Ordinary, Reconcile};
+        if let Some(session) = &session {
+            let dedicated = match admission {
+                Keepalive => Some(&session.keepalive_capacity),
+                Control => Some(&session.control_capacity),
+                Ordinary | Reconcile => None,
             };
-            if let Some(lane) = lane {
+            if let Some(lane) = dedicated {
                 return Some(vec![lane.clone().try_acquire_owned().ok()?]);
             }
         }
-        let device = self.request_capacity.clone().try_acquire_owned().ok()?;
-        let mut permits = vec![device];
-        if let Some(session) = session {
-            permits.push(session.request_capacity.clone().try_acquire_owned().ok()?);
+        let ordinary = (|| {
+            let mut permits = vec![self.request_capacity.clone().try_acquire_owned().ok()?];
+            if let Some(session) = &session {
+                permits.push(session.request_capacity.clone().try_acquire_owned().ok()?);
+            }
+            Some(permits)
+        })();
+        if admission == Reconcile {
+            ordinary.or_else(|| {
+                Some(vec![
+                    session?
+                        .reconcile_capacity
+                        .clone()
+                        .try_acquire_owned()
+                        .ok()?,
+                ])
+            })
+        } else {
+            ordinary
         }
-        Some(permits)
     }
 
     fn sessions(&self) -> MutexGuard<'_, BTreeMap<String, Arc<Session>>> {
@@ -454,7 +495,7 @@ impl Daemon {
         self.sessions()
             .get(id)
             .cloned()
-            .ok_or_else(|| protocol_error(ErrorType::NotInitialized, "unknown or expired session"))
+            .ok_or_else(|| protocol_error(ErrorType::SessionNotFound, "session was not found"))
     }
 
     pub(crate) fn track_pending_payload(&self, payload: &str) -> Option<PendingOperationGuard> {
@@ -511,13 +552,34 @@ impl Daemon {
             .ok_or_else(|| {
                 protocol_error(ErrorType::InvalidRequest, "Session owner epoch is required")
             })?;
+        let expired = {
+            let mut state = session.session.state();
+            state.lifecycle != SessionState::Closed
+                && state.expired()
+                && state.begin_drain(CloseCause::Expired) == CloseCause::Expired
+        };
+        if expired {
+            if session
+                .close_with_cause(Duration::from_secs(5), CloseCause::Expired)
+                .await
+            {
+                self.sessions().remove(&session.descriptor.session_id);
+                return Err(protocol_error(
+                    ErrorType::SessionExpired,
+                    "session has expired",
+                ));
+            }
+            return Err(protocol_error(
+                ErrorType::NotReady,
+                "session cleanup is pending",
+            ));
+        }
         {
             let mut state = session.session.state();
-            let expired = state.expired();
-            if expired || state.lifecycle == SessionState::Closed {
+            if state.lifecycle == SessionState::Closed {
                 return Err(protocol_error(
-                    ErrorType::NotInitialized,
-                    "session is closed or expired",
+                    ErrorType::NotReady,
+                    "session cleanup is pending",
                 ));
             }
             let attaching = request.method == "session.attach";
@@ -535,7 +597,7 @@ impl Daemon {
                 && state.owner != Some(carrier.id)
             {
                 return Err(protocol_error(
-                    ErrorType::NotInitialized,
+                    ErrorType::NotReady,
                     "session is not attached to this carrier",
                 ));
             }
@@ -549,10 +611,17 @@ impl Daemon {
                 .attach(carrier.outbound.clone())
                 .map_err(map_transfer_error)?;
             let mut state = session.session.state();
-            if state.lifecycle == SessionState::Closed || state.expired() {
+            if state.lifecycle == SessionState::Closed {
                 return Err(protocol_error(
-                    ErrorType::NotInitialized,
-                    "Session expired during attachment",
+                    ErrorType::NotReady,
+                    "session cleanup is pending",
+                ));
+            }
+            if state.expired() {
+                state.begin_drain(CloseCause::Expired);
+                return Err(protocol_error(
+                    ErrorType::NotReady,
+                    "session cleanup is pending",
                 ));
             }
             state.owner_epoch = epoch;
@@ -595,7 +664,7 @@ impl Daemon {
         if let Ok(session) = self.lookup(id) {
             let mut state = session.session.state();
             if state.owner == Some(carrier.id) {
-                state.lifecycle = SessionState::Closed;
+                state.begin_drain(CloseCause::Closed);
                 session.closed.send_replace(true);
                 session.transfer_route_changed.send_replace(());
                 session.operations.begin_drain();
@@ -684,7 +753,7 @@ impl Daemon {
                     Ok(Ok(()))
                 );
                 if !clean {
-                    session.session.close();
+                    session.session.begin_drain(CloseCause::Closed);
                 }
                 // Publish detach only after the old route is removed. An attach
                 // cannot install a new sender while old cleanup can still erase it.
@@ -698,17 +767,18 @@ impl Daemon {
         let sessions: Vec<_> = self.sessions().values().cloned().collect();
         let mut closing = tokio::task::JoinSet::new();
         for session in sessions {
-            let expired = {
+            let cause = {
                 let mut state = session.session.state();
-                let expired = state.lifecycle == SessionState::Closed || state.expired();
-                if expired {
-                    state.lifecycle = SessionState::Closed;
+                if state.expired() {
+                    state.begin_drain(CloseCause::Expired);
                 }
-                expired
+                state.close_cause
             };
-            if expired {
+            if let Some(cause) = cause {
                 closing.spawn(async move {
-                    let clean = session.close(Duration::from_secs(10)).await;
+                    let clean = session
+                        .close_with_cause(Duration::from_secs(10), cause)
+                        .await;
                     (session.descriptor.session_id.clone(), clean)
                 });
             } else {
@@ -817,6 +887,35 @@ impl Daemon {
                 ));
             }
         };
+        let budget = self.response_budget(&request);
+        if let JsonRpcId::String(id) = &request.id
+            && id.len() as u64 > budget / 6 - 256
+        {
+            return CarrierResponse::plain(self.error_response(
+                None,
+                None,
+                protocol_error(
+                    ErrorType::InvalidRequest,
+                    "request ID cannot fit the response budget",
+                ),
+            ));
+        }
+        let response = RESPONSE_BUDGET
+            .scope(budget, self.dispatch_request(carrier, &request))
+            .await;
+        self.fit_response(&request, response).await
+    }
+
+    fn response_budget(&self, request: &JsonRpcRequest) -> u64 {
+        let maximum = self.config.limits.max_response_bytes;
+        maximum.min(request.eip_max_response_bytes.unwrap_or(maximum))
+    }
+
+    async fn dispatch_request(
+        &self,
+        carrier: &Carrier,
+        request: &JsonRpcRequest,
+    ) -> CarrierResponse {
         let selector = request.eip_session.clone();
         let error_response = |error| {
             CarrierResponse::plain(self.error_response(
@@ -832,10 +931,7 @@ impl Daemon {
             ));
         }
         if carrier.closed.load(Ordering::Acquire) || self.draining.load(Ordering::Acquire) {
-            return error_response(protocol_error(
-                ErrorType::NotInitialized,
-                "carrier is closed",
-            ));
+            return error_response(protocol_error(ErrorType::NotReady, "carrier is closed"));
         }
         if request.method != "initialize" && !carrier.initialized() {
             return error_response(protocol_error(
@@ -887,7 +983,7 @@ impl Daemon {
             }
             None
         } else {
-            match self.select_session(carrier, &request).await {
+            match self.select_session(carrier, request).await {
                 Ok((session, authority)) => {
                     _authority = authority;
                     Some(session)
@@ -903,7 +999,7 @@ impl Daemon {
                 "egress.update" | "session.close" | "session.detach"
             )
         {
-            return match session.relay(carrier, &request).await {
+            return match session.relay(carrier, request).await {
                 Ok(response) => response,
                 Err(error) => error_response(error),
             };
@@ -972,19 +1068,10 @@ impl Daemon {
                     result: fields.into_iter().collect(),
                     extensions: BTreeMap::new(),
                 };
-                match eip::encode(&response) {
-                    Ok(bytes) if bytes.len() as u64 <= self.config.limits.max_response_bytes => {
-                        bytes
-                    }
-                    _ => self.error_response(
-                        Some(request.id),
-                        selector,
-                        protocol_error(ErrorType::InternalError, "response exceeds limits"),
-                    ),
-                }
+                eip::encode(&response).expect("method response is serializable")
             }
             Err(error) => self.error_response(
-                Some(request.id),
+                Some(request.id.clone()),
                 selector,
                 map_dispatch_error(error, &request.method),
             ),
@@ -996,6 +1083,145 @@ impl Daemon {
                 _history: history,
             }),
         }
+    }
+
+    async fn fit_response(
+        &self,
+        request: &JsonRpcRequest,
+        mut response: CarrierResponse,
+    ) -> CarrierResponse {
+        let budget = self.response_budget(request);
+        if response.payload.len() as u64 <= budget {
+            return response;
+        }
+        let mut value: serde_json::Value = serde_json::from_slice(&response.payload)
+            .expect("daemon and worker emit JSON responses");
+        let mut original = value
+            .get("error")
+            .cloned()
+            .and_then(|error| serde_json::from_value::<EIPError>(error).ok());
+        let result = value.get_mut("result");
+        if let Some(result) = result {
+            if request.method == "shell.exec"
+                && let Some(output) = result.get_mut("output")
+            {
+                for stream in ["stdout", "stderr"] {
+                    if let Some(info) = output
+                        .get_mut(stream)
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        info.remove("preview");
+                    }
+                }
+                let candidate = serde_json::to_vec(&value).expect("JSON response is serializable");
+                if candidate.len() as u64 <= budget {
+                    response.payload = candidate;
+                    return response;
+                }
+            }
+            if request.method == "session.open"
+                && let Some(id) = value
+                    .pointer("/result/descriptor/session_id")
+                    .and_then(serde_json::Value::as_str)
+                && let Ok(session) = self.lookup(id)
+                && session.close(Duration::from_secs(10)).await
+            {
+                self.sessions().remove(id);
+            }
+        }
+        let mut error = if let Some(error) = original.take() {
+            error
+        } else if response_read_only(&request.method) {
+            let mut error = protocol_error(
+                ErrorType::ResponseTooLarge,
+                "response exceeds requested byte budget",
+            );
+            error.data.dispatch_stage = DispatchStage::Completed;
+            error
+        } else {
+            let mut error = protocol_error(
+                ErrorType::UnknownOutcome,
+                "mutation response exceeds requested byte budget",
+            );
+            error.data.dispatch_stage = DispatchStage::Unknown;
+            error.data.retry_hint = RetryHint::ReconcileFirst;
+            error.data.operation_id = request
+                .params
+                .get("context")
+                .and_then(|context| context.get("operation_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            if let Some(result) = value.get("result") {
+                error.data.receipt = result
+                    .get("receipt")
+                    .cloned()
+                    .and_then(|item| serde_json::from_value(item).ok());
+                error.data.process = result
+                    .get("process")
+                    .cloned()
+                    .and_then(|item| serde_json::from_value(item).ok());
+                error.data.output = result
+                    .get("output")
+                    .cloned()
+                    .and_then(|item| serde_json::from_value(item).ok());
+                error.data.process_status = result
+                    .get("status")
+                    .cloned()
+                    .and_then(|item| serde_json::from_value(item).ok());
+                error.data.accepted_stdin_bytes = result
+                    .get("accepted_bytes")
+                    .and_then(serde_json::Value::as_u64);
+            }
+            error
+        };
+        error.message = "method response exceeds requested byte budget".to_owned();
+        error.data.safe_detail = None;
+        if let Some(process) = &mut error.data.process {
+            process.output.stdout.preview = None;
+            process.output.stderr.preview = None;
+            if error.data.output.as_ref().is_some_and(|output| {
+                output.stdout.reference == process.output.stdout.reference
+                    && output.stderr.reference == process.output.stderr.reference
+            }) {
+                error.data.output = None;
+            }
+        }
+        if let Some(output) = &mut error.data.output {
+            output.stdout.preview = None;
+            output.stderr.preview = None;
+        }
+        let encode = |error: &EIPError| {
+            self.error_response(
+                Some(request.id.clone()),
+                request.eip_session.clone(),
+                error.clone(),
+            )
+        };
+        let mut bytes = encode(&error);
+        if bytes.len() as u64 > budget {
+            if let Some(process) = error.data.process.take() {
+                error.data.process_status.get_or_insert(process.status);
+                error.data.output.get_or_insert(process.output);
+            }
+            bytes = encode(&error);
+        }
+        if bytes.len() as u64 > budget {
+            error.data.output = None;
+            bytes = encode(&error);
+        }
+        if bytes.len() as u64 > budget {
+            error.data.receipt = None;
+            error.data.field = None;
+            error.data.handle_kind = None;
+            bytes = encode(&error);
+        }
+        // Valid Session selectors and request IDs are bounded independently of the budget.
+        // A rejected request may include an arbitrary unrecognized selector; don't echo it unbounded.
+        if bytes.len() as u64 > budget {
+            bytes = self.error_response(Some(request.id.clone()), None, error);
+        }
+        response.payload = bytes;
+        response
     }
 
     fn error_response(
@@ -1206,7 +1432,7 @@ impl EipDeviceHandler for DeviceRequest<'_> {
             || self.daemon.draining.load(Ordering::Acquire)
         {
             return Err(protocol_error(
-                ErrorType::NotInitialized,
+                ErrorType::NotReady,
                 "carrier closed during session opening",
             ));
         }
@@ -1269,10 +1495,11 @@ pub(crate) struct Session {
     history: Arc<RwLock<()>>,
     request_capacity: Arc<Semaphore>,
     keepalive_capacity: Arc<Semaphore>,
-    cleanup_capacity: Arc<Semaphore>,
+    control_capacity: Arc<Semaphore>,
+    reconcile_capacity: Arc<Semaphore>,
     closed: watch::Sender<bool>,
     transfer_route_changed: watch::Sender<()>,
-    session: SessionAdmission,
+    session: Arc<SessionAdmission>,
     max_operation_duration: Duration,
     history_ttl: Duration,
     operations: OperationLedger,
@@ -1290,7 +1517,7 @@ impl Session {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Some(remote) = &self.remote {
             remote.client.detach().await.map_err(|_| {
-                protocol_error(ErrorType::NotInitialized, "Session worker is unavailable")
+                protocol_error(ErrorType::NotReady, "Session worker is unavailable")
             })?;
         }
         self.transfers.detach().await;
@@ -1310,6 +1537,11 @@ impl Session {
 }
 
 impl SessionAdmissionState {
+    fn begin_drain(&mut self, cause: CloseCause) -> CloseCause {
+        self.lifecycle = SessionState::Closed;
+        *self.close_cause.get_or_insert(cause)
+    }
+
     fn expired(&self) -> bool {
         self.last_activity.elapsed() >= self.idle_timeout
             || self
@@ -1335,8 +1567,8 @@ impl SessionAdmission {
         Some(SessionWorkGuard { admission: self })
     }
 
-    fn close(&self) {
-        self.state().lifecycle = SessionState::Closed;
+    fn begin_drain(&self, cause: CloseCause) -> CloseCause {
+        self.state().begin_drain(cause)
     }
 
     async fn wait_until_idle(&self) {
@@ -1446,8 +1678,9 @@ impl Session {
                 config.limits.max_concurrent_operations as usize,
             )),
             keepalive_capacity: Arc::new(Semaphore::new(1)),
-            cleanup_capacity: Arc::new(Semaphore::new(4)),
-            session: SessionAdmission {
+            control_capacity: Arc::new(Semaphore::new(4)),
+            reconcile_capacity: Arc::new(Semaphore::new(1)),
+            session: Arc::new(SessionAdmission {
                 state: Mutex::new(SessionAdmissionState {
                     owner: Some(owner),
                     owner_epoch: 1,
@@ -1456,10 +1689,11 @@ impl Session {
                     idle_timeout: Duration::from_millis(lifecycle.idle_timeout_ms),
                     max_lifetime: lifecycle.max_lifetime_ms.map(Duration::from_millis),
                     lifecycle: SessionState::Initialized,
+                    close_cause: None,
                     active_session_work: 0,
                 }),
                 idle: Notify::new(),
-            },
+            }),
             max_operation_duration: Duration::from_millis(config.limits.max_operation_duration_ms),
             history_ttl: Duration::from_millis(config.limits.operation_record_ttl_ms),
             resources: ResourceRegistry::new(config, operations.clone()),
@@ -1480,9 +1714,10 @@ impl Session {
             if descriptor.egress.is_some()
                 && let Some(remote) = &self.remote
             {
-                descriptor.egress = Some(remote.status().map_err(|_| {
-                    protocol_error(ErrorType::NotInitialized, "egress broker is closed")
-                })?);
+                descriptor.egress =
+                    Some(remote.status().map_err(|_| {
+                        protocol_error(ErrorType::NotReady, "egress broker is closed")
+                    })?);
             }
             descriptor
         };
@@ -1523,24 +1758,28 @@ impl Session {
     }
 
     async fn close(&self, budget: Duration) -> bool {
+        self.close_with_cause(budget, CloseCause::Closed).await
+    }
+
+    async fn close_with_cause(&self, budget: Duration, cause: CloseCause) -> bool {
+        let cause = self.session.begin_drain(cause);
+        self.operations.begin_drain();
         let Ok(_cleanup) = tokio::time::timeout(budget, self.cleanup.lock()).await else {
             return false;
         };
-        self.session.close();
         self.closed.send_replace(true);
         self.transfer_route_changed.send_replace(());
-        self.operations.begin_drain();
         self.transfers.begin_session_close();
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Some(remote) = &self.remote {
-            return tokio::time::timeout(budget, remote.close())
+            return tokio::time::timeout(budget, remote.close(cause))
                 .await
                 .unwrap_or(false);
         }
         // Fence and cancel first. Waiting for an active process before cancelling would deadlock close.
         tokio::time::timeout(budget, async {
             let execution_closed = match &self.execution {
-                Some(execution) => execution.drain(budget / 2).await,
+                Some(execution) => execution.drain(budget / 2, cause.stop_reason()).await,
                 None => true,
             };
             let transfers_closed = self.transfers.close_session().await;
@@ -1594,10 +1833,7 @@ impl Session {
     fn preflight(&self, method: &str) -> Result<(), EIPError> {
         let state = self.session.state();
         if state.lifecycle == SessionState::Closed {
-            return Err(protocol_error(
-                ErrorType::NotInitialized,
-                "session is closed",
-            ));
+            return Err(protocol_error(ErrorType::NotReady, "session is closed"));
         }
         if !self
             .descriptor
@@ -1621,7 +1857,7 @@ impl Session {
             )
         {
             return Err(protocol_error(
-                ErrorType::NotInitialized,
+                ErrorType::NotReady,
                 "session readiness is not established",
             ));
         }
@@ -1644,7 +1880,7 @@ impl Session {
             Ok(())
         } else {
             Err(protocol_error(
-                ErrorType::NotInitialized,
+                ErrorType::NotReady,
                 "session readiness is not established",
             ))
         }
@@ -1660,7 +1896,7 @@ impl Session {
         let session = self.session.state();
         if session.lifecycle != SessionState::Ready {
             return Err(protocol_error(
-                ErrorType::NotInitialized,
+                ErrorType::NotReady,
                 "session readiness is not established",
             ));
         }
@@ -1674,9 +1910,10 @@ impl Session {
         context: &eip::EIPCallContext,
         params: &P,
     ) -> Result<(SessionWorkGuard<'a>, BeginOutcome), EIPError> {
-        let work = self.session.admit_work().ok_or_else(|| {
-            protocol_error(ErrorType::NotInitialized, "session is not initialized")
-        })?;
+        let work = self
+            .session
+            .admit_work()
+            .ok_or_else(|| protocol_error(ErrorType::NotReady, "session is not initialized"))?;
         let operation = self.begin_record(method, context, params)?;
         Ok((work, operation))
     }
@@ -2563,7 +2800,7 @@ impl EipSessionHandler for Session {
                 SessionState::Initialized | SessionState::Ready
             ) {
                 return Err(protocol_error(
-                    ErrorType::NotInitialized,
+                    ErrorType::NotReady,
                     "session cannot perform readiness",
                 ));
             }
@@ -2678,9 +2915,10 @@ impl EipSessionHandler for Session {
         params: eip::FileReaderOpenParams,
     ) -> Result<eip::FileReaderOpenResult, EIPError> {
         self.transfers.expire().await;
-        let _work = self.session.admit_work().ok_or_else(|| {
-            protocol_error(ErrorType::NotInitialized, "session is not initialized")
-        })?;
+        let _work = self
+            .session
+            .admit_work()
+            .ok_or_else(|| protocol_error(ErrorType::NotReady, "session is not initialized"))?;
         let operation = self
             .operations
             .begin("file.open_reader", &params.context, &params)
@@ -2724,9 +2962,10 @@ impl EipSessionHandler for Session {
         params: eip::FileWriterOpenParams,
     ) -> Result<eip::FileWriterOpenResult, EIPError> {
         self.transfers.expire().await;
-        let _work = self.session.admit_work().ok_or_else(|| {
-            protocol_error(ErrorType::NotInitialized, "session is not initialized")
-        })?;
+        let _work = self
+            .session
+            .admit_work()
+            .ok_or_else(|| protocol_error(ErrorType::NotReady, "session is not initialized"))?;
         let operation = self
             .operations
             .begin("file.open_writer", &params.context, &params)
@@ -2771,9 +3010,10 @@ impl EipSessionHandler for Session {
         &self,
         params: eip::FileWriterCommitParams,
     ) -> Result<eip::FileWriterCommitResult, EIPError> {
-        let work = self.session.admit_work().ok_or_else(|| {
-            protocol_error(ErrorType::NotInitialized, "session is not initialized")
-        })?;
+        let work = self
+            .session
+            .admit_work()
+            .ok_or_else(|| protocol_error(ErrorType::NotReady, "session is not initialized"))?;
         let operation = match self.begin_record("file.commit_writer", &params.context, &params)? {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -3315,7 +3555,7 @@ impl EipSessionHandler for Session {
                 }
                 PendingAdmissionWait::Closed => {
                     return Err(protocol_error(
-                        ErrorType::NotInitialized,
+                        ErrorType::NotReady,
                         "session closed before target operation admission",
                     ));
                 }
@@ -3359,7 +3599,11 @@ impl EipSessionHandler for Session {
         let deadline = effective_deadline(params.context.timeout_ms, self.max_operation_duration)?;
         let result = self
             .retention
-            .read(&params, deadline)
+            .read(
+                &params,
+                deadline,
+                RESPONSE_BUDGET.try_with(|limit| *limit).ok(),
+            )
             .await
             .map_err(map_retention_error)?;
         operation.finish(&result, None).map_err(map_ledger_error)?;
@@ -3655,25 +3899,11 @@ impl EipSessionHandler for Session {
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let deadline = effective_deadline(params.context.timeout_ms, self.max_operation_duration)?;
-        let process = loop {
-            if let Some(interruption) = self.operations.interruption(&params.context.operation_id) {
-                let error_type = match interruption {
-                    OperationInterruption::Cancelled => ErrorType::Cancelled,
-                    OperationInterruption::TimedOut => ErrorType::Timeout,
-                };
-                return Err(protocol_error(error_type, "process wait was interrupted"));
-            }
-            let slice = (Instant::now() + Duration::from_millis(25)).min(deadline);
-            match self
-                .execution_manager()?
-                .wait(&params.handle, params.condition, slice)
-                .await
-            {
-                Ok(process) => break process,
-                Err(ProcessError::Timeout) if Instant::now() < deadline => continue,
-                Err(error) => return Err(map_process_error(error)),
-            }
+        let execution = self.execution_manager()?;
+        let process = tokio::select! {
+            biased;
+            () = operation.cancelled() => return Err(protocol_error(ErrorType::Cancelled, "process wait was cancelled")),
+            result = execution.wait(&params.handle, params.condition, operation.deadline()) => result.map_err(map_process_error)?,
         };
         let result = eip::ProcessWaitResult { process };
         operation.finish(&result, None).map_err(map_ledger_error)?;
@@ -3868,8 +4098,8 @@ impl EipSessionHandler for Session {
         };
         let execution = self.execution_manager()?.clone();
         let filesystem = self.filesystem.clone();
-        let hard_deadline =
-            effective_deadline(params.context.timeout_ms, self.max_operation_duration)?;
+        let hard_deadline = operation.deadline();
+        let session = self.session.clone();
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let request =
             crate::execution::worker::request_environment(&params.request).map_err(|()| {
@@ -3922,70 +4152,32 @@ impl EipSessionHandler for Session {
                         );
                     }
                 };
-                let process = loop {
-                    if let Some(interruption) =
-                        operations.interruption(&params.context.operation_id)
-                    {
-                        let reason = match interruption {
-                            OperationInterruption::Cancelled => {
-                                crate::supervisor::StopReason::Cancelled
-                            }
-                            OperationInterruption::TimedOut => {
-                                crate::supervisor::StopReason::Timeout
-                            }
-                        };
-                        match execution
-                            .interrupt_started(
-                                &started,
-                                reason,
-                                Instant::now() + Duration::from_secs(3),
-                            )
-                            .await
-                        {
-                            Ok(process) => break process,
-                            Err(error) => {
-                                return Err(mutation_failure(
-                                    operation,
-                                    "shell.exec",
-                                    map_started_process_error(error, &started, &execution),
-                                ));
-                            }
-                        }
+                let (observation, stop_reason) = tokio::select! {
+                    biased;
+                    result = execution.wait_started(&started, eip::ProcessWaitCondition::TreeCleaned, hard_deadline) => {
+                        (result, crate::supervisor::StopReason::Timeout)
                     }
-                    let slice = (Instant::now() + Duration::from_millis(25)).min(hard_deadline);
-                    match execution
-                        .wait_started(&started, eip::ProcessWaitCondition::TreeCleaned, slice)
+                    () = operation.cancelled() => {
+                        let reason = session.state().close_cause.map_or(
+                            crate::supervisor::StopReason::Cancelled, CloseCause::stop_reason,
+                        );
+                        (Err(ProcessError::Timeout), reason)
+                    }
+                };
+                let process = match observation {
+                    Ok(process) => process,
+                    Err(ProcessError::Timeout) => match execution
+                        .interrupt_started(&started, stop_reason, Instant::now() + Duration::from_secs(3))
                         .await
                     {
-                        Ok(process) => break process,
-                        Err(ProcessError::Timeout) if Instant::now() < hard_deadline => continue,
-                        Err(ProcessError::Timeout) => {
-                            match execution
-                                .interrupt_started(
-                                    &started,
-                                    crate::supervisor::StopReason::Timeout,
-                                    Instant::now() + Duration::from_secs(3),
-                                )
-                                .await
-                            {
-                                Ok(process) => break process,
-                                Err(error) => {
-                                    return Err(mutation_failure(
-                                        operation,
-                                        "shell.exec",
-                                        map_started_process_error(error, &started, &execution),
-                                    ));
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            execution.release_started(&started);
-                            return Err(mutation_failure(
-                                operation,
-                                "shell.exec",
-                                map_process_error(error),
-                            ));
-                        }
+                        Ok(process) => process,
+                        Err(error) => return Err(mutation_failure(
+                            operation, "shell.exec", map_started_process_error(error, &started, &execution),
+                        )),
+                    },
+                    Err(error) => {
+                        execution.release_started(&started);
+                        return Err(mutation_failure(operation, "shell.exec", map_process_error(error)));
                     }
                 };
                 if process.status.termination_reason == Some(eip::TerminationReason::BackendLost) {
@@ -4024,9 +4216,13 @@ impl EipSessionHandler for Session {
                 let (operation, mut receipt) =
                     mutation_receipt_at(operation, "shell.exec", ReceiptStage::Completed)?;
                 receipt.outcome = Some(outcome);
+                let mut output = process.output;
+                if outcome == ReceiptOutcome::Succeeded {
+                    started.add_previews(&mut output);
+                }
                 let result = eip::ShellExecResult {
                     status: process.status,
-                    output: process.output,
+                    output,
                     receipt: receipt.clone(),
                 };
                 let pending_release = execution.prepare_started_release(&started);
@@ -4544,7 +4740,7 @@ fn map_transfer_error(error: TransferError) -> EIPError {
             RetryHint::ReconcileFirst,
         ),
         TransferError::SessionClosed => (
-            ErrorType::NotInitialized,
+            ErrorType::NotReady,
             "file transfer session is closed",
             RetryHint::Never,
         ),
@@ -4574,6 +4770,7 @@ pub(crate) fn protocol_error(error_type: ErrorType, message: impl Into<String>) 
             field: None,
             handle_kind: None,
             produced_bytes: None,
+            accepted_stdin_bytes: None,
             emitted_items: None,
             dropped_items: None,
             process_status: None,
@@ -4583,6 +4780,41 @@ pub(crate) fn protocol_error(error_type: ErrorType, message: impl Into<String>) 
             output: None,
         },
     }
+}
+
+fn response_read_only(method: &str) -> bool {
+    matches!(
+        method,
+        "initialize"
+            | "device.describe"
+            | "directory.list"
+            | "device.metrics"
+            | "environment.describe"
+            | "environment.readiness"
+            | "file.stat"
+            | "file.read_text"
+            | "file.list"
+            | "file.tree"
+            | "file.find"
+            | "file.search"
+            | "file.discover_documents"
+            | "process.inspect"
+            | "process.wait"
+            | "process.resolve_start"
+            | "output.read"
+            | "receipt.get"
+            | "port.inspect"
+            | "port.wait"
+            | "computer.describe"
+            | "computer.read_clipboard"
+            | "computer.a11y_describe"
+            | "computer.a11y_roots"
+            | "computer.a11y_inspect"
+            | "computer.a11y_find"
+            | "computer.a11y_read"
+            | "computer.a11y_range"
+            | "computer.a11y_range_read"
+    )
 }
 
 fn error_type_message(error_type: ErrorType) -> &'static str {
@@ -4668,26 +4900,20 @@ mod tests {
     use super::{Daemon, mutation_receipt};
 
     #[test]
-    fn command_error_with_four_full_previews_fits_minimum_response_budget() {
-        use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
-
+    fn command_error_with_status_and_output_references_fits_minimum_response_budget() {
         use crate::{eip, process::ProcessError, retention::minimum_response_bytes};
 
         let mut config = Config::for_test("process-error-preview");
         let preview_bytes = config.limits.max_output_preview_bytes;
-        config.limits.max_response_bytes = minimum_response_bytes(preview_bytes);
+        config.limits.max_response_bytes = minimum_response_bytes();
         let daemon = Daemon::with_generation(&config, 1).unwrap();
-        let preview = eip::EncodedBytes {
-            encoding: "base64".to_owned(),
-            data: STANDARD_NO_PAD.encode(vec![0_u8; preview_bytes as usize]),
-        };
         let output = |reference: &str| eip::OutputInfo {
             reference: eip::OutputReference(reference.to_owned()),
             producer_complete: false,
             content_complete: false,
             produced_bytes: preview_bytes,
             retained_bytes: preview_bytes,
-            preview: preview.clone(),
+            preview: None,
         };
         let process = eip::ProcessInfo {
             handle: eip::ProcessHandle("process-test".to_owned()),
@@ -4720,8 +4946,10 @@ mod tests {
             eip::decode(std::str::from_utf8(&response).unwrap()).unwrap();
         let evidence = reply.error.data;
         for output in [evidence.output.unwrap(), evidence.process.unwrap().output] {
-            assert_eq!(output.stdout.preview.data, preview.data);
-            assert_eq!(output.stderr.preview.data, preview.data);
+            assert_eq!(output.stdout.reference.0, "output-stdout");
+            assert!(output.stdout.preview.is_none());
+            assert_eq!(output.stderr.reference.0, "output-stderr");
+            assert!(output.stderr.preview.is_none());
         }
     }
 
@@ -5144,7 +5372,7 @@ mod tests {
             assert!(state.expired());
         }
         let reply = fixture.call("session.keepalive", json!({})).await;
-        assert_eq!(reply["error"]["data"]["error_type"], "not_initialized");
+        assert_eq!(reply["error"]["data"]["error_type"], "session_expired");
     }
 
     #[tokio::test]
@@ -5201,7 +5429,7 @@ mod tests {
             .await;
         let expired: Value = serde_json::from_slice(&response.payload).unwrap();
         assert_eq!(
-            expired["error"]["data"]["error_type"], "not_initialized",
+            expired["error"]["data"]["error_type"], "session_expired",
             "{expired}"
         );
         let response = fixture
@@ -5281,7 +5509,7 @@ mod tests {
                 .await,
         )
         .expect("response is JSON");
-        assert_eq!(rejected["error"]["data"]["error_type"], "not_initialized");
+        assert_eq!(rejected["error"]["data"]["error_type"], "not_ready");
 
         let ready = readiness(&daemon, 3, "readiness-first").await;
         assert_eq!(ready["result"]["ready"], true);
@@ -5381,10 +5609,7 @@ mod tests {
         )
         .await
         .expect_err("post-close mutation is rejected before operation admission");
-        assert_eq!(
-            rejected.data.error_type,
-            crate::eip::ErrorType::NotInitialized
-        );
+        assert_eq!(rejected.data.error_type, crate::eip::ErrorType::NotReady);
         assert!(!native.join("too-late.txt").exists());
     }
 
@@ -5501,10 +5726,7 @@ mod tests {
             .await
             .expect("close wait joins")
             .expect_err("session close terminates pending admission wait");
-        assert_eq!(
-            closed.data.error_type,
-            crate::eip::ErrorType::NotInitialized
-        );
+        assert_eq!(closed.data.error_type, crate::eip::ErrorType::NotReady);
         daemon.operations.complete_active_for_test("close-cancel");
         drop(close_guard);
     }
@@ -5684,8 +5906,10 @@ mod tests {
                         reference: kept.reference().clone(),
                         start_offset: 0,
                         wait_ms: 0,
+                        max_bytes: 65536,
                     },
-                    super::Instant::now() + Duration::from_secs(1)
+                    super::Instant::now() + Duration::from_secs(1),
+                    None
                 )
                 .await
                 .is_ok()

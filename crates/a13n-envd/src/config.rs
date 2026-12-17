@@ -731,9 +731,9 @@ fn validate_limits(limits: &DaemonLimits) -> Result<(), ConfigError> {
             "resource limits must be positive and fit this platform",
         ));
     }
-    if limits.max_transfer_frame_bytes < 26 {
+    if limits.max_transfer_frame_bytes < 128 * 1024 {
         return Err(ConfigError::new(
-            "max_transfer_frame_bytes must be at least 26 bytes for EIP data frames",
+            "max_transfer_frame_bytes must be at least 128 KiB for EIP data frames",
         ));
     }
     for (session, device) in [
@@ -787,9 +787,9 @@ fn validate_limits(limits: &DaemonLimits) -> Result<(), ConfigError> {
             "max_output_preview_bytes must not exceed max_output_bytes_per_stream",
         ));
     }
-    if limits.max_response_bytes < minimum_response_bytes(limits.max_output_preview_bytes) {
+    if limits.max_response_bytes < minimum_response_bytes() {
         return Err(ConfigError::new(
-            "max_response_bytes must hold the response envelope, four encoded output previews, and a minimal output page",
+            "max_response_bytes must be at least 4096 bytes for EIP responses",
         ));
     }
     let required_spool = limits

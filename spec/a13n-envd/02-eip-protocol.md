@@ -12,6 +12,8 @@ Each message is one JSON-RPC request/response, without batches or application no
 
 Framing, JSON sizes and typed values are bounded. Validate required types, method availability, route ownership and native operation inputs at their owning boundary. There is no additional per-resource authorization lattice. Small inherent bytes such as stdin use `EncodedBytes(encoding="base64", data=...)` with canonical unpadded base64. Native file content uses the raw data plane.
 
+A request may supply `eip_max_response_bytes`, an integer of at least 4,096 bytes for the complete encoded response envelope. Omission selects the daemon limit. This is delivery metadata; it is excluded from the operation digest. The daemon first removes optional previews. An unpageable observation that still cannot fit returns `response_too_large`. A possibly dispatched mutation reports `unknown_outcome` with `reconcile_first` and the strongest fitting original evidence. A Session opened without a representable descriptor is reclaimed.
+
 ## Initialization
 
 These conceptual shapes are realized by the IDL:
@@ -92,7 +94,7 @@ A Session descriptor reports the execution backend's path style, system informat
 
 ## Readiness and Session Control
 
-Before initial readiness, a Session admits readiness, keepalive and close only. `environment.readiness` returns `ready`, `device_id`, `generation` and `session_id`; the requester checks them before publishing operations. `environment.describe` returns the Session descriptor. Readiness proves the current operation scope works, not future capacity or sandbox enforcement.
+Before initial readiness, a Session admits `environment.readiness`, `session.keepalive`, `session.attach`, `session.detach`, and `session.close`. `environment.readiness` returns `ready`, `device_id`, `generation` and `session_id`; the requester checks them before publishing operations. `environment.describe` returns the Session descriptor. Readiness proves the current operation scope works, not future capacity or sandbox enforcement.
 
 `session.keepalive` maintains the owning execution context during quiet periods. `session.attach` takes over that same Host's existing Session with a strictly newer owner epoch on HTTP or an initialized framed carrier. It returns the original working directory, fixed boundary, lifecycle policy and current nonsecret policy descriptor. `session.detach` releases the attachment and starts the idle window from final use while preserving commands, output and evidence. `session.close` begins cleanup of that Session only. Once cleanup starts, attach/keepalive fail rather than revive it.
 
@@ -132,19 +134,19 @@ Response handoff and evidence publication are bounded and atomic at the operatio
 
 ## Method Availability and Catalog
 
-| Domain                      | Methods                                                                                                                                                  | Replay class                        |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Device                      | `initialize`, `device.describe`, `device.metrics`, `directory.list`, `session.open`                                                                      | Ledger-external                     |
-| Session lifecycle           | `session.attach`, `session.detach`, `session.keepalive`, `session.close`                                                                                 | Ledger-external                     |
-| Session observation         | `environment.readiness`, `environment.describe`                                                                                                          | `active_only`                       |
-| Evidence/control            | `operation.cancel`, `receipt.get`                                                                                                                        | `active_only`                       |
-| File observations/transfers | `file.stat`, `file.read_text`, `file.open_reader`, `file.close_reader`, `file.list`, `file.find`, `file.search`, `file.open_writer`, `file.abort_writer` | `active_only`                       |
-| File mutations              | `file.write_text`, `file.commit_writer`, `file.mkdir`, `file.patch_text`, `file.copy`, `file.move`, `file.remove`                                        | `terminal_evidence`                 |
-| Foreground command          | `shell.exec`                                                                                                                                             | `terminal_evidence`                 |
-| Background observations     | `process.resolve_start`, `process.inspect`, `process.wait`                                                                                               | `active_only`                       |
-| Background controls         | `process.start`, `process.write_stdin`, `process.close_stdin`, `process.signal`, `process.kill`, `process.release`                                       | `terminal_evidence`                 |
-| Ports                       | `port.inspect`, `port.wait`                                                                                                                              | `active_only`                       |
-| Output                      | `output.read` / `output.release`                                                                                                                         | `active_only` / `terminal_evidence` |
+| Domain                      | Methods                                                                                                                                                                                          | Replay class                        |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
+| Device                      | `initialize`, `device.describe`, `device.metrics`, `directory.list`, `session.open`                                                                                                              | Ledger-external                     |
+| Session lifecycle           | `session.attach`, `session.detach`, `session.keepalive`, `session.close`                                                                                                                         | Ledger-external                     |
+| Session observation         | `environment.readiness`, `environment.describe`                                                                                                                                                  | `active_only`                       |
+| Evidence/control            | `operation.cancel`, `receipt.get`                                                                                                                                                                | `active_only`                       |
+| File observations/transfers | `file.stat`, `file.read_text`, `file.open_reader`, `file.close_reader`, `file.list`, `file.tree`, `file.discover_documents`, `file.find`, `file.search`, `file.open_writer`, `file.abort_writer` | `active_only`                       |
+| File mutations              | `file.write_text`, `file.commit_writer`, `file.mkdir`, `file.patch_text`, `file.copy`, `file.move`, `file.remove`                                                                                | `terminal_evidence`                 |
+| Foreground command          | `shell.exec`                                                                                                                                                                                     | `terminal_evidence`                 |
+| Background observations     | `process.resolve_start`, `process.inspect`, `process.wait`                                                                                                                                       | `active_only`                       |
+| Background controls         | `process.start`, `process.write_stdin`, `process.close_stdin`, `process.signal`, `process.kill`, `process.release`                                                                               | `terminal_evidence`                 |
+| Ports                       | `port.inspect`, `port.wait`                                                                                                                                                                      | `active_only`                       |
+| Output                      | `output.read` / `output.release`                                                                                                                                                                 | `active_only` / `terminal_evidence` |
 
 [Computer use](10-computer-use.md) adds active-only `computer.describe`, `computer.observe`, `computer.zoom`, `computer.close_observation`, and `computer.read_clipboard`, plus terminal-evidence `computer.click`, `computer.move`, `computer.drag`, `computer.scroll`, `computer.type_text`, `computer.press_keys`, and `computer.write_clipboard`. EIP 0.5 adds active-only `computer.open_screen_stream` and `computer.close_screen_stream` under the same observation authority. Screenshot and [live frame](10-computer-use.md#live-screen-streams) bytes use the reader data plane. EIP 0.5 also defines seven active-only `computer.a11y_*` reads and 81 independent terminal-evidence AX/UIA/AT-SPI mutations in the canonical accessibility IDL. Their native ownership, bounded reads and uncertain-dispatch semantics belong to [native accessibility](10-computer-use.md#native-accessibility).
 
@@ -168,7 +170,7 @@ Each Session owns its bounded operation ledger; aggregate limits cover all ledge
 
 `process.resolve_start` observes a prior `process.start` by `target_operation_id` in the same Session. It never dispatches a command. A retained successful start returns its original process handle and receipt with the current process status. An active or completing start returns `operation_in_progress`; a retained failure returns its original error. A missing start returns `unknown_outcome`, and a target belonging to another method returns `conflict`. Missing evidence or a released process cannot justify replay. The query has its own fresh operation ID and uses active-only retention.
 
-Lifecycle, cancellation and release must still make progress when ordinary admission is full. Use the existing bounded control path rather than introducing a separate recovery subsystem. `operation.cancel` returns not_found/already_terminal/cancellation_requested/not_cancellable and never equates an acknowledgement with completed cleanup.
+The IDL assigns an `AdmissionClass` independent of replay class. `session.keepalive` has dedicated capacity. Control (attach, detach, close, cancellation, kill, and resource release/abort) has a separate bounded reserve. Reconciliation (`environment.readiness`, `receipt.get`, `process.resolve_start`, `process.inspect`, and `output.read`) uses ordinary capacity when available and has its own bounded reserve. All other methods use ordinary capacity. Reconciliation cannot consume control capacity. `operation.cancel` returns not_found/already_terminal/cancellation_requested/not_cancellable and never equates an acknowledgement with completed cleanup.
 
 ## Receipts and Errors
 
@@ -186,15 +188,18 @@ Errors carry a bounded type, retry hint, dispatch stage and optional operation/c
 | -32001 | `not_initialized`       |
 | -32002 | `already_initialized`   |
 | -32003 | `protocol_incompatible` |
+| -32004 | `not_ready`             |
 | -32010 | `denied`                |
 | -32011 | `not_found_or_denied`   |
 | -32012 | `unsupported`           |
 | -32020 | `stale_generation`      |
 | -32021 | `invalid_handle`        |
 | -32022 | `session_expired`       |
+| -32023 | `session_not_found`     |
 | -32030 | `busy`                  |
 | -32031 | `quota_exceeded`        |
 | -32032 | `output_limit_exceeded` |
+| -32033 | `response_too_large`    |
 | -32040 | `timeout`               |
 | -32041 | `cancelled`             |
 | -32042 | `unknown_outcome`       |
@@ -205,12 +210,12 @@ Errors carry a bounded type, retry hint, dispatch stage and optional operation/c
 | -32060 | `conflict`              |
 | -32061 | `integrity_mismatch`    |
 
-Expired/collected selectors return invalid/not-found or Session-expired errors; permanent tombstones are unnecessary. An error after command ownership commits preserves available opaque resource references and bounded evidence while that Session exists.
+A pre-handshake request returns `not_initialized`. A Session awaiting readiness or cleanup returns `not_ready`. Confirmed expiry returns `session_expired`; collected or unknown Session selectors return `session_not_found`, without permanent tombstones. An error after command ownership commits preserves available opaque resource references and bounded evidence while that Session exists.
 
 ## Retry, Observation and Compatibility
 
 The client never automatically replays possibly dispatched work after carrier loss, recreates it in another Session or chooses another operation ID to hide ambiguity. Exact retained same-Session replay is the only replay facility. Process inspect/wait, receipt lookup and output reads provide explicit bounded observation.
 
-EIP uses binary profile 1, Session addressing and owner epochs. Peers do not negotiate or compare EIP versions. Cross-release interoperability is best effort through the actual schemas and advertised methods; there are no legacy protocol branches or downgrade retries. Invalid fields, unavailable required methods and unsupported binary frame profiles fail at their ordinary decoding or admission boundary.
+EIP uses binary profile 1, Session addressing and owner epochs. Peers do not negotiate or compare EIP versions. Cross-release interoperability is best effort through the actual schemas and advertised methods; there are no legacy protocol branches or downgrade retries. Unknown request fields, unknown typed discriminators, unavailable required methods, and unsupported binary frame profiles fail at decoding or admission. Clients ignore additive response fields and unknown advertised method names after rejecting duplicate names.
 
 `egress.update` is the ledger-external Session control for atomic policy and secret updates. The [egress contract](07-execution-isolation.md#controlled-session-egress) owns revision, injection and isolation semantics; generated IDL owns its wire fields.

@@ -226,7 +226,7 @@ async def test_stdio_recovery_uses_common_session_source(binary, tmp_path, close
         device = await runtime.acquire_device()
         original = await device.open_session(configuration=SessionConfiguration())
         recovery = EnvdSessionRecovery(
-            EnvdSessionState(
+            EnvdSessionState.from_descriptor(
                 target=device.descriptor.device_id,
                 descriptor=original.descriptor,
                 configuration_digest=configuration_digest(SessionConfiguration()),
@@ -257,7 +257,7 @@ async def test_stdio_recovery_uses_common_session_source(binary, tmp_path, close
         await resumed.close()
 
 
-async def test_stdio_eof_exits_daemon_and_new_generation_ignores_hint(binary, tmp_path):
+async def test_stdio_eof_exits_daemon_without_retiring_a_different_generation(binary, tmp_path):
     import json
     from contextlib import suppress
 
@@ -288,15 +288,22 @@ async def test_stdio_eof_exits_daemon_and_new_generation_ignores_hint(binary, tm
         transport = StdioTransport.from_process(process)
         device = await EIPDeviceConnection.initialize(transport, expected_device_id="stdio-recovery")
         try:
+            if previous is not None:
+                from a13n_envd_client import EIPSessionStateError
+
+                with pytest.raises(EIPSessionStateError, match="another target or Device generation"):
+                    async with DeviceEIPSessionSource(device, session_recovery=recovery).open_session(
+                        expected_device_id="stdio-recovery", required_methods=frozenset()
+                    ):
+                        pytest.fail("A restarted daemon cannot confirm the original Session is gone")
+                assert recovery.state == previous
+                continue
             with suppress(EIPTransportClosedError):
                 async with DeviceEIPSessionSource(device, session_recovery=recovery).open_session(
                     expected_device_id="stdio-recovery", required_methods=frozenset()
-                ) as session:
+                ):
                     assert recovery.state is not None
                     saved = recovery.state
-                    if previous is not None:
-                        assert session.descriptor.generation != previous.descriptor.generation
-                        assert session.session_id != previous.descriptor.session_id
                     await transport.close()
                     await asyncio.wait_for(process.wait(), 10)
                     assert process.returncode == 0

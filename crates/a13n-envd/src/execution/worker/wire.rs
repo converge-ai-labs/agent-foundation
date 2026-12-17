@@ -19,6 +19,7 @@ pub(super) enum Command {
     },
     Close {
         ticket: u64,
+        cause: crate::daemon::CloseCause,
     },
     Detach {
         ticket: u64,

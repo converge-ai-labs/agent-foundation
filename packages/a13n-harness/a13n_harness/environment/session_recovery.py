@@ -2,16 +2,17 @@
 
 import asyncio
 import hashlib
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-from a13n_envd_client import EIPDeviceConnection, EIPSession, EIPSessionStateError
-from a13n_envd_client.eip.v1 import ErrorType, SessionConfiguration, SessionDescriptor
+from a13n_envd_client import EIPDeviceConnection, EIPSession, EIPSessionStateError, SessionSelector
+from a13n_envd_client.eip.v1 import METHODS, ErrorType, SessionConfiguration, SessionDescriptor, decode_response
 from a13n_envd_client.errors import EIPMethodError
 from anyio import CancelScope
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
 from a13n_harness.environment._session_notifications import (
     _SESSION_REPLACEMENT_NOTIFIER as _SESSION_REPLACEMENT_NOTIFIER,
@@ -25,16 +26,159 @@ from a13n_harness.environment._session_notifications import (
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
 from a13n_harness.environment.models import EnvironmentError
 
+# Version 1 deliberately fixes the nested field set. New wire fields do not change stored fingerprints.
+_IMMUTABLE_FIELDS_V1 = {
+    "boundary": {
+        "identity": {"uid", "gid"},
+        "sandbox": {"mode": True, "full_disk_read": True, "grants": {"__all__": {"path", "access"}}},
+        "egress": True,
+        "privilege_gain_blocked": True,
+        "backend": True,
+        "policy_digest": True,
+        "vm": {
+            "mode": True,
+            "backend": True,
+            "image": True,
+            "cpus": True,
+            "memory_mib": True,
+            "mounts": {"__all__": {"source", "target", "access"}},
+        },
+        "landlock_abi": True,
+    },
+    "system_info": {"os", "os_version", "kernel_version", "architecture", "cpu_model"},
+    "shell_profiles": {"__all__": {"profile_id", "display_name", "supports_login_mode", "max_script_bytes"}},
+    "execution_features": {
+        "process_count_limit",
+        "memory_bytes_limit",
+        "cpu_time_limit",
+        "signal_interrupt",
+        "signal_terminate",
+    },
+    "lifecycle": {"idle_timeout_ms", "max_lifetime_ms"},
+}
+_LIMIT_FIELDS_V1 = frozenset(
+    {
+        "max_request_bytes",
+        "max_response_bytes",
+        "max_concurrent_operations",
+        "max_processes",
+        "max_operation_duration_ms",
+        "max_output_preview_bytes",
+        "max_output_bytes_per_stream",
+        "max_transfer_frame_bytes",
+        "max_concurrent_file_transfers",
+        "max_file_transfer_bytes",
+        "max_file_bytes",
+    }
+)
+_SESSION_GONE = {ErrorType.SESSION_EXPIRED, ErrorType.SESSION_NOT_FOUND}
 
-class EnvdSessionState(BaseModel):
-    """Host-private restoration metadata, separate from credentials and portable state."""
+
+class RecoveryIdentityV1(BaseModel):
+    """Stable Host checkpoint of one native Session incarnation and its authority ceiling."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    device_id: str = Field(min_length=1)
+    generation: PositiveInt
+    session_id: str = Field(min_length=1)
+    owner_epoch: PositiveInt
+    working_directory: str = Field(min_length=1)
+    path_style: Literal["posix", "windows"]
+    immutable_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    available_methods: tuple[str, ...]
+    limits: dict[str, PositiveInt]
+
+    @model_validator(mode="after")
+    def _validate_ceiling(self) -> "RecoveryIdentityV1":
+        if self.limits.keys() != _LIMIT_FIELDS_V1 or len(self.available_methods) != len(set(self.available_methods)):
+            raise ValueError("invalid version 1 Session authority ceiling")
+        return self
+
+    @classmethod
+    def from_descriptor(cls, descriptor: SessionDescriptor) -> "RecoveryIdentityV1":
+        if len(set(descriptor.available_methods)) != len(descriptor.available_methods):
+            raise ValueError("duplicate native Session methods")
+        immutable = descriptor.model_dump(mode="json", include=_IMMUTABLE_FIELDS_V1)
+        digest = hashlib.sha256(json.dumps(immutable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return cls(
+            device_id=descriptor.device_id,
+            generation=descriptor.generation,
+            session_id=descriptor.session_id,
+            owner_epoch=descriptor.owner_epoch,
+            working_directory=descriptor.working_directory,
+            path_style=descriptor.path_style.value,
+            immutable_digest=digest,
+            available_methods=tuple(sorted(set(descriptor.available_methods) & METHODS.keys())),
+            limits=descriptor.limits.model_dump(include=set(_LIMIT_FIELDS_V1)),
+        )
+
+    def require_same_or_narrower(self, descriptor: SessionDescriptor) -> None:
+        current = self.from_descriptor(descriptor)
+        if (
+            (
+                current.device_id,
+                current.generation,
+                current.session_id,
+                current.working_directory,
+                current.path_style,
+                current.immutable_digest,
+            )
+            != (
+                self.device_id,
+                self.generation,
+                self.session_id,
+                self.working_directory,
+                self.path_style,
+                self.immutable_digest,
+            )
+            or not set(current.available_methods).issubset(self.available_methods)
+            or any(value > self.limits[name] for name, value in current.limits.items())
+        ):
+            raise EIPSessionStateError("Recovered Session changed its immutable identity or widened its authority")
+
+
+class SessionRecoveryRecord(BaseModel):
+    """Host-owned recovery record, independent from the native wire descriptor."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
     target: str
-    descriptor: SessionDescriptor = Field(repr=False)
+    descriptor: RecoveryIdentityV1 = Field(repr=False)
     configuration_digest: str
     status: Literal["active", "retiring", "retired"] = "active"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_legacy(cls, value: object) -> object:
+        if not isinstance(value, dict) or "schema_version" in value:
+            return value
+        raw = value.get("descriptor")
+        if isinstance(raw, (dict, SessionDescriptor)):
+            descriptor = raw if isinstance(raw, SessionDescriptor) else decode_response(raw, SessionDescriptor)
+            return {**value, "schema_version": 1, "descriptor": RecoveryIdentityV1.from_descriptor(descriptor)}
+        return value
+
+    @classmethod
+    def from_descriptor(
+        cls,
+        *,
+        target: str,
+        descriptor: SessionDescriptor,
+        configuration_digest: str,
+        status: Literal["active", "retiring", "retired"] = "active",
+    ) -> "SessionRecoveryRecord":
+        return cls(
+            target=target,
+            descriptor=RecoveryIdentityV1.from_descriptor(descriptor),
+            configuration_digest=configuration_digest,
+            status=status,
+        )
+
+
+# Existing embeddings can continue to import the old type name.
+EnvdSessionState = SessionRecoveryRecord
 
 
 type SessionConfigurationSource = SessionConfiguration | Callable[[], Awaitable[SessionConfiguration]]
@@ -93,8 +237,8 @@ class EnvdSessionRecovery:
     Live borrowers share one client; the final release detaches it.
     """
 
-    state: EnvdSessionState | None = field(default=None, repr=False)
-    checkpoint: Callable[[EnvdSessionState], Awaitable[None]] | None = field(default=None, repr=False)
+    state: SessionRecoveryRecord | None = field(default=None, repr=False)
+    checkpoint: Callable[[SessionRecoveryRecord], Awaitable[None]] | None = field(default=None, repr=False)
     _scope: AsyncExitStack | None = field(default=None, init=False, repr=False)
     _session: EIPSession | None = field(default=None, init=False, repr=False)
     _users: int = field(default=0, init=False)
@@ -156,6 +300,8 @@ class EnvdSessionRecovery:
                     if compatible and previous is not None:
                         session = await self._attach(device, previous)
                     if session is None:
+                        if previous is not None and previous.status == "active" and not compatible:
+                            raise EIPSessionStateError("Active Session belongs to another target or Device generation")
                         if original_session_id is not None:
                             raise EnvironmentError(
                                 "The original Session is no longer available", code="environment_not_found"
@@ -166,8 +312,12 @@ class EnvdSessionRecovery:
                             required_methods=tuple(sorted(required_methods)),
                         )
                     scope.push_async_callback(session.detach)
+                    if required_methods - set(session.descriptor.available_methods):
+                        raise EIPSessionStateError("Session does not expose the required methods")
+                    if expected_boundary is not None:
+                        expected_boundary.check(session.descriptor.boundary)
                     await self._save(
-                        EnvdSessionState(
+                        SessionRecoveryRecord.from_descriptor(
                             target=target,
                             descriptor=session.descriptor,
                             configuration_digest=digest,
@@ -259,31 +409,45 @@ class EnvdSessionRecovery:
                 raise EIPSessionStateError("Session retirement belongs to another Device")
             retiring = previous.model_copy(update={"status": "retiring"})
             await self._save(retiring)
-            if previous.descriptor.generation == device.descriptor.generation:
-                session = await self._attach(device, retiring)
-                if session is not None:
-                    try:
-                        await session.close()
-                    finally:
-                        await session.detach()
+            if previous.descriptor.generation != device.descriptor.generation:
+                raise EIPSessionStateError("Session retirement requires the same Device generation")
+            session = await self._attach(device, retiring)
+            if session is not None:
+                try:
+                    await session.close()
+                except EIPMethodError as error:
+                    if error.error.data.error_type not in _SESSION_GONE:
+                        raise
+                finally:
+                    await session.detach()
             assert self.state is not None
             await self._save(self.state.model_copy(update={"status": "retired"}))
 
-    async def _attach(self, device: EIPDeviceConnection, previous: EnvdSessionState) -> EIPSession | None:
+    async def _attach(self, device: EIPDeviceConnection, previous: SessionRecoveryRecord) -> EIPSession | None:
         # Reserve the next epoch before takeover. An uncertain response retains
         # this reservation; a later attempt advances it without replaying work.
         epoch = previous.descriptor.owner_epoch + 1
         await self._save(
             previous.model_copy(update={"descriptor": previous.descriptor.model_copy(update={"owner_epoch": epoch})})
         )
+        identity = previous.descriptor
         try:
-            return await device.attach_session(previous.descriptor, owner_epoch=epoch)
+            session = await device.attach_session(
+                SessionSelector(identity.device_id, identity.generation, identity.session_id, epoch)
+            )
         except EIPMethodError as error:
-            if error.error.data.error_type != ErrorType.NOT_INITIALIZED:
+            if error.error.data.error_type not in _SESSION_GONE:
                 raise
             return None
+        try:
+            identity.require_same_or_narrower(session.descriptor)
+        except BaseException:
+            with CancelScope(shield=True):
+                await session.detach()
+            raise
+        return session
 
-    async def _save(self, state: EnvdSessionState) -> None:
+    async def _save(self, state: SessionRecoveryRecord) -> None:
         if self.checkpoint is not None:
             await self.checkpoint(state)
         self.state = state

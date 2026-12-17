@@ -38,7 +38,7 @@ def test_defaults_and_cross_field_validation_match_daemon_fixture():
 
 def test_transfer_frame_schema_exposes_protocol_minimum():
     schema = EnvdLimits.model_json_schema()
-    assert schema["properties"]["max_transfer_frame_bytes"]["minimum"] == 26
+    assert schema["properties"]["max_transfer_frame_bytes"]["minimum"] == 128 * 1024
 
 
 def test_only_explicit_values_survive_frozen_recipe_round_trip():

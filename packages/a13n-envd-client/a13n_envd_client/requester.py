@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from a13n_envd_client._timeouts import response_timeout
 from a13n_envd_client.eip.v1 import (
+    AdmissionClass,
     DataFrame,
     DataFrameKind,
     DataResetStatus,
@@ -24,7 +25,7 @@ from a13n_envd_client.eip.v1 import (
     SessionDescriptor,
     SessionOpenParams,
     SessionOpenResult,
-    decode_model,
+    decode_response,
     encode_model,
 )
 from a13n_envd_client.eip.v1.methods import SESSION_CLOSE, SESSION_OPEN
@@ -33,6 +34,7 @@ from a13n_envd_client.errors import (
     EIPMethodError,
     EIPProtocolError,
     EIPRequestTimeoutError,
+    EIPRequestTooLargeError,
     EIPSessionStateError,
     EIPTransferError,
     EIPTransferTransportError,
@@ -40,11 +42,15 @@ from a13n_envd_client.errors import (
     EIPTransportError,
 )
 from a13n_envd_client.transport import (
+    MIN_RESPONSE_BYTES,
+    MIN_TRANSFER_FRAME_BYTES,
     ControlFrame,
     ControlRequestLimit,
+    EffectiveLimits,
     EIPTransport,
     HttpTransferLifecycle,
     TransferDirection,
+    TransferFrameLimit,
 )
 
 _MAX_JSONRPC_ID = 2**63 - 1
@@ -52,18 +58,6 @@ _TRANSFER_TEARDOWN_TIMEOUT = 5.0
 _SEND_TIMEOUT = 30.0
 _RESPONSE_TYPE = cast(
     type[JsonRpcSuccessResponse | JsonRpcErrorResponse], JsonRpcSuccessResponse | JsonRpcErrorResponse
-)
-# These calls must progress even when ordinary work has filled its allowance.
-_RELEASE_METHODS = frozenset(
-    {
-        "operation.cancel",
-        "output.release",
-        "process.kill",
-        "process.release",
-        "file.close_reader",
-        "file.abort_writer",
-        "computer.close_screen_stream",
-    }
 )
 
 
@@ -99,6 +93,7 @@ class _PendingRequest:
     owner: SessionRequester | None
     admissions: tuple[_AdmissionLimiter, ...]
     context: Context
+    response_budget: int
     send_task: asyncio.Task[None] | None = None
     open_params: SessionOpenParams | None = None
     open_result: SessionOpenResult | None = None
@@ -233,12 +228,28 @@ class RequestCoordinator(EIPRequester):
     def max_response_bytes(self) -> int:
         return self._transport.max_response_bytes
 
+    @property
+    def effective_limits(self) -> EffectiveLimits:
+        return EffectiveLimits(
+            self.max_request_bytes or 2**64 - 1,
+            self.max_response_bytes,
+            self._transport.max_transfer_frame_bytes if isinstance(self._transport, TransferFrameLimit) else 2**64 - 1,
+        )
+
+    def validate_limits(self) -> None:
+        limits = self.effective_limits
+        if limits.max_response_bytes < MIN_RESPONSE_BYTES:
+            raise EIPProtocolError("EIP control response carrier limit must be at least 4096 bytes")
+        if limits.max_transfer_frame_bytes < MIN_TRANSFER_FRAME_BYTES:
+            raise EIPProtocolError("EIP transfer carrier limit must be at least 128 KiB")
+
     def configure_limits(self, limits: EIPLimits) -> None:
         self._transport.set_limits(
             max_request_bytes=limits.max_request_bytes,
             max_response_bytes=limits.max_response_bytes,
             max_transfer_frame_bytes=limits.max_transfer_frame_bytes,
         )
+        self.validate_limits()
 
     async def _request[P, R](
         self,
@@ -247,10 +258,13 @@ class RequestCoordinator(EIPRequester):
         owner: SessionRequester | None,
         *,
         consume: Callable[[R], object] | None = None,
+        max_response_bytes: int | None = None,
     ) -> object:
         self._ensure_open()
         if not isinstance(params, method.params_type):
             raise TypeError(f"{method.name} params must be {method.params_type.__name__}")
+        if max_response_bytes is not None and max_response_bytes < MIN_RESPONSE_BYTES:
+            raise ValueError("response budget is below the EIP minimum")
         started = asyncio.get_running_loop().time()
         payload = json.loads(encode_model(cast(BaseModel, params)))
         timeout = _effective_timeout(payload, self._request_timeout)
@@ -278,34 +292,50 @@ class RequestCoordinator(EIPRequester):
             if isinstance(error, TimeoutError):
                 raise EIPRequestTimeoutError("timed out waiting for EIP admission", dispatched=False) from error
             raise
-        request_id = self._allocate_id()
-        future: asyncio.Future[object] = asyncio.get_running_loop().create_future()
-        pending = _PendingRequest(
-            cast(MethodSpec[Any, Any], method),
-            future,
-            owner,
-            admissions,
-            copy_context(),
-            open_params=params if isinstance(params, SessionOpenParams) else None,
-        )
-        self._pending[request_id] = pending
-        envelope = JsonRpcRequest(
-            jsonrpc="2.0",
-            id=request_id,
-            method=method.name,
-            params=payload,
-            eip_session=None if owner is None else owner.session_id,
-            eip_owner_epoch=None if owner is None else owner.owner_epoch,
-        )
+        pending_registered = False
+        try:
+            request_id = self._allocate_id()
+            limits = self.effective_limits if owner is None else owner.effective_limits
+            response_budget = (
+                min(limits.max_response_bytes, max_response_bytes)
+                if max_response_bytes is not None
+                else limits.max_response_bytes
+            )
+            envelope = JsonRpcRequest(
+                jsonrpc="2.0",
+                id=request_id,
+                method=method.name,
+                params=payload,
+                eip_session=None if owner is None else owner.session_id,
+                eip_owner_epoch=None if owner is None else owner.owner_epoch,
+                eip_max_response_bytes=response_budget,
+            )
+            frame = ControlFrame(encode_model(envelope))
+            if len(frame.payload) > limits.max_request_bytes:
+                raise EIPRequestTooLargeError("EIP control request exceeds its effective byte limit")
+            future: asyncio.Future[object] = asyncio.get_running_loop().create_future()
+            pending = _PendingRequest(
+                cast(MethodSpec[Any, Any], method),
+                future,
+                owner,
+                admissions,
+                copy_context(),
+                response_budget,
+                open_params=params if isinstance(params, SessionOpenParams) else None,
+            )
+            self._pending[request_id] = pending
+            pending_registered = True
+        finally:
+            if not pending_registered:
+                for admission in acquired:
+                    admission.release()
         self._ensure_reader()
         send_timeout = (
             response_timeout(payload, self._request_timeout)
             if isinstance(self._transport, HttpTransferLifecycle)
             else _SEND_TIMEOUT
         )
-        pending.send_task = asyncio.create_task(
-            self._send(request_id, pending, ControlFrame(encode_model(envelope)), send_timeout)
-        )
+        pending.send_task = asyncio.create_task(self._send(request_id, pending, frame, send_timeout))
         self._send_tasks.add(pending.send_task)
         pending.send_task.add_done_callback(self._send_tasks.discard)
         try:
@@ -410,7 +440,7 @@ class RequestCoordinator(EIPRequester):
             self._start_close()
 
     def _handle_control(self, frame: ControlFrame) -> None:
-        response = decode_model(frame.payload, _RESPONSE_TYPE)
+        response = decode_response(frame.payload, _RESPONSE_TYPE)
         pending = self._pending.get(response.id) if response.id is not None else None
         if pending is None:
             if response.eip_session is not None:
@@ -428,11 +458,18 @@ class RequestCoordinator(EIPRequester):
             self._settle(response.id, error=error)
             pending.owner.fail(error)
             return
+        if len(frame.payload) > pending.response_budget:
+            error = EIPProtocolError("response exceeds its EIP request budget")
+            if pending.owner is None:
+                raise error
+            self._settle(response.id, error=error)
+            pending.owner.fail(error)
+            return
         if isinstance(response, JsonRpcErrorResponse):
             self._settle(response.id, error=EIPMethodError(response.error))
             return
         try:
-            result = decode_model(json.dumps(response.result).encode(), pending.method.result_type)
+            result = decode_response(response.result, pending.method.result_type)
         except Exception as error:
             failure = EIPProtocolError(f"invalid {pending.method.name} result")
             self._settle(response.id, error=failure)
@@ -567,7 +604,9 @@ class SessionRequester(EIPRequester):
         self.session_id = session_id
         self.owner_epoch = owner_epoch
         self._admission = _AdmissionLimiter(min(max_in_flight, limits.max_concurrent_operations))
-        self._release_admission = _AdmissionLimiter(4)
+        self._control_admission = _AdmissionLimiter(4)
+        self._reconcile_admission = _AdmissionLimiter(2)
+        self._limits = _framing_limits(limits)
         self._lifecycle = {
             name: _AdmissionLimiter(1)
             for name in ("session.attach", "session.keepalive", "session.close", "session.detach")
@@ -583,11 +622,14 @@ class SessionRequester(EIPRequester):
 
     def admissions(self, method: MethodSpec[Any, Any]) -> tuple[_AdmissionLimiter, ...]:
         self.ensure_method(method)
-        if method.name in self._lifecycle:
-            return (self._lifecycle[method.name],)
-        if method.name in _RELEASE_METHODS:
-            return (self._release_admission,)
-        return self._admission, self._device._admission
+        if method.admission is AdmissionClass.KEEPALIVE:
+            return (self._lifecycle["session.keepalive"],)
+        if method.admission is AdmissionClass.CONTROL:
+            return (self._lifecycle.get(method.name, self._control_admission),)
+        ordinary = (self._admission, self._device._admission)
+        if method.admission is AdmissionClass.RECONCILE and any(item.active >= item.limit for item in ordinary):
+            return (self._reconcile_admission,)
+        return ordinary
 
     def ensure_method(self, method: MethodSpec[Any, Any]) -> None:
         if method.device_scoped:
@@ -595,10 +637,15 @@ class SessionRequester(EIPRequester):
         if (self._error is not None or self._closing) and method.name not in {"session.close", "session.detach"}:
             raise EIPSessionStateError("Session requester is closed") from self._error
 
-    async def request[P, R](self, method: MethodSpec[P, R], params: P) -> R:
-        return cast(R, await self._device._request(method, params, self))
+    async def request[P, R](self, method: MethodSpec[P, R], params: P, *, max_response_bytes: int | None = None) -> R:
+        return cast(R, await self._device._request(method, params, self, max_response_bytes=max_response_bytes))
+
+    @property
+    def effective_limits(self) -> EffectiveLimits:
+        return self._limits.narrow(self._device.effective_limits)
 
     def narrow_limits(self, limits: EIPLimits) -> None:
+        self._limits = self._limits.narrow(_framing_limits(limits))
         self._admission.limit = min(self._admission.limit, limits.max_concurrent_operations)
         self._max_transfers = min(self._max_transfers, limits.max_concurrent_file_transfers)
 
@@ -606,7 +653,8 @@ class SessionRequester(EIPRequester):
         self._closing = True
         error = EIPSessionStateError("Session is closing")
         self._admission.fail(error)
-        self._release_admission.fail(error)
+        self._control_admission.fail(error)
+        self._reconcile_admission.fail(error)
         for name, admission in self._lifecycle.items():
             if name not in {"session.close", "session.detach"}:
                 admission.fail(error)
@@ -800,3 +848,9 @@ def _effective_timeout(params: dict[str, Any], configured_timeout: float | None)
         return configured_timeout
     requested_timeout = timeout_ms / 1000
     return requested_timeout if configured_timeout is None else min(configured_timeout, requested_timeout)
+
+
+def _framing_limits(limits: EIPLimits) -> EffectiveLimits:
+    if limits.max_response_bytes < MIN_RESPONSE_BYTES or limits.max_transfer_frame_bytes < MIN_TRANSFER_FRAME_BYTES:
+        raise EIPProtocolError("EIP descriptor advertises undersized carrier framing limits")
+    return EffectiveLimits(limits.max_request_bytes, limits.max_response_bytes, limits.max_transfer_frame_bytes)

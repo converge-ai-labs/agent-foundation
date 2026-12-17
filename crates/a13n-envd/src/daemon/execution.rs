@@ -221,7 +221,7 @@ impl Daemon {
         let ready = &runtime.client.ready;
         if config.sandbox.filesystem() {
             if ready.landlock_abi.is_none_or(|abi| abi < 3) {
-                runtime.close().await;
+                runtime.close(CloseCause::Closed).await;
                 return Err(protocol_error(
                     ErrorType::Unsupported,
                     "Worker did not confirm Landlock enforcement",
@@ -254,7 +254,7 @@ impl Daemon {
             .iter()
             .any(|method| !session.descriptor.available_methods.contains(method))
         {
-            runtime.close().await;
+            runtime.close(CloseCause::Closed).await;
             return Err(protocol_error(
                 ErrorType::Unsupported,
                 "required session method is unavailable",
@@ -298,7 +298,7 @@ pub(super) fn policy_error(error: crate::egress::policy::PolicyError) -> EIPErro
         PolicyError::Conflict => {
             protocol_error(ErrorType::Conflict, "egress revision does not match")
         }
-        PolicyError::Closed => protocol_error(ErrorType::NotInitialized, "egress broker is closed"),
+        PolicyError::Closed => protocol_error(ErrorType::NotReady, "egress broker is closed"),
         _ => protocol_error(ErrorType::InvalidParams, "invalid egress policy"),
     }
 }
@@ -324,7 +324,7 @@ impl Session {
         let environment = if matches!(request.method.as_str(), "process.start" | "shell.exec") {
             remote
                 .environment()
-                .map_err(|_| protocol_error(ErrorType::NotInitialized, "egress broker is closed"))?
+                .map_err(|_| protocol_error(ErrorType::NotReady, "egress broker is closed"))?
         } else {
             Default::default()
         };
@@ -336,9 +336,25 @@ impl Session {
             .request(payload, environment)
             .await
             .map_err(|_| {
-                self.session.close();
-                self.closed.send_replace(true);
-                protocol_error(ErrorType::NotInitialized, "isolated worker disconnected")
+                let mut state = self.session.state();
+                if state.lifecycle != SessionState::Closed {
+                    state.lifecycle = SessionState::NotReady;
+                }
+                if response_read_only(&request.method) {
+                    protocol_error(ErrorType::NotReady, "isolated worker disconnected")
+                } else {
+                    let mut error =
+                        protocol_error(ErrorType::UnknownOutcome, "isolated worker disconnected");
+                    error.data.dispatch_stage = DispatchStage::Unknown;
+                    error.data.retry_hint = RetryHint::ReconcileFirst;
+                    error.data.operation_id = request
+                        .params
+                        .get("context")
+                        .and_then(|v| v.get("operation_id"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                    error
+                }
             })?;
         if !matches!(
             request.method.as_str(),

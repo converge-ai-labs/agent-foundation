@@ -208,7 +208,7 @@ class ShellExecResult(BaseModel):
     receipt: OperationReceipt
 ```
 
-`shell.exec` returns after the initial command is terminal and cleanup has a terminal outcome, unless supervision evidence is lost. It always returns stdout and stderr references. Their bounded previews make small results immediately useful; `output.read` can retrieve complete large output after the call returns.
+`shell.exec` returns after the initial command is terminal and cleanup has a terminal outcome, unless supervision evidence is lost. It always returns stdout and stderr references. Successful results can include a prefix of up to 4 KiB per stream when the descriptor and response budget permit; `output.read` can retrieve complete large output after the call returns.
 
 Timeout and cancellation close stdin, request the backend's strongest cleanup, and continue draining stdout/stderr. A proven timeout or cancellation is represented in `ProcessStatus`; uncertainty remains `unknown_outcome` with the strongest bounded receipt and command evidence.
 
@@ -305,13 +305,13 @@ Stdin writes are serialized with close, bounded, and backpressured. A result rep
 
 `process.signal` accepts only descriptor-advertised semantic actions. Unsupported actions fail before backend control and are never mapped to kill. `process.kill` requests the strongest backend cleanup and waits within the call deadline for the best terminal evidence.
 
-`process.wait(condition="initial_terminal")` waits for a terminal initial-command phase. `tree_cleaned` additionally waits until cleanup is no longer pending. Timeout returns a typed error and does not mutate the process.
+`process.wait(condition="initial_terminal")` waits for a terminal initial-command phase. `tree_cleaned` additionally waits until cleanup is no longer pending. The daemon builds the result once when the condition is satisfied. Timeout or cancellation returns a typed error without mutating the process. Process start, resolution, inspection, wait, and control return output references and counters without previews.
 
 `process.release` is legal only after terminal cleanup. It removes the process handle and detaches its two output objects without deleting them; both references remain readable and separately releasable through `output.release`. Releasing a live or cleanup-pending process is a conflict. Releasing an individual background stream before its process record is removed is also a conflict, so a process snapshot never contains a dangling output reference.
 
 ## Lifetime and Concurrency
 
-A process belongs to exactly one Session. Explicit Session close begins cleanup immediately; carrier loss preserves commands within the Session's existing idle and maximum-lifetime deadlines. Either deadline's expiry invokes the same cleanup path with `termination_reason="session_expired"`; explicit close uses `session_closed`. Resources never move into a new Session.
+A process belongs to exactly one Session. Explicit Session close begins cleanup immediately; carrier loss preserves commands within the Session's existing idle and maximum-lifetime deadlines. Either deadline's expiry invokes the same cleanup path with `termination_reason="session_expired"`; explicit close uses `session_closed`. The first Session close cause wins. A process stopped by that cause reports `cancelled` with no synthetic exit code; an already observed natural terminal outcome is preserved. Resources never move into a new Session.
 
 Terminal records follow explicit release, finite inactivity retention and eligible pressure collection under [Resource Lifetime](09-resource-lifetime-and-reclamation.md). Generic Session keepalive does not retain all completed history. Quiet live commands with a current owner are not collection candidates. Uncertain cleanup remains charged.
 

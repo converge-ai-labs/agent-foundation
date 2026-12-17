@@ -39,6 +39,57 @@ def test_session_transport_exposes_its_effective_request_ceiling():
     assert transport.max_response_bytes == 128 * 1024
     assert transport.streams.limit == 65_536
 
+    # Reapplying the same native ceiling does not consume the relay reserve twice.
+    transport.set_limits(max_request_bytes=65_536, max_response_bytes=128 * 1024, max_transfer_frame_bytes=65_536)
+    assert transport.max_request_bytes == 65_536 - 64
+
+
+@pytest.mark.parametrize("method", ["file.read_text", "process.write_stdin"])
+async def test_final_relay_budget_preserves_read_and_mutation_semantics(method):
+    from a13n_envd_client import ControlFrame
+    from a13n_envd_client.eip import v1 as eip
+    from a13n_service.runs.environments.clients.worker import SessionTransport
+    from a13n_service.settings import ClientEnvironments
+
+    runtime = SimpleNamespace(
+        settings=SimpleNamespace(client_environments=ClientEnvironments()), client_routing=SimpleNamespace(redis=None)
+    )
+    calls = SimpleNamespace(
+        runtime=runtime,
+        target=SimpleNamespace(environment_id="env"),
+        online=SimpleNamespace(epoch="epoch"),
+        # Emulate a native response that exceeds the logical budget after retagging.
+        call=AsyncMock(return_value={"text": "x" * 4096, "accepted_bytes": 512}),
+    )
+    opened = SimpleNamespace(
+        descriptor=SimpleNamespace(session_id="ses", limits=SimpleNamespace(max_transfer_frame_bytes=4 * 2**20))
+    )
+    transport = SessionTransport(calls, opened)
+    await transport._exchange(
+        eip.JsonRpcRequest(
+            jsonrpc="2.0",
+            id=1,
+            method=method,
+            params={"context": {"operation_id": "op-one"}},
+            eip_session="ses",
+            eip_max_response_bytes=4096,
+        )
+    )
+    frame = transport.incoming.get_nowait()
+    assert isinstance(frame, ControlFrame)
+    assert len(frame.payload) <= 4096
+    data = eip.decode_model(frame.payload, eip.JsonRpcErrorResponse).error.data
+    if method == "file.read_text":
+        assert data.error_type is eip.ErrorType.RESPONSE_TOO_LARGE
+        assert data.dispatch_stage is eip.DispatchStage.COMPLETED
+    else:
+        assert data.error_type is eip.ErrorType.UNKNOWN_OUTCOME
+        assert data.dispatch_stage is eip.DispatchStage.UNKNOWN
+        assert data.retry_hint is eip.RetryHint.RECONCILE_FIRST
+        assert data.operation_id == "op-one"
+        assert data.accepted_stdin_bytes == 512
+    assert not transport.closed
+
 
 @pytest.mark.parametrize("retirement", ["takeover", "renewal", "detach"])
 @pytest.mark.parametrize("pending", ["borrower", "transfer"])
@@ -52,8 +103,9 @@ async def test_concurrent_opens_wait_for_previous_native_owner_retirement(
 
     retiring, release = asyncio.Event(), asyncio.Event()
     native = AsyncMock()
-    native.descriptor.working_directory = "/work"
-    native.descriptor.model_dump = Mock(return_value={})
+    native.descriptor = Mock(working_directory="/work", available_methods=())
+    native.descriptor.model_copy.return_value = native.descriptor
+    native.descriptor.model_dump.return_value = {}
     device = SimpleNamespace(descriptor=SimpleNamespace(boundary=SimpleNamespace(egress=EgressMode.INHERIT)))
     device.descriptor.model_dump = Mock(return_value={})
     connection = SimpleNamespace(device=device, attachment=SimpleNamespace(device_id="device"))
@@ -394,7 +446,13 @@ async def test_unconfirmed_transfer_retirement_closes_carrier_before_detach(monk
 
     carrier.close = AsyncMock(side_effect=disconnect)
     carrier.recv = receive
-    limits = EIPLimits.model_construct(max_concurrent_operations=4, max_concurrent_file_transfers=2)
+    limits = EIPLimits.model_construct(
+        max_concurrent_operations=4,
+        max_concurrent_file_transfers=2,
+        max_request_bytes=2**20,
+        max_response_bytes=2**20,
+        max_transfer_frame_bytes=2**20,
+    )
     native_sessions = []
     for identity in ("ses-a", "ses-b"):
         requester = coordinator.session(identity, limits=limits)

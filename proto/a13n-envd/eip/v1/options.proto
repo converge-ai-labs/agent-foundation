@@ -47,6 +47,13 @@ enum TransferDirection {
   TRANSFER_DIRECTION_CLIENT_TO_SERVER = 2;
 }
 
+enum AdmissionClass {
+  ADMISSION_CLASS_ORDINARY = 0 [(eip_enum_value).json_name = "ordinary"];
+  ADMISSION_CLASS_KEEPALIVE = 1 [(eip_enum_value).json_name = "keepalive"];
+  ADMISSION_CLASS_CONTROL = 2 [(eip_enum_value).json_name = "control"];
+  ADMISSION_CLASS_RECONCILE = 3 [(eip_enum_value).json_name = "reconcile"];
+}
+
 message EIPMethodOptions {
   reserved 2, 5;
   reserved "capability", "idempotency_key";
@@ -60,12 +67,14 @@ message EIPMethodOptions {
   TransferAction transfer_action = 9;
   TransferDirection transfer_direction = 10;
   bool device_scoped = 11;
+  AdmissionClass admission = 12;
 }
 
 message EIPMessageOptions {
   bool transparent = 1;
   bool discriminated_union = 2;
-  bool additive_response = 3;
+  reserved 3;
+  reserved "additive_response";
   bool redacted_debug = 4;
 }
 

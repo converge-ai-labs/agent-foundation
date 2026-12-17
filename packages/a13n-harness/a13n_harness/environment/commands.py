@@ -153,7 +153,9 @@ type ProcessPhase = Literal[
     "starting", "running", "exited", "signaled", "timed_out", "cancelled", "failed", "unknown", "missing"
 ]
 type ProcessCleanupOutcome = Literal["pending", "complete", "residual_confined", "failed"]
-type ProcessTerminationReason = Literal["exit", "signal", "timeout", "cancelled", "output_limit", "backend_lost"]
+type ProcessTerminationReason = Literal[
+    "exit", "signal", "timeout", "cancelled", "output_limit", "backend_lost", "session_closed", "session_expired"
+]
 type ProcessSignal = Literal["interrupt", "terminate", "kill"]
 
 

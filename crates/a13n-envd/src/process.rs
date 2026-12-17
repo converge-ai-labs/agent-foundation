@@ -98,6 +98,8 @@ struct ProcessRecord {
 struct RecordState {
     capacity: ResourcePermit,
     last_access: Instant,
+    #[cfg(test)]
+    snapshots: usize,
     status: ProcessStatus,
     stdin_open: bool,
     stdin_bytes: u64,
@@ -315,33 +317,13 @@ impl ExecutionManager {
         let record = Arc::new(ProcessRecord {
             handle: handle.clone(),
             exposed,
-            state: Mutex::new(RecordState {
-                capacity: reservation
+            state: Mutex::new(RecordState::starting(
+                reservation
                     .capacity
                     .take()
                     .expect("start reservation transfers once"),
-                last_access: Instant::now(),
-                status: ProcessStatus {
-                    phase: ProcessPhase::Starting,
-                    termination_reason: None,
-                    exit_code: None,
-                    signal: None,
-                    started_at: None,
-                    ended_at: None,
-                    cleanup: CleanupOutcome::Pending,
-                },
-                stdin_open: false,
-                stdin_bytes: 0,
-                stdin_limit: prepared.stdin_limit,
-                terminal_recorded: false,
-                active_released: false,
-                stdin_ack: 0,
-                stdin_result: (0, false),
-                signal_ack: 0,
-                signal_result: false,
-                output_limit_crossed: false,
-                output_write_failed: false,
-            }),
+                prepared.stdin_limit,
+            )),
             stdout,
             stderr,
             control: Arc::clone(&control),
@@ -603,20 +585,8 @@ impl ExecutionManager {
         deadline: Instant,
     ) -> Result<ProcessInfo, ProcessError> {
         let record = self.record(handle)?;
-        loop {
-            let notified = record.changed.notified();
-            let info = record.info(&self.inner)?;
-            if wait_satisfied(&info.status, condition) {
-                return Ok(info);
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(ProcessError::Timeout);
-            }
-            tokio::time::timeout(remaining, notified)
-                .await
-                .map_err(|_| ProcessError::Timeout)?;
-        }
+        record.wait_for(condition, deadline).await?;
+        record.info(&self.inner)
     }
 
     pub(crate) async fn write_stdin(
@@ -764,20 +734,8 @@ impl ExecutionManager {
         condition: ProcessWaitCondition,
         deadline: Instant,
     ) -> Result<ProcessInfo, ProcessError> {
-        loop {
-            let notified = started.record.changed.notified();
-            let info = started.record.info(&self.inner)?;
-            if wait_satisfied(&info.status, condition) {
-                return Ok(info);
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(ProcessError::Timeout);
-            }
-            tokio::time::timeout(remaining, notified)
-                .await
-                .map_err(|_| ProcessError::Timeout)?;
-        }
+        started.record.wait_for(condition, deadline).await?;
+        started.record.info(&self.inner)
     }
 
     pub(crate) async fn stop_started(
@@ -954,7 +912,7 @@ impl ExecutionManager {
         released
     }
 
-    pub(crate) async fn drain(&self, budget: Duration) -> bool {
+    pub(crate) async fn drain(&self, budget: Duration, reason: StopReason) -> bool {
         let deadline = Instant::now() + budget;
         let records = {
             let mut state = self.state();
@@ -969,9 +927,7 @@ impl ExecutionManager {
                         let mut control = record.control.lock().await;
                         supervisor::write_request(
                             &mut *control,
-                            &SupervisorRequest::Kill {
-                                reason: StopReason::Shutdown,
-                            },
+                            &SupervisorRequest::Kill { reason },
                         )
                         .await
                     })
@@ -1150,6 +1106,11 @@ impl Drop for StartReservation {
 }
 
 impl StartedProcess {
+    pub(crate) fn add_previews(&self, output: &mut ProcessOutput) {
+        output.stdout.preview = self.record.stdout.output.preview();
+        output.stderr.preview = self.record.stderr.output.preview();
+    }
+
     pub(crate) fn info(&self, manager: &ExecutionManager) -> Result<ProcessInfo, ProcessError> {
         self.record.info(&manager.inner)
     }
@@ -1179,10 +1140,61 @@ impl Drop for StartedRecordRelease {
     }
 }
 
+impl RecordState {
+    fn starting(capacity: ResourcePermit, stdin_limit: u64) -> Self {
+        Self {
+            capacity,
+            stdin_limit,
+            last_access: Instant::now(),
+            #[cfg(test)]
+            snapshots: 0,
+            status: ProcessStatus {
+                phase: ProcessPhase::Starting,
+                termination_reason: None,
+                exit_code: None,
+                signal: None,
+                started_at: None,
+                ended_at: None,
+                cleanup: CleanupOutcome::Pending,
+            },
+            stdin_open: false,
+            stdin_bytes: 0,
+            terminal_recorded: false,
+            active_released: false,
+            stdin_ack: 0,
+            stdin_result: (0, false),
+            signal_ack: 0,
+            signal_result: false,
+            output_limit_crossed: false,
+            output_write_failed: false,
+        }
+    }
+}
+
 impl ProcessRecord {
+    async fn wait_for(
+        &self,
+        condition: ProcessWaitCondition,
+        deadline: Instant,
+    ) -> Result<(), ProcessError> {
+        loop {
+            let changed = self.changed.notified();
+            if wait_satisfied(&self.record_state().status, condition) {
+                return Ok(());
+            }
+            tokio::time::timeout_at(deadline.into(), changed)
+                .await
+                .map_err(|_| ProcessError::Timeout)?;
+        }
+    }
+
     fn info(&self, manager: &ExecutionInner) -> Result<ProcessInfo, ProcessError> {
         let mut state = self.record_state();
         state.last_access = Instant::now();
+        #[cfg(test)]
+        {
+            state.snapshots += 1;
+        }
         Ok(ProcessInfo {
             handle: self.handle.clone(),
             device_id: manager.device_id.clone(),
@@ -1547,6 +1559,15 @@ fn apply_terminal_status(
             state.status.termination_reason = Some(TerminationReason::OutputLimit);
             state.status.exit_code = None;
         }
+        Some(StopReason::SessionClosed | StopReason::SessionExpired) => {
+            state.status.phase = ProcessPhase::Cancelled;
+            state.status.termination_reason = Some(match stop_reason {
+                Some(StopReason::SessionExpired) => TerminationReason::SessionExpired,
+                _ => TerminationReason::SessionClosed,
+            });
+            state.status.exit_code = None;
+            state.status.signal = None;
+        }
         Some(StopReason::Kill | StopReason::Shutdown) => {
             state.status.phase = ProcessPhase::Signaled;
             state.status.termination_reason = Some(TerminationReason::Signal);
@@ -1801,6 +1822,99 @@ fn map_path_error(error: PathError) -> ProcessError {
 #[cfg(test)]
 mod tests {
     use super::valid_bare_executable_name;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wait_takes_one_snapshot_after_status_satisfies_condition() {
+        use super::*;
+        use std::{future::Future, task::Poll};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = Config::for_test("wait-snapshot");
+        config.runtime = Some(crate::runtime::RuntimeState::prepare(directory.path()).unwrap());
+        config.command = Some(
+            serde_json::from_value(serde_json::json!({
+                "full_control": false, "base_environment": {},
+                "trusted_executable_roots": [], "shell_profiles": [],
+                "max_arguments": 16, "max_argument_bytes": 4096,
+                "max_environment_entries": 16, "max_environment_bytes": 4096
+            }))
+            .unwrap(),
+        );
+        let ids = ShortIdAllocator::for_generation(1);
+        let quota = crate::retention::RetentionQuota::new(&config).unwrap();
+        let retention = RetentionStore::new(&config, ids.clone(), quota).unwrap();
+        let capacity = crate::capacity::DeviceCapacity::new(&config.limits).processes;
+        let manager = ExecutionManager::new(
+            &config,
+            1,
+            "session-wait".into(),
+            config.default_working_directory.clone(),
+            ids,
+            retention.clone(),
+            capacity.clone(),
+        )
+        .unwrap()
+        .unwrap();
+        let (stdout, stderr) = retention.create_live_pair().await.unwrap();
+        // The child supplies only the stdin pipe; the status transitions drive the wait.
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let handle = ProcessHandle("proc-wait".into());
+        let mut state = RecordState::starting(capacity.reserve().unwrap(), 4096);
+        state.status.phase = ProcessPhase::Running;
+        let record = Arc::new(ProcessRecord {
+            handle: handle.clone(),
+            exposed: true,
+            state: Mutex::new(state),
+            stdout: StreamOutput::new(stdout),
+            stderr: StreamOutput::new(stderr),
+            control: Arc::new(AsyncMutex::new(child.stdin.take().unwrap())),
+            stdin_operation: AsyncMutex::new(()),
+            signal_operation: AsyncMutex::new(()),
+            changed: Notify::new(),
+            manager: Arc::downgrade(&manager.inner),
+        });
+        manager
+            .state()
+            .records
+            .insert(handle.0.clone(), record.clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut waiting =
+            Box::pin(manager.wait(&handle, ProcessWaitCondition::TreeCleaned, deadline));
+        for _ in 0..64 {
+            record.changed.notify_waiters();
+            std::future::poll_fn(|cx| {
+                assert!(waiting.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+        assert_eq!(record.record_state().snapshots, 0);
+        drop(waiting);
+        assert_eq!(record.record_state().status.phase, ProcessPhase::Running);
+
+        let mut waiting =
+            Box::pin(manager.wait(&handle, ProcessWaitCondition::TreeCleaned, deadline));
+        std::future::poll_fn(|cx| {
+            assert!(waiting.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        {
+            let mut state = record.record_state();
+            state.status.phase = ProcessPhase::Exited;
+            state.status.cleanup = CleanupOutcome::Complete;
+        }
+        record.changed.notify_waiters();
+        assert_eq!(waiting.await.unwrap().status.phase, ProcessPhase::Exited);
+        assert_eq!(record.record_state().snapshots, 1);
+        child.wait().await.unwrap();
+    }
 
     #[cfg(windows)]
     #[test]

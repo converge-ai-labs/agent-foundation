@@ -305,13 +305,13 @@ service EnvironmentInteractionProtocol {
     option (eip_method) = { jsonrpc_method: "computer.open_screen_stream" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
   }
   rpc ComputerCloseScreenStream(ComputerCloseScreenStreamParams) returns (ComputerCloseScreenStreamResult) {
-    option (eip_method) = { jsonrpc_method: "computer.close_screen_stream" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
+    option (eip_method) = { jsonrpc_method: "computer.close_screen_stream" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT admission: ADMISSION_CLASS_CONTROL };
   }
   rpc ComputerZoom(ComputerZoomParams) returns (ComputerZoomResult) {
     option (eip_method) = { jsonrpc_method: "computer.zoom" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 2 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
   }
   rpc ComputerCloseObservation(FileReaderCloseParams) returns (FileReaderCloseResult) {
-    option (eip_method) = { jsonrpc_method: "computer.close_observation" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
+    option (eip_method) = { jsonrpc_method: "computer.close_observation" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT admission: ADMISSION_CLASS_CONTROL };
   }
   rpc ComputerClick(ComputerClickParams) returns (ComputerActionResult) {
     option (eip_method) = { jsonrpc_method: "computer.click" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
@@ -354,16 +354,16 @@ service EnvironmentInteractionProtocol {
     option (eip_method) = { jsonrpc_method: "session.open" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION device_scoped: true };
   }
   rpc SessionAttach(SessionAttachParams) returns (SessionOpenResult) {
-    option (eip_method) = { jsonrpc_method: "session.attach" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION };
+    option (eip_method) = { jsonrpc_method: "session.attach" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_CONTROL };
   }
   rpc SessionDetach(SessionDetachParams) returns (SessionDetachResult) {
-    option (eip_method) = { jsonrpc_method: "session.detach" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 4 error_family: ERROR_FAMILY_SESSION };
+    option (eip_method) = { jsonrpc_method: "session.detach" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 4 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_CONTROL };
   }
   rpc SessionKeepalive(SessionKeepaliveParams) returns (SessionKeepaliveResult) {
-    option (eip_method) = { jsonrpc_method: "session.keepalive" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION };
+    option (eip_method) = { jsonrpc_method: "session.keepalive" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_KEEPALIVE };
   }
   rpc EnvironmentReadiness(EnvironmentReadinessParams) returns (EnvironmentReadinessResult) {
-    option (eip_method) = { jsonrpc_method: "environment.readiness" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON };
+    option (eip_method) = { jsonrpc_method: "environment.readiness" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON admission: ADMISSION_CLASS_RECONCILE };
   }
   rpc EnvironmentDescribe(EnvironmentDescribeParams) returns (EnvironmentDescribeResult) {
     option (eip_method) = { jsonrpc_method: "environment.describe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON };
@@ -381,7 +381,7 @@ service EnvironmentInteractionProtocol {
     option (eip_method) = { jsonrpc_method: "file.open_reader" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
   }
   rpc FileCloseReader(FileReaderCloseParams) returns (FileReaderCloseResult) {
-    option (eip_method) = { jsonrpc_method: "file.close_reader" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
+    option (eip_method) = { jsonrpc_method: "file.close_reader" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT admission: ADMISSION_CLASS_CONTROL };
   }
   rpc FileList(FileListParams) returns (FileListResult) {
     option (eip_method) = { jsonrpc_method: "file.list" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
@@ -405,7 +405,7 @@ service EnvironmentInteractionProtocol {
     option (eip_method) = { jsonrpc_method: "file.commit_writer" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_COMMIT transfer_direction: TRANSFER_DIRECTION_CLIENT_TO_SERVER };
   }
   rpc FileAbortWriter(FileWriterAbortParams) returns (FileWriterAbortResult) {
-    option (eip_method) = { jsonrpc_method: "file.abort_writer" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_ABORT transfer_direction: TRANSFER_DIRECTION_CLIENT_TO_SERVER };
+    option (eip_method) = { jsonrpc_method: "file.abort_writer" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_ABORT transfer_direction: TRANSFER_DIRECTION_CLIENT_TO_SERVER admission: ADMISSION_CLASS_CONTROL };
   }
   rpc FileMkdir(FileMkdirParams) returns (FileMkdirResult) {
     option (eip_method) = { jsonrpc_method: "file.mkdir" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
@@ -429,10 +429,10 @@ service EnvironmentInteractionProtocol {
     option (eip_method) = { jsonrpc_method: "process.start" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
   }
   rpc ProcessResolveStart(ProcessResolveStartParams) returns (ProcessStartResult) {
-    option (eip_method) = { jsonrpc_method: "process.resolve_start" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 4 error_family: ERROR_FAMILY_PROCESS };
+    option (eip_method) = { jsonrpc_method: "process.resolve_start" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 4 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_RECONCILE };
   }
   rpc ProcessInspect(ProcessInspectParams) returns (ProcessInspectResult) {
-    option (eip_method) = { jsonrpc_method: "process.inspect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
+    option (eip_method) = { jsonrpc_method: "process.inspect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_RECONCILE };
   }
   rpc ProcessWriteStdin(ProcessWriteStdinParams) returns (ProcessWriteStdinResult) {
     option (eip_method) = { jsonrpc_method: "process.write_stdin" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
@@ -447,10 +447,10 @@ service EnvironmentInteractionProtocol {
     option (eip_method) = { jsonrpc_method: "process.wait" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
   }
   rpc ProcessKill(ProcessKillParams) returns (ProcessKillResult) {
-    option (eip_method) = { jsonrpc_method: "process.kill" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
+    option (eip_method) = { jsonrpc_method: "process.kill" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_CONTROL };
   }
   rpc ProcessRelease(ProcessReleaseParams) returns (ProcessReleaseResult) {
-    option (eip_method) = { jsonrpc_method: "process.release" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
+    option (eip_method) = { jsonrpc_method: "process.release" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_CONTROL };
   }
   rpc PortInspect(PortInspectParams) returns (PortInspectResult) {
     option (eip_method) = { jsonrpc_method: "port.inspect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
@@ -459,21 +459,21 @@ service EnvironmentInteractionProtocol {
     option (eip_method) = { jsonrpc_method: "port.wait" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc OutputRead(OutputReadParams) returns (OutputReadResult) {
-    option (eip_method) = { jsonrpc_method: "output.read" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_OUTPUT };
+    option (eip_method) = { jsonrpc_method: "output.read" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_OUTPUT admission: ADMISSION_CLASS_RECONCILE };
   }
   rpc OutputRelease(OutputReleaseParams) returns (OutputReleaseResult) {
-    option (eip_method) = { jsonrpc_method: "output.release" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_OUTPUT };
+    option (eip_method) = { jsonrpc_method: "output.release" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_OUTPUT admission: ADMISSION_CLASS_CONTROL };
   }
   rpc OperationCancel(OperationCancelParams) returns (OperationCancelResult) {
-    option (eip_method) = { jsonrpc_method: "operation.cancel" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON };
+    option (eip_method) = { jsonrpc_method: "operation.cancel" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON admission: ADMISSION_CLASS_CONTROL };
   }
   rpc ReceiptGet(ReceiptGetParams) returns (ReceiptGetResult) {
-    option (eip_method) = { jsonrpc_method: "receipt.get" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON };
+    option (eip_method) = { jsonrpc_method: "receipt.get" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON admission: ADMISSION_CLASS_RECONCILE };
   }
   rpc EgressUpdate(EgressUpdateParams) returns (EgressUpdateResult) {
     option (eip_method) = { jsonrpc_method: "egress.update" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION };
   }
   rpc SessionClose(SessionCloseParams) returns (SessionCloseResult) {
-    option (eip_method) = { jsonrpc_method: "session.close" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION };
+    option (eip_method) = { jsonrpc_method: "session.close" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_CONTROL };
   }
 }

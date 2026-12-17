@@ -5551,7 +5551,6 @@
         "type": "string"
       },
       "CgroupMetrics": {
-        "additionalProperties": false,
         "properties": {
           "cpu_max": {
             "anyOf": [
@@ -6679,7 +6678,6 @@
         "type": "object"
       },
       "ConnectionMetrics": {
-        "additionalProperties": false,
         "properties": {
           "tcp_states": {
             "additionalProperties": {
@@ -7818,7 +7816,6 @@
         ]
       },
       "CpuTimeSeconds": {
-        "additionalProperties": false,
         "properties": {
           "idle": {
             "anyOf": [
@@ -8349,7 +8346,6 @@
         "type": "object"
       },
       "DaemonMetrics": {
-        "additionalProperties": false,
         "properties": {
           "connections": {
             "maximum": 18446744073709551615,
@@ -10027,7 +10023,6 @@
         "type": "object"
       },
       "DiskIoMetrics": {
-        "additionalProperties": false,
         "properties": {
           "busy_time_ms": {
             "anyOf": [
@@ -10159,7 +10154,6 @@
         "type": "object"
       },
       "DiskMetrics": {
-        "additionalProperties": false,
         "properties": {
           "devices": {
             "additionalProperties": {
@@ -13025,7 +13019,6 @@
         "type": "object"
       },
       "FilesystemInventory": {
-        "additionalProperties": false,
         "properties": {
           "filesystems": {
             "additionalProperties": {
@@ -13047,7 +13040,6 @@
         "type": "object"
       },
       "FilesystemMetrics": {
-        "additionalProperties": false,
         "properties": {
           "available_bytes": {
             "maximum": 18446744073709551615,
@@ -13116,7 +13108,6 @@
         "type": "object"
       },
       "FilesystemObservation": {
-        "additionalProperties": false,
         "properties": {
           "metrics": {
             "anyOf": [
@@ -15527,7 +15518,6 @@
         "type": "string"
       },
       "LimitedCpuLimit": {
-        "additionalProperties": false,
         "properties": {
           "kind": {
             "const": "limited",
@@ -15556,7 +15546,6 @@
         "type": "object"
       },
       "LimitedMemoryLimit": {
-        "additionalProperties": false,
         "properties": {
           "bytes": {
             "maximum": 18446744073709551615,
@@ -17131,7 +17120,6 @@
         "type": "object"
       },
       "MemoryEvents": {
-        "additionalProperties": false,
         "properties": {
           "high": {
             "anyOf": [
@@ -18745,7 +18733,6 @@
         "type": "object"
       },
       "MetricsSample": {
-        "additionalProperties": false,
         "properties": {
           "cgroup_v2": {
             "anyOf": [
@@ -20326,7 +20313,6 @@
         "type": "object"
       },
       "NetworkInterfaceMetrics": {
-        "additionalProperties": false,
         "properties": {
           "identity": {
             "maxLength": 128,
@@ -20445,7 +20431,6 @@
         "type": "object"
       },
       "NetworkMetrics": {
-        "additionalProperties": false,
         "properties": {
           "interfaces": {
             "additionalProperties": {
@@ -22779,7 +22764,6 @@
         "type": "string"
       },
       "Pressure": {
-        "additionalProperties": false,
         "properties": {
           "full": {
             "anyOf": [
@@ -22806,7 +22790,6 @@
         "type": "object"
       },
       "PressureLevel": {
-        "additionalProperties": false,
         "properties": {
           "avg10_percent": {
             "maximum": 100.0,
@@ -22843,7 +22826,6 @@
         "type": "object"
       },
       "Pressures": {
-        "additionalProperties": false,
         "properties": {
           "cpu": {
             "anyOf": [
@@ -31379,7 +31361,6 @@
         "type": "object"
       },
       "SystemInfo": {
-        "additionalProperties": false,
         "properties": {
           "architecture": {
             "anyOf": [
@@ -31440,7 +31421,6 @@
         "type": "object"
       },
       "SystemMetrics": {
-        "additionalProperties": false,
         "properties": {
           "commit_limit_bytes": {
             "anyOf": [
@@ -34094,7 +34074,6 @@
         "type": "object"
       },
       "UnlimitedCpuLimit": {
-        "additionalProperties": false,
         "properties": {
           "kind": {
             "const": "unlimited",
@@ -34109,7 +34088,6 @@
         "type": "object"
       },
       "UnlimitedMemoryLimit": {
-        "additionalProperties": false,
         "properties": {
           "kind": {
             "const": "unlimited",

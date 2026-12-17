@@ -63,6 +63,7 @@ class _ProcessRecord:
     release_receipt: EnvironmentOperationReceipt | None = None
     cleanup_owned: bool = False
     kill_completed: bool = False
+    terminal_snapshot: ProcessInfo | None = None
     release_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -166,6 +167,10 @@ class _ProcessConversions:
             output=ProcessOutputSnapshot(stdout=stdout, stderr=stderr),
         )
         record = self._records[token]
+        if process.status.phase not in {eip.ProcessPhase.STARTING, eip.ProcessPhase.RUNNING} and (
+            process.output.stdout.producer_complete and process.output.stderr.producer_complete
+        ):
+            record.terminal_snapshot = info
         for raw, _capture in (
             (process.output.stdout.reference, stdout),
             (process.output.stderr.reference, stderr),
@@ -342,7 +347,7 @@ class EIPShellOperations:
         except EIPMethodError as error:
             await self._conversions.adopt_command_failure(error, request.output_policy)
             raise_converted(error)
-        except BaseException as error:
+        except Exception as error:
             raise_converted(error)
         receipt = self._conversions.receipt(result.receipt)
         raw_outputs = (result.output.stdout, result.output.stderr)
@@ -408,7 +413,7 @@ class EIPProcessOperations:
         except EIPMethodError as error:
             await self._conversions.adopt_command_failure(error, request.output_policy)
             raise_converted(error)
-        except BaseException as error:
+        except Exception as error:
             raise_converted(error)
         receipt = self._conversions.receipt(result.receipt)
         try:
@@ -492,25 +497,24 @@ class EIPProcessOperations:
         policy: EnvironmentOutputPolicy,
     ) -> ProcessReadOutputResult:
         _, record = self._conversions.resolve(handle)
-        result = await invoke(
-            session_client(self._conversions._session).process_inspect(
-                eip.ProcessInspectParams(context=new_context(), handle=record.handle)
-            )
-        )
-        process = self._conversions.convert_process(result.process, record.output_policy)
+        process = record.terminal_snapshot
+        if process is None:
+            process = await self.inspect(handle)
         assert process.output is not None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait_seconds
         stdout = await self._read_stream(
             process.output.stdout,
             cursor=stdout_cursor,
             start_offset=stdout_start_offset,
-            wait_seconds=wait_seconds,
+            wait_seconds=max(0, deadline - loop.time()),
             policy=policy,
         )
         stderr = await self._read_stream(
             process.output.stderr,
             cursor=stderr_cursor,
             start_offset=stderr_start_offset,
-            wait_seconds=wait_seconds,
+            wait_seconds=max(0, deadline - loop.time()),
             policy=policy,
         )
         return ProcessReadOutputResult(process=process, stdout=stdout, stderr=stderr)

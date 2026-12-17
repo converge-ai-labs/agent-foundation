@@ -150,7 +150,7 @@ async def test_large_text_writes_select_streaming_before_dispatch(monkeypatch, u
         descriptor = eip.SessionDescriptor.model_construct(
             limits=limits, available_methods=methods, working_directory="/"
         )
-        session = EIPSession(device, Mock(), descriptor)
+        session = EIPSession(device, Mock(effective_limits=coordinator.effective_limits), descriptor)
         assert session.max_request_bytes == 65_536
         files = EIPFileOperator(session=session, environment_id="env", execution_id="workspace", generation="1")
         no_inline = carrier.send

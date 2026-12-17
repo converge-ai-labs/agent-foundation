@@ -52,6 +52,9 @@ BOUNDARY = ExecutionBoundary.model_validate(
 
 
 class FakeTransport:
+    max_response_bytes = 2**20
+    max_transfer_frame_bytes = 2**20
+
     def __init__(self) -> None:
         self.sent: asyncio.Queue[EIPTransportFrame] = asyncio.Queue()
         self.responses: asyncio.Queue[EIPTransportFrame | BaseException] = asyncio.Queue()
@@ -94,7 +97,7 @@ def limits() -> EIPLimits:
         max_operation_duration_ms=1000,
         max_output_preview_bytes=128,
         max_output_bytes_per_stream=1024,
-        max_transfer_frame_bytes=1024,
+        max_transfer_frame_bytes=128 * 1024,
         max_concurrent_file_transfers=2,
         max_file_transfer_bytes=4096,
         max_file_bytes=4096,
@@ -433,6 +436,9 @@ def test_independent_scopes_and_out_of_order_replies():
 
 @pytest.mark.parametrize("cancel", [True, False])
 def test_abandoned_request_keeps_admission_until_late_reply_without_harming_sibling(cancel: bool):
+    from a13n_envd_client.eip.v1 import EnvironmentDescribeParams
+    from a13n_envd_client.eip.v1.methods import ENVIRONMENT_DESCRIBE
+
     async def scenario():
         transport = FakeTransport()
         device = RequestCoordinator(transport, request_timeout=0.015)
@@ -446,7 +452,10 @@ def test_abandoned_request_keeps_admission_until_late_reply_without_harming_sibl
             await abandoned
         for index in range(3):
             with pytest.raises(EIPRequestTimeoutError) as caught:
-                await a.request(ENVIRONMENT_READINESS, params(f"blocked-{index}", timeout_ms=1))
+                await a.request(
+                    ENVIRONMENT_DESCRIBE,
+                    EnvironmentDescribeParams(context=params(f"blocked-{index}", timeout_ms=1).context),
+                )
             assert not caught.value.dispatched
         assert len(device._pending) == 1 and a._admission.active == 1
         sibling = asyncio.create_task(b.request(ENVIRONMENT_READINESS, params()))

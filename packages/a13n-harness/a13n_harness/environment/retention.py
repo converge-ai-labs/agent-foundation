@@ -188,29 +188,40 @@ async def materialize_capture(
     """Resolve an operation's own retained output into its bounded inline result."""
     if capture.reference is None:
         return capture
-    data = capture.inline or b""
-    complete = False
+    data = bytearray()
+    preview = capture.inline or (
+        capture.preview[0].data if capture.preview and capture.preview[0].start_offset == 0 else b""
+    )
     try:
-        page = await outputs.read(
-            capture.reference,
-            start_offset=0,
-            policy=policy.model_copy(update={"max_inline_bytes": policy.max_output_bytes, "overflow": "truncate"}),
-        )
-        data = b"".join(chunk.data for chunk in page.chunks)
-        complete = capture.content_complete and len(data) == capture.captured_bytes
+        if capture.producer_complete and len(preview) == capture.captured_bytes:
+            data.extend(preview[: policy.max_output_bytes])
+        else:
+            page_policy = policy.model_copy(
+                update={"max_inline_bytes": policy.max_output_bytes, "overflow": "truncate"}
+            )
+            while len(data) < policy.max_output_bytes:
+                page = await outputs.read(capture.reference, start_offset=len(data), policy=page_policy)
+                if not page.chunks:
+                    break
+                for chunk in page.chunks:
+                    data.extend(chunk.data[: policy.max_output_bytes - len(data)])
+                if page.capture.producer_complete and len(data) >= page.capture.available_end:
+                    break
     except Exception:
         # Preserve the known execution outcome; never turn a read failure into a retryable command.
-        pass
+        if not data:
+            data.extend(preview[: policy.max_output_bytes])
     finally:
         try:
             await outputs.release(reference=capture.reference)
         except Exception:
             # Provider scope cleanup owns retrying unreleased native resources.
             pass
+    complete = capture.content_complete and len(data) == capture.captured_bytes
     return capture.model_copy(
         update={
             "kind": "inline" if data else "empty",
-            "inline": data,
+            "inline": bytes(data),
             "preview": (),
             "reference": None,
             "cursor": None,

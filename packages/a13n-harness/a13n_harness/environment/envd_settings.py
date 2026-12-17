@@ -85,7 +85,7 @@ class EnvdLimits(_Overrides):
     max_sessions: int = budget(128, "capacity", "count")
     max_file_bytes: int = budget(8 * 1024 * 1024 * 1024, "sizes", "bytes")
     max_request_bytes: int = budget(16 * 1024 * 1024, "protocol", "bytes")
-    max_response_bytes: int = budget(16 * 1024 * 1024, "protocol", "bytes")
+    max_response_bytes: int = budget(16 * 1024 * 1024, "protocol", "bytes", minimum=4096)
     max_concurrent_operations: int = budget(128, "capacity", "count")
     max_processes: int = budget(128, "capacity", "count")
     max_operation_duration_ms: int = budget(24 * 60 * 60 * 1000, "deadlines", "milliseconds")
@@ -96,7 +96,7 @@ class EnvdLimits(_Overrides):
     max_operation_records: int = budget(16_384, "capacity", "count")
     operation_record_ttl_ms: int = budget(24 * 60 * 60 * 1000, "retention", "milliseconds")
     max_process_records: int = budget(1024, "capacity", "count")
-    max_transfer_frame_bytes: int = budget(4 * 1024 * 1024, "protocol", "bytes", minimum=26)
+    max_transfer_frame_bytes: int = budget(4 * 1024 * 1024, "protocol", "bytes", minimum=128 * 1024)
     max_concurrent_file_transfers: int = budget(32, "capacity", "count")
     max_file_transfer_records: int = budget(512, "capacity", "count")
     file_transfer_record_ttl_ms: int = budget(24 * 60 * 60 * 1000, "retention", "milliseconds")
@@ -120,14 +120,6 @@ class EnvdLimits(_Overrides):
             raise ValueError("max_file_transfer_records must cover max_concurrent_file_transfers")
         if effective["max_output_preview_bytes"] > effective["max_output_bytes_per_stream"]:
             raise ValueError("max_output_preview_bytes must not exceed max_output_bytes_per_stream")
-        # Command errors can repeat stdout and stderr previews inside process evidence.
-        raw_preview_bytes = effective["max_output_preview_bytes"]
-        preview_bytes = raw_preview_bytes + (raw_preview_bytes + 2) // 3
-        preview_field_bytes = len(b',"preview":{"encoding":"base64","data":""}')
-        if effective["max_response_bytes"] < 4096 + 4 * (preview_bytes + preview_field_bytes) + 4:
-            raise ValueError(
-                "max_response_bytes must hold the response envelope, four encoded output previews, and a minimal output page"
-            )
         if effective["max_spool_bytes"] < 2 * effective["max_output_bytes_per_stream"]:
             raise ValueError("max_spool_bytes must hold both output streams")
         return self

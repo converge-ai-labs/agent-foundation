@@ -2,7 +2,7 @@
 
 ## Design Position
 
-`a13n-envd` continuously drains command stdout and stderr into separate append-only files in its generation-private spool. Every `shell.exec` result and every background process exposes both streams through opaque references and explicit byte offsets. A bounded prefix preview is returned for convenience, but it is never the retention authority.
+`a13n-envd` continuously drains command stdout and stderr into separate append-only files in its generation-private spool. Every `shell.exec` result and every background process exposes both streams through opaque references and explicit byte offsets. Only a successful `shell.exec` can include an optional prefix preview. References and raw byte counters are the retention authority.
 
 This design follows normal logging and recording programs rather than terminal scrollback. Kernel pipes and PTYs are bounded flow-control queues: unread writers eventually block, and bytes disappear from the kernel once read. A terminal emulator drains a PTY into a screen and usually a bounded user-space scrollback buffer, which is rendered terminal state rather than an exact stdout/stderr archive. Envd instead behaves like a log collector: it drains the command's separate stdout/stderr pipes promptly and appends their raw bytes to disk. It performs no terminal emulation, control-sequence interpretation, or rendered-screen history.
 
@@ -33,7 +33,7 @@ class OutputInfo(BaseModel):
     content_complete: bool
     produced_bytes: int
     retained_bytes: int
-    preview: EncodedBytes
+    preview: EncodedBytes | None = None
 
 
 class OutputReadParams(BaseModel):
@@ -41,6 +41,7 @@ class OutputReadParams(BaseModel):
     reference: OutputReference
     start_offset: int
     wait_ms: int = 0
+    max_bytes: int = 65_536
 
 
 class OutputReadResult(BaseModel):
@@ -60,7 +61,7 @@ class OutputReleaseResult(BaseModel):
     receipt: OperationReceipt
 ```
 
-Counts refer to raw bytes before base64 and JSON framing. `preview` is the stream prefix up to the descriptor's finite preview limit. It can equal the complete stream when small, but clients use `content_complete` and `producer_complete`, not preview length, to determine completeness.
+Counts refer to raw bytes before base64 and JSON framing. `preview`, when present, is the stream prefix capped by the descriptor, the response budget, and 4 KiB. It can equal the complete stream when small, but clients use `content_complete` and `producer_complete`, not preview length, to determine completeness.
 
 `produced_bytes` counts bytes envd observed from the stream. `retained_bytes` is the append-only readable length. `content_complete=true` means every observed byte is retained; `producer_complete=true` means no more bytes can arrive. A normally completed command whose stdout and stderr each stayed within the per-stream ceiling has both flags true for both streams and `produced_bytes == retained_bytes`.
 
@@ -78,7 +79,7 @@ This is a logical capacity guarantee, not a promise that the filesystem cannot f
 
 After start, stdout and stderr are drained concurrently. Raw bytes append to their respective private spool files, while only each bounded prefix preview and small bookkeeping remain in memory. Normal pipe backpressure therefore depends on drain throughput rather than on a large in-memory result buffer.
 
-`SessionDescriptor.limits.max_output_bytes_per_stream` is the maximum bytes retained independently for stdout and stderr. `max_output_preview_bytes` bounds each returned preview. A finite daemon-wide spool disk ceiling bounds aggregate retained data across commands. If either stream ceiling is crossed, envd:
+`SessionDescriptor.limits.max_output_bytes_per_stream` is the maximum bytes retained independently for stdout and stderr. `max_output_preview_bytes` reduces the 4 KiB ceiling for each returned preview. A finite daemon-wide spool disk ceiling bounds aggregate retained data across commands. If either stream ceiling is crossed, envd:
 
 1. preserves the retained prefixes already written;
 2. requests strongest command-tree termination;
@@ -91,7 +92,7 @@ A spool write failure after payload start follows the same safe drain and cleanu
 
 ## Reads
 
-`output.read` returns at most one contiguous response-bounded page beginning exactly at `start_offset`. The encoded preview and response envelope count toward the same response limit as page data. `next_offset` equals `start_offset + len(data)` in raw bytes. A sequential reader starts at zero and supplies a fresh operation ID for each later page.
+`output.read` returns at most one contiguous response-bounded page beginning exactly at `start_offset`. The page omits `preview`. Raw data is limited by `max_bytes` (1 through 1,048,576), remaining retained bytes, and the available encoded envelope budget. A short page alone does not signal EOF; EOF requires producer completion and `next_offset == retained_bytes`. `next_offset` equals `start_offset + len(data)` in raw bytes. A sequential reader starts at zero and supplies a fresh operation ID for each later page.
 
 - If `start_offset < retained_bytes`, the response returns available bytes up to the response ceiling.
 - If `start_offset == retained_bytes`, the response is empty unless bounded `wait_ms` observes more bytes first.
@@ -123,7 +124,7 @@ No output reference survives daemon restart, becomes Harness continuation state,
 
 Spool files live in daemon-owned runtime storage, not user workspace data. Native permissions and the Host's outer deployment boundary govern access. File operations or arbitrary same-account code can access paths allowed by that boundary; envd promises no protected-path subtraction.
 
-References reveal no path or storage key and grant no authority by possession. Each read and release repeats session trust, generation, kind, method availability, and lifecycle checks. Output content never enters normal logs, metrics, traces, or receipts. A terminal command error emitted after ownership commit can carry only the same bounded prefix previews and opaque references allowed in a successful command result; complete output remains solely in the spool.
+References reveal no path or storage key and grant no authority by possession. Each read and release repeats session trust, generation, kind, method availability, and lifecycle checks. Output content never enters normal logs, metrics, traces, or receipts. A terminal command error emitted after ownership commit can carry opaque output references and status without previews. Complete output remains in the spool.
 
 At-rest encryption is provider storage policy. Envd does not add a second storage adapter or encryption abstraction to EIP.
 

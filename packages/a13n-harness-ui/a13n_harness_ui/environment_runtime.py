@@ -39,7 +39,7 @@ from a13n_harness.environment.models import (
     EnvironmentState,
 )
 from a13n_harness.environment.providers import BoundEnvironment, EnvironmentRuntime
-from a13n_harness.environment.session_recovery import EnvdSessionBorrower, EnvdSessionState
+from a13n_harness.environment.session_recovery import EnvdSessionBorrower, SessionRecoveryRecord
 from a13n_harness.providers.environment.definition import EnvironmentProviderDefinition
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
 from a13n_harness.providers.environment.local_envd.configuration import (
@@ -1049,7 +1049,7 @@ class EnvironmentRunService:
     async def _retirement_device(
         self,
         target: SessionTarget,
-        previous: EnvdSessionState,
+        previous: SessionRecoveryRecord,
     ) -> EIPDeviceConnection | None:
         if isinstance(target, DeviceResource):
             if self._devices is None:

@@ -522,7 +522,7 @@ async def test_http_checkpoint_attaches_live_session_or_opens_after_close(binary
         first = http_runtime(endpoint)
         device = await first.acquire_device(expected_device_id=NATIVE_ID)
         original = await device.open_session()
-        saved = EnvdSessionState(
+        saved = EnvdSessionState.from_descriptor(
             target=endpoint,
             descriptor=original.descriptor,
             configuration_digest=configuration_digest(SessionConfiguration()),
@@ -538,7 +538,8 @@ async def test_http_checkpoint_attaches_live_session_or_opens_after_close(binary
             session = binding.session
             assert (session.session_id == original.session_id) is not closed
             assert (await session.readiness()).ready
-            assert recovery.state is not None and recovery.state.descriptor == session.descriptor
+            assert recovery.state is not None
+            recovery.state.descriptor.require_same_or_narrower(session.descriptor)
             descriptor = session.descriptor
         assert recovery.state is not None
         verifier = await http_runtime(endpoint).acquire_device(expected_device_id=NATIVE_ID)
@@ -557,7 +558,7 @@ async def test_http_recovery_late_close_fails_without_reopening_or_replaying(bin
         device = await http_runtime(endpoint).acquire_device(expected_device_id=NATIVE_ID)
         original = await device.open_session()
         recovery = EnvdSessionRecovery(
-            EnvdSessionState(
+            EnvdSessionState.from_descriptor(
                 target=endpoint,
                 descriptor=original.descriptor,
                 configuration_digest=configuration_digest(SessionConfiguration()),
@@ -579,7 +580,8 @@ async def test_http_recovery_late_close_fails_without_reopening_or_replaying(bin
         assert recovery.state is not None
 
 
-async def test_http_recovery_after_daemon_restart_opens_new_generation(binary, tmp_path, http_runtime):
+async def test_http_recovery_does_not_retire_a_different_generation(binary, tmp_path, http_runtime):
+    from a13n_envd_client import EIPSessionStateError
     from a13n_harness.environment.session_recovery import EnvdSessionRecovery, EnvdSessionState
 
     address = f"127.0.0.1:{free_port()}"
@@ -590,7 +592,7 @@ async def test_http_recovery_after_daemon_restart_opens_new_generation(binary, t
     async with daemon(binary, first_root, "http", address):
         device = await http_runtime(endpoint).acquire_device(expected_device_id=NATIVE_ID)
         original = await device.open_session()
-        saved = EnvdSessionState(
+        saved = EnvdSessionState.from_descriptor(
             target=endpoint,
             descriptor=original.descriptor,
             configuration_digest=configuration_digest(SessionConfiguration()),
@@ -598,13 +600,12 @@ async def test_http_recovery_after_daemon_restart_opens_new_generation(binary, t
     async with daemon(binary, second_root, "http", address):
         recovery = EnvdSessionRecovery(saved)
         restored = http_runtime(endpoint)
-        async with restored.open_session(
-            expected_device_id=NATIVE_ID, required_methods=frozenset(), session_recovery=recovery
-        ) as binding:
-            session = binding.session
-            assert session.descriptor.generation != saved.descriptor.generation
-            assert session.session_id != saved.descriptor.session_id
-            assert (await session.readiness()).ready
+        with pytest.raises(EIPSessionStateError, match="another target or Device generation"):
+            async with restored.open_session(
+                expected_device_id=NATIVE_ID, required_methods=frozenset(), session_recovery=recovery
+            ):
+                pytest.fail("Another generation cannot confirm loss")
+        assert recovery.state == saved
 
 
 @pytest.mark.parametrize("failure", ["transport", "protocol"])
@@ -622,7 +623,7 @@ async def test_http_recovery_does_not_open_fresh_session_after_uncertain_attach(
         device = await http_runtime(endpoint).acquire_device(expected_device_id=NATIVE_ID)
         original = await device.open_session()
         recovery = EnvdSessionRecovery(
-            EnvdSessionState(
+            EnvdSessionState.from_descriptor(
                 target=endpoint,
                 descriptor=original.descriptor,
                 configuration_digest=configuration_digest(SessionConfiguration()),
@@ -653,7 +654,7 @@ async def test_http_recovery_uses_current_credentials(binary, tmp_path, http_run
         device = await http_runtime(endpoint).acquire_device(expected_device_id=NATIVE_ID)
         original = await device.open_session()
         recovery = EnvdSessionRecovery(
-            EnvdSessionState(
+            EnvdSessionState.from_descriptor(
                 target=endpoint,
                 descriptor=original.descriptor,
                 configuration_digest=configuration_digest(SessionConfiguration()),
@@ -685,7 +686,7 @@ async def test_reverse_websocket_recovers_session_after_carrier_reconnect(binary
                 socket = await asyncio.wait_for(sockets.get(), 5)
                 original_device = await hub.acquire_device(expected_device_id=NATIVE_ID)
                 original = await original_device.open_session()
-                saved = EnvdSessionState(
+                saved = EnvdSessionState.from_descriptor(
                     target=NATIVE_ID,
                     descriptor=original.descriptor,
                     configuration_digest=configuration_digest(SessionConfiguration()),
@@ -736,7 +737,7 @@ async def test_session_recovery_checks_current_binding_before_attach(
     endpoint = f"http://{address}"
     async with daemon(binary, tmp_path, "http", address):
         original = await (await http_runtime(endpoint).acquire_device(expected_device_id=NATIVE_ID)).open_session()
-        saved = EnvdSessionState(
+        saved = EnvdSessionState.from_descriptor(
             target=endpoint,
             descriptor=original.descriptor,
             configuration_digest=configuration_digest(SessionConfiguration()),
@@ -754,7 +755,7 @@ async def test_session_recovery_checks_current_binding_before_attach(
         else:
             changes = {
                 "device": {"device_id": "another-device"},
-                "generation": {"generation": "another-generation"},
+                "generation": {"generation": original.descriptor.generation + 1},
                 "methods": {
                     "available_methods": tuple(
                         method for method in original.descriptor.available_methods if method != "file.read_text"
@@ -762,7 +763,11 @@ async def test_session_recovery_checks_current_binding_before_attach(
                 },
                 "boundary": {"boundary": original.descriptor.boundary.model_copy(update={"policy_digest": "0" * 64})},
             }
-            saved = saved.model_copy(update={"descriptor": original.descriptor.model_copy(update=changes[changed])})
+            saved = EnvdSessionState.from_descriptor(
+                target=saved.target,
+                configuration_digest=saved.configuration_digest,
+                descriptor=original.descriptor.model_copy(update=changes[changed]),
+            )
         recovery = EnvdSessionRecovery(saved)
         runtime = http_runtime(endpoint)
         device = await runtime.acquire_device(expected_device_id=NATIVE_ID)
@@ -780,20 +785,17 @@ async def test_session_recovery_checks_current_binding_before_attach(
             opened.assert_not_awaited()
             attach.assert_not_awaited()
         elif changed in {"boundary", "methods"}:
-            from a13n_envd_client import EIPProtocolError
-
             await original.detach()
-            message = "boundary changed" if changed == "boundary" else "available methods widened"
-            with pytest.raises(EIPProtocolError, match=message):
+            with pytest.raises(EIPSessionStateError, match="immutable identity or widened"):
                 async with scope:
                     pytest.fail("Changed Session facts must fail exact attachment")
             opened.assert_not_awaited()
             attach.assert_awaited_once()
         else:
-            async with scope as binding:
-                session = binding.session
-                assert session.session_id != original.session_id
-            opened.assert_awaited_once()
+            with pytest.raises(EIPSessionStateError, match="another target or Device generation"):
+                async with scope:
+                    pytest.fail("An incompatible binding must not open a Session")
+            opened.assert_not_awaited()
             attach.assert_not_awaited()
         assert recovery.state is not None
         if changed not in {"boundary", "methods"}:
@@ -812,7 +814,7 @@ async def test_session_recovery_busy_takeover_never_opens_a_duplicate(binary, tm
     async with daemon(binary, tmp_path, "http", address):
         original = await (await http_runtime(endpoint).acquire_device(expected_device_id=NATIVE_ID)).open_session()
         recovery = EnvdSessionRecovery(
-            EnvdSessionState(
+            EnvdSessionState.from_descriptor(
                 target=endpoint,
                 descriptor=original.descriptor,
                 configuration_digest=configuration_digest(SessionConfiguration()),
@@ -903,7 +905,9 @@ async def test_managed_defaults_reach_real_envd_commands_and_children(
                     started = await processes.start(request)
                     info = await processes.wait(started.process.handle, condition="tree_cleaned", timeout_seconds=5)
                     assert info.status.exit_code == 0
-                    assert json.loads(info.output.stdout.inline) == [expected, expected]
+                    assert info.output.stdout.inline is None
+                    output = await processes.read_output(started.process.handle, policy=request.output_policy)
+                    assert json.loads(b"".join(chunk.data for chunk in output.stdout.chunks)) == [expected, expected]
                     await processes.release(started.process.handle)
             finally:
                 await execution.close()
@@ -935,7 +939,7 @@ async def test_session_context_shares_live_borrowers_and_restores_after_final_re
         second = await second_scope.__aenter__()
         assert first.session is second.session
         descriptor = first.session.descriptor
-        assert checkpoints[-1].descriptor == descriptor
+        checkpoints[-1].descriptor.require_same_or_narrower(descriptor)
         await first_scope.__aexit__(None, None, None)
         assert (await second.session.readiness()).ready
         await second_scope.__aexit__(None, None, None)
@@ -1400,7 +1404,10 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
                 # Failed publication must leave the only native output intact,
                 # even though cancellation arrived during the store write.
                 native = await bound.processes.recover(saved.shell.process, alias="workspace")
-                assert native.output.stdout.inline == b"ready\nfinished\n"
+                assert native.output.stdout.inline is None
+                assert native.output.stdout.producer_complete and native.output.stdout.produced_bytes == len(
+                    b"ready\nfinished\n"
+                )
                 bound.processes.detach(native.handle)
             successor.resume_shell(saved, recover)
             if saved.record.cancel_requested:

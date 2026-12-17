@@ -144,6 +144,9 @@ async def test_ready_eip_operations_do_not_probe_readiness_or_replay_failures(co
     )
     stat.side_effect = [EnvironmentError("Native operation failed", code=code), stat.return_value, stat.return_value]
     session = SimpleNamespace(
+        effective_limits=SimpleNamespace(
+            max_request_bytes=2**20, max_response_bytes=2**20, max_transfer_frame_bytes=2**20
+        ),
         descriptor=SimpleNamespace(
             device_id="device",
             session_id="session",

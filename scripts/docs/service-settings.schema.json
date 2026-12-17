@@ -243,7 +243,7 @@
         "message_bytes": {
           "default": 4194304,
           "maximum": 33554432,
-          "minimum": 1024,
+          "minimum": 4096,
           "title": "Message Bytes",
           "type": "integer"
         },

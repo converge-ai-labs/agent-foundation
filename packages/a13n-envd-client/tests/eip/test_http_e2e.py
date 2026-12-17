@@ -93,7 +93,7 @@ def test_real_daemon_http_auth_transfers_and_sequential_sessions(tmp_path: Path)
         process, workspace = await start_daemon(tmp_path, port)
         endpoint = f"http://127.0.0.1:{port}"
         try:
-            with pytest.raises(EIPTransportError, match="status 401"):
+            with pytest.raises(EIPTransportError, match="before admission \(401\)"):
                 await EIPDeviceConnection.initialize(
                     HttpTransport(endpoint, "wrong-token", request_timeout=5),
                     expected_device_id=_DEVICE_ID,

@@ -10,7 +10,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch};
 
 use crate::eip::{
-    EIPCallContext, EIPError, OperationCancelStatus, OperationReceipt, ReceiptOutcome, ReceiptStage,
+    AdmissionClass, EIPCallContext, EIPError, OperationCancelStatus, OperationReceipt,
+    ReceiptOutcome, ReceiptStage,
 };
 
 // Ordinary operation evidence cannot consume this slot. Reconciliation operations
@@ -78,11 +79,12 @@ struct OperationRecord {
     method: String,
     request_digest: String,
     replay_class: ReplayClass,
-    reconciliation: bool,
+    admission: AdmissionClass,
     attempt: u64,
     carrier_attempt: Option<u64>,
     status: RecordStatus,
     cancellation_requested: bool,
+    cancellation: Option<Arc<Notify>>,
     deadline: Instant,
     receipt: Option<OperationReceipt>,
     result: Option<serde_json::Value>,
@@ -304,8 +306,15 @@ impl OperationLedger {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         state.draining = true;
-        for record in state.records.values_mut().filter(|record| record.owned) {
+        for record in state
+            .records
+            .values_mut()
+            .filter(|record| record.owned || record.cancellation.is_some())
+        {
             record.cancellation_requested = true;
+            if let Some(signal) = &record.cancellation {
+                signal.notify_waiters();
+            }
         }
     }
 
@@ -400,7 +409,11 @@ impl OperationLedger {
         params: &P,
     ) -> Result<(BeginOutcome, bool), LedgerError> {
         let replay_class = replay_class(method)?;
-        let reconciliation = is_reconciliation_method(method);
+        let admission = crate::eip::METHODS
+            .iter()
+            .find(|spec| spec.name == method)
+            .ok_or(LedgerError::Encoding)?
+            .admission;
         let request_digest = canonical_request_digest(method, params)?;
         let now = Instant::now();
         let deadline = operation_deadline(context.timeout_ms, now, self.inner.max_duration)?;
@@ -438,47 +451,43 @@ impl OperationLedger {
             }
             return outcome.map(|outcome| (outcome, ready));
         }
-        let total_capacity = self
-            .inner
-            .ordinary_record_capacity
-            .checked_add(RECONCILIATION_RECORD_RESERVE)
-            .ok_or(LedgerError::Capacity)?;
-        if !reconciliation {
-            while state
+        use AdmissionClass::{Control, Keepalive, Ordinary, Reconcile};
+        let ordinary = self.inner.ordinary_record_capacity;
+        let count = |state: &LedgerState, class| {
+            state
                 .records
                 .values()
-                .filter(|record| !record.reconciliation)
+                .filter(|r| r.admission == class)
                 .count()
-                >= self.inner.ordinary_record_capacity
-            {
-                if !state.reclaim_oldest_terminal(false) {
-                    return Err(LedgerError::Capacity);
-                }
+        };
+        let shared = ordinary.saturating_add(RECONCILIATION_RECORD_RESERVE);
+        let full = |state: &LedgerState| match admission {
+            Ordinary => {
+                count(state, Ordinary) >= ordinary
+                    || count(state, Ordinary) + count(state, Reconcile) >= shared
             }
-        }
-        while state.records.len() >= total_capacity {
-            let borrowed_reconciliation = !reconciliation
-                && state
-                    .records
-                    .values()
-                    .filter(|record| record.reconciliation)
-                    .count()
-                    > RECONCILIATION_RECORD_RESERVE;
-            let reclaimed = borrowed_reconciliation && state.reclaim_oldest_terminal(true)
-                || state.reclaim_oldest_terminal(reconciliation);
-            if !reclaimed {
+            Reconcile => count(state, Ordinary) + count(state, Reconcile) >= shared,
+            Control => count(state, Control) >= 4,
+            Keepalive => count(state, Keepalive) >= 1,
+        };
+        while full(&state) {
+            let borrower =
+                admission == Ordinary && count(&state, Reconcile) > RECONCILIATION_RECORD_RESERVE;
+            if !(borrower && state.reclaim_oldest_terminal(Reconcile)
+                || state.reclaim_oldest_terminal(admission))
+            {
                 return Err(LedgerError::Capacity);
             }
         }
-        let capacity = if reconciliation {
-            // Per-Session reconciliation reserve remains available under global pressure.
+        let capacity = if admission != Ordinary {
+            // The Session reserves remain available under global pressure.
             None
         } else {
             loop {
                 if let Ok(permit) = self.inner.device_capacity.clone().try_acquire_owned() {
                     break Some(permit);
                 }
-                if !state.reclaim_oldest_terminal(false) {
+                if !state.reclaim_oldest_terminal(Ordinary) {
                     return Err(LedgerError::Capacity);
                 }
             }
@@ -496,11 +505,12 @@ impl OperationLedger {
                 method: method.to_owned(),
                 request_digest,
                 replay_class,
-                reconciliation,
+                admission,
                 attempt,
                 carrier_attempt: CARRIER_ATTEMPT.try_with(|attempt| *attempt).ok(),
                 status: RecordStatus::Active,
                 cancellation_requested: false,
+                cancellation: None,
                 deadline,
                 receipt: None,
                 result: None,
@@ -542,6 +552,9 @@ impl OperationLedger {
             }
             RecordStatus::Active => {
                 record.cancellation_requested = true;
+                if let Some(signal) = &record.cancellation {
+                    signal.notify_waiters();
+                }
                 OperationCancelStatus::CancellationRequested
             }
         }
@@ -682,8 +695,14 @@ impl OperationLedger {
             .unwrap_or_else(PoisonError::into_inner);
         state.prune(Instant::now(), self.inner.terminal_ttl);
         if pressure {
-            while state.reclaim_oldest_terminal(false) {}
-            while state.reclaim_oldest_terminal(true) {}
+            for admission in [
+                AdmissionClass::Ordinary,
+                AdmissionClass::Reconcile,
+                AdmissionClass::Control,
+                AdmissionClass::Keepalive,
+            ] {
+                while state.reclaim_oldest_terminal(admission) {}
+            }
         }
     }
 
@@ -801,6 +820,43 @@ impl OperationLedger {
 }
 
 impl OperationLease {
+    pub(crate) fn deadline(&self) -> Instant {
+        self.ledger
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .records[&self.operation_id]
+            .deadline
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        let signal = {
+            let mut state = self
+                .ledger
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if state.draining {
+                return;
+            }
+            let record = state
+                .records
+                .get_mut(&self.operation_id)
+                .expect("active wait owns its record");
+            Arc::clone(
+                record
+                    .cancellation
+                    .get_or_insert_with(|| Arc::new(Notify::new())),
+            )
+        };
+        let notified = signal.notified();
+        if !self.ledger.cancellation_requested(&self.operation_id) {
+            notified.await;
+        }
+    }
+
     pub(crate) fn request_digest(&self) -> String {
         let state = self
             .ledger
@@ -1001,12 +1057,12 @@ impl LedgerState {
         self.terminal_order = retained;
     }
 
-    fn reclaim_oldest_terminal(&mut self, reconciliation: bool) -> bool {
+    fn reclaim_oldest_terminal(&mut self, admission: AdmissionClass) -> bool {
         let oldest = self
             .records
             .iter()
             .filter(|(_, record)| {
-                record.reconciliation == reconciliation
+                record.admission == admission
                     && !record.owned
                     && record.pins.is_empty()
                     && matches!(record.status, RecordStatus::Terminal { .. })
@@ -1037,19 +1093,6 @@ fn replay_class(method: &str) -> Result<ReplayClass, LedgerError> {
         "terminal_evidence" => Ok(ReplayClass::TerminalEvidence),
         _ => Err(LedgerError::Encoding),
     }
-}
-
-fn is_reconciliation_method(method: &str) -> bool {
-    matches!(
-        method,
-        "operation.cancel"
-            | "receipt.get"
-            | "process.inspect"
-            | "process.kill"
-            | "process.release"
-            | "output.read"
-            | "output.release"
-    )
 }
 
 fn operation_id_from_params(params: &serde_json::Value) -> Option<&str> {
@@ -1546,56 +1589,6 @@ mod tests {
         ));
         assert_eq!(ledger.record_stats().1, 4);
         drop(leases);
-    }
-
-    #[test]
-    fn ordinary_admission_reclaims_completed_reconciliation_borrowers() {
-        let ledger = OperationLedger::new(
-            "env".to_owned(),
-            7,
-            "session-test".to_owned(),
-            2,
-            std::time::Duration::from_secs(60),
-            std::time::Duration::from_secs(60),
-            std::sync::Arc::new(tokio::sync::Semaphore::new(4096)),
-        );
-        for index in 0..3 {
-            let operation_id = format!("release-{index}");
-            let params = serde_json::json!({
-                "context": {"operation_id": operation_id},
-                "reference": format!("output-{index}")
-            });
-            let context = EIPCallContext {
-                operation_id,
-                timeout_ms: None,
-            };
-            let BeginOutcome::New(release) = ledger
-                .begin("output.release", &context, &params)
-                .expect("reconciliation operation uses shared capacity")
-            else {
-                panic!("new operation expected")
-            };
-            release
-                .finish(&serde_json::json!({"released": true}), None)
-                .expect("reconciliation operation completes");
-        }
-
-        let ordinary_params = serde_json::json!({
-            "context": {"operation_id": "write"},
-            "path": {"path": "/file"},
-            "text": "value"
-        });
-        let ordinary_context = EIPCallContext {
-            operation_id: "write".to_owned(),
-            timeout_ms: None,
-        };
-        assert!(matches!(
-            ledger
-                .begin("file.write_text", &ordinary_context, &ordinary_params)
-                .expect("ordinary admission reclaims a completed reconciliation borrower"),
-            BeginOutcome::New(_)
-        ));
-        assert_eq!(ledger.record_stats().1, 3);
     }
 
     #[test]

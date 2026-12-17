@@ -19,7 +19,7 @@ from a13n_envd_client import (
     RequestCoordinator,
 )
 from a13n_envd_client.eip import v1 as eip
-from a13n_envd_client.transport import EIPTransportFrame, TransferDirection
+from a13n_envd_client.transport import MIN_RESPONSE_BYTES, EIPTransportFrame, TransferDirection
 from a13n_harness.environment.attachments import EIPSessionBinding
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement, EnvdSessionConfiguration
 from a13n_harness.environment.execution import EnvironmentConnector
@@ -34,7 +34,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from a13n_service.infra.db import transaction
 from a13n_service.runs.attempts import AuthorityRevoked, Lease, LeaseLost, lock_lease
 from a13n_service.runs.environments.clients.connections import Presence, owner_key
-from a13n_service.runs.environments.clients.limits import FORWARDED_REQUEST_RESERVE_BYTES, TRANSFER_FRAME_BYTES
+from a13n_service.runs.environments.clients.limits import (
+    FORWARDED_REQUEST_RESERVE_BYTES,
+    RELAY_RESPONSE_ID_RESERVE_BYTES,
+    TRANSFER_FRAME_BYTES,
+)
 from a13n_service.runs.environments.clients.observations import Incarnation
 from a13n_service.runs.environments.clients.observations import current as tool_observation
 from a13n_service.runs.environments.clients.routing import (
@@ -52,6 +56,36 @@ from a13n_service.runs.tool_executions.routing import Caller
 
 _PARAMS = TypeAdapter(dict[str, JsonValue])
 _RECEIPT_SECONDS = 2
+# Replay class describes receipt storage, not whether a method can mutate state.
+_READ_ONLY_RESPONSES = frozenset(
+    {
+        "environment.describe",
+        "environment.readiness",
+        "receipt.get",
+        "file.stat",
+        "file.read_text",
+        "file.list",
+        "file.tree",
+        "file.find",
+        "file.search",
+        "file.discover_documents",
+        "process.inspect",
+        "process.wait",
+        "process.resolve_start",
+        "output.read",
+        "port.inspect",
+        "port.wait",
+        "computer.describe",
+        "computer.read_clipboard",
+        "computer.a11y_describe",
+        "computer.a11y_roots",
+        "computer.a11y_inspect",
+        "computer.a11y_find",
+        "computer.a11y_read",
+        "computer.a11y_range",
+        "computer.a11y_range_read",
+    }
+)
 
 
 class Opened(BaseModel):
@@ -106,7 +140,9 @@ class Calls:
     scope_id: str
     incarnation: Incarnation | None = None
 
-    async def call(self, method: str, params: Mapping[str, object]) -> dict[str, JsonValue]:
+    async def call(
+        self, method: str, params: Mapping[str, object], *, eip_max_response_bytes: int | None = None
+    ) -> dict[str, JsonValue]:
         execution = current_execution()
         caller = (
             self.lease
@@ -133,6 +169,7 @@ class Calls:
                 or (self.target.recovery_execution_id is not None and method in RECOVERY_DISCOVERY)
             ),
             params=_PARAMS.validate_python(params),
+            eip_max_response_bytes=eip_max_response_bytes,
             expires_at=datetime.now(UTC) + timedelta(seconds=self.runtime.settings.client_environments.request_seconds),
         )
         if method == "transfer.release" and isinstance(self.lease, Lease):
@@ -180,7 +217,7 @@ class Calls:
             ):
                 if observed is not None and lost:
                     observed.disconnected[self.target.mount_name] = self.online.epoch
-                details: dict[str, JsonValue] = {"dispatch_stage": "pre_dispatch"} if pre_dispatch else {}
+                details: dict[str, JsonValue] = {"dispatch_stage": "pre_dispatch" if pre_dispatch else "unknown"}
                 if lost:
                     details["client_connection_failed"] = True
                 if session_lost:
@@ -189,7 +226,12 @@ class Calls:
                     details["client_session_failed"] = True
                     if observed is not None:
                         observed.sessions_lost[self.target.mount_name] = self.scope_id
-                raise EnvironmentError(message, code=code, details=details)
+                raise EnvironmentError(
+                    message,
+                    code=code if pre_dispatch else "environment_unknown_outcome",
+                    details=details,
+                    retry_hint=None if pre_dispatch else "reconcile_first",
+                )
             case success:
                 if observed is not None and method.split(".", 1)[0] in {
                     "file",
@@ -327,15 +369,9 @@ class Client:
                         # No proof of ownership permits dispatch on this logical binding.
                         return False
 
-                # The writer must size its chunks for the full binary frame cap
-                # on Control, not just the larger native Session limit.
-                limits = result.descriptor.limits
-                descriptor = result.descriptor.model_copy(
-                    update={"limits": limits.model_copy(update={"max_transfer_frame_bytes": transport.streams.limit})}
-                )
                 async with device:
                     session = await device.bind_open_session(
-                        descriptor, readiness_timeout=timeout, owner_current=owner_current
+                        result.descriptor, readiness_timeout=timeout, owner_current=owner_current
                     )
                     async with AsyncExitStack() as lifetime:
                         if not isinstance(self.lease, (FileCaller, LifecycleCaller)):
@@ -359,8 +395,8 @@ class SessionTransport:
         self.incoming: asyncio.Queue[EIPTransportFrame | Exception] = asyncio.Queue(128)
         self.pending: set[asyncio.Task[None]] = set()
         self.closed = False
-        self._request_bytes = calls.runtime.settings.client_environments.message_bytes
-        self.response_bytes = self._request_bytes
+        self.response_bytes = calls.runtime.settings.client_environments.message_bytes
+        self._request_bytes = self.response_bytes - FORWARDED_REQUEST_RESERVE_BYTES
 
         async def attach(params: dict[str, object]) -> dict[str, JsonValue]:
             return await calls.call("transfer.attach", params)
@@ -380,14 +416,18 @@ class SessionTransport:
 
     @property
     def max_request_bytes(self) -> int:
-        return max(1, self._request_bytes - FORWARDED_REQUEST_RESERVE_BYTES)
+        return self._request_bytes
 
     @property
     def max_response_bytes(self) -> int:
         return self.response_bytes
 
+    @property
+    def max_transfer_frame_bytes(self) -> int:
+        return self.streams.limit
+
     def set_limits(self, *, max_request_bytes: int, max_response_bytes: int, max_transfer_frame_bytes: int) -> None:
-        self._request_bytes = min(self._request_bytes, max_request_bytes)
+        self._request_bytes = min(self._request_bytes, max_request_bytes - FORWARDED_REQUEST_RESERVE_BYTES)
         self.response_bytes = min(self.response_bytes, max_response_bytes)
         self.streams.limit = min(self.streams.limit, max_transfer_frame_bytes)
 
@@ -416,8 +456,15 @@ class SessionTransport:
 
     async def _exchange(self, request: eip.JsonRpcRequest) -> None:
         method = {"session.close": "scope.close", "session.detach": "scope.detach"}.get(request.method, request.method)
+        budget = min(self.response_bytes, request.eip_max_response_bytes or self.response_bytes)
+        ctx = request.params.get("context")
+        operation = ctx.get("operation_id") if isinstance(ctx, dict) else None
         try:
-            value = await self.calls.call(method, request.params)
+            value = await self.calls.call(
+                method,
+                request.params,
+                eip_max_response_bytes=max(MIN_RESPONSE_BYTES, budget - RELAY_RESPONSE_ID_RESERVE_BYTES),
+            )
             response = eip.JsonRpcSuccessResponse(
                 jsonrpc="2.0", id=request.id, eip_session=self.session_id, result=dict(value)
             )
@@ -439,8 +486,6 @@ class SessionTransport:
                     "environment_busy": eip.ErrorType.BUSY,
                     "environment_stale_mount": eip.ErrorType.STALE_GENERATION,
                 }.get(error.code, eip.ErrorType.PROVIDER_UNAVAILABLE)
-            ctx = request.params.get("context")
-            operation = ctx.get("operation_id") if isinstance(ctx, dict) else None
             receipt = None
             if not pre and method in {"process.start", "shell.exec"} and isinstance(operation, str):
                 receipt = await self._receipt(method, operation)
@@ -464,10 +509,56 @@ class SessionTransport:
             await self.incoming.put(error)
             return
         payload = eip.encode_model(response)
-        if len(payload) > self.response_bytes:
-            await self.incoming.put(EIPTransportClosedError("Client response exceeds the negotiated limit"))
-        else:
-            await self.incoming.put(ControlFrame(payload))
+        if len(payload) > budget:
+            # The native and logical JSON-RPC IDs differ, even at the 4 KiB floor.
+            # A bridge-size failure is correlated and must keep the carrier usable.
+            if isinstance(response, eip.JsonRpcErrorResponse):
+                error = response.error
+                data = eip.EIPErrorData(
+                    error_type=error.data.error_type,
+                    dispatch_stage=error.data.dispatch_stage,
+                    retry_hint=error.data.retry_hint,
+                    operation_id=error.data.operation_id,
+                    receipt=error.data.receipt,
+                    process_status=error.data.process_status
+                    or (error.data.process.status if error.data.process else None),
+                    accepted_stdin_bytes=error.data.accepted_stdin_bytes,
+                )
+            elif method in _READ_ONLY_RESPONSES:
+                data = eip.EIPErrorData(
+                    error_type=eip.ErrorType.RESPONSE_TOO_LARGE,
+                    dispatch_stage=eip.DispatchStage.COMPLETED,
+                    retry_hint=eip.RetryHint.NEVER,
+                )
+            else:
+                result = response.result
+                process = result.get("process")
+                status = process.get("status") if isinstance(process, dict) else result.get("status")
+                data = eip.EIPErrorData.model_validate(
+                    {
+                        "error_type": eip.ErrorType.UNKNOWN_OUTCOME,
+                        "dispatch_stage": eip.DispatchStage.UNKNOWN,
+                        "retry_hint": eip.RetryHint.RECONCILE_FIRST,
+                        "operation_id": operation if isinstance(operation, str) else None,
+                        "receipt": result.get("receipt"),
+                        "process_status": status if isinstance(status, dict) else None,
+                        "accepted_stdin_bytes": result.get("accepted_bytes")
+                        if method == "process.write_stdin"
+                        else None,
+                    }
+                )
+            response = eip.JsonRpcErrorResponse(
+                jsonrpc="2.0",
+                id=request.id,
+                eip_session=self.session_id,
+                error=eip.EIPError(
+                    code=eip.EIP_ERROR_CODES[data.error_type],
+                    message="Client response exceeds the effective byte limit",
+                    data=data,
+                ),
+            )
+            payload = eip.encode_model(response)
+        await self.incoming.put(ControlFrame(payload))
 
     async def _receipt(self, method: str, operation: str) -> eip.OperationReceipt | None:
         """Look up the original operation once. A missing receipt proves nothing."""
