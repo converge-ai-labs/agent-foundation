@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -88,7 +89,7 @@ async def start_daemon(
     runtime_dir: Path | None = None,
     startup_arguments: tuple[str, ...] = (),
     *,
-    isolated_console: bool = False,
+    operator_signals: bool = False,
 ) -> asyncio.subprocess.Process:
     arguments = [str(binary), *startup_arguments]
     if config_path is not None:
@@ -103,12 +104,10 @@ async def start_daemon(
         # Windows process startup requires its trusted system directory even
         # when the rest of the test environment is intentionally isolated.
         environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
-    startupinfo = None
     creationflags = 0
-    if sys.platform == "win32" and isolated_console:
-        # Only signal the daemon's console, including when pytest has none.
-        startupinfo = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE)
-        creationflags = subprocess.CREATE_NEW_CONSOLE
+    if sys.platform == "win32" and operator_signals:
+        # Give CTRL+BREAK a process group it can target without signaling pytest.
+        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
     owned_runtime = runtime_dir is None
     if runtime_dir is None:
         runtime_dir = Path(tempfile.mkdtemp(prefix="a13n-envd-e2e-"))
@@ -120,7 +119,6 @@ async def start_daemon(
         stderr=asyncio.subprocess.PIPE,
         env=environment,
         creationflags=creationflags,
-        startupinfo=startupinfo,
     )
     if owned_runtime:
         _OWNED_RUNTIME_DIRECTORIES[id(process)] = runtime_dir
@@ -1333,7 +1331,7 @@ def test_daemon_exit_maps_to_transport_closed() -> None:
         )
         session = await device.open_session(required_methods=())
         process.terminate()
-        await wait_for_exit(process)
+        await wait_for_exit(process, expected_code=1 if sys.platform == "win32" else 0)
         with pytest.raises((EIPTransportClosedError, EIPSessionStateError)) as failure:
             await session.describe()
         if isinstance(failure.value, EIPSessionStateError):
@@ -1383,40 +1381,17 @@ def test_malformed_or_oversized_frame_fails_transport(header: bytes) -> None:
     asyncio.run(scenario())
 
 
-async def request_daemon_shutdown(process: asyncio.subprocess.Process) -> None:
-    if sys.platform != "win32":
+def request_daemon_shutdown(process: asyncio.subprocess.Process) -> None:
+    if sys.platform == "win32":
+        # terminate() would kill the daemon before it can drain.
+        process.send_signal(signal.CTRL_BREAK_EVENT)
+    else:
         process.terminate()
-        return
-
-    # Windows terminate() kills the process before it can drain. Attach a
-    # disposable helper to the dedicated console to deliver CTRL+BREAK instead.
-    command = """
-import ctypes
-import signal
-import sys
-
-kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-if not kernel.AttachConsole(int(sys.argv[1])):
-    raise ctypes.WinError(ctypes.get_last_error())
-signal.signal(signal.SIGBREAK, signal.SIG_IGN)
-if not kernel.GenerateConsoleCtrlEvent(signal.CTRL_BREAK_EVENT, 0):
-    raise ctypes.WinError(ctypes.get_last_error())
-"""
-    sender = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
-        command,
-        str(process.pid),
-        creationflags=subprocess.CREATE_NO_WINDOW,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    _, stderr = await asyncio.wait_for(sender.communicate(), timeout=5)
-    assert sender.returncode == 0, stderr.decode(errors="replace")
 
 
 def test_operator_shutdown_remains_bounded_when_stdout_is_backpressured() -> None:
     async def scenario() -> None:
-        process = await start_daemon(a13n_envd_binary(), isolated_console=True)
+        process = await start_daemon(a13n_envd_binary(), operator_signals=True)
         stdout_transport = None
         stdout_paused = False
         try:
@@ -1468,7 +1443,7 @@ def test_operator_shutdown_remains_bounded_when_stdout_is_backpressured() -> Non
                     break
             assert input_backpressured, "stdio request input did not backpressure behind blocked stdout"
 
-            await request_daemon_shutdown(process)
+            request_daemon_shutdown(process)
             async with asyncio.timeout(5):
                 while process.returncode is None:
                     await asyncio.sleep(0.01)
@@ -1505,9 +1480,9 @@ def test_parent_eof_before_initialization_and_operator_shutdown_after_readiness_
         await wait_for_exit(process)
 
     async def shutdown() -> None:
-        process = await start_daemon(a13n_envd_binary(), isolated_console=True)
+        process = await start_daemon(a13n_envd_binary(), operator_signals=True)
         requester, _ = await initialize_direct(process)
-        await request_daemon_shutdown(process)
+        request_daemon_shutdown(process)
         await wait_for_exit(process)
         await requester.close()
 

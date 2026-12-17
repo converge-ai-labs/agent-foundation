@@ -275,7 +275,7 @@ def test_real_text_byte_budget_and_continuation(tmp_path: Path, carrier: str):
                 page = await session.client.file_read_text(params)
                 assert page.text == content and page.lines_read == 1000
                 assert not page.has_more and page.truncated_lines == ()
-                path.write_text("中文\r\n中文\r\ntail")
+                path.write_text("中文\r\n中文\r\ntail", encoding="utf-8", newline="\n")
                 params = params.model_copy(update={"text_byte_limit": 8})
                 pages = []
                 while True:
