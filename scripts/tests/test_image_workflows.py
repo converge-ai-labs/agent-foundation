@@ -491,7 +491,7 @@ def test_service_release_requires_its_reviewed_sandbox(
     jobs = _load_yaml(".github/workflows/release-a13n-service.yml")["jobs"]
     steps = jobs["build-python"]["steps"]
     gate = next(step for step in steps if step["name"] == "Verify reviewed sandbox release is published")
-    assert steps.index(gate) < next(i for i, step in enumerate(steps) if step.get("id") == "version")
+    assert steps.index(gate) < next(i for i, step in enumerate(steps) if step["name"] == "Prepare release version")
     assert jobs["publish-python"]["needs"] == "build-python"
     result, inspected = _shell_test_results[request.node.nodeid]  # type: ignore[misc]
     assert (result.returncode == 0) is available, result.stderr

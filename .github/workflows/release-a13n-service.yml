@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "release/a13n-service-v*"
+  workflow_dispatch:
+    inputs:
+      resume_run_id:
+        description: Completed Service tag run whose Python package and images were published
+        required: true
+        type: string
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -19,11 +25,73 @@ concurrency:
   queue: max
 
 jobs:
+  release-source:
+    name: Resolve the Service release source
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
+      version: ${{ steps.source.outputs.version }}
+      actor: ${{ steps.source.outputs.actor }}
+    steps:
+      - id: source
+        name: Bind the release to its tag and original run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          sha="$GITHUB_SHA"
+          actor="$GITHUB_ACTOR"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/main || ! "$RESUME_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+              echo 'Resume from main with the original numeric Service release run ID.' >&2
+              exit 1
+            fi
+            api="repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN_ID"
+            metadata=$(gh api "$api")
+            jq -e '
+              .path == ".github/workflows/release-a13n-service.yml" and
+              .event == "push" and .status == "completed" and .conclusion == "failure"
+            ' <<< "$metadata" > /dev/null
+            tag=$(jq -er '.head_branch' <<< "$metadata")
+            sha=$(jq -er '.head_sha' <<< "$metadata")
+            actor=$(jq -er '.actor.login' <<< "$metadata")
+          fi
+          if [[ ! "$tag" =~ ^release/a13n-service-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?)$ ]]; then
+            echo "Invalid Service release tag: $tag" >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            target=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object)
+            if [[ $(jq -er '.type' <<< "$target") == tag ]]; then
+              object=$(jq -er '.sha' <<< "$target")
+              target=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq .object)
+            fi
+            if ! jq -e --arg sha "$sha" '.type == "commit" and .sha == $sha' <<< "$target" > /dev/null; then
+              echo 'The Service tag no longer points to the original run commit.' >&2
+              exit 1
+            fi
+            gh api "$api/jobs?filter=latest&per_page=100" | jq -e '
+              [.jobs[] | select(.conclusion == "success") | .name] as $successful |
+              ["Build Python distributions", "Publish Python distributions", "Publish a13n-service image",
+               "Publish a13n-browser image"] - $successful | length == 0
+            ' > /dev/null || { echo 'The source run did not finish publishing Python and both images.' >&2; exit 1; }
+            gh api "$api/artifacts?name=a13n-service-python-dist" | jq -e '
+              [.artifacts[] | select(.expired == false)] | length == 1
+            ' > /dev/null || { echo 'The original Python artifact is unavailable.' >&2; exit 1; }
+          fi
+          printf 'tag=%s\nsha=%s\nversion=%s\nactor=%s\n' "$tag" "$sha" "$version" "$actor" >> "$GITHUB_OUTPUT"
+
   build-python:
     name: Build Python distributions
+    if: github.event_name == 'push'
+    needs: release-source
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v6
@@ -46,11 +114,9 @@ jobs:
           docker manifest inspect "$image" > /dev/null
 
       - name: Prepare release version
-        id: version
-        run: |
-          version="${GITHUB_REF_NAME#release/a13n-service-v}"
-          python scripts/prepare-release-version.py a13n-service "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+        env:
+          VERSION: ${{ needs.release-source.outputs.version }}
+        run: python scripts/prepare-release-version.py a13n-service "$VERSION"
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
@@ -75,7 +141,7 @@ jobs:
 
       - name: Verify a13n Service artifact scope
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.release-source.outputs.version }}
         run: |
           python scripts/check-release-version.py a13n-service "$VERSION"
           python_version="${VERSION/-rc./rc}"
@@ -122,7 +188,7 @@ jobs:
 
   publish-image:
     name: Publish ${{ matrix.name }} image
-    needs: [build-python, publish-python]
+    needs: [release-source, publish-python]
     strategy:
       fail-fast: false
       matrix:
@@ -143,7 +209,7 @@ jobs:
 
       - name: Prepare release version
         env:
-          VERSION: ${{ needs.build-python.outputs.version }}
+          VERSION: ${{ needs.release-source.outputs.version }}
         run: python3 scripts/prepare-release-version.py a13n-service "$VERSION"
 
       - name: Set up QEMU for arm64
@@ -164,7 +230,7 @@ jobs:
         env:
           IMAGE: ghcr.io/converge-ai-labs/${{ matrix.name }}
           IMAGE_NAME: ${{ matrix.name }}
-          VERSION: ${{ needs.build-python.outputs.version }}
+          VERSION: ${{ needs.release-source.outputs.version }}
         run: |
           {
             echo "tags<<EOF"
@@ -184,7 +250,7 @@ jobs:
           push: true
           tags: ${{ steps.image-tags.outputs.tags }}
           build-args: |
-            BUILD_VERSION=${{ needs.build-python.outputs.version }}
+            BUILD_VERSION=${{ needs.release-source.outputs.version }}
             BUILD_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=release-${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=release-${{ matrix.name }}
@@ -193,7 +259,7 @@ jobs:
         env:
           IMAGE: ghcr.io/converge-ai-labs/${{ matrix.name }}
           IMAGE_NAME: ${{ matrix.name }}
-          VERSION: ${{ needs.build-python.outputs.version }}
+          VERSION: ${{ needs.release-source.outputs.version }}
         run: |
           version_digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}')"
           test -n "$version_digest"
@@ -206,42 +272,93 @@ jobs:
 
   publish-chart:
     name: Publish the Helm chart
-    needs: [build-python, publish-image]
+    needs: [release-source, publish-image]
+    if: >-
+      ${{ !cancelled() && needs.release-source.result == 'success' &&
+          (github.event_name == 'workflow_dispatch' || needs.publish-image.result == 'success') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Checkout release tag
+      - name: Checkout the verified release revision
         uses: actions/checkout@v6
         with:
+          ref: ${{ needs.release-source.outputs.sha }}
           persist-credentials: false
 
       - name: Set up Helm
         uses: azure/setup-helm@v4
+        with:
+          version: v4.3.3
 
-      - name: Package and push the chart at the Service version
+      - name: Publish and verify the versioned chart
         env:
-          VERSION: ${{ needs.build-python.outputs.version }}
+          VERSION: ${{ needs.release-source.outputs.version }}
           ACTOR: ${{ github.actor }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          helm lint deploy/kubernetes/helm/a13n-service --strict
-          helm package deploy/kubernetes/helm/a13n-service --version "$VERSION" --app-version "$VERSION" --destination dist
-          echo "$TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
-          helm push "dist/a13n-service-$VERSION.tgz" "oci://$A13N_CHART_REGISTRY"
+          chart=deploy/kubernetes/helm/a13n-service
+          archive="a13n-service-$VERSION.tgz"
+          ref="oci://$A13N_CHART_REGISTRY/a13n-service"
+          tmp=$(mktemp -d)
+          mkdir -p "$tmp/pull" "$tmp/local" "$tmp/remote"
+          export DOCKER_CONFIG="$tmp"
+
+          helm lint "$chart" --strict
+          helm package "$chart" --version "$VERSION" --app-version "$VERSION" --destination "$tmp"
+
+          pull() {
+            helm pull "$ref" --version "$VERSION" --destination "$tmp/pull" --registry-config "$tmp/anonymous.json"
+          }
+          missing="failed to perform \"FetchReference\" on source: ${ref#oci://}:$VERSION: not found"
+          if output=$(pull 2>&1); then
+            # A resumed job must preserve an already-published version and reject conflicting contents.
+            tar -xzf "$tmp/$archive" -C "$tmp/local"
+            tar -xzf "$tmp/pull/$archive" -C "$tmp/remote"
+            diff -qr "$tmp/local" "$tmp/remote"
+            printf '%s\n' "$output"
+            exit 0
+          fi
+          echo "$output"
+          [[ "$output" == *"$missing"* ]] || exit 1
+
+          printf '%s\n' "$TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin --registry-config "$tmp/push.json"
+          # Helm tags by digest after upload. GHCR can briefly fail to resolve that digest.
+          # Retry the same archive (including its mtime) so the manifest digest does not change.
+          retry() {
+            local error=$1 delay output
+            shift
+            for delay in 5 15 30 60 0; do
+              if output=$("$@" 2>&1); then
+                printf '%s\n' "$output"
+                return 0
+              fi
+              printf '%s\n' "$output" >&2
+              [[ "$delay" != 0 && "$output" =~ $error ]] || return 1
+              sleep "$delay"
+            done
+          }
+          tag_error='failed to perform "Tag" on destination: sha256:[0-9a-f]{64}: not found'
+          retry "$tag_error" helm push "$tmp/$archive" "oci://$A13N_CHART_REGISTRY" --registry-config "$tmp/push.json"
+          retry "not found$" pull
+          cmp "$tmp/$archive" "$tmp/pull/$archive"
 
   create-release:
     name: Create GitHub Release
-    needs: [build-python, publish-image, publish-chart]
+    needs: [release-source, publish-chart]
+    if: ${{ !cancelled() && needs.release-source.result == 'success' && needs.publish-chart.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
       pull-requests: read
     steps:
-      - name: Checkout release tag and history
+      - name: Checkout release revision and history
         uses: actions/checkout@v6
         with:
+          ref: ${{ needs.release-source.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -250,10 +367,12 @@ jobs:
         with:
           name: a13n-service-python-dist
           path: dist
+          run-id: ${{ inputs.resume_run_id || github.run_id }}
+          github-token: ${{ inputs.resume_run_id && secrets.GITHUB_TOKEN || '' }}
 
       - name: Pin the release image in the Compose asset
         env:
-          VERSION: ${{ needs.build-python.outputs.version }}
+          VERSION: ${{ needs.release-source.outputs.version }}
         run: |
           sed "s|\${A13N_SERVICE_IMAGE:-ghcr.io/converge-ai-labs/a13n-service:latest}|\${A13N_SERVICE_IMAGE:-$A13N_SERVICE_IMAGE:$VERSION}|" \
             deploy/docker/compose/a13n-service.yaml > dist/a13n-service.yaml
@@ -268,15 +387,21 @@ jobs:
       - name: Create release with channel-scoped notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.build-python.outputs.version }}
-        run: >-
-          python3 scripts/create-github-release.py a13n-service "$VERSION"
-          "a13n Service $VERSION" dist/*
+          VERSION: ${{ needs.release-source.outputs.version }}
+          RELEASE_TAG: ${{ needs.release-source.outputs.tag }}
+          RELEASE_SHA: ${{ needs.release-source.outputs.sha }}
+          RELEASE_ACTOR: ${{ needs.release-source.outputs.actor }}
+        run: |
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RELEASE_SHA"
+          GITHUB_REF_NAME="$RELEASE_TAG" GITHUB_ACTOR="$RELEASE_ACTOR" \
+            python3 scripts/create-github-release.py a13n-service "$VERSION" "a13n Service $VERSION" dist/*
 
   update-app-template:
     name: Update the App template's stable Service default
-    needs: [build-python, create-release]
-    if: ${{ !contains(needs.build-python.outputs.version, '-rc.') }}
+    needs: [release-source, create-release]
+    if: >-
+      ${{ !cancelled() && needs.release-source.result == 'success' && needs.create-release.result == 'success' &&
+          !contains(needs.release-source.outputs.version, '-rc.') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -284,6 +409,7 @@ jobs:
       - name: Checkout release automation
         uses: actions/checkout@v6
         with:
+          ref: ${{ needs.release-source.outputs.sha }}
           persist-credentials: false
       - name: Checkout the App template
         uses: actions/checkout@v6
@@ -293,7 +419,7 @@ jobs:
       - name: Commit the new default
         working-directory: app-template
         env:
-          VERSION: ${{ needs.build-python.outputs.version }}
+          VERSION: ${{ needs.release-source.outputs.version }}
         run: |
           python3 ../scripts/update-app-template-version.py cookiecutter.json "$VERSION"
           if git diff --quiet -- cookiecutter.json; then exit 0; fi
