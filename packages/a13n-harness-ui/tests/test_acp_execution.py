@@ -239,6 +239,92 @@ async def test_acp_configured_stdio_mcp_startup_has_its_own_budget(tmp_path, mon
         assert after["pid"] == counter["pid"] and after["count"] == 2
 
 
+async def test_acp_stalled_run_local_mcp_tool_listing_retires_the_peer(tmp_path, monkeypatch):
+    from a13n_harness.acp.transport import StreamChannel
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.mcp_runtime import connections
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+
+    from .test_app import _settings
+
+    config = _acp_mcp_config(tmp_path)
+    config.write_text(config.read_text() + "mcp: {protocol_overrides: {mcp-stalled: legacy}}\n")
+    stalled_server = tmp_path / "stalled_mcp.py"
+    list_requested = tmp_path / "list-requested"
+    stalled_server.write_text(
+        """\
+import json
+import sys
+from pathlib import Path
+
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame["method"] == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": frame["id"], "result": {
+            "protocolVersion": frame["params"]["protocolVersion"],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "stalled-server", "version": "1"},
+        }}), flush=True)
+    elif frame["method"] == "tools/list":
+        Path(sys.argv[1]).touch()
+        # Keep the connection open without answering tools/list.
+"""
+    )
+    mcp = tmp_path / "mcp"
+    mcp.mkdir()
+    (mcp / "stalled.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1",
+                "kind": "mcp_server",
+                "id": "mcp-stalled",
+                "name": "Stalled server",
+                "expose_roots": False,
+                "on_error": "raise",
+                "transport": {"command": sys.executable, "arguments": [str(stalled_server), str(list_requested)]},
+            }
+        )
+    )
+
+    rpc_methods = []
+    send = StreamChannel.send
+
+    async def record_send(self, frame):
+        rpc_methods.append(frame.get("method"))
+        await send(self, frame)
+
+    processes = []
+    peer_script = Path(__file__).parent / "fixtures/acp_mcp_peer.py"
+    scripts = {str(stalled_server), str(peer_script)}
+    loop = asyncio.get_running_loop()
+    subprocess_exec = loop.subprocess_exec
+
+    async def record_subprocess(protocol_factory, program, *args, **kwargs):
+        transport, protocol = await subprocess_exec(protocol_factory, program, *args, **kwargs)
+        if args and args[0] in scripts:
+            processes.append((args[0], transport))
+        return transport, protocol
+
+    monkeypatch.setattr(connections, "DEFAULT_REQUEST_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(StreamChannel, "send", record_send)
+    monkeypatch.setattr(loop, "subprocess_exec", record_subprocess)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config, host_mode="local") as app:
+        assert app._mcp_inputs is None
+        thread = await app.create_thread(defaults=RootThreadDefaults(mcp_server_ids=("mcp-stalled",)))
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Do not dispatch")
+        settled = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=8)
+        assert list_requested.exists()
+        assert settled.status == "failed", settled
+        assert settled.failure is not None and settled.failure.code == "root_operation_failed"
+        assert settled.failure.message.startswith("Unexpected MCPError."), settled.failure
+        assert "initialize" in rpc_methods and "session/prompt" not in rpc_methods
+        assert await app._store.threads.acp_state(thread.thread_id) is None
+        entry = app._acp_sessions._threads[thread.thread_id]
+        assert entry.resident is None and not entry.lock.locked()
+        assert {script for script, _ in processes} == scripts
+        assert all(transport.get_returncode() is not None for _, transport in processes)
+
+
 async def test_acp_reopens_to_advertise_a_recovered_configured_mcp_server(tmp_path):
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.thread_service import RootThreadDefaults

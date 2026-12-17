@@ -38,6 +38,8 @@ from a13n_harness_ui.configuration.models import McpServerResource, McpTransport
 
 from .transports import ObservedTransport
 
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 60
+
 
 @dataclass(frozen=True)
 class Operation:
@@ -142,7 +144,7 @@ class Connection:
         self._active_operation: Operation | None = None
         self._authorize: Callable[[], Awaitable[None]] | None = None
         self._input_handler = input_handler
-        self._request_timeout = 360 if input_handler is not None else 60
+        self._request_timeout = 360 if input_handler is not None else DEFAULT_REQUEST_TIMEOUT_SECONDS
         self._legacy_deadline: float | None = None
         self.roots = roots
         self._cleanup_timeout = cleanup_timeout_seconds
