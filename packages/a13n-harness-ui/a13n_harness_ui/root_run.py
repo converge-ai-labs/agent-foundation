@@ -746,6 +746,7 @@ class RootRunCoordinator:
         edit: MessageEditAdmission | None = None,
         ingress: AppIngress | None = None,
         schedule_origin: ScheduleOrigin | None = None,
+        inherit_interactive_schedules: bool = False,
     ) -> RootRunReceipt:
         if thread_id == COMPUTER_THREAD_ID:
             raise RunCoordinationError("Use the Live Computer workbench.", code="computer_thread_reserved")
@@ -775,6 +776,7 @@ class RootRunCoordinator:
             edit=edit,
             ingress=ingress if ingress is not None or human_input else "system",
             schedule_origin=schedule_origin,
+            inherit_interactive_schedules=inherit_interactive_schedules,
         )
 
     async def submit_organization(self, thread_id: str, organization: MemoryOrganizationRun) -> RootRunReceipt:
@@ -845,6 +847,7 @@ class RootRunCoordinator:
         retain_run: bool = False,
         edit: MessageEditAdmission | None = None,
         schedule_origin: ScheduleOrigin | None = None,
+        inherit_interactive_schedules: bool = False,
     ) -> RootRunReceipt:
         now = datetime.now(UTC)
         receipt = RootRunReceipt(
@@ -1043,9 +1046,9 @@ class RootRunCoordinator:
                 if self.schedule_tools is not None:
                     interactive = (
                         admission.interactive_schedules
-                        if admission.deferred_resume is not None or restart is not None
+                        if admission.deferred_resume is not None or restart is not None or inherit_interactive_schedules
                         else human_input
-                    )
+                    ) and admission.schedule_origin is None
                     tools = self.schedule_tools(admission, interactive)
                     # Save only authority granted to this exact admission, not the type of its next input.
                     admission = replace(admission, interactive_schedules=bool(tools) and interactive)

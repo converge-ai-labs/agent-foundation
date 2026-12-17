@@ -50,7 +50,7 @@ from a13n_harness_ui.environment_bindings import (
     local_root_aliases,
     suggest_directory_alias,
 )
-from a13n_harness_ui.errors import ConfigurationError, HarnessUiError, ThreadError
+from a13n_harness_ui.errors import ConfigurationError, HarnessUiError, RunCoordinationError, ThreadError
 from a13n_harness_ui.inbox import InboxController
 from a13n_harness_ui.inbox_models import InboxItem, InboxKind, InboxMessage, InboxTitle
 from a13n_harness_ui.model_thinking import ThinkingSelection
@@ -185,6 +185,7 @@ class _LifecycleNotice:
 @dataclass(slots=True)
 class _PendingFollowupBuffer:
     messages: list[tuple[int, tuple[TextContent, ...]]] = field(default_factory=list)
+    has_unowned_message: bool = False
     lifecycle_notice: _LifecycleNotice | None = None
 
     def add_notice(self, notice: _LifecycleNotice) -> None:
@@ -196,6 +197,7 @@ class _PendingFollowupBuffer:
     def merge(self, other: _PendingFollowupBuffer) -> None:
         self.messages.extend(other.messages)
         self.messages.sort(key=lambda item: item[0])
+        self.has_unowned_message |= other.has_unowned_message
         if other.lifecycle_notice is not None:
             self.add_notice(other.lifecycle_notice)
 
@@ -486,6 +488,7 @@ class ThreadToolController:
                 " The requester is the Coordinator coordinating this work. "
                 "Use ordinary send_thread_message messages for coordination questions, not ask_user_question. "
                 "If its answer is required, explain the blocker and finish this turn; its reply can start another Run. "
+                "For delayed follow-up or monitoring, tell the Coordinator when to wake up and what to check. "
                 "Existing tool approvals still apply; ordinary messages cannot grant a denied approval."
             )
         return await self._admit_created_thread(
@@ -526,6 +529,10 @@ class ThreadToolController:
         if admission.thread.continuation is None and admission.published.value.coordinator_thread_id is not None:
             await self.notify_coordinator(admission.published.value.project_id, operation, started=True)
 
+    async def _auto_followup_enabled(self, thread_id: str) -> bool:
+        coordinator = (await self._threads.coordinators((thread_id,))).get(thread_id)
+        return coordinator is not None and coordinator.auto_followup
+
     async def notify_coordinator(
         self, project_id: str | None, operation: RootOperationView, *, started: bool = False
     ) -> None:
@@ -533,8 +540,7 @@ class ThreadToolController:
         owner_id = (await self._threads.worker_owners((operation.receipt.thread_id,))).get(operation.receipt.thread_id)
         if owner_id is None:
             return
-        coordinator = (await self._threads.coordinators((owner_id,))).get(owner_id)
-        if coordinator is None or not coordinator.auto_followup:
+        if not await self._auto_followup_enabled(owner_id):
             return
         quiet_guidance = (
             " Outside Goal mode, if nothing new needs reporting and no user reply is pending, call finish_silently."
@@ -588,6 +594,8 @@ class ThreadToolController:
         receipt_id: str,
         prompt: str | tuple[TextContent, ...],
         lifecycle_notice: _LifecycleNotice | None,
+        *,
+        owned_worker_message: bool = False,
     ) -> None:
         pending = self._pending_followups.get(thread_id)
         if pending is None:
@@ -600,6 +608,7 @@ class ThreadToolController:
         order = next(self._followup_order)
         if lifecycle_notice is None:
             buffer.messages.append((order, (TextContent(prompt),) if isinstance(prompt, str) else prompt))
+            buffer.has_unowned_message |= not owned_worker_message
         else:
             buffer.add_notice(replace(lifecycle_notice, order=order))
 
@@ -617,9 +626,9 @@ class ThreadToolController:
             return True
         if not any(buffer.lifecycle_notice is not None for buffer in buffers):
             return False
-        coordinator = (await self._threads.coordinators((thread_id,))).get(thread_id)
-        auto_followup = coordinator is not None and coordinator.auto_followup
-        return any(buffer.messages or (auto_followup and buffer.lifecycle_notice) for buffer in ready_buffers())
+        return await self._auto_followup_enabled(thread_id) and any(
+            buffer.lifecycle_notice is not None for buffer in ready_buffers()
+        )
 
     async def _flush_pending_followups(self, operation: RootOperationView) -> None:
         thread_id, receipt_id = operation.receipt.thread_id, operation.receipt.receipt_id
@@ -644,10 +653,6 @@ class ThreadToolController:
                     receipt_id
                 ):
                     return
-                auto_followup = False
-                if any(buffer.lifecycle_notice is not None for buffer in pending.buffers.values()):
-                    coordinator = (await self._threads.coordinators((thread_id,))).get(thread_id)
-                    auto_followup = coordinator is not None and coordinator.auto_followup
                 # A successor can settle before the predecessor's hook runs. Collect both completed
                 # receipts so the successor cannot dispatch its newer messages ahead of the older ones.
                 batch = _PendingFollowupBuffer()
@@ -657,13 +662,18 @@ class ThreadToolController:
                             continue
                         consumed.append(other_id)
                     batch.merge(buffer)
-                if not auto_followup:
-                    batch.lifecycle_notice = None
-                prompt = tuple(block for _, message in batch.messages for block in message)
-                if batch.lifecycle_notice is not None:
-                    prompt += (batch.lifecycle_notice.content(),)
-                if not prompt:
-                    return
+                messages = tuple(block for _, message in batch.messages for block in message)
+                notice = batch.lifecycle_notice
+
+                async def prepare_prompt() -> tuple[TextContent, ...]:
+                    if notice is not None and await self._auto_followup_enabled(thread_id):
+                        return (*messages, notice.content())
+                    if not messages:
+                        raise RunCoordinationError(
+                            "Automatic worker follow-up is off.", code="thread_followup_disabled"
+                        )
+                    return messages
+
                 # Merge directly into an already-active receipt before yielding to admission.
                 # Otherwise it could settle and release its slot while admission acquires the fence.
                 for wait_for_edit in (True, False):
@@ -672,8 +682,11 @@ class ThreadToolController:
                     try:
                         await self._root_runs.submit_prompt(
                             thread_id=thread_id,
-                            prompt=prompt,
+                            prompt=messages if notice is None else None,
+                            prepare_prompt=prepare_prompt if notice is not None else None,
                             reject_deferred=True,
+                            # A peer message must not gain authority by sharing a batch with owned workers.
+                            inherit_interactive_schedules=not batch.has_unowned_message,
                             on_admitted=lambda _: release_consumed(),
                         )
                         return
@@ -776,7 +789,10 @@ class ThreadToolController:
         await self._require_target(source_thread_id, thread_id)
         source = await self._projections.detail(source_thread_id)
         return await self._run_or_steer(
-            thread_id=thread_id, prompt=_thread_input(source.thread, message), task_input=kind == "task"
+            thread_id=thread_id,
+            prompt=_thread_input(source.thread, message),
+            task_input=kind == "task",
+            owned_worker_message=source.thread.coordinator_thread_id == thread_id,
         )
 
     async def _run_or_steer(
@@ -789,6 +805,7 @@ class ThreadToolController:
         task_input: bool = False,
         retry_completed: bool = True,
         worker_settlement_id: str | None = None,
+        owned_worker_message: bool = False,
     ) -> dict[str, Any]:
         def delivered() -> None:
             if worker_settlement_id is not None:
@@ -815,7 +832,9 @@ class ThreadToolController:
             if result.accepted or result.delivery == "unknown" or (not acp and lifecycle_notice is None):
                 return reply
             if self._root_runs.followup_target(thread_id) == receipt_id:
-                self._buffer_followup(thread_id, receipt_id, prompt, lifecycle_notice)
+                self._buffer_followup(
+                    thread_id, receipt_id, prompt, lifecycle_notice, owned_worker_message=owned_worker_message
+                )
                 delivered()
                 return {"ok": True, "mode": "queued", "receipt_id": receipt_id, "accepted": True, "enqueue_id": None}
             if retry_completed and self._root_runs.followup_completed(receipt_id):
@@ -827,12 +846,18 @@ class ThreadToolController:
                     task_input=task_input,
                     retry_completed=False,
                     worker_settlement_id=worker_settlement_id,
+                    owned_worker_message=owned_worker_message,
                 )
             return reply
         if detail.deferred_requests:
             raise ThreadError(
                 "Resolve this Thread's pending decisions before sending a message.", code="thread_deferred_pending"
             )
+
+        async def authorize_lifecycle() -> None:
+            if not await self._auto_followup_enabled(thread_id):
+                raise RunCoordinationError("Automatic worker follow-up is off.", code="thread_followup_disabled")
+
         # Check again at admission in case an active Run suspended after the projection was read.
         try:
             receipt = await self._root_runs.submit_prompt(
@@ -841,6 +866,8 @@ class ThreadToolController:
                 reject_deferred=True,
                 retain_run=retain_run,
                 task_input=task_input,
+                authorize=authorize_lifecycle if lifecycle_notice is not None else None,
+                inherit_interactive_schedules=owned_worker_message or lifecycle_notice is not None,
                 on_admitted=(lambda _: delivered()) if worker_settlement_id is not None else None,
             )
         except HarnessUiError as exc:
@@ -856,6 +883,7 @@ class ThreadToolController:
                 task_input=task_input,
                 retry_completed=False,
                 worker_settlement_id=worker_settlement_id,
+                owned_worker_message=owned_worker_message,
             )
         return {"ok": True, "mode": "run", "receipt": receipt.model_dump(mode="json")}
 

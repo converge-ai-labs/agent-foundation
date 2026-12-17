@@ -946,7 +946,11 @@ for line in sys.stdin.buffer:
                 assert output["output"] == "界" + line_ending and output["truncated"], output
                 session_call("terminal/release", terminalId=terminal)
             denied = callback("terminal/create", sessionId=SESSION, command="denied")
-            assert denied["error"]["data"]["code"] == "acp_command_denied"
+            assert denied["error"] == {
+                "code": -32600,
+                "message": "The Host did not authorize this terminal command.",
+                "data": {"code": "acp_command_denied"},
+            }
         if MCP and MODE != "ui":
             assert {entry["name"] for entry in mcp("tools/list")["tools"]} == set(CATALOG)
 

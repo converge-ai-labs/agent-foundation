@@ -121,6 +121,7 @@ _STEER_CANCEL_GRACE_SECONDS = 5.0
 _NATIVE_STEER_SETTLEMENT_SECONDS = 5.0
 _EXCLUDED_ACP_CONTEXT_SOURCES = frozenset({"a13n.environment", "a13n.environment-mounts"})
 _GOAL_GUIDANCE_SOURCE = "a13n-harness-ui.goal-guidance"
+_HOST_TOOLS_SOURCE = "a13n.acp.host_tools"
 _INBOX_REMINDER_SOURCE = "a13n-harness-ui.inbox-reminder"
 _INPUT_SURFACE_SOURCE = "a13n-harness-ui.input-surface"
 _SKILLS_SELECTION_SOURCE = "a13n-harness-ui.skills"
@@ -1388,7 +1389,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         discovery=scope,
                     )
                 # Record the setup catalog, not the catalog of a later bound prompt.
-                resident.advertised_tools = frozenset(tool["name"] for tool in bridge._tool_catalog)
+                resident.advertised_tools = bridge.advertised_tool_names
             else:
                 discovery.branch = "resident"
 
@@ -1855,6 +1856,20 @@ class AcpTurn(AbstractHarnessPlugin):
                             )
                             if not history.matches_latest(goal_block):
                                 context_blocks = (*context_blocks, goal_block)
+                        withheld = sorted(bridge.advertised_tool_names - tool_names)
+                        if withheld or history.has_identity(_HOST_TOOLS_SOURCE, None):
+                            host_tools_block = ModelContextBlock(
+                                source_id=_HOST_TOOLS_SOURCE,
+                                placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                                content=(
+                                    f"Host tools unavailable under this turn's authority or mode: {', '.join(withheld)}. "
+                                    "Do not call these tools."
+                                    if withheld
+                                    else "All host tools advertised on the current connection are available again."
+                                ),
+                            )
+                            if not history.matches_latest(host_tools_block):
+                                context_blocks = (*context_blocks, host_tools_block)
                         hidden = (*(block.content for block in context_blocks), *turn.prior_conversation)
                         if resuming and (not turn.prompt_settled or turn.first_prompt_pending):
                             hidden = (*resume_instructions, *hidden, _RESTART_PROMPT)

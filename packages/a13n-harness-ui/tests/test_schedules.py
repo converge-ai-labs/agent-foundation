@@ -348,6 +348,170 @@ async def test_acp_schedule_tool_scope_follows_each_root_admission(tmp_path: Pat
         assert {item["schedule_id"] for item in reply["schedules"]["items"]} == {first.schedule_id, second.schedule_id}
 
 
+@pytest.mark.parametrize(
+    ("wake", "scheduled", "inherits"),
+    [
+        ("worker-report", False, True),
+        ("worker-report", True, False),
+        ("worker-settlement", False, True),
+        ("worker-settlement", True, False),
+        ("peer-report", False, False),
+        ("tool-completion", False, True),
+        ("tool-completion", True, False),
+        ("consumed-tool-completion", False, False),
+        ("browser-handback", False, True),
+        ("browser-handback", True, False),
+        ("async-subagent", False, False),
+    ],
+)
+async def test_schedule_authority_on_idle_wakeup(tmp_path: Path, monkeypatch, wake, scheduled, inherits) -> None:
+    import json
+
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from anyio import Event, fail_after
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    from .test_tool_execution_retention import execution
+
+    lead_id = ""
+    waking = False
+    lead_tools: list[set[str]] = []
+    worker_tools: list[set[str]] = []
+    worker_settled, wake_settled = Event(), Event()
+    prior_receipts: set[str] = set()
+
+    async def resolve(self, context, model_id):
+        async def model(messages, info):
+            tools = {tool.name for tool in info.function_tools}
+            if context.deps.thread_id != lead_id:
+                worker_tools.append(tools)
+            elif waking:
+                lead_tools.append(tools)
+                if "create_schedule" in tools and not any(
+                    isinstance(part, ToolReturnPart) for part in messages[-1].parts
+                ):
+                    yield {
+                        0: DeltaToolCall(
+                            name="create_schedule",
+                            json_args=json.dumps(
+                                {
+                                    "name": "Follow up",
+                                    "prompt": "Check again",
+                                    "rule": {"kind": "once", "in_minutes": 15},
+                                }
+                            ),
+                            tool_call_id="create-followup",
+                        )
+                    }
+                    return
+            yield "Done"
+
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
+    with fail_after(15):
+        async with open_harness_ui_app(
+            settings, configuration_path=_write_configuration(tmp_path), host_mode="webui"
+        ) as app:
+            lead = await app.create_thread(coordinator=True)
+            lead_id = lead.thread_id
+            await app.set_auto_followup(lead_id, False)
+            worker = await app.create_thread(coordinator_thread_id=lead_id)
+            previous_settled = app._root_runs._on_settled
+            assert previous_settled is not None
+
+            async def on_settled(project_id, operation):
+                await previous_settled(project_id, operation)
+                if operation.receipt.thread_id == worker.thread_id:
+                    worker_settled.set()
+                if (
+                    operation.receipt.thread_id == lead_id
+                    and operation.receipt.receipt_id not in prior_receipts
+                    and waking
+                ):
+                    wake_settled.set()
+
+            monkeypatch.setattr(app._root_runs, "_on_settled", on_settled)
+            human = await app.submit_thread(thread_id=lead_id, prompt="Coordinate")
+            prior_receipts.add(human.receipt_id)
+            assert (await app.wait_root_operation(human.receipt_id)).status is RootOperationStatus.completed
+            if wake.startswith("worker-"):
+                # Even direct human input to an owned worker cannot enable Schedule tools.
+                worker_run = await app.submit_thread(thread_id=worker.thread_id, prompt="Carry out the task")
+                assert (await app.wait_root_operation(worker_run.receipt_id)).status is RootOperationStatus.completed
+                await worker_settled.wait()
+                assert worker_tools
+
+            schedules = app.schedules()
+            if scheduled:
+                origin = await schedules.create(
+                    ScheduleCreate(
+                        name="Scheduled check",
+                        prompt="Check progress",
+                        target=ExistingThread(thread_id=lead_id),
+                        rule=IntervalRule(kind="interval", interval_seconds=3600),
+                    )
+                )
+                submit_prompt = app._root_runs.submit_prompt
+
+                async def request_inheritance_for_schedule(**kwargs):
+                    if kwargs.get("schedule_origin") is not None:
+                        kwargs["inherit_interactive_schedules"] = True
+                    return await submit_prompt(**kwargs)
+
+                # Exercise the guard while the previous human Run still has recorded eligibility.
+                monkeypatch.setattr(app._root_runs, "submit_prompt", request_inheritance_for_schedule)
+                occurrence = await schedules.run_now(origin.schedule_id)
+                assert occurrence.receipt_id is not None
+                prior_receipts.add(occurrence.receipt_id)
+                result = await app.wait_root_operation(occurrence.receipt_id)
+                assert result.status is RootOperationStatus.completed and result.schedule_origin == occurrence.origin
+
+            waking = True
+            if wake == "worker-settlement":
+                await app.set_auto_followup(lead_id, True)
+                run = await app.submit_thread(thread_id=worker.thread_id, prompt="Finish the follow-up")
+                assert (await app.wait_root_operation(run.receipt_id)).status is RootOperationStatus.completed
+            elif wake in {"worker-report", "peer-report"}:
+                source = worker if wake == "worker-report" else await app.create_thread()
+                delivery = await app._thread_tools.send_thread_message(
+                    source_thread_id=source.thread_id, thread_id=lead_id, message="The task is done", kind="report"
+                )
+                assert delivery["ok"] and delivery["mode"] == "run"
+            elif wake in {"tool-completion", "consumed-tool-completion"}:
+                app._tool_executions.deliver = None  # Exercise this exact offer without the dispatcher's sweep.
+                repo = app._store.tool_executions
+                completed = execution(identity="exec-completed", thread_id=lead_id)
+                await repo.save(completed)
+                if wake == "consumed-tool-completion":
+                    await repo.acknowledge_delivery(lead_id, completed.record.execution_id)
+                accepted = await app._deliver_tool_completion(
+                    lead_id, "Background tool completed", (completed.record.execution_id,)
+                )
+                if wake == "consumed-tool-completion":
+                    assert accepted is False and not lead_tools
+                    return
+                assert accepted is True
+            elif wake == "async-subagent":
+                assert await app._deliver_subagent_input(lead_id, "Subagent completed", ())
+            else:
+                assert await app._deliver_browser_handback(lead_id, "Browser handed back", lambda: True)
+
+            await wake_settled.wait()
+            followup = await app._root_runs.latest(lead_id)
+            assert followup is not None and followup.status is RootOperationStatus.completed
+            assert followup.schedule_origin is None
+            schedule_tools = {"create_schedule", "list_schedules", "update_schedule", "delete_schedule"}
+            assert lead_tools and all(
+                (tools & schedule_tools) == (schedule_tools if inherits else set()) for tools in lead_tools
+            )
+            assert all(schedule_tools.isdisjoint(tools) for tools in worker_tools)
+            page = await schedules.repository.list(thread_id=lead_id)
+            assert any(schedule.name == "Follow up" for schedule in page.items) is inherits
+
+
 async def test_generated_retention_and_active_self_deletion(tmp_path: Path, monkeypatch) -> None:
     import json
 

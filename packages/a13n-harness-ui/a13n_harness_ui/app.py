@@ -2207,7 +2207,8 @@ class HarnessUiApp:
 
     async def set_auto_followup(self, thread_id: str, auto_followup: bool) -> ThreadSummary:
         async with self._operation():
-            await self._threads.set_auto_followup(thread_id, auto_followup)
+            async with self._root_runs.configuration_fence(thread_id):
+                await self._threads.set_auto_followup(thread_id, auto_followup)
             await self._summary_hub.publish(kind="thread", thread_id=thread_id)
             return await self._projections.get_thread(thread_id)
 
@@ -4632,11 +4633,10 @@ class HarnessUiApp:
                         if execution is not None:
                             question_executions.append(execution)
 
-        async def require_pending_external() -> None:
-            if external_completions:
-                pending = await self._store.tool_executions.pending(thread_id)
-                if not set(execution_ids).issubset(record.execution_id for record in pending):
-                    raise RunCoordinationError("A tool result was superseded.", code="tool_completion_not_eligible")
+        async def require_pending_completions() -> None:
+            pending = await self._store.tool_executions.pending(thread_id, include=execution_ids)
+            if not execution_ids or not set(execution_ids).issubset(record.execution_id for record in pending):
+                raise RunCoordinationError("A tool result is no longer pending.", code="tool_completion_not_eligible")
 
         def can_wake(last: ThreadExecution | None) -> bool:
             if last is None:
@@ -4665,7 +4665,8 @@ class HarnessUiApp:
                 raise RunCoordinationError(
                     "The last root execution cannot continue automatically.", code="tool_completion_not_eligible"
                 )
-            await require_pending_external()
+            if source == "tool_execution":
+                await require_pending_completions()
             before_accept()
 
         # Lifecycle hints are model context, not human-authored messages. Keep
@@ -4697,7 +4698,7 @@ class HarnessUiApp:
                 message=content,
                 immediate=False,
                 before_accept=before_accept,
-                authorize=require_pending_external,
+                authorize=require_pending_completions if external_completions else None,
                 before_remote_offer=before_remote_offer if source == "tool_execution" else None,
                 restore_unoffered=restore_unoffered if source == "tool_execution" else None,
             )
@@ -4710,7 +4711,11 @@ class HarnessUiApp:
             return False
         try:
             await self._root_runs.submit_prompt(
-                thread_id=thread_id, prompt=content, reject_deferred=True, authorize=authorize
+                thread_id=thread_id,
+                prompt=content,
+                reject_deferred=True,
+                authorize=authorize,
+                inherit_interactive_schedules=source == "tool_execution",
             )
         except RunCoordinationError:
             return False
@@ -4747,7 +4752,11 @@ class HarnessUiApp:
             return result.accepted
         try:
             await self._root_runs.submit_prompt(
-                thread_id=thread_id, prompt=content, authorize=authorize, reject_deferred=True
+                thread_id=thread_id,
+                prompt=content,
+                authorize=authorize,
+                reject_deferred=True,
+                inherit_interactive_schedules=True,
             )
         except RunCoordinationError:
             return False

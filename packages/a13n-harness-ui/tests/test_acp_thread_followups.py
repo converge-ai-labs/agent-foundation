@@ -248,9 +248,9 @@ async def test_acp_coordinator_reconciles_worker_settlement_quietly(
             assert all(part.metadata.model_dump()["acp"]["hostTool"] for part in quiet_parts)
 
 
-@pytest.mark.parametrize("auto_followup", [True, False])
+@pytest.mark.parametrize(("auto_followup", "unowned_report"), [(True, False), (False, False), (True, True)])
 async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in_one_next_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auto_followup: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auto_followup: bool, unowned_report: bool
 ) -> None:
     journal, gate = tmp_path / "wire.jsonl", tmp_path / "release-peer"
     acp_config = _ui_peer_config(tmp_path, "no-steering", f"steer-journal={journal}", f"steer-gate={gate}")
@@ -281,6 +281,7 @@ async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in
                 await app.create_thread(coordinator_thread_id=lead.thread_id, title=title)
                 for title in ("First worker", "Second worker")
             ]
+            reporter = await app.create_thread() if unowned_report else first
             preparing, release_execution = Event(), Event()
             execute = app._root_runs._executor.execute
 
@@ -308,11 +309,22 @@ async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in
 
             app._root_runs._on_settled = observe
             tools = app._thread_tools
+            followup_waiting, release_followup = Event(), Event()
+            submit_prompt = app._root_runs.submit_prompt
+
+            async def gate_followup(**kwargs):
+                if kwargs["thread_id"] == lead.thread_id and kwargs.get("on_admitted") is not None:
+                    followup_waiting.set()
+                    await release_followup.wait()
+                return await submit_prompt(**kwargs)
+
+            if not auto_followup:
+                monkeypatch.setattr(app._root_runs, "submit_prompt", gate_followup)
             async with app.live_events(root_thread_id=lead.thread_id) as live:
                 initial = await app.submit_thread(thread_id=lead.thread_id, prompt="wait-steer")
                 await preparing.wait()
                 assert (await app.get_root_operation(initial.receipt_id)).status is RootOperationStatus.preparing
-                await _queued(tools, lead, "Report one", initial, source=first)
+                await _queued(tools, lead, "Report one", initial, source=reporter)
                 release_execution.set()
                 await opening.wait()
                 # Lifecycle events also queue while the peer has not opened its session.
@@ -324,9 +336,11 @@ async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in
                 await _wait_for_prompt(live)
                 # A non-steering peer with an active wire prompt uses the same buffer.
                 await _queued(tools, lead, "Report two", initial, source=second)
-                if not auto_followup:
-                    await app.set_auto_followup(lead.thread_id, False)
                 gate.touch()
+                if not auto_followup:
+                    await followup_waiting.wait()
+                    await app.set_auto_followup(lead.thread_id, False)
+                    release_followup.set()
                 await followup_done.wait()
 
             first_run = await app.get_root_operation(initial.receipt_id)
@@ -335,6 +349,10 @@ async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in
             assert followups[0].status is RootOperationStatus.completed, followups[0].failure
             assert followups[0].run_id != first_run.run_id
             assert lead.thread_id not in tools._pending_followups
+            settled_lead = await app._store.threads.get(lead.thread_id)
+            assert settled_lead is not None and settled_lead.continuation is not None
+            saved = await app._store.read_continuation(lead.thread_id, settled_lead.continuation)
+            assert saved.interactive_schedules is not unowned_report
             frames = _wire_frames(journal)
             assert sum(frame["kind"] == "initialize" for frame in frames) == 1
             assert sum(frame["kind"] == "session/new" for frame in frames) == 1
@@ -345,7 +363,7 @@ async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in
             *blocks, reminder = [block["text"].strip() for block in prompts[-1]["prompt"]]
             assert reminder.startswith("<inbox-reminder>")
             expected = [
-                f"Message from Thread {first.thread_id}:",
+                f"Message from Thread {reporter.thread_id}:",
                 "Report one",
                 f"Message from Thread {second.thread_id}:",
                 "Report two",
@@ -361,7 +379,7 @@ async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in
             parts = [part for entry in transcript.entries for part in entry.parts if part.kind == "user"]
             assert [part.text for part in parts if part.metadata.display] == ["wait-steer", "Report one", "Report two"]
             for part, worker in zip(
-                [part for part in parts if part.text in expected[1::2]], (first, second), strict=True
+                [part for part in parts if part.text in expected[1::2]], (reporter, second), strict=True
             ):
                 assert part.metadata.model_dump()["harness_ui"]["thread_message"] == {
                     "source_thread_id": worker.thread_id,

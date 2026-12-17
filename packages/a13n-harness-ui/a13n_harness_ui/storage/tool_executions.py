@@ -634,20 +634,23 @@ class ToolExecutionRepository:
                 consumed(row, datetime.now(UTC))
 
     async def pending(
-        self, thread_id: str, *, exclude: Sequence[str] = (), limit: int = 256
+        self,
+        thread_id: str,
+        *,
+        include: Sequence[str] | None = None,
+        exclude: Sequence[str] = (),
+        limit: int = 256,
     ) -> tuple[ToolExecutionRecord, ...]:
+        query = select(ToolExecutionHeadRecord).where(
+            ToolExecutionHeadRecord.thread_id == thread_id,
+            ToolExecutionHeadRecord.completion_state == "pending",
+            ToolExecutionHeadRecord.expires_at > datetime.now(UTC),
+            ToolExecutionHeadRecord.execution_id.not_in(exclude),
+        )
+        if include is not None:
+            query = query.where(ToolExecutionHeadRecord.execution_id.in_(include))
         async with short_session(self.sessions) as session:
-            rows = await session.scalars(
-                select(ToolExecutionHeadRecord)
-                .where(
-                    ToolExecutionHeadRecord.thread_id == thread_id,
-                    ToolExecutionHeadRecord.completion_state == "pending",
-                    ToolExecutionHeadRecord.expires_at > datetime.now(UTC),
-                    ToolExecutionHeadRecord.execution_id.not_in(exclude),
-                )
-                .order_by(ToolExecutionHeadRecord.execution_id)
-                .limit(limit)
-            )
+            rows = await session.scalars(query.order_by(ToolExecutionHeadRecord.execution_id).limit(limit))
             return tuple(observation(row) for row in rows)
 
     async def pending_threads(self, *, after: str = "", limit: int = 100) -> tuple[str, ...]:

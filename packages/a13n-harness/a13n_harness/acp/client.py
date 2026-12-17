@@ -95,6 +95,20 @@ def _exit_status(status: ProcessStatus) -> schema.TerminalExitStatus | None:
     )
 
 
+def _inactive_callback_run() -> RequestError:
+    return RequestError(
+        -32600, "This ACP callback requires an active Run for the bound session.", {"code": "acp_run_inactive"}
+    )
+
+
+def _text_read_too_large() -> RequestError:
+    return RequestError(
+        -32602,
+        "The requested text exceeds the 4 MiB read limit. Request a smaller range.",
+        {"code": "acp_file_too_large"},
+    )
+
+
 def _scoped_environment_callback[**P, T](
     call: Callable[Concatenate[AcpEnvironmentClient, P], Awaitable[T]],
 ) -> Callable[Concatenate[AcpEnvironmentClient, P], Awaitable[T]]:
@@ -142,14 +156,18 @@ class AcpEnvironmentClient:
 
     def _active(self, session_id: str | None) -> AcpRunBinding:
         if self.binding is None or (session_id is not None and session_id != self.session_id):
-            raise RequestError.invalid_request({"code": "acp_run_inactive"})
+            raise _inactive_callback_run()
         return self.binding
 
     def _environment(self, session_id: str, *, terminal: bool = False) -> BoundEnvironment:
         binding = self._active(session_id)
         environment = binding.environment
         if environment is None or not (binding.terminals_enabled if terminal else binding.files_enabled):
-            raise RequestError.invalid_request({"code": "acp_environment_unavailable"})
+            raise RequestError(
+                -32600,
+                "The requested file or terminal access is unavailable in this Run.",
+                {"code": "acp_environment_unavailable"},
+            )
         return environment
 
     async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
@@ -353,7 +371,11 @@ class AcpEnvironmentClient:
         if (session_id is not None and session_id != self.session_id) or (
             session_id is None and (tool_call_id is not None or method == "tools/call")
         ):
-            raise RequestError.invalid_params({"code": "acp_mcp_session_invalid"})
+            raise RequestError(
+                -32602,
+                "Use the bound ACP session ID when supplying a session or calling a tool.",
+                {"code": "acp_mcp_session_invalid"},
+            )
         return await self._mcp()._message(server_id, method, params or {}, tool_call_id)
 
     @_scoped_environment_callback
@@ -366,7 +388,7 @@ class AcpEnvironmentClient:
             async with environment.open_files(selection) as files:
                 data = await files.read_bytes(path, length=4 * 1024 * 1024 + 1)
             if len(data) > 4 * 1024 * 1024:
-                raise RequestError.invalid_params({"code": "acp_file_too_large"})
+                raise _text_read_too_large()
             return schema.ReadTextFileResponse(content=data.decode())
         chunks = []
         offset = (line or 1) - 1
@@ -382,13 +404,13 @@ class AcpEnvironmentClient:
                     max_bytes=budget,
                 )
                 if page.truncated_lines or (page.has_more and not page.lines_read):
-                    raise RequestError.invalid_params({"code": "acp_file_too_large"})
+                    raise _text_read_too_large()
                 chunks.append(page.text)
                 if not page.has_more:
                     break
                 budget -= len(page.text.encode())
                 if budget == 0:
-                    raise RequestError.invalid_params({"code": "acp_file_too_large"})
+                    raise _text_read_too_large()
                 offset += page.lines_read
                 if remaining is not None:
                     remaining -= page.lines_read
@@ -423,9 +445,11 @@ class AcpEnvironmentClient:
             if EnvironmentAction.PROCESS_START not in actions or not await self._interact(
                 binding.review_command(request), binding
             ):
-                raise RequestError.invalid_request({"code": "acp_command_denied"})
+                raise RequestError(
+                    -32600, "The Host did not authorize this terminal command.", {"code": "acp_command_denied"}
+                )
         if self.binding is not binding:
-            raise RequestError.invalid_request({"code": "acp_run_inactive"})
+            raise _inactive_callback_run()
         started, cancellation = await _settle_task(
             asyncio.create_task(environment.processes.start(request, alias=None, expected_mount_id=mount_id))
         )
@@ -437,7 +461,7 @@ class AcpEnvironmentClient:
         if cancellation is not None:
             raise cancellation
         if self.binding is not binding:
-            raise RequestError.invalid_request({"code": "acp_run_inactive"})
+            raise _inactive_callback_run()
         return schema.CreateTerminalResponse(terminal_id=terminal_id)
 
     def _terminal(self, session_id: str, terminal_id: str) -> _Terminal:

@@ -174,13 +174,19 @@ class AcpHostToolScope:
     async def _call(
         self, params: dict[str, Any], anchor: str | None, *, anchor_verified: bool = False
     ) -> dict[str, Any]:
-        manager = await self._manager()
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
-            raise RequestError.invalid_params()
+            raise RequestError(-32602, "tools/call requires a string 'name' and object 'arguments'.")
+        manager = await self._manager()
         tool = self._wire_tools(manager).get(name)
         if tool is None:
-            raise RequestError.invalid_params({"code": "acp_tool_unavailable"})
+            if name in self._bridge._advertised_tool_names:
+                return _tool_result(
+                    f"Host tool '{name}' is unavailable under the current Run's authority or mode. "
+                    "Do not retry it with different arguments.",
+                    error=True,
+                )
+            raise RequestError(-32602, f"Unknown host tool '{name}'.", {"code": "acp_tool_unavailable"})
         self._bridge._tool_call_started = True
         # A peer tool call is evidence of prompt delivery. Protect the first write
         # using the projected versions before executing any host tool.
@@ -216,6 +222,10 @@ class AcpHostToolScope:
 def _serialize_tool_value(value: Any) -> str:
     data = to_jsonable_python(value)
     return data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+
+
+def _inactive_host_tool_run() -> RequestError:
+    return RequestError(-32600, "Host tool calls require an active Run.", {"code": "acp_run_inactive"})
 
 
 def _tool_result(value: Any, *, error: bool = False) -> dict[str, Any]:
@@ -264,6 +274,7 @@ class AcpHostToolBridge:
         self._calls: set[asyncio.Task[dict[str, Any]]] = set()
         self._active_names: dict[str, str | None] = {}
         self._tool_catalog: list[dict[str, Any]] = []
+        self._advertised_tool_names: set[str] = set()
         self._token: str | None = None
         self._server_id: str | None = None
 
@@ -331,6 +342,12 @@ class AcpHostToolBridge:
             self._token = None
             self._server_id = None
             self._tool_catalog = []
+            self._advertised_tool_names.clear()
+
+    @property
+    def advertised_tool_names(self) -> frozenset[str]:
+        """Wire names advertised during setup or discovery on this connection."""
+        return frozenset(self._advertised_tool_names)
 
     def _require_scope(self, scope: AcpHostToolScope) -> None:
         if scope._bridge is not self:
@@ -339,6 +356,7 @@ class AcpHostToolBridge:
     async def _discover(self, scope: AcpHostToolScope) -> None:
         self._require_scope(scope)
         self._tool_catalog = await scope._describe_tools()
+        self._advertised_tool_names.update(tool["name"] for tool in self._tool_catalog)
 
     def _bind(self, scope: AcpHostToolScope, turn_id: str) -> None:
         self._require_scope(scope)
@@ -381,12 +399,14 @@ class AcpHostToolBridge:
             # Session initialization and active prompt discovery share the
             # same endpoint; a live Run's scope owns its current catalogue.
             scope = self._scope
-            return {"tools": await scope._describe_tools() if scope is not None else self._tool_catalog}
+            tools = await scope._describe_tools() if scope is not None else self._tool_catalog
+            self._advertised_tool_names.update(tool["name"] for tool in tools)
+            return {"tools": tools}
         if method != "tools/call":
             raise RequestError.method_not_found(method)
         scope = self._scope
         if scope is None:
-            raise RequestError.invalid_request({"code": "acp_run_inactive"})
+            raise _inactive_host_tool_run()
         name = params.get("name")
         # MCP-over-ACP may supply an explicit per-call anchor. Name matching below is for display only.
         anchor_verified = bool(call_id)
@@ -402,11 +422,11 @@ class AcpHostToolBridge:
         try:
             result = await task
             if self._scope is not scope:
-                raise RequestError.invalid_request({"code": "acp_run_inactive"})
+                raise _inactive_host_tool_run()
             return result
         except asyncio.CancelledError:
             if self._scope is not scope:
-                raise RequestError.invalid_request({"code": "acp_run_inactive"}) from None
+                raise _inactive_host_tool_run() from None
             raise
         finally:
             self._calls.discard(task)
@@ -475,16 +495,16 @@ class AcpHostToolBridge:
             or message.get("jsonrpc") != "2.0"
             or not isinstance(message.get("method"), str)
         ):
-            return _rpc_error(None, -32600, "Invalid request")
+            return _rpc_error(None, -32600, "Expected a JSON-RPC 2.0 request object with a string method.")
         request_id = message.get("id")
         if "id" not in message:
             return web.Response(status=202)
         params = message.get("params", {})
         if not isinstance(params, dict):
-            return _rpc_error(request_id, -32602, "Invalid params")
+            return _rpc_error(request_id, -32602, "MCP request 'params' must be an object.")
         try:
             if message["method"] == "tools/call" and self._turn_id != turn_id:
-                raise RequestError.invalid_request({"code": "acp_run_inactive"})
+                raise _inactive_host_tool_run()
             result = await self._dispatch(message["method"], params)
         except RequestError as exc:
             return _rpc_error(request_id, exc.code, str(exc), exc.data)

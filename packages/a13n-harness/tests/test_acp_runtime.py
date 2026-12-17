@@ -32,7 +32,7 @@ from a13n_harness.environment.advanced import create_environment_runtime
 from a13n_harness.model_context import ModelContextProjection
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
 from a13n_harness.providers.memory import Changes
-from acp import schema
+from acp import RequestError, schema
 from pydantic_ai import BinaryContent, FunctionToolset, RunContext, TextContent, ToolReturn
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
@@ -1174,3 +1174,97 @@ async def test_acp_bridge_compacts_and_dispatches_original_name() -> None:
             "isError": False,
             "content": [{"type": "text", "text": "found"}],
         }
+
+
+@pytest.mark.parametrize("during_run", [False, True], ids=["setup-catalog", "active-list"])
+async def test_acp_bridge_distinguishes_withheld_tools_from_invalid_calls(during_run):
+    tools: FunctionToolset[AgentContext] = FunctionToolset()
+
+    @tools.tool_plain
+    def lookup() -> str:
+        pytest.fail("A withheld tool must not run")
+
+    bridge = AcpHostToolBridge([])
+    deps = cast(AgentContext, SimpleNamespace(run_id="run-owner", thread_id="thread-owner"))
+    ctx = RunContext(deps=deps, model=TestModel(), usage=RunUsage())
+
+    async def call(server_id, params):
+        return await bridge._message(server_id, "tools/call", params, None)
+
+    async with bridge._connection():
+        server_id = bridge._acp_server().server_id
+        async with bridge.prepare(ctx, toolsets=[tools]) as setup_scope:
+            if during_run:
+                bridge._bind(setup_scope, "first")
+                try:
+                    result = await bridge._message(server_id, "tools/list", {}, None)
+                    assert isinstance(result, schema.McpResultResponse)
+                    assert [tool["name"] for tool in result.result["tools"]] == ["lookup"]
+                finally:
+                    await bridge._unbind()
+            else:
+                await bridge._discover(setup_scope)
+
+        idle = await call(server_id, {"name": "lookup"})
+        assert isinstance(idle, schema.McpErrorResponse)
+        assert (idle.error.code, idle.error.message, idle.error.data) == (
+            -32600,
+            "Host tool calls require an active Run.",
+            {"code": "acp_run_inactive"},
+        )
+        async with bridge.prepare(ctx) as scope:
+            bridge._bind(scope, "second")
+            try:
+                withheld = await call(server_id, {"name": "lookup"})
+                assert isinstance(withheld, schema.McpResultResponse) and withheld.result["isError"] is True
+                text = withheld.result["content"][0]["text"]
+                assert "'lookup'" in text and "authority or mode" in text and "Do not retry" in text
+
+                unknown = await call(server_id, {"name": "unknown"})
+                assert isinstance(unknown, schema.McpErrorResponse)
+                assert (unknown.error.code, unknown.error.message, unknown.error.data) == (
+                    -32602,
+                    "Unknown host tool 'unknown'.",
+                    {"code": "acp_tool_unavailable"},
+                )
+                for params in ({"name": 1}, {"name": "lookup", "arguments": []}):
+                    invalid = await call(server_id, params)
+                    assert isinstance(invalid, schema.McpErrorResponse)
+                    assert invalid.error.code == -32602 and "requires a string 'name'" in invalid.error.message
+            finally:
+                await bridge._unbind()
+
+    async with bridge._connection(), bridge.prepare(ctx) as scope:
+        server_id = bridge._acp_server().server_id
+        bridge._bind(scope, "new-connection")
+        try:
+            stale = await call(server_id, {"name": "lookup"})
+            assert isinstance(stale, schema.McpErrorResponse) and stale.error.data == {"code": "acp_tool_unavailable"}
+        finally:
+            await bridge._unbind()
+
+
+async def test_acp_callback_errors_preserve_codes_with_descriptive_messages(tmp_path):
+    client = AcpEnvironmentClient()
+    client.session_id = "fixture-session"
+    with pytest.raises(RequestError, match="active Run") as inactive:
+        await client.read_text_file("fixture-session", str(tmp_path / "text"))
+    assert (inactive.value.code, inactive.value.data) == (-32600, {"code": "acp_run_inactive"})
+
+    client.binding = AcpRunBinding()
+    with pytest.raises(RequestError, match="file or terminal access is unavailable") as unavailable:
+        await client.read_text_file("fixture-session", str(tmp_path / "text"))
+    assert (unavailable.value.code, unavailable.value.data) == (-32600, {"code": "acp_environment_unavailable"})
+
+    with pytest.raises(RequestError, match="bound ACP session ID") as session:
+        await client.mcp_message("host-tools", "one", "tools/call", session_id="wrong-session")
+    assert (session.value.code, session.value.data) == (-32602, {"code": "acp_mcp_session_invalid"})
+
+    callbacks = create_environment_runtime(mounts={"workspace": source(tmp_path)}, default_mount="workspace")
+    path = tmp_path / "text"
+    path.write_bytes(b"x" * (4 * 1024 * 1024 + 1))
+    async with bind(callbacks, "turn") as turn:
+        client.binding = AcpRunBinding(environment=turn)
+        with pytest.raises(RequestError, match="4 MiB read limit") as oversized:
+            await client.read_text_file("fixture-session", "/workspace/text")
+    assert (oversized.value.code, oversized.value.data) == (-32602, {"code": "acp_file_too_large"})
