@@ -87,8 +87,9 @@ class RFB:
                 total += len(self.read(w * h * 4))
         return {"width": self.width, "height": self.height, "pixel_bytes": total}
 
-    def closed(self) -> bool:
-        deadline = time.monotonic() + 4
+    def closed(self, deadline: float | None = None) -> bool:
+        if deadline is None:
+            deadline = time.monotonic() + 4
         while (remaining := deadline - time.monotonic()) > 0:
             try:
                 self.s.recv(timeout=remaining)

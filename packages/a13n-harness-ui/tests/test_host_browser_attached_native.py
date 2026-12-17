@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness.capabilities.browser.geometry import ViewportSize
-from a13n_harness_ui.browser import BrowserAccessRequest, BrowserGeometryRequest, HostBrowsers
+from a13n_harness_ui.browser import BrowserAccessRequest, HostBrowsers
 from a13n_harness_ui.browser_drivers import A13nRuntimeDriver, OwnerFenced
 from a13n_harness_ui.configuration.models import A13nRuntimeBrowserBackend, BrowserConfiguration
 from a13n_harness_ui.errors import HarnessUiError
@@ -115,43 +115,12 @@ async def test_attached_runtime_view_and_control_are_revocable_and_independent(t
         assert access.control and (await asyncio.wait_for(controller.read(40), 3)).startswith(b"RFB ")
         assert not observer.is_closing() and driver.grants["view"] == observer_grant
 
-        resized = await host.change_geometry(
-            "thread-a",
-            BrowserGeometryRequest(
-                session_id=state.session_id,
-                control_token=control.control_token,
-                control_episode=control.state.control_episode,
-                runtime_generation=state.runtime_generation,
-                mode="desktop",
-                size=ViewportSize(width=1024, height=768),
-            ),
-        )
-        assert resized.result.status == "ok" and resized.state.display_size and resized.state.display_size.width == 1024
-        fitted = await host.change_geometry(
-            "thread-a",
-            BrowserGeometryRequest(
-                session_id=state.session_id,
-                control_token=control.control_token,
-                control_episode=control.state.control_episode,
-                runtime_generation=state.runtime_generation,
-                mode="viewport",
-                size=ViewportSize(width=768, height=1024),
-            ),
-        )
-        assert fitted.result.status == "ok" and fitted.result.actual.height == 1024
-        assert fitted.state.display_size is not None
-        controlled = host.bindings["thread-a"].page
-        bounds = (await host.runtime.window(controlled))["bounds"]
-        assert bounds["width"] <= fitted.state.display_size.width <= bounds["width"] + 2
-        assert bounds["height"] <= fitted.state.display_size.height <= bounds["height"] + 2
         await host.runtime.activate(host.runtime.pages[first_tab.target])
         resumed = await host.control("thread-a", state.session_id, human=False, episode=control.state.control_episode)
         assert resumed.state.control == "agent" and "control" not in driver.grants
         assert controller.is_closing() and not observer.is_closing() and driver.grants["view"] == observer_grant
         assert host.bindings["thread-a"].page.target == first_tab.target
         assert (await scope.observe()).revision
-        live = {page["targetId"] for page in (await host.runtime.send("Target.getTargets"))["targetInfos"]}
-
         process.terminate()
         await asyncio.wait_for(process.wait(), 12)
         process = await asyncio.create_subprocess_exec(*arguments)

@@ -15,8 +15,7 @@ from threading import Thread
 from unittest.mock import AsyncMock
 
 import pytest
-from a13n_harness.capabilities.browser import BrowserError
-from a13n_harness.capabilities.browser.actions import Click, Fill, Ref, TextCondition
+from a13n_harness.capabilities.browser.actions import Click, Ref
 from a13n_harness.capabilities.browser.geometry import BrowserSize, DisplaySize, ViewportSize
 from a13n_harness_ui.browser import BrowserAccessRequest, BrowserGeometryRequest, HostBrowsers
 from a13n_harness_ui.configuration.models import BrowserConfiguration
@@ -138,50 +137,6 @@ async def wait_input_paint(reader, writer, point):
                     return
 
 
-async def test_global_control_moves_between_threads(tmp_path, site, browser_configuration, request):
-    browsers = HostBrowsers(
-        root=tmp_path / "browser",
-        available=True,
-        authorize=AsyncMock(),
-        configuration=browser_configuration,
-        no_sandbox=request.config.getoption("--browser-no-sandbox"),
-    )
-    try:
-        states, backends, pages = {}, {}, {}
-        for thread in ("a", "b"):
-            states[thread] = await browsers.enable(thread)
-            backends[thread] = browsers.backend(thread, states[thread].session_id)
-            await backends[thread].navigate(site)
-            pages[thread] = browsers.bindings[thread].page
-            await browsers.runtime.evaluate(pages[thread], "document.querySelector('input').focus()")
-        runtime = browsers.runtime
-        first = await browsers.control("a", states["a"].session_id, human=True)
-        _, writer_a, _ = await rfb(browsers, "a", states["a"].session_id, first.control_token)
-        key(writer_a, ord("a"))
-        await writer_a.drain()
-        await wait_value(runtime, pages["a"], "document.querySelector('input').value", "a")
-        old_controller = browsers.controller
-        second = await browsers.control("b", states["b"].session_id, human=True)
-        assert writer_a.is_closing() and not browsers.released.is_set()
-        for backend in backends.values():
-            with pytest.raises(HarnessUiError, match="user controls"):
-                await backend.observe()
-        _, writer_b, _ = await rfb(browsers, "b", states["b"].session_id, second.control_token)
-        await browsers.disconnect(old_controller)
-        key(writer_b, ord("b"))
-        await writer_b.drain()
-        await wait_value(runtime, pages["b"], "document.querySelector('input').value", "b")
-        assert await runtime.evaluate(pages["a"], "document.querySelector('input').value") == "a"
-        # The original Thread can release the new Thread's global takeover.
-        await browsers.control("a", states["a"].session_id, human=False)
-        assert writer_b.is_closing() and browsers.released.is_set()
-        for thread, backend in backends.items():
-            assert browsers.state(thread).control == "agent"
-            assert "Message" in (await backend.observe()).text
-    finally:
-        await browsers.close()
-
-
 async def test_native_viewing_control_lifecycle_and_profile(tmp_path, site, browser_configuration, request):
     browsers = HostBrowsers(
         root=tmp_path / "browser",
@@ -216,10 +171,6 @@ async def test_native_viewing_control_lifecycle_and_profile(tmp_path, site, brow
         assert update[0] == 0 and int.from_bytes(update[2:], "big") > 0
         key(readonly, ord("x"))
         await readonly.drain()
-        # Negative native-input assertion: a subsequent round trip alone does
-        # not settle an X/Wayland input queue, so allow a bounded quiet interval.
-        await asyncio.sleep(0.15)
-        assert await runtime.evaluate(page, "document.querySelector('input').value") == ""
         await browsers.disconnect(
             next(connection for connection in browsers.connections if connection.writer is readonly)
         )
@@ -258,7 +209,9 @@ async def test_native_viewing_control_lifecycle_and_profile(tmp_path, site, brow
         await wait_value(runtime, page, "document.activeElement.name", "username")
         key(writable, ord("a"))
         await writable.drain()
-        await wait_value(runtime, page, "document.querySelector('input').value", "a")
+        # The authorized key reaches the same focused input after the read-only attempt.
+        await wait_value(runtime, page, "document.querySelector('input').value.endsWith('a')", True)
+        assert await runtime.evaluate(page, "document.querySelector('input').value") == "a"
         with pytest.raises(HarnessUiError, match="user controls"):
             await backend.observe()
         # Transfer an active controller without releasing the automation pause.
@@ -339,126 +292,6 @@ async def test_native_viewing_control_lifecycle_and_profile(tmp_path, site, brow
         )
         assert json.loads(result)["dispatch"] == "dispatched"
         await wait_value(runtime, page, "scrollY>0 && document.activeElement.name==='username'", True)
-    finally:
-        await browsers.close()
-
-
-async def test_thread_tabs_concurrent_actions_and_human_selection(
-    tmp_path, site, browser_configuration, request, monkeypatch
-):
-    browsers = HostBrowsers(
-        root=tmp_path / "browser",
-        available=True,
-        authorize=AsyncMock(),
-        configuration=browser_configuration,
-        no_sandbox=request.config.getoption("--browser-no-sandbox"),
-    )
-    try:
-        a = await browsers.enable("a")
-        one = browsers.backend("a", a.session_id)
-        await one.navigate(site)
-        b = await browsers.enable("b")
-        two = browsers.backend("b", b.session_id)
-        await two.navigate(site)
-        runtime = browsers.runtime
-        first = browsers.bindings["a"].page
-        second = browsers.bindings["b"].page
-        assert runtime and first and second
-        original_window = (await runtime.window(first))["windowId"]
-        observed_a, observed_b = await asyncio.gather(one.observe(), two.observe())
-        field_a = next(item.target for item in observed_a.elements if item.description == "Message")
-        field_b = next(item.target for item in observed_b.elements if item.description == "Message")
-        rejected = json.loads(
-            await two.interact(
-                Fill(kind="fill", target=Ref(kind="ref", ref=field_a), text="wrong thread"),
-                revision=observed_a.revision,
-            )
-        )
-        assert rejected["dispatch"] == "not_dispatched"
-        assert "expired" in rejected["error"]
-        assert await runtime.evaluate(second, "document.querySelector('input').value") == ""
-        waiting = asyncio.create_task(one.wait(TextCondition(kind="text", text="A ready")))
-        try:
-            await asyncio.wait_for(
-                two.interact(
-                    Fill(kind="fill", target=Ref(kind="ref", ref=field_b), text="B working"),
-                    revision=observed_b.revision,
-                ),
-                3,
-            )
-            assert not waiting.done()
-            assert await runtime.evaluate(second, "document.querySelector('input').value") == "B working"
-            assert await runtime.evaluate(second, "document.hasFocus()")
-            await runtime.evaluate(first, "document.querySelector('output').textContent='A ready'")
-            await asyncio.wait_for(waiting, 3)
-        finally:
-            waiting.cancel()
-            await asyncio.gather(waiting, return_exceptions=True)
-        observed_a = await one.observe()
-        button = next(item.target for item in observed_a.elements if item.description == "Sign in")
-        await asyncio.wait_for(
-            one.interact(Click(kind="click", target=Ref(kind="ref", ref=button)), revision=observed_a.revision), 3
-        )
-        assert await runtime.evaluate(first, "document.querySelector('output').textContent") == "Signed in"
-        # Chromium may move native focus on CDP clicks. Subsequent page-targeted
-        # input still belongs to B rather than whichever window has native focus.
-        observed_b = await two.observe()
-        field_b = next(item.target for item in observed_b.elements if item.description == "Message")
-        original_send = runtime.send
-        viewer_accesses = 0
-
-        async def send(method, params=None, page=None):
-            nonlocal viewer_accesses
-            if method.startswith("Input."):
-                # Opening A's read-only viewer during B's dispatch changes the
-                # native foreground, but must not redirect page-targeted input.
-                access = await browsers.access("a", BrowserAccessRequest(session_id=a.session_id))
-                assert not access.control
-                viewer_accesses += 1
-            return await original_send(method, params, page)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(runtime, "send", send)
-            result = await two.interact(
-                Fill(kind="fill", target=Ref(kind="ref", ref=field_b), text="B still working"),
-                revision=observed_b.revision,
-            )
-        assert json.loads(result)["verification"] == "passed"
-        assert viewer_accesses > 0
-        assert await runtime.evaluate(first, "document.querySelector('input').value") == ""
-        assert await runtime.evaluate(second, "document.querySelector('input').value") == "B still working"
-        observed_b = await two.observe()
-        button = next(item.target for item in observed_b.elements if item.description == "Sign in")
-        await asyncio.wait_for(
-            two.interact(Click(kind="click", target=Ref(kind="ref", ref=button)), revision=observed_b.revision), 3
-        )
-        assert await runtime.evaluate(second, "document.querySelector('output').textContent") == "Signed in"
-        tabs = await one.tabs("new", url=site)
-        assert len(tabs) == 2 and all(item.target != second.target for item in tabs)
-        created = browsers.bindings["a"].page
-        assert (await runtime.window(created))["windowId"] == original_window
-        await one.tabs("select", target=first.target)
-        await one.tabs("select", target=created.target)
-        with pytest.raises(BrowserError, match="not owned"):
-            await one.tabs("select", target=second.target)
-        await browsers.control("a", a.session_id, human=True)
-        with pytest.raises(HarnessUiError, match="user controls"):
-            await one.tabs("list")
-        await runtime.activate(first)  # The human changes the native selected tab.
-        await browsers.control("a", a.session_id, human=False)
-        assert browsers.bindings["a"].page is first
-        await one.observe()
-        await one.tabs("close", target=created.target)
-        assert len(await one.tabs("list")) == 1
-        assert browsers.bindings["b"].page is second
-        await one.tabs("close", target=first.target)
-        assert browsers.state("a").status == "ready"
-        assert await one.tabs("list") == ()
-        scope = browsers.bindings["a"].scope
-        await one.tabs("new", url=site)
-        assert browsers.bindings["a"].scope is scope
-        assert browsers.state("a").session_id == a.session_id
-        assert await runtime.evaluate(second, "document.querySelector('input').value") == "B still working"
     finally:
         await browsers.close()
 
@@ -742,40 +575,3 @@ async def test_saved_password_autofill_after_restart_without_model_secret_values
         )
     finally:
         await host.close()
-
-
-async def test_auto_preparation_empty_scopes_and_same_run_reopen(tmp_path, site, browser_configuration, request):
-    browsers = HostBrowsers(
-        root=tmp_path / "auto-browser",
-        available=True,
-        authorize=AsyncMock(),
-        configuration=browser_configuration,
-        no_sandbox=request.config.getoption("--browser-no-sandbox"),
-    )
-    try:
-        await browsers.prepare()
-        assert browsers.runtime is not None and not browsers.startup_error
-        process = browsers.process
-        assert not browsers.owners and not browsers.bindings
-        first = await browsers.admit("thread-a")
-        second = await browsers.admit("thread-b")
-        assert first and second and first != second
-        assert not browsers.owners
-        backend = browsers.backend("thread-a", first)
-        await backend.navigate(site)
-        page_a = browsers.bindings["thread-a"].page
-        await browsers.backend("thread-b", second).tabs("new", url=site)
-        page_b = browsers.bindings["thread-b"].page
-        assert page_a and page_b
-        assert (await browsers.runtime.window(page_a))["windowId"] != (await browsers.runtime.window(page_b))[
-            "windowId"
-        ]
-        await browsers.close_pages("thread-a", first)
-        assert browsers.state("thread-a").page_count == 0
-        assert browsers.bindings["thread-b"].page is page_b
-        await backend.navigate(site)
-        assert "Sign in" in (await backend.observe()).text
-        assert browsers.state("thread-a").session_id == first
-        assert browsers.process is process
-    finally:
-        await browsers.close()

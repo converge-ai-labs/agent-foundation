@@ -19,7 +19,7 @@ from a13n_service.runs.environments import access as environment_access
 from a13n_service.runs.environments.desktop import access, identity
 from a13n_service.runs.environments.desktop.schemas import Control, DesktopTakeover, DesktopViewer, Renew, viewer_url
 from a13n_service.runs.environments.desktop.tables import DesktopBlockedRow, DesktopControlRow
-from a13n_service.runs.environments.mounts import interactive_mounts
+from a13n_service.runs.environments.mounts import interactive_mounts, require_usable
 from a13n_service.runs.environments.tables import EnvironmentRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tables import ThreadRow
@@ -39,13 +39,43 @@ def lease_seconds(runtime: Runtime, requested: int | None) -> int:
     return seconds
 
 
-async def find(session: AsyncSession, runtime: Runtime, actor: Principal, workspace_id: str, environment_id: str):
-    scope = await workspace_scope(session, actor, workspace_id, "run")
+async def lock_controller_thread(session: AsyncSession, thread_id: str | None) -> None:
+    # A control update can check this FK during flush. Take the same lock before
+    # Environment/desktop locks, matching the Thread-first Computer admission path.
+    if thread_id is not None:
+        await session.execute(
+            select(ThreadRow.id).where(ThreadRow.id == thread_id).with_for_update(read=True, key_share=True)
+        )
+
+
+async def _find_locked(
+    session: AsyncSession, runtime: Runtime, actor: Principal, scope: WorkspaceScope, environment_id: str
+):
     environment = await environment_access.find(session, scope, environment_id, lock=True)
     selected = await access.target(session, runtime, environment, actor=actor)
     key = identity.environment_key(environment)
     assert key is not None
     return environment, await identity.target(session, key), selected
+
+
+async def find(session: AsyncSession, runtime: Runtime, actor: Principal, workspace_id: str, environment_id: str):
+    scope = await workspace_scope(session, actor, workspace_id, "run")
+    return await _find_locked(session, runtime, actor, scope, environment_id)
+
+
+async def find_for_change(
+    session: AsyncSession, runtime: Runtime, actor: Principal, workspace_id: str, environment_id: str
+) -> tuple[EnvironmentRow, DesktopControlRow, bool]:
+    scope = await workspace_scope(session, actor, workspace_id, "run")
+    snapshot = await environment_access.find(session, scope, environment_id)
+    require_usable(snapshot, actor.id)
+    target_key = identity.environment_key(snapshot)
+    thread_id = await session.scalar(
+        select(DesktopControlRow.controller_thread_id).where(DesktopControlRow.target_key == target_key)
+    )
+    await lock_controller_thread(session, thread_id)
+    environment, row, _ = await _find_locked(session, runtime, actor, scope, environment_id)
+    return environment, row, (row.target_key, row.controller_thread_id) == (target_key, thread_id)
 
 
 def audit(
@@ -139,8 +169,10 @@ async def handback(
     runtime: Runtime, actor: Principal, workspace_id: str, environment_id: str, *, if_match: str | None
 ) -> Control:
     async with transaction(runtime.storage) as session:
-        environment, row, _ = await find(session, runtime, actor, workspace_id, environment_id)
+        environment, row, matches = await find_for_change(session, runtime, actor, workspace_id, environment_id)
         require_match(if_match, row.id, row.version)
+        if not matches:
+            raise conflict("environment", environment_id, "desktop_control_changed")
         await return_control(session, runtime, row)
         audit(session, actor, environment, row, "handback")
         control_id = row.id
@@ -177,13 +209,13 @@ async def controller_allowed(
 
 async def renew(runtime: Runtime, actor: Principal, workspace_id: str, environment_id: str, body: Renew) -> Control:
     async with transaction(runtime.storage) as session:
-        _, row, _ = await find(session, runtime, actor, workspace_id, environment_id)
+        _, row, matches = await find_for_change(session, runtime, actor, workspace_id, environment_id)
         current = await now(session)
-        if (row.generation, row.episode, row.controller_id) != (
-            body.generation,
-            body.episode,
-            actor.id,
-        ) or row.control not in {"draining", "human"}:
+        if (
+            not matches
+            or (row.generation, row.episode, row.controller_id) != (body.generation, body.episode, actor.id)
+            or row.control not in {"draining", "human"}
+        ):
             raise conflict("environment", environment_id, "desktop_control_changed")
         if row.expires_at is None or row.expires_at <= current:
             raise conflict("environment", environment_id, "desktop_control_expired")
@@ -198,16 +230,21 @@ async def renew(runtime: Runtime, actor: Principal, workspace_id: str, environme
         return Control.model_validate(row)
 
 
-async def locked(session: AsyncSession, control_id: str) -> tuple[EnvironmentRow, DesktopControlRow]:
-    # Environment -> target is also the Computer admission order.
+async def locked(session: AsyncSession, control_id: str) -> tuple[EnvironmentRow, DesktopControlRow] | None:
     snapshot = await session.get(DesktopControlRow, control_id)
     if snapshot is None or snapshot.environment_id is None:
         raise not_found("desktop_control", control_id)
-    environment = await lock(session, EnvironmentRow, snapshot.environment_id)
+    environment_id, thread_id = snapshot.environment_id, snapshot.controller_thread_id
+    await lock_controller_thread(session, thread_id)
+    environment = await lock(session, EnvironmentRow, environment_id)
     row = await lock(session, DesktopControlRow, control_id)
     assert environment is not None and row is not None
-    if row.environment_id != environment.id:
+    if row.environment_id != environment_id:
         raise conflict("desktop_control", control_id, "desktop_control_changed")
+    if row.controller_thread_id != thread_id:
+        # Another transaction changed the intent while we acquired its locks.
+        # Stop this reconcile pass; never publish with the wrong controller lock.
+        return None
     return environment, row
 
 
@@ -256,7 +293,9 @@ async def reopen(session: AsyncSession, runtime: Runtime, row: DesktopControlRow
 async def reconcile(runtime: Runtime, control_id: str) -> None:
     claim = new_object_id("dclaim")
     async with transaction(runtime.storage) as session:
-        environment, row = await locked(session, control_id)
+        if (target := await locked(session, control_id)) is None:
+            return
+        environment, row = target
         current = await now(session)
         if row.control == "automation":
             return
@@ -312,7 +351,9 @@ async def reconcile(runtime: Runtime, control_id: str) -> None:
             if phase in {"draining", "human"}:
                 route = viewer_url(description.websocket_url)
                 async with transaction(runtime.storage) as session:
-                    environment, row = await locked(session, control_id)
+                    if (target := await locked(session, control_id)) is None:
+                        return
+                    environment, row = target
                     current = await now(session)
                     if not owns_claim(row, claim, generation, episode, phase, current):
                         return
@@ -365,7 +406,9 @@ async def reconcile(runtime: Runtime, control_id: str) -> None:
     except Exception:
         failure = "desktop_grant_failed" if phase in {"draining", "human"} else "desktop_revoke_failed"
     async with transaction(runtime.storage) as session:
-        environment, row = await locked(session, control_id)
+        if (target := await locked(session, control_id)) is None:
+            return
+        environment, row = target
         current = await now(session)
         if not owns_claim(row, claim, generation, episode, phase, current):
             if row.claim_id == claim:

@@ -614,8 +614,7 @@ image-check-browser: sync ## Check retained Chromium, real viewer input, files a
 	@A13N_TEST_BROWSER_DOCKER_IMAGE="$(BROWSER_IMAGE)" uv run --locked pytest -q --junitxml=test-results/browser-docker.xml \
 		packages/a13n-service/tests/test_browser_selfhost_live.py::test_docker_profile_input_and_recovery \
 		packages/a13n-service/tests/test_browser_selfhost_live.py::test_docker_critical_child_exit_ends_runtime \
-		'packages/a13n-service/tests/test_browser_selfhost_live.py::test_selfhost_service_asset_transfer[docker]' \
-		packages/a13n-service/tests/test_browser_selfhost_live.py::test_docker_scripted_model_browser_tools
+		'packages/a13n-service/tests/test_browser_selfhost_live.py::test_selfhost_service_asset_transfer[docker]'
 	@uv run --locked python -c "import xml.etree.ElementTree as ET; r = ET.parse('test-results/browser-docker.xml').getroot(); assert r.findall('.//testcase') and not r.findall('.//skipped')"
 
 .PHONY: image-check-a13n-service

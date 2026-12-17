@@ -99,7 +99,6 @@ Ordinary Python tests block automatic Host browser startup. Frontend protocol-te
 ```bash
 uv run --locked pytest \
   packages/a13n-harness/tests/test_browser_cdp_native.py \
-  packages/a13n-harness/tests/test_browser_workflows_native.py \
   packages/a13n-harness-ui/tests/test_host_browser_linux.py \
   --browser-executable=/absolute/path/to/chromium
 ```

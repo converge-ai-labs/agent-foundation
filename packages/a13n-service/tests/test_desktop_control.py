@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 from a13n_harness.environment.models import EnvironmentState
-from a13n_service.infra.db import now, transaction
+from a13n_service.infra.db import lock, now, transaction
 from a13n_service.infra.http import etag
 from a13n_service.providers.environment import desktop_access as wire
 from a13n_service.resources.agents.routes import router as agents_router
@@ -28,10 +28,13 @@ from a13n_service.runs.environments.routes import router as environments_router
 from a13n_service.runs.environments.schemas import Handle
 from a13n_service.runs.environments.tables import EnvironmentRow
 from a13n_service.runs.routes import router as runs_router
+from a13n_service.runs.tables import ThreadRow
 from a13n_service.tenancy.access import principal_for
 from pydantic import SecretStr
+from sqlalchemy import select, text
 
 from .conftest import domain_http
+from .test_browser_control_leases import wait_for_blocked_transaction
 
 pytestmark = pytest.mark.anyio
 GENERATION = "a" * 32
@@ -529,6 +532,30 @@ async def test_supervisor_restart_cleanup_cannot_publish_past_fence(service, des
     )
     guest.settle.assert_awaited_once()
     assert returned.control == "returning"
+
+
+async def test_grant_publication_waits_for_thread_before_locking_desktop(service, desktop):
+    first, environment_id, _, _, _, state = desktop
+    thread_id = first["run"]["thread_id"]
+    storage = service.runtime.storage
+    state["grant_entered"], state["grant_release"] = asyncio.Event(), asyncio.Event()
+
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        takeover = tasks.create_task(begin(service, desktop))
+        await state["grant_entered"].wait()
+        async with transaction(storage) as registration:
+            await lock(registration, ThreadRow, thread_id)
+            control_id = await registration.scalar(
+                select(DesktopControlRow.id).where(DesktopControlRow.controller_thread_id == thread_id)
+            )
+            assert control_id is not None
+            blocker = await registration.scalar(text("SELECT pg_backend_pid()"))
+            state["grant_release"].set()
+            await wait_for_blocked_transaction(storage, blocker)
+            # A concurrent worker can still proceed from its Thread lock to Environment and desktop.
+            assert await registration.get(EnvironmentRow, environment_id, with_for_update={"nowait": True})
+            assert await registration.get(DesktopControlRow, control_id, with_for_update={"nowait": True})
+    assert takeover.result().control == "human"
 
 
 async def test_return_during_possible_grant_fences_publication(service, desktop):

@@ -84,49 +84,12 @@ from .http_support import serve_http
 collect_ignore = [] if os.environ.get("A13N_COLLECTOR_TEST") == "1" else ["test_monitoring_collectors_live.py"]
 if os.environ.get("A13N_MONITORING_TEST") != "1":
     collect_ignore.append("test_monitoring_bundle_live.py")
-# Cloud tests are selected before collection and never read credentials in ordinary runs.
-_CLOUD_LIVE_FILES = {"test_browser_cloud_live.py", "test_browser_cloud_adapter_live.py"}
-
-if not os.environ.get("A13N_CLOUD_BROWSER_TEST"):
-    collect_ignore.extend(sorted(_CLOUD_LIVE_FILES))
 
 
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    # Explicit file arguments (used by CI sharding) bypass collect_ignore.
-    if not os.environ.get("A13N_CLOUD_BROWSER_TEST"):
-        deselected = [item for item in items if item.path.name in _CLOUD_LIVE_FILES]
-        if deselected:
-            items[:] = [item for item in items if item.path.name not in _CLOUD_LIVE_FILES]
-            config.hook.pytest_deselected(items=deselected)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if item.path.name in _ISOLATED_DB_FILES and not item.get_closest_marker("xdist_group"):
             item.add_marker(pytest.mark.xdist_group("isolated_db"))
-
-
-def cloud_test_setting(key: str) -> str:
-    from dotenv import dotenv_values
-
-    value = os.environ.get(key)
-    if value is None:
-        value = dotenv_values(Path(__file__).resolve().parents[3] / ".env", interpolate=False).get(key)
-    if not value:
-        raise pytest.UsageError(f"Set {key} in the environment or this checkout's .env for cloud tests")
-    return value
-
-
-@pytest.fixture(scope="session")
-def cloud_browser_credentials() -> tuple[str, SecretStr]:
-    """Load only the selected provider's credential without changing the environment."""
-    provider = os.environ.get("A13N_CLOUD_BROWSER_TEST")
-    keys = {
-        "browserbase": "BROWSERBASE_API_KEY",
-        "kernel": "KERNEL_API_KEY",
-        "browser_use": "BROWSER_USE_API_KEY",
-        "cloudflare": "CLOUDFLARE_API_TOKEN",
-    }
-    if provider not in keys:
-        raise pytest.UsageError("Set A13N_CLOUD_BROWSER_TEST to browserbase, kernel, browser_use or cloudflare")
-    return provider, SecretStr(cloud_test_setting(keys[provider]))
 
 
 TEMPLATE = "a13n_template"

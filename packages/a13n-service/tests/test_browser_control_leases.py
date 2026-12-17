@@ -5,22 +5,29 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from a13n_harness.capabilities.browser import BrowserHumanControl
+from a13n_harness.capabilities.browser import BrowserHumanControl, BrowserRuntimeChanged
 from a13n_service.distribution import OSS
 from a13n_service.infra import outbox
-from a13n_service.infra.db import Storage, now, transaction
+from a13n_service.infra.db import Storage, lock, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.providers.browser.definition import ViewerGrant
-from a13n_service.runs.browsers import admission, control, maintenance
+from a13n_service.runs.browsers import admission, control, execution, maintenance
+from a13n_service.runs.browsers import service as browsers
 from a13n_service.runs.browsers.delivery import handbacks
 from a13n_service.runs.browsers.schemas import BrowserViewer, RenewControl
-from a13n_service.runs.browsers.tables import BrowserBlockedRow, BrowserRow
+from a13n_service.runs.browsers.tables import (
+    BrowserBlockedRow,
+    BrowserRow,
+    BrowserTabRow,
+)
+from a13n_service.runs.tables import ThreadRow
+from a13n_service.settings import Control
 from a13n_service.tenancy.access import principal_for
 from sqlalchemy import select, text
 
 from .conftest import domain_http
-from .test_browser_regressions import wait_for_blocked_transaction
-from .test_browsers import bound_run, command, setup
+from .test_browsers import bound_run, command, pending_browser_work, setup
+from .test_browsers import invocation as invocation
 
 pytestmark = pytest.mark.anyio
 
@@ -39,6 +46,20 @@ async def replica(service):
         yield lambda: replace(service.runtime, storage=storage)
     finally:
         await storage.close()
+
+
+async def wait_for_blocked_transaction(storage, blocker):
+    """Observe the real PostgreSQL wait graph, not a timing assumption about Python tasks."""
+    async with asyncio.timeout(5):
+        while True:
+            async with short_session(storage) as session:
+                blocked = await session.scalar(
+                    text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid)))"),
+                    {"pid": blocker},
+                )
+            if blocked:
+                return
+            await asyncio.sleep(0.01)
 
 
 async def renew(runtime, browser, *, generation=None, episode=None, seconds=300):
@@ -556,3 +577,177 @@ async def test_failed_revoke_cools_down_all_reconcile_paths(service, runs_kit, s
     await dispatcher()
     await asyncio.gather(*dispatcher.inflight)
     assert calls == 2 and (await read(service.runtime, browser)).control == "automation"
+
+
+@pytest.mark.parametrize("phase", ["save", "popup_sync"])
+async def test_ownership_write_and_rebind_keep_thread_first_lock_order(
+    service, runs_kit, scripted_model, invocation, monkeypatch, phase
+):
+    supplier, browser = await setup(service, runs_kit)
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
+    thread_locked = asyncio.Event()
+    write_entered = asyncio.Event()
+    original_thread = browsers.get_thread
+
+    async def get_thread(session, workspace_id, thread_id, *, lock=False, **kwargs):
+        if asyncio.current_task().get_name() == "rebind" and lock:
+            # Exercise the stricter case of a Thread writer holding FOR UPDATE, which
+            # conflicts with the ownership foreign-key checks unlike FOR NO KEY UPDATE.
+            row = await original_thread(session, workspace_id, thread_id, lock=True, **kwargs)
+            pid = await session.scalar(text("SELECT pg_backend_pid()"))
+            thread_locked.set()
+            await wait_for_blocked_transaction(service.runtime.storage, pid)
+        else:
+            row = await original_thread(session, workspace_id, thread_id, lock=lock, **kwargs)
+        return row
+
+    monkeypatch.setattr(browsers, "get_thread", get_thread)
+    async with execution.open_backend(service.runtime, lease, binding, invocation, frozenset({"tabs"})) as backend:
+        if phase != "save":
+            await backend.tabs("new")
+        method = "_save" if phase == "save" else "_sync"
+        original = getattr(execution.Backend, method)
+
+        async def write(self, native, permit):
+            write_entered.set()
+            await thread_locked.wait()
+            return await original(self, native, permit)
+
+        monkeypatch.setattr(execution.Backend, method, write)
+        if phase == "popup_sync":
+            supplier.pages.add("popup")
+            supplier.openers["popup"] = "new-1"
+        call = asyncio.create_task(backend.tabs("new" if phase == "save" else "list"))
+        await asyncio.wait_for(write_entered.wait(), 5)
+        thread = await runs_kit.get_thread(service, lease.thread_id)
+        rebind = asyncio.create_task(
+            service.client.put(
+                f"{service.api}/threads/{lease.thread_id}/browsers",
+                json={"items": [binding.model_dump(mode="json")]},
+                headers=runs_kit.if_match(thread),
+            ),
+            name="rebind",
+        )
+        results = await asyncio.wait_for(asyncio.gather(call, rebind, return_exceptions=True), 15)
+    assert not any(isinstance(result, BaseException) for result in results), [str(result) for result in results]
+    assert results[1].status_code == 200, results[1].text
+    async with transaction(service.runtime.storage) as session:
+        assert not await pending_browser_work(session, browser["id"])
+        owners = {row.target_id: row.thread_id for row in await session.scalars(select(BrowserTabRow))}
+        assert owners["new-1"] == lease.thread_id
+        if phase != "save":
+            assert owners["popup"] == lease.thread_id
+    current = await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
+    assert current["control"] == "human" and len(supplier.grants) == 1
+
+
+async def test_takeover_hint_takes_thread_lock_before_browser(service, runs_kit, scripted_model):
+    _, browser = await setup(service, runs_kit)
+    lease, _ = await bound_run(service, runs_kit, scripted_model, browser)
+    storage = service.runtime.storage
+    async with asyncio.TaskGroup() as tasks:
+        async with transaction(storage) as delivery:
+            # Pause handback delivery's lock sequence between Thread and Browser.
+            await lock(delivery, ThreadRow, lease.thread_id)
+            pid = await delivery.scalar(text("SELECT pg_backend_pid()"))
+            takeover = tasks.create_task(
+                command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
+            )
+            await wait_for_blocked_transaction(storage, pid)
+            await delivery.execute(text("SET LOCAL lock_timeout = '1s'"))
+            row = await lock(delivery, BrowserRow, browser["id"])
+            assert row is not None and row.control == "automation"
+    assert takeover.result()["control"] == "human"
+
+
+async def test_completed_control_episode_fences_predispatch_call(service, runs_kit, scripted_model, invocation):
+    supplier, browser = await setup(service, runs_kit)
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
+    runtime = service.runtime
+
+    async def cycle(**kwargs):
+        assert (await command(service, runs_kit, browser["id"], "takeover"))["control"] == "human"
+        assert (await command(service, runs_kit, browser["id"], "handback"))["control"] == "automation"
+
+    invocation.tool_call.side_effect = cycle  # After admission, before native dispatch.
+    async with execution.open_backend(runtime, lease, binding, invocation, frozenset({"tabs"})) as backend:
+        with pytest.raises(BrowserRuntimeChanged, match="control episode changed"):
+            await backend.tabs("new")
+        assert not any(method == "Target.createTarget" for method, *_ in supplier.protocol_calls)
+        invocation.tool_call.side_effect = None
+        assert (await backend.tabs("new"))[0].target == "new-1"
+
+
+@pytest.fixture
+async def bounded_service(runtime):
+    settings = runtime.settings.model_copy(
+        update={
+            "control": Control(
+                browser_control_min_seconds=10,
+                browser_control_max_seconds=7200,
+                browser_control_seconds=120,
+            )
+        }
+    )
+    async with domain_http(replace(runtime, settings=settings), *OSS.routers) as served:
+        yield served
+
+
+async def database_time(service):
+    async with short_session(service.runtime.storage) as session:
+        return await now(session)
+
+
+@pytest.mark.parametrize("requested", [10, None])
+async def test_configured_takeover_and_renew_bounds_and_default(bounded_service, runs_kit, scripted_model, requested):
+    service = bounded_service
+    _, browser = await setup(service, runs_kit)
+    lease, _ = await bound_run(service, runs_kit, scripted_model, browser)
+    body = {} if requested is None else {"lease_seconds": requested}
+    before = await database_time(service)
+    taken = await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id, **body)
+    after = await database_time(service)
+    duration = 120 if requested is None else requested
+    deadline = datetime.fromisoformat(taken["control_expires_at"])
+    assert before + timedelta(seconds=duration) <= deadline <= after + timedelta(seconds=duration)
+    assert taken["control"] == "human"
+
+    path = f"{service.api}/browsers/{browser['id']}/renew"
+    identity = {"generation": taken["generation"], "episode": taken["episode"]}
+    for seconds in (10, 7200) if requested is None else (None,):
+        body = {} if seconds is None else {"lease_seconds": seconds}
+        before = await database_time(service)
+        response = await service.client.post(path, json={**identity, **body})
+        after = await database_time(service)
+        assert response.status_code == 200, response.text
+        updated = datetime.fromisoformat(response.json()["control_expires_at"])
+        duration = 120 if seconds is None else seconds
+        assert max(deadline, before + timedelta(seconds=duration)) <= updated
+        assert updated <= max(deadline, after + timedelta(seconds=duration))
+        deadline = updated
+
+
+async def test_invalid_takeover_and_renew_leave_control_unchanged(bounded_service, runs_kit, scripted_model):
+    service = bounded_service
+    _, browser = await setup(service, runs_kit)
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
+    await admission.admit(service.runtime, lease, binding)
+    path = f"{service.api}/browsers/{browser['id']}"
+    invalid = (9, 7201, True)
+    for operation in ("takeover", "renew"):
+        if operation == "renew":
+            await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
+        current = (await service.client.get(path)).json()
+        identity = (
+            {"thread_id": lease.thread_id}
+            if operation == "takeover"
+            else {"generation": current["generation"], "episode": current["episode"]}
+        )
+        for seconds in invalid:
+            response = await service.client.post(
+                f"{path}/{operation}",
+                json={**identity, "lease_seconds": seconds},
+                headers=runs_kit.if_match(current),
+            )
+            assert response.status_code == 400, response.text
+            assert (await service.client.get(path)).json() == current

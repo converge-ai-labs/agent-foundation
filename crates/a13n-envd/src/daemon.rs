@@ -5605,6 +5605,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_keepalive_does_not_refresh_retained_output() {
+        let tree = TempTree::new();
+        let mut config = Config::for_test("env-test");
+        config.runtime =
+            Some(crate::runtime::RuntimeState::prepare(&tree.child("runtime")).unwrap());
+        let fixture = Fixture::new(&config, 8);
+        initialize(&fixture).await;
+        let (stdout, stderr) = fixture.retention.create_live_pair().await.unwrap();
+        for output in [&stdout, &stderr] {
+            output.complete().await;
+            output.detach();
+        }
+        let last_access = stdout.last_access();
+        assert_eq!(
+            fixture.call("session.keepalive", json!({})).await["result"]["alive"],
+            true
+        );
+        assert_eq!(stdout.last_access(), last_access);
+    }
+
+    #[tokio::test]
     async fn pressure_reclaims_expired_owner_before_healthy_history() {
         let tree = TempTree::new();
         let mut config = Config::for_test("env-test");

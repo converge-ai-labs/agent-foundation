@@ -473,7 +473,7 @@ async def test_stop_suppression_survives_later_input(service, runs_kit, scripted
 @pytest.mark.parametrize("on_demand", [False, True])
 async def test_agent_native_tools_allocate_lazily_and_leave_tabs_alive(service, runs_kit, scripted_model, on_demand):
     supplier, browser = await setup(service, runs_kit)
-    lease, _ = await bound_run(
+    lease, binding = await bound_run(
         service,
         runs_kit,
         scripted_model,
@@ -481,6 +481,14 @@ async def test_agent_native_tools_allocate_lazily_and_leave_tabs_alive(service, 
         toolsets={"browser": {"enabled": True, "tools": {"screenshot": {"enabled": False}}}},
         tool_search={"automatic": {}} if on_demand else None,
     )
+    accepted = await runs_kit.get_run(service, lease.run_id)
+    assert accepted["browser_binding"] == binding.model_dump(mode="json")
+    # Desired links can change without rewriting the binding accepted by this Run.
+    thread = await runs_kit.get_thread(service, lease.thread_id)
+    detached = await service.client.put(
+        f"{service.api}/threads/{lease.thread_id}/browsers", json={"items": []}, headers=runs_kit.if_match(thread)
+    )
+    assert detached.status_code == 200 and detached.json() == {"items": []}, detached.text
     assert supplier.creates == 0
     for name, action in (("browser_tabs", "new"), ("browser_dialog", "inspect")):
         scripted_model.call(
@@ -492,6 +500,7 @@ async def test_agent_native_tools_allocate_lazily_and_leave_tabs_alive(service, 
     await execute(service.runtime, lease, AttemptControl(deadline=asyncio.get_running_loop().time() + 60))
     run = await runs_kit.get_run(service, lease.run_id)
     assert run["status"] == "completed", run.get("failure")
+    assert run["browser_binding"] == accepted["browser_binding"]
     request = await scripted_model.request()
     names = {tool["function"]["name"] for tool in request["tools"]}
     assert ("browser_tabs" in names) is not on_demand

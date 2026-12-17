@@ -1029,6 +1029,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reading_output_refreshes_inactivity_collection() {
+        let (parent, config, store) = setup(8, 16, 2);
+        let (stdout, stderr) = store.create_live_pair().await.unwrap();
+        stdout.append(b"retained").await;
+        let ttl = Duration::from_secs(30);
+        let stale = Instant::now() - ttl;
+        for output in [&stdout, &stderr] {
+            output.complete().await;
+            output.detach();
+            output.object.state.lock().unwrap().last_access = stale;
+        }
+
+        let read = store
+            .read(
+                &read_params(stdout.reference().clone(), 0),
+                Instant::now() + ttl,
+            )
+            .await
+            .unwrap();
+        assert_eq!(read.next_offset, 8);
+        assert_eq!(
+            store.collect(ttl, false).await,
+            [stderr.reference().0.clone()]
+        );
+
+        stdout.object.state.lock().unwrap().last_access = stale;
+        assert_eq!(
+            store.collect(ttl, false).await,
+            [stdout.reference().0.clone()]
+        );
+        cleanup(parent, config, store);
+    }
+
+    #[tokio::test]
     async fn contiguous_wait_observes_new_bytes_and_terminal_eof() {
         let (parent, config, store) = setup(16, 32, 2);
         let (stdout, stderr) = store.create_live_pair().await.expect("pair");

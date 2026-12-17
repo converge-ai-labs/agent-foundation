@@ -64,9 +64,8 @@ async def finish(service, runs_kit, scripted_model, lease):
     assert run["status"] == "completed", run.get("failure")
 
 
-@pytest.mark.parametrize("discovery", [False, True])
 async def test_external_attach_native_tools_and_cross_run_reconnect(
-    service, runs_kit, scripted_model, invocation, external_chromium, discovery
+    service, runs_kit, scripted_model, invocation, external_chromium
 ):
     endpoint, process = external_chromium
     origin = endpoint.replace("ws://", "http://").split("/devtools/")[0]
@@ -82,7 +81,7 @@ async def test_external_attach_native_tools_and_cross_run_reconnect(
             for info in (await observer.send("Target.getTargets"))["targetInfos"]
             if info["type"] == "page"
         }
-        browser = await attach(service, runs_kit, cdp_url=origin if discovery else endpoint, headers={})
+        browser = await attach(service, runs_kit, cdp_url=origin, headers={})
         agent = await runs_kit.create_agent(service, scripted_model, toolsets={"browser": {"enabled": True}})
         first, binding = await bound_run(service, runs_kit, scripted_model, browser, agent=agent)
         scripted_model.call("browser_tabs", {"action": "new"}, call_id="call_external_new")

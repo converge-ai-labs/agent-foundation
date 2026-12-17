@@ -143,26 +143,13 @@ it("keeps native multiline composition separate from document history", async ()
   click("Undo (Ctrl/⌘ Z)");
   expect(state().annotations[0].text).toBe("中文\nsecond line");
 });
-it("confirms escape without losing edits or undo history", async () => {
+it("confirms dismissal without losing a text draft or redo history", async () => {
   const { onClose } = await show();
-  click("Start mark");
-  click("Move mark");
-  click("End mark");
-  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-  await screen.findByRole("dialog", { name: "Discard annotations?" });
-  expect(onClose).not.toHaveBeenCalled();
-  click("Keep editing");
-  expect(state().annotations).toHaveLength(1);
-  click("Undo (Ctrl/⌘ Z)");
-  expect(state().annotations).toHaveLength(0);
-  // Redo history is local work too, even when the current image is unchanged.
   click("Close annotation");
-  await screen.findByRole("dialog", { name: "Discard annotations?" });
-  click("Discard");
   expect(onClose).toHaveBeenCalledOnce();
-});
-it("preserves an unapplied text draft when closing is cancelled", async () => {
-  const { onClose } = await show();
+  expect(screen.queryByText("Discard annotations?")).toBeNull();
+  onClose.mockClear();
+
   click("Text (T)");
   click("Start mark");
   fireEvent.change(screen.getByRole("textbox"), {
@@ -170,19 +157,21 @@ it("preserves an unapplied text draft when closing is cancelled", async () => {
   });
   click("Close annotation");
   await screen.findByRole("dialog", { name: "Discard annotations?" });
+  expect(onClose).not.toHaveBeenCalled();
   click("Keep editing");
-  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
     "Keep this draft",
   );
   click("Apply text (Ctrl/⌘ Enter)");
   expect(state().annotations[0].text).toBe("Keep this draft");
-  expect(onClose).not.toHaveBeenCalled();
-});
-it("closes an untouched capture without confirmation", async () => {
-  const { onClose } = await show();
-  click("Close annotation");
+  click("Undo (Ctrl/⌘ Z)");
+  expect(state().annotations).toHaveLength(0);
+
+  // Redo history is local work even when the current image is unchanged.
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await screen.findByRole("dialog", { name: "Discard annotations?" });
+  click("Discard");
   expect(onClose).toHaveBeenCalledOnce();
-  expect(screen.queryByText("Discard annotations?")).toBeNull();
 });
 it.each(["popup", "tool"])(
   "hands off focus after clipboard readiness while %s owns focus",

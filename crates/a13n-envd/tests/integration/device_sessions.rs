@@ -110,6 +110,10 @@ impl Device {
     }
 
     async fn receive_with_timeout(&mut self, timeout: Duration) -> Value {
+        serde_json::from_slice(&self.receive_payload(timeout).await).unwrap()
+    }
+
+    async fn receive_payload(&mut self, timeout: Duration) -> Vec<u8> {
         tokio::time::timeout(timeout, async {
             let mut length = None;
             loop {
@@ -127,7 +131,7 @@ impl Device {
             }
             let mut bytes = vec![0; length.unwrap()];
             self.output.read_exact(&mut bytes).await.unwrap();
-            serde_json::from_slice(&bytes).unwrap()
+            bytes
         })
         .await
         .expect("bounded protocol response")
@@ -435,7 +439,8 @@ async fn default_output_budget_supports_sixteen_quiet_commands_in_one_session() 
 }
 
 #[cfg(unix)]
-async fn assert_large_output_pagination(script: &str, streams: &[&str]) {
+#[tokio::test]
+async fn large_stdout_and_stderr_pages_fit_with_full_previews() {
     use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 
     const OUTPUT_BYTES: u64 = 12 * 1024 * 1024;
@@ -444,7 +449,10 @@ async fn assert_large_output_pagination(script: &str, streams: &[&str]) {
 
     let mut device = Device::start(shell_config(json!({}))).await;
     let session = device.open("alpha").await;
-    let mut params = shell_params("large", script);
+    let mut params = shell_params(
+        "large",
+        "head -c 12582912 /dev/zero; head -c 12582912 /dev/zero >&2",
+    );
     params["context"]["timeout_ms"] = json!(30_000);
     let id = device.send(Some(&session), "shell.exec", params).await;
     let response = device.receive_with_timeout(Duration::from_secs(35)).await;
@@ -458,7 +466,7 @@ async fn assert_large_output_pagination(script: &str, streams: &[&str]) {
     let result = &response["result"];
     assert_eq!(result["status"]["exit_code"], 0);
 
-    for &stream in streams {
+    for stream in ["stdout", "stderr"] {
         let info = &result["output"][stream];
         let reference = &info["reference"];
         assert_eq!(info["retained_bytes"], OUTPUT_BYTES);
@@ -466,15 +474,21 @@ async fn assert_large_output_pagination(script: &str, streams: &[&str]) {
         let mut pages = 0;
         while offset < OUTPUT_BYTES {
             let mut params = context(&format!("{stream}-{offset}"));
+            params["context"]["timeout_ms"] = json!(30_000);
             params["reference"] = reference.clone();
             params["start_offset"] = json!(offset);
-            let response = device.response(Some(&session), "output.read", params).await;
+            let id = device.send(Some(&session), "output.read", params).await;
+            let bytes = device.receive_payload(Duration::from_secs(35)).await;
+            assert!(bytes.len() <= RESPONSE_BYTES);
+            let response: Value = serde_json::from_slice(&bytes).unwrap();
+            drop(bytes);
+            assert_eq!(response["id"], id);
+            assert_eq!(response["eip_session"], session);
             assert!(
                 response.get("error").is_none(),
                 "{}",
                 response["error"]["message"]
             );
-            assert!(serde_json::to_vec(&response).unwrap().len() <= RESPONSE_BYTES);
             let page = &response["result"];
             assert_eq!(page["start_offset"], offset);
             assert_eq!(page["output"]["preview"], info["preview"]);
@@ -496,60 +510,6 @@ async fn assert_large_output_pagination(script: &str, streams: &[&str]) {
         assert_eq!(pages, 2);
         assert_eq!(offset, OUTPUT_BYTES);
     }
-    device
-        .call(Some(&session), "session.close", json!({}))
-        .await;
-    device.stop().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn large_stdout_pages_fit_with_full_preview() {
-    assert_large_output_pagination("head -c 12582912 /dev/zero", &["stdout"]).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn large_stdout_and_stderr_pages_fit_with_full_previews() {
-    assert_large_output_pagination(
-        "head -c 12582912 /dev/zero; head -c 12582912 /dev/zero >&2",
-        &["stdout", "stderr"],
-    )
-    .await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn output_inactivity_is_refreshed_by_access_but_not_keepalive() {
-    let mut device = Device::start(shell_config(json!({"operation_record_ttl_ms":200}))).await;
-    let session = device.open("alpha").await;
-    let result = device
-        .call(
-            Some(&session),
-            "shell.exec",
-            shell_params("short", "printf retained"),
-        )
-        .await;
-    let reference = result["output"]["stdout"]["reference"].clone();
-    for index in 0..5 {
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        let mut params = context(&format!("read-{index}"));
-        params["reference"] = reference.clone();
-        params["start_offset"] = json!(0);
-        let output = device.call(Some(&session), "output.read", params).await;
-        assert_eq!(output["next_offset"], 8);
-    }
-    for _ in 0..5 {
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        device
-            .call(Some(&session), "session.keepalive", json!({}))
-            .await;
-    }
-    let mut params = context("after-collection");
-    params["reference"] = reference;
-    params["start_offset"] = json!(0);
-    let expired = device.response(Some(&session), "output.read", params).await;
-    assert!(expired.get("error").is_some(), "{expired}");
     device
         .call(Some(&session), "session.close", json!({}))
         .await;

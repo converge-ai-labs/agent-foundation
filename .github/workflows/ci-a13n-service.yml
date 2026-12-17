@@ -13,6 +13,7 @@ on:
       - "dev/fixtures/**"
       - "dev/observability/**"
       - "deploy/monitoring/**"
+      - "deploy/docker/images/browser/**"
       - "packages/a13n-service/**"
       - "docs/a13n-service/**"
       - "frontend/apps/a13n-console/**"
@@ -59,6 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      browser_native: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.browser_native == 'true' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -85,6 +87,7 @@ jobs:
               - 'dev/fixtures/**'
               - 'dev/observability/**'
               - 'deploy/monitoring/**'
+              - 'deploy/docker/images/browser/**'
               - 'packages/a13n-service/**'
               - 'docs/a13n-service/**'
               - 'frontend/apps/a13n-console/**'
@@ -140,6 +143,19 @@ jobs:
               - 'packages/a13n-envd-client/*.py'
               - 'packages/a13n-envd-client/a13n_envd_client/**'
               - 'uv.lock'
+            browser_native:
+              - '.github/workflows/ci-a13n-service.yml'
+              - 'conftest.py'
+              - 'packages/a13n-service/a13n_service/providers/browser/**'
+              - 'packages/a13n-service/a13n_service/runs/browsers/**'
+              - 'packages/a13n-service/tests/conftest.py'
+              - 'packages/a13n-service/tests/environment_providers/desktop_access_rfb.py'
+              - 'packages/a13n-service/tests/test_browser*'
+              - 'packages/a13n-harness/a13n_harness/capabilities/browser/**'
+              - 'deploy/docker/images/browser/**'
+              - 'packages/a13n-service/pyproject.toml'
+              - 'pyproject.toml'
+              - 'uv.lock'
             dev-tools:
               - 'dev/service/**'
               - 'dev/fixtures/**'
@@ -173,6 +189,7 @@ jobs:
           CHECKS_CHANGED: ${{ github.event_name != 'push' || steps.filter.outputs.checks == 'true' }}
           DEV_TOOLS_CHANGED: ${{ github.event_name != 'pull_request' || steps.filter.outputs.dev-tools == 'true' }}
           TESTS_CHANGED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.tests == 'true' }}
+          BROWSER_NATIVE_CHANGED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.browser_native == 'true' }}
           PYTHON_VERSIONS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.13","3.14","3.15"]' || '["3.13"]' }}
         run: |
           python - <<'PY'
@@ -191,6 +208,7 @@ jobs:
               {"name": name, "python_version": "3.13", "runner": "ubuntu-24.04", "targets": ""}
               for name in names
           ]
+          shards = []
           if os.environ["TESTS_CHANGED"] == "true":
               root = Path("packages/a13n-service/tests")
               # Keep whole files together, matching loadgroup's file-local fixture isolation.
@@ -212,20 +230,21 @@ jobs:
               for shard, targets in enumerate(shards, start=1):
                   assert targets, "Service test shards must not be empty"
                   print(f"Service shard {shard}: {len(targets)} files")
-              for python_version in python_versions:
+          for python_version in python_versions:
+              if shards or os.environ["BROWSER_NATIVE_CHANGED"] == "true":
                   matrix.append({
                       "name": "native",
                       "python_version": python_version,
                       "runner": "ubuntu-24.04",
                       "targets": "",
                   })
-                  for shard, targets in enumerate(shards, start=1):
-                      matrix.append({
-                          "name": f"tests-{shard}",
-                          "python_version": python_version,
-                          "runner": "ubuntu-24.04",
-                          "targets": "\n".join(targets),
-                      })
+              for shard, targets in enumerate(shards, start=1):
+                  matrix.append({
+                      "name": f"tests-{shard}",
+                      "python_version": python_version,
+                      "runner": "ubuntu-24.04",
+                      "targets": "\n".join(targets),
+                  })
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
           PY
@@ -292,14 +311,14 @@ jobs:
         run: make --assume-old=sync dev-state-check
 
       - name: Set up Chrome for Testing
-        if: matrix.task.name == 'native'
+        if: matrix.task.name == 'native' && needs.changes.outputs.browser_native == 'true'
         id: chrome
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: stable
 
       - name: Allow the test browser to create sandbox namespaces
-        if: matrix.task.name == 'native'
+        if: matrix.task.name == 'native' && needs.changes.outputs.browser_native == 'true'
         shell: bash
         env:
           BROWSER_EXECUTABLE: ${{ steps.chrome.outputs.chrome-path }}
@@ -335,15 +354,18 @@ jobs:
             "${targets[@]}"
 
       - name: Resolve native Browser desktop packages
-        if: matrix.task.name == 'native'
+        if: matrix.task.name == 'native' && needs.changes.outputs.browser_native == 'true'
         id: desktop-packages
         shell: bash
         env:
           DESKTOP_PACKAGES: xvfb openbox xauth x11vnc websockify
         run: |
-          sudo apt-get update
+          # Noble runner images ship Ubuntu's signed archive configuration separately.
+          # Keep unrelated sources (for example Microsoft) out of the desktop package transaction.
+          apt=(apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo "${apt[@]}" update
           IFS=' ' read -r -a packages <<< "$DESKTOP_PACKAGES"
-          archives=$(apt-get -o Acquire::ForceHash=sha256 --print-uris --yes --no-install-recommends install "${packages[@]}")
+          archives=$("${apt[@]}" -o Acquire::ForceHash=sha256 --print-uris --yes --no-install-recommends install "${packages[@]}")
           manifest="$RUNNER_TEMP/service-desktop-debs.sha256"
           printf '%s\n' "$archives" | awk '/^\047/ {
             if ($2 !~ /^[[:alnum:]._%+~:-]+\.deb$/ || $4 !~ /^SHA256:[[:xdigit:]]+$/ || length($4) != 71) exit 1
@@ -354,14 +376,14 @@ jobs:
           echo "packages=$DESKTOP_PACKAGES" >> "$GITHUB_OUTPUT"
 
       - name: Cache native Browser desktop packages
-        if: matrix.task.name == 'native'
+        if: matrix.task.name == 'native' && needs.changes.outputs.browser_native == 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/service-desktop-debs/*.deb
           key: service-desktop-debs-${{ matrix.task.runner }}-${{ runner.arch }}-${{ steps.desktop-packages.outputs.digest }}
 
       - name: Install native Browser desktop dependencies
-        if: matrix.task.name == 'native'
+        if: matrix.task.name == 'native' && needs.changes.outputs.browser_native == 'true'
         env:
           DESKTOP_PACKAGES: ${{ steps.desktop-packages.outputs.packages }}
         run: |
@@ -376,7 +398,8 @@ jobs:
             fi
           done < "$manifest"
           IFS=' ' read -r -a packages <<< "$DESKTOP_PACKAGES"
-          download=(apt-get -o "Dir::Cache::archives=$archives" install --download-only --no-install-recommends -y "${packages[@]}")
+          apt=(apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          download=("${apt[@]}" -o "Dir::Cache::archives=$archives" install --download-only --no-install-recommends -y "${packages[@]}")
           if ! sudo timeout --kill-after=10s 120s "${download[@]}"; then
             # GitHub's Ubuntu runner uses this mirror list. Keep APT's signed indexes and archive checks.
             test -f /etc/apt/apt-mirrors.txt
@@ -384,11 +407,11 @@ jobs:
             echo 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
             sudo timeout --kill-after=10s 240s "${download[@]}"
           fi
-          sudo apt-get -o "Dir::Cache::archives=$archives" install --no-download --no-install-recommends -y "${packages[@]}"
+          sudo "${apt[@]}" -o "Dir::Cache::archives=$archives" install --no-download --no-install-recommends -y "${packages[@]}"
           sudo chown -R "$(id -u):$(id -g)" "$archives"
 
       - name: Test native Browser lifecycle and Service assets
-        if: matrix.task.name == 'native'
+        if: matrix.task.name == 'native' && needs.changes.outputs.browser_native == 'true'
         env:
           A13N_TEST_BROWSER_NATIVE_CHROMIUM: ${{ steps.chrome.outputs.chrome-path }}
         run: |

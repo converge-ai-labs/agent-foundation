@@ -100,7 +100,7 @@ async fn supervise(arguments: &[OsString]) -> io::Result<()> {
         )
         .await?;
         #[cfg(not(windows))]
-        let mut child = command.spawn()?;
+        let mut child = crate::daemon_control::spawn_executable(&mut command).await?;
         // Child::wait closes child.stdin; retain the lifetime writer separately.
         let mut lifetime = child.stdin.take().expect("piped daemon stdin");
         let mut output = child.stdout.take().expect("piped daemon stdout");

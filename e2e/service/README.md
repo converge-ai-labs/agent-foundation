@@ -33,7 +33,7 @@ make service-e2e-check                          # code, fixture, configuration a
 
 ## Slow reverse-link file import
 
-`test_client_transfer_backpressure.py` runs a native reverse-WebSocket Envd with one isolated Control/Worker stack and real PostgreSQL/Redis. A transparent TCP relay limits actual TLS carrier bytes to 20,000 bytes/s upstream and 200,000 bytes/s downstream, with a 35 ms initial delay in each direction. A Run imports a random 1 MiB file with `asset_ref` while three sibling Runs read a control file on independent Sessions over the same connection. The assertions cover completed sibling Runs before the upload drains, object publication, size, SHA-256, exact stored bytes, and no carrier reconnect.
+`test_client_transfer_backpressure.py` runs a native reverse-WebSocket Envd with one isolated Control/Worker stack and real PostgreSQL/Redis. A transparent TCP relay limits actual TLS carrier bytes to 20,000 bytes/s upstream and 200,000 bytes/s downstream. A Run imports a random 1 MiB file with `asset_ref` while three sibling Runs read a control file on independent Sessions over the same connection. The relay releases its rate limit after all three control tool results arrive and before the upload drains. The journey then verifies that all four Runs complete, the object has the expected size, SHA-256, and stored bytes, and the carrier never reconnects.
 
 Build this checkout's daemon before selecting the journey:
 
@@ -43,7 +43,7 @@ A13N_ENVD_TEST_BINARY="$PWD/target/debug/a13n-envd" \
   make service-e2e SERVICE_E2E_ARGS="--require-all -k client_transfer_backpressure"
 ```
 
-The ordinary CI `other` shard builds and supplies this binary. Without it, local collection still works and execution skips; `--require-all` fails instead. The journey owns its daemon, relay, workspace and credentials, and the shared fixture owns its disposable stores and Service processes. Its 240-second whole-test timeout includes cold Docker/Service startup. Once a sibling proves progress while the upload is still pending, the relay releases the remaining upload from its rate cap. The test still checks the completed object; product heartbeat, Session cleanup, transfer and lease budgets are unchanged. The WebSocket data-delivery fence trades one Ping/Pong round trip per bounded data batch for a bounded bulk backlog; this test establishes liveness at the stated rates, not at arbitrary slower links.
+The ordinary CI `other` shard builds and supplies this binary. Without it, local collection still works and execution skips; `--require-all` fails instead. The journey owns its daemon, relay, workspace and credentials, and the shared fixture owns its disposable stores and Service processes. Its 240-second whole-test timeout includes cold Docker/Service startup. The test keeps product heartbeat, Session cleanup, transfer and lease budgets unchanged. The WebSocket data-delivery fence trades one Ping/Pong round trip per bounded data batch for a bounded bulk backlog; this test establishes liveness at the stated rates, not at arbitrary slower links.
 
 The environment journey also reads recipe defaults and Agent/Thread/Run overrides inside Agent commands and their child processes, verifies that clearing the Thread map restores Agent defaults, exercises explicit and empty command overrides without leaking them to later commands, and checks that editing a template does not change a retained instance after stop/resume. The same assertions run for every selected provider.
 

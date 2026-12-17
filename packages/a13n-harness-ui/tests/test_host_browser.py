@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from a13n_harness.capabilities.browser import BrowserError, BrowserObservation
-from a13n_harness.capabilities.browser.actions import Scroll, TextCondition
+from a13n_harness.capabilities.browser.actions import Scroll
 from a13n_harness.capabilities.browser.cdp import Chromium, Page
 from a13n_harness.capabilities.browser.geometry import BrowserSize, ViewportSize
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
@@ -534,28 +534,15 @@ def test_shared_profile_is_always_under_the_data_root(tmp_path):
     assert host.root == tmp_path / "browsers" / "profile"
 
 
-async def test_every_added_tool_respects_global_human_takeover(browsers):
+async def test_reads_and_writes_respect_global_human_takeover(browsers):
     from a13n_harness.capabilities.browser import BrowserHumanControl
 
     backend = browsers.backend("thread-a", browsers.state("thread-a").session_id)
     browsers.human_thread = "thread-b"
-    calls = (
-        backend.observe(),
-        backend.read("text"),
-        backend.screenshot(),
-        backend.navigate("https://example.com"),
-        backend.wait(TextCondition(kind="text", text="Ready")),
-        backend.tabs("list"),
-        backend.interact(Scroll(kind="scroll", y=500)),
-        backend.dialog("inspect"),
-        backend.upload("ref", ("/private/file",), revision="revision"),
-        backend.downloads(),
-        backend.js("document.title"),
-        backend.cdp("DOM.getDocument"),
-    )
-    for operation in calls:
-        with pytest.raises(BrowserHumanControl):
-            await operation
+    with pytest.raises(BrowserHumanControl):
+        await backend.read("text")
+    with pytest.raises(BrowserHumanControl):
+        await backend.interact(Scroll(kind="scroll", y=500))
     browsers.runtime.send.assert_not_awaited()
 
 

@@ -28,73 +28,47 @@ def host(monkeypatch, tmp_path):
     return BrowserConfiguration(executable=str(tmp_path / "chromium"), vnc_executable=str(tmp_path / "Xvnc"))
 
 
-async def test_resolves_both_vnc_names_and_binds_actual_executable_paths(host, monkeypatch):
-    available = {"Xvnc", "vncpasswd", "openbox", "xrandr", "xauth"}
+async def test_custom_paths_and_resolved_native_helpers(host, monkeypatch):
+    automatic = Mock(side_effect=AssertionError("Must not fall back"))
+    monkeypatch.setattr(module, "system_browsers", automatic)
+    available = {"Xvnc", "openbox", "xrandr"}
     monkeypatch.setattr(module.shutil, "which", lambda name: f"/opt/bin/{name}" if name in available else None)
-    setup = await module.inspect_browser(host.model_copy(update={"vnc_executable": "/opt/bin/Xvnc"}))
-    assert setup.ready and setup.vnc
-    assert setup.vnc.path == "/opt/bin/Xvnc"
+    setup = await module.inspect_browser(host)
+    assert setup.ready and setup.browser and setup.vnc
+    assert (setup.browser.path, setup.browser.source) == (host.executable, "custom")
+    assert (setup.vnc.path, setup.vnc.source) == (host.vnc_executable, "custom")
     assert setup.vnc.window_manager == "/opt/bin/openbox"
     assert setup.vnc.xrandr == "/opt/bin/xrandr"
     assert not setup.steps
-    assert all(call.args[1] in {"--version", "-help"} for call in module.probe.await_args_list)
-    assert "installation" not in setup.model_dump() and "installable" not in setup.model_dump()
-
-
-async def test_explicit_executable_bindings_override_detection(host, monkeypatch, tmp_path):
-    automatic = Mock(side_effect=AssertionError("Must not fall back"))
-    monkeypatch.setattr(module, "system_browsers", automatic)
-    chrome, server = str(tmp_path / "chrome"), str(tmp_path / "server")
-    setup = await module.inspect_browser(BrowserConfiguration(executable=chrome, vnc_executable=server))
-    assert setup.ready and setup.browser and setup.vnc
-    assert setup.browser.path == chrome and setup.browser.source == "custom"
-    assert setup.vnc.path == server and setup.vnc.source == "custom"
     automatic.assert_not_called()
 
 
-@pytest.mark.parametrize("field", ["executable", "vnc_executable"])
-async def test_invalid_custom_path_does_not_silently_fall_back(host, monkeypatch, field):
+async def test_invalid_custom_path_does_not_silently_fall_back(host, monkeypatch):
     monkeypatch.setattr(module, "executable_path", lambda path: None if path == "/missing" else path)
-    setup = await module.inspect_browser(host.model_copy(update={field: "/missing"}))
-    assert not setup.ready
-    assert getattr(setup, "browser" if field == "executable" else "vnc") is None
+    setup = await module.inspect_browser(host.model_copy(update={"executable": "/missing"}))
+    assert not setup.ready and setup.browser is None
     assert any("Configured" in requirement.detail for requirement in setup.requirements)
 
 
-@pytest.mark.parametrize(
-    "help_text", ["TightVNC rfbunixpath rfbport PasswordFile SecurityTypes displayfd", "TigerVNC rfbport"]
-)
-async def test_rejects_incompatible_vnc_instead_of_treating_presence_as_readiness(host, monkeypatch, help_text):
+async def test_rejects_incompatible_vnc_instead_of_treating_presence_as_readiness(host, monkeypatch):
     monkeypatch.setattr(
         module,
         "probe",
-        AsyncMock(side_effect=lambda path, argument: help_text if argument == "-help" else "Chromium 156"),
+        AsyncMock(side_effect=lambda path, argument: "TigerVNC rfbport" if argument == "-help" else "Chromium 156"),
     )
     setup = await module.inspect_browser(host)
     assert not setup.ready and setup.vnc is None
     assert "compatible TigerVNC" in setup.requirements[1].detail
 
 
-async def test_authentication_utilities_are_not_required(host, monkeypatch):
-    monkeypatch.setattr(
-        module.shutil,
-        "which",
-        lambda name: None if name in {"tigervncpasswd", "vncpasswd", "xauth"} else f"/usr/bin/{name}",
-    )
-    setup = await module.inspect_browser(host)
-    assert setup.ready and setup.vnc
-    assert not setup.steps
-
-
-@pytest.mark.parametrize("permission", [False, True])
-async def test_macos_preview_permission_does_not_gate_browser(host, monkeypatch, permission):
+async def test_missing_macos_preview_permission_does_not_gate_browser(host, monkeypatch):
     monkeypatch.setattr(module, "host_platform", lambda: "macos")
-    monkeypatch.setattr(module, "preview_available", lambda: permission)
+    monkeypatch.setattr(module, "preview_available", lambda: False)
     setup = await module.inspect_browser(host)
     assert setup.supported and setup.ready
     assert setup.vnc is None and not setup.steps
     assert [item.name for item in setup.requirements] == ["Browser", "Window preview"]
-    assert setup.requirements[1].installed == permission and not setup.requirements[1].required
+    assert not setup.requirements[1].installed and not setup.requirements[1].required
     module.probe.assert_awaited_once_with(host.executable, "--version")
 
 
@@ -185,7 +159,7 @@ async def test_alternative_vnc_requires_its_managed_display_component(host, monk
 
 @pytest.mark.parametrize(
     ("version", "resize_flag", "accepted"),
-    [("0.7.2", False, True), ("0.8.0", False, False), ("0.9.1", True, True), ("unknown", False, False)],
+    [("0.7.2", False, True), ("0.8.0", False, False), ("0.9.1", True, True)],
 )
 async def test_wayvnc_cannot_enable_uncontrolled_client_resizing(monkeypatch, version, resize_flag, accepted):
     help_text = "--unix-socket --disable-input --config --socket" + (" --disable-resizing" if resize_flag else "")

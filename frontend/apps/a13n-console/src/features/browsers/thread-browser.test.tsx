@@ -365,19 +365,11 @@ it("uses the observed Browser version for takeover and handback and disconnects 
   expect(screen.queryByText("Mounted viewer")).toBeNull();
   expect(screen.queryByRole("button", { name: "Delete browser" })).toBeNull();
 });
-it("offers start but not takeover for a retained stopped Browser", async () => {
-  browser = { ...browser, status: "stopped" };
-  start();
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Start browser" }),
-  );
-  await waitFor(() => expect(requests).toHaveLength(1));
-  expect(requests[0].url).toContain("/prepare");
-  expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
-});
-it("shows the legacy terminal idle timeout in Browser details", async () => {
+it("shows retained profile policy and versioned lifecycle actions in Browser details", async () => {
+  const user = userEvent.setup();
   browser = {
     ...browser,
+    status: "stopped",
     idle_seconds: 1800,
     stop_after_seconds: null,
     delete_after_seconds: null,
@@ -390,27 +382,31 @@ it("shows the legacy terminal idle timeout in Browser details", async () => {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  await userEvent.click(await screen.findByText("Retained browser"));
-  await screen.findByText("Delete after idle");
+  await user.click(await screen.findByText("Retained browser"));
+  const startButton = await screen.findByRole("button", {
+    name: "Start browser",
+  });
+  expect(screen.getByText("Delete after idle")).toBeTruthy();
   expect(screen.getByText("30 minutes")).toBeTruthy();
-  expect(screen.getAllByText("Never")).toHaveLength(1);
-});
-it("stops the observed generation and keeps deletion on the resource surface", async () => {
-  start(true);
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Stop browser" }),
-  );
-  await waitFor(() => expect(requests).toHaveLength(1));
-  expect(requests[0].url).toContain("/stop");
-  expect(requests[0].headers.get("If-Match")).toBe('"browser_1:3"');
-  expect(screen.getByRole("button", { name: "Delete browser" })).toBeTruthy();
-});
+  expect(screen.getByText("Never")).toBeTruthy();
 
-it("does not offer stop when the provider cannot retain a stopped profile", async () => {
-  supportsStop = false;
-  start(true);
-  await screen.findByRole("button", { name: "Delete browser" });
-  expect(screen.queryByRole("button", { name: "Stop browser" })).toBeNull();
+  // The restart is published by Service; the next action uses the refreshed version.
+  browser = { ...browser, status: "ready", version: 4 };
+  await user.click(startButton);
+  await user.click(await screen.findByRole("button", { name: "Stop browser" }));
+  await waitFor(() => expect(requests).toHaveLength(2));
+  expect(requests[0].url).toContain("/prepare");
+  expect(requests[0].headers.get("If-Match")).toBe('"browser_1:3"');
+  expect(requests[1].url).toContain("/stop");
+  expect(requests[1].headers.get("If-Match")).toBe('"browser_1:4"');
+
+  browser = { ...browser, supports_stop: false };
+  act(() =>
+    cache.setQueryData(["browsers", "ws", "detail", browser.id], browser),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Stop browser" })).toBeNull(),
+  );
   expect(screen.getByRole("button", { name: "Delete browser" })).toBeTruthy();
 });
 
