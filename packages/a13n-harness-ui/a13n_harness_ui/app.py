@@ -5793,10 +5793,10 @@ class HarnessUiApp:
         if self._mcp_connections is not None:
             settings = source.document.webui.mcp_apps
             app_servers = set(settings.servers) if self._mcp_apps is not None and settings.enabled else set()
-            retained = set(source.document.mcp.host_owned_servers) | app_servers
-            bindings = {}
+            host_owned = set(source.document.mcp.host_owned_servers)
+            bindings: set[tuple[str, str]] = set()
             for identity, server in source.mcp_servers.items():
-                if identity not in retained:
+                if identity not in host_owned and identity not in app_servers:
                     continue
                 recipe = ResolvedMcpRecipe(
                     server_id=identity,
@@ -5806,7 +5806,10 @@ class HarnessUiApp:
                 )
                 if self._mcp_oauth is not None:
                     recipe = await self._mcp_oauth.bind(recipe)
-                bindings[identity] = recipe.binding_key(apps=identity in app_servers)
+                if identity in app_servers:
+                    bindings.add((identity, recipe.binding_key(apps=True)))
+                if identity in host_owned:
+                    bindings.add((identity, recipe.binding_key(apps=False)))
             self._mcp_connections.retain_bindings(bindings)
 
         await self._retire_mcp_owners()

@@ -223,14 +223,16 @@ class AgentCompositionResolver:
         self, source: LoadedHarnessUiConfiguration, generic_ids: tuple[str, ...]
     ) -> tuple[str, ...]:
         """Add WebUI Apps without changing the Agent or Thread's generic selection."""
+        return tuple(dict.fromkeys((*generic_ids, *self._app_mcp_server_ids(source))))
+
+    def _app_mcp_server_ids(self, source: LoadedHarnessUiConfiguration) -> tuple[str, ...]:
         apps = source.document.webui.mcp_apps
-        injected = apps.servers if self._host_mode == "webui" and apps.enabled else ()
-        return tuple(dict.fromkeys((*generic_ids, *injected)))
+        return apps.servers if self._host_mode == "webui" and apps.enabled else ()
 
     def _mcp_recipes(
-        self, source: LoadedHarnessUiConfiguration, generic_ids: tuple[str, ...]
+        self, source: LoadedHarnessUiConfiguration, generic_ids: tuple[str, ...], *, allow_apps: bool = True
     ) -> tuple[ResolvedMcpRecipe, ...]:
-        apps = source.document.webui.mcp_apps
+        app_ids = self._app_mcp_server_ids(source) if allow_apps else ()
         return tuple(
             ResolvedMcpRecipe(
                 server_id=item,
@@ -242,12 +244,12 @@ class AgentCompositionResolver:
                 tool_prefix=source.mcp_servers[item].resolved_tool_prefix,
                 tool_prefix_explicit=isinstance(source.mcp_servers[item].tool_prefix, str),
                 object_ref_tools=source.mcp_servers[item].object_ref_tools,
-                apps_enabled=self._host_mode == "webui" and apps.enabled and item in apps.servers,
+                apps_enabled=item in app_ids,
                 generic_selected=item in generic_ids,
                 host_owned=item in source.document.mcp.host_owned_servers,
                 protocol=source.document.mcp.protocol_overrides.get(item, "auto"),
             )
-            for item in self.effective_mcp_server_ids(source, generic_ids)
+            for item in dict.fromkeys((*generic_ids, *app_ids))
         )
 
     def validate_generation(self, source: LoadedHarnessUiConfiguration, *, warnings: list[str] | None = None) -> None:
@@ -487,7 +489,7 @@ class AgentCompositionResolver:
                 resource=resource,
                 global_guidance=source.global_guidance,
                 capabilities=(ResolvedCapabilityRecipe(capability="skills"),),
-                mcp_servers=self._mcp_recipes(source, selection.mcp_server_ids),
+                mcp_servers=self._mcp_recipes(source, selection.mcp_server_ids, allow_apps=False),
                 shell_review=shell_review,
             )
             validate_mcp_prefixes(root)

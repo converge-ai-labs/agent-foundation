@@ -159,6 +159,172 @@ def _ui_peer_config(tmp_path: Path, *flags: str, default_options: dict[str, str 
     return config
 
 
+def _acp_mcp_config(tmp_path: Path, *, startup: str | None = None) -> Path:
+    config = _ui_peer_config(tmp_path)
+    agent = tmp_path / "acp_agents/fixture.yaml"
+    resource = AcpAgentResource.model_validate_json(agent.read_text())
+    args = (str(Path(__file__).parent / "fixtures/acp_mcp_peer.py"),)
+    agent.write_text(resource.model_copy(update={"args": args}).model_dump_json(exclude_none=True))
+    if startup is not None:
+        fixture = Path(__file__).parent / "mcp_apps_server.py"
+        mcp = tmp_path / "mcp"
+        mcp.mkdir()
+        (mcp / "counter.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": "1",
+                    "kind": "mcp_server",
+                    "id": "mcp-counter",
+                    "name": "Counter",
+                    "tool_prefix": "upstream",
+                    "on_error": "skip",
+                    "transport": {
+                        "command": sys.executable,
+                        "arguments": [
+                            "-c",
+                            startup + f"\nimport runpy; runpy.run_path({str(fixture)!r}, run_name='__main__')",
+                        ],
+                    },
+                }
+            )
+        )
+    return config
+
+
+async def _acp_mcp_turn(app, thread_id: str, prompt: str) -> dict:
+    receipt = await app.submit_thread(thread_id=thread_id, prompt=prompt)
+    settled = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=20)
+    assert settled.status == "completed", settled
+    return json.loads(await _latest_reply_text(app, thread_id))
+
+
+def _acp_counter_result(reply: dict) -> dict:
+    result = reply["tool_result"]
+    assert not result["isError"], result
+    (block,) = result["content"]
+    return json.loads(block["text"])
+
+
+async def test_acp_configured_stdio_mcp_startup_has_its_own_budget(tmp_path, monkeypatch):
+    from a13n_harness_ui import acp_sessions
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+
+    from .test_app import _settings
+
+    monkeypatch.setattr(acp_sessions, "_CATALOG_ATTEMPT_SECONDS", 1.0)
+    config = _acp_mcp_config(tmp_path, startup="from time import sleep; sleep(1.25)")
+    config.write_text(
+        config.read_text()
+        + "webui: {mcp_apps: {enabled: true, servers: [mcp-counter]}}\n"
+        + "mcp: {host_owned_servers: [mcp-counter]}\n"
+    )
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config, host_mode="webui") as app:
+        thread = await app.create_thread(defaults=RootThreadDefaults(mcp_server_ids=("mcp-counter",)))
+        reply = await _acp_mcp_turn(app, thread.thread_id, "upstream_counter")
+        assert reply["setup"] == "session/new"
+        assert "upstream_counter" in reply["tools"] and "counter" not in reply["tools"]
+        counter = _acp_counter_result(reply)
+        assert counter["count"] == 1
+        assert "io.modelcontextprotocol/ui" not in counter["capabilities"].get("extensions", {})
+        with pytest.raises(HarnessUiError, match="unavailable in outbound ACP"):
+            await app._mcp_app_owners.resolve(thread.thread_id)
+
+        # A configuration reload preserves the explicitly selected generic binding,
+        # even when the same server still supplies Apps to native Threads.
+        server_file = tmp_path / "mcp/counter.json"
+        server_file.write_text(server_file.read_text().replace('"name": "Counter"', '"name": "Renamed Counter"'))
+        await app.reload_configuration()
+        after = _acp_counter_result(await _acp_mcp_turn(app, thread.thread_id, "upstream_counter"))
+        assert after["pid"] == counter["pid"] and after["count"] == 2
+
+
+async def test_acp_reopens_to_advertise_a_recovered_configured_mcp_server(tmp_path):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+
+    from .test_app import _settings
+
+    gate = tmp_path / "ready"
+    config = _acp_mcp_config(
+        tmp_path, startup=f"from pathlib import Path; assert Path({str(gate)!r}).exists(), 'not ready'"
+    )
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config) as app:
+        thread = await app.create_thread(defaults=RootThreadDefaults(mcp_server_ids=("mcp-counter",)))
+        before = await _acp_mcp_turn(app, thread.thread_id, "upstream_counter")
+        assert before["setup"] == "session/new" and "upstream_counter" not in before["tools"]
+        assert "tool_result" not in before
+
+        gate.touch()
+        after = await _acp_mcp_turn(app, thread.thread_id, "upstream_counter")
+        assert after["setup"] == "session/resume" and after["session"] == before["session"]
+        assert "upstream_counter" in after["tools"]
+        assert after["peer_pid"] != before["peer_pid"]
+        assert _acp_counter_result(after)["count"] == 1
+
+        continued = await _acp_mcp_turn(app, thread.thread_id, "upstream_counter")
+        assert continued["peer_pid"] == after["peer_pid"]
+        # The upstream connection is scoped to a Run, even when the ACP session is reused.
+        assert _acp_counter_result(continued)["count"] == 1
+
+
+async def test_acp_keeps_confirmed_prewarm_options_when_mcp_recovers(tmp_path):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+
+    from .test_app import _settings
+
+    mcp_gate, model_gate = tmp_path / "mcp-ready", tmp_path / "model-ready"
+    _acp_mcp_config(tmp_path, startup=f"from pathlib import Path; assert Path({str(mcp_gate)!r}).exists()")
+    # The standard peer only offers model B in new sessions while the gate exists.
+    config = _ui_peer_config(tmp_path, f"model-gate={model_gate}")
+    model_gate.touch()
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config) as app:
+        thread = await app.create_thread(defaults=RootThreadDefaults(mcp_server_ids=("mcp-counter",)))
+        options = await app.acp_options(thread.thread_id, AcpOptionChange(id="model", value="b"))
+        assert any(option.id == "model" and option.value == "b" for option in options)
+        model_gate.unlink()
+        mcp_gate.touch()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="verify-restored-model")
+        settled = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=20)
+        assert settled.status == "completed", settled
+        assert await _latest_reply_text(app, thread.thread_id) == "Model B restored"
+
+
+async def test_acp_reopens_to_advertise_newly_authorized_connector_tools(tmp_path, monkeypatch):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.configuration.models import McpRemoteTransport
+    from a13n_harness_ui.connectors.github import GitHubController
+
+    from .mcp_apps_server import create_server
+    from .test_app import _settings
+    from .test_connectors import save_github
+    from .test_tool_search_integration import _http_mcp
+
+    config = _acp_mcp_config(tmp_path)
+    connector_tools = {"discover_connector_tools", "call_connector_tool"}
+    connection = GitHubController.connection
+
+    async with _http_mcp(create_server()) as url:
+
+        def fixture_connection(self, configuration):
+            recipe = connection(self, configuration)
+            return recipe.model_copy(update={"transport": McpRemoteTransport(url=url)}) if recipe else None
+
+        monkeypatch.setattr(GitHubController, "connection", fixture_connection)
+        async with open_harness_ui_app(
+            _settings(tmp_path / "data"), configuration_path=config, host_mode="webui"
+        ) as app:
+            thread = await app.create_thread()
+            before = await _acp_mcp_turn(app, thread.thread_id, "catalog")
+            assert before["setup"] == "session/new" and connector_tools.isdisjoint(before["tools"])
+
+            await save_github(app)
+            after = await _acp_mcp_turn(app, thread.thread_id, "catalog")
+            assert after["setup"] == "session/resume" and after["session"] == before["session"]
+            assert connector_tools.issubset(after["tools"])
+
+
 def test_new_acp_session_prior_conversation_omits_retained_text_preview():
     metadata = {
         "preview": "Authored content belongs to the file",
@@ -1393,32 +1559,23 @@ async def test_acp_recovers_when_open_leaves_less_than_the_catalog_grace(tmp_pat
         assert opens == 2
 
 
-@pytest.mark.parametrize("stage", ["prepare", "option"])
-async def test_acp_setup_deadline_applies_before_the_prompt(tmp_path, monkeypatch, stage):
-    from a13n_harness.acp import AcpHostToolBridge
+@pytest.mark.parametrize("blocked_rpc", ["session/new", "session/set_config_option"])
+async def test_acp_setup_deadline_applies_before_the_prompt(tmp_path, monkeypatch, blocked_rpc):
     from a13n_harness_ui import acp_sessions
 
-    timed_out = asyncio.Event()
+    def open_peer():
+        handle = _two_model_peer().handle
 
-    @asynccontextmanager
-    async def slow_prepare(*args, **kwargs):
-        try:
-            await asyncio.sleep(10)
-            yield
-        finally:
-            timed_out.set()
+        def block_rpc(frame):
+            assert frame["method"] != "session/prompt"
+            return [] if frame["method"] == blocked_rpc else handle(frame)
 
-    def unresponsive_option(_frame, _model, _peer):
-        return []
+        return FramePeer(block_rpc)
 
-    if stage == "prepare":
-        monkeypatch.setattr(AcpHostToolBridge, "prepare", slow_prepare)
     monkeypatch.setattr(acp_sessions, "_CATALOG_ATTEMPT_SECONDS", 0.2)
     monkeypatch.setattr(acp_sessions, "MODEL_OPTION_GRACE_SECONDS", 0.01)
     async with (
-        _scripted_acp_webui(
-            tmp_path, monkeypatch, peer=lambda: _two_model_peer(unresponsive_option), defaults={"model": "b"}
-        ) as (app, client),
+        _scripted_acp_webui(tmp_path, monkeypatch, peer=open_peer, defaults={"model": "b"}) as (app, client),
         asyncio.timeout(5),
     ):
         thread = await app.create_thread()
@@ -1426,13 +1583,10 @@ async def test_acp_setup_deadline_applies_before_the_prompt(tmp_path, monkeypatc
         result = await app.wait_root_operation(receipt.receipt_id)
         assert result.failure is not None and result.failure.code == "acp_session_setup_timeout"
         assert await app._store.threads.acp_state(thread.thread_id) is None
-        if stage == "prepare":
-            assert timed_out.is_set()
         put = await client.put(f"/api/threads/{thread.thread_id}/acp-options", json={"id": "model", "value": "b"})
         assert put.json()["error"]["code"] == "acp_session_setup_timeout"
-        if stage == "option":
-            preview = await client.get("/api/acp-agents/acp-fixture/options")
-            assert preview.json()["error"]["code"] == "acp_session_setup_timeout"
+        preview = await client.get("/api/acp-agents/acp-fixture/options")
+        assert preview.json()["error"]["code"] == "acp_session_setup_timeout"
 
 
 @pytest.mark.parametrize("prewarm", [False, True])

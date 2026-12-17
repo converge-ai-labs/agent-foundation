@@ -1194,30 +1194,38 @@ class AcpTurn(AbstractHarnessPlugin):
         quiet_call_id: str | None = None
 
         async def prepare_peer(resources: AsyncExitStack) -> Callable[[], Awaitable[HarnessRunResult[str | None]]]:
-            resident = await resources.enter_async_context(
+            resident, refresh_tools = await resources.enter_async_context(
                 self.sessions.lease(
                     thread_id=context.thread_id,
                     digest=self.digest,
                     resource=self.resource,
                     cwd=self.setup.cwd,
                     scratch=self.scratch,
-                    device_tools=bool(self.device_aliases),
                     saved_session_id=saved_id,
                     saved_prompted=saved is not None and saved.prompted,
+                    saved_explicit_options=saved.explicit_options if saved is not None else frozenset(),
                     discovery=discovery,
                     channel=self.channel,
                     interactive=self.inputs is not None and not context.unattended,
-                    schedule_tools=any(isinstance(capability, ScheduleCapability) for capability in self.capabilities),
+                    schedule_tools=self.channel is not None
+                    and any(isinstance(capability, ScheduleCapability) for capability in self.capabilities),
                 )
             )
-            async with acp_session_deadline(enabled=self.channel is None, timeout=discovery.remaining()):
-                runtime, bridge = resident.runtime, resident.host_tools
-                peer = runtime.capabilities
-                prompt_capabilities = peer.prompt_capabilities or schema.PromptCapabilities()
-                blocks, retained_user_items = await to_thread.run_sync(
-                    partial(self.build_prompt_blocks, exchange.input.value, prompt_capabilities=prompt_capabilities),
+
+            async def project_prompt(capabilities: schema.PromptCapabilities | None):
+                return await to_thread.run_sync(
+                    partial(
+                        self.build_prompt_blocks,
+                        exchange.input.value,
+                        prompt_capabilities=capabilities or schema.PromptCapabilities(),
+                    ),
                     abandon_on_cancel=True,
                 )
+
+            runtime, bridge = resident.runtime, resident.host_tools
+            prompt_capabilities = runtime.capabilities.prompt_capabilities
+            with discovery.outside_peer_budget():
+                blocks, retained_user_items = await project_prompt(prompt_capabilities)
                 user_message = (
                     replace(input_request(retained_user_items), run_id=context.run_id)
                     if exchange.input.value is not None
@@ -1332,12 +1340,21 @@ class AcpTurn(AbstractHarnessPlugin):
                                 local, default_mount=snapshot.default_mount if snapshot.default_mount in local else None
                             )
                     _bind_shell_review(binding, scope.context, interactions, local_environment)
-                opened_fresh_session = False
-                resume_instructions: tuple[str, ...] = ()
-                opening_session = runtime.session_id is None
-                if opening_session:
-                    recovering = saved.session_id if saved is not None and saved.prompted else None
-                    opened_fresh_session = recovering is None
+                tool_names = await scope.tool_names()
+
+            resident = await refresh_tools(tool_names)
+            runtime = resident.runtime
+            peer = runtime.capabilities
+            opened_fresh_session = False
+            resume_instructions: tuple[str, ...] = ()
+            opening_session = runtime.session_id is None
+            if opening_session:
+                recovering = saved.session_id if saved is not None and saved.prompted else None
+                opened_fresh_session = recovering is None
+                with discovery.outside_peer_budget():
+                    if peer.prompt_capabilities != prompt_capabilities:
+                        # Only wire blocks depend on peer capabilities; the saved input is unchanged.
+                        blocks, _ = await project_prompt(peer.prompt_capabilities)
                     workspace_guidance = await to_thread.run_sync(
                         workspace_agents_instructions,
                         self.resource.preset,
@@ -1348,17 +1365,18 @@ class AcpTurn(AbstractHarnessPlugin):
                     )
                     skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset)
                     session_instructions = (
-                        _host_framing(await scope.tool_names(), devices=bool(self.device_aliases)),
+                        _host_framing(tool_names, devices=bool(self.device_aliases)),
                         *self.setup.instructions,
                         *workspace_guidance,
                         *(await scope.instructions()),
                         *((skills_index,) if skills_index is not None else ()),
                     )
-                    if restart_state is not None and restart_state.first_prompt_pending:
-                        # Some peers receive setup guidance only with the first
-                        # prompt. That prompt was never sent on the old connection.
-                        resume_instructions = session_instructions
-                    discovery.branch = "new" if opened_fresh_session else "recovery"
+                if restart_state is not None and restart_state.first_prompt_pending:
+                    # Some peers receive setup guidance only with the first
+                    # prompt. That prompt was never sent on the old connection.
+                    resume_instructions = session_instructions
+                discovery.branch = "new" if opened_fresh_session else "recovery"
+                async with acp_session_deadline(enabled=self.channel is None, timeout=discovery.remaining()):
                     await runtime.open_session(
                         AcpSessionSetup(
                             cwd=self.setup.cwd,
@@ -1369,8 +1387,10 @@ class AcpTurn(AbstractHarnessPlugin):
                         saved_session_id=recovering,
                         discovery=scope,
                     )
-                else:
-                    discovery.branch = "resident"
+                # Record the setup catalog, not the catalog of a later bound prompt.
+                resident.advertised_tools = frozenset(tool["name"] for tool in bridge._tool_catalog)
+            else:
+                discovery.branch = "resident"
 
             # Catalog wait owns its deadline so a missing selector remains retryable.
             await discovery.require_catalog(

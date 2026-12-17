@@ -156,6 +156,7 @@ class Connection:
                 *extensions,
                 DurableTasks(server_id, server_id=task_server_id(binding), input_handler=self.task_inputs),
             )
+        self.extension_ids = frozenset(extension.identifier for extension in extensions)
         self.client = client_factory(
             ObservedTransport(transport, self._disconnected, self._before_request, self._request_window),
             mode=protocol,
@@ -519,14 +520,14 @@ class Connections:
     def current(self) -> tuple[Connection, ...]:
         return tuple(self._connections.values())
 
-    def retain_bindings(self, bindings: dict[str, str]) -> None:
+    def retain_bindings(self, bindings: set[tuple[str, str]]) -> None:
         for connection in self._connections.values():
-            if connection.server_id not in bindings or bindings[connection.server_id] != connection.binding:
+            if connection.binding is None or (connection.server_id, connection.binding) not in bindings:
                 connection.retire()
 
-    def retain_thread_servers(self, thread_id: str, server_ids: set[str]) -> None:
+    def retain_thread_connections(self, thread_id: str, allowed: Callable[[Connection], bool]) -> None:
         for connection in self._connections.values():
-            if connection.thread_id == thread_id and connection.server_id not in server_ids:
+            if connection.thread_id == thread_id and not allowed(connection):
                 connection.retire()
 
     async def close_integration(self, thread_id: str, server_id: str) -> None:

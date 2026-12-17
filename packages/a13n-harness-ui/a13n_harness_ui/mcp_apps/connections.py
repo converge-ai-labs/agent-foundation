@@ -135,6 +135,9 @@ class Captures:
                 self.take(*key)
 
 
+APP_EXTENSION_ID = "io.modelcontextprotocol/ui"
+
+
 class Connections(HostConnections):
     """Configure Apps observation on the same generic ownership implementation."""
 
@@ -146,7 +149,7 @@ class Connections(HostConnections):
         cleanup_timeout_seconds: float = 10,
     ) -> None:
         super().__init__(
-            extensions=[advertise("io.modelcontextprotocol/ui", {"mimeTypes": [MIME_TYPE]})],
+            extensions=[advertise(APP_EXTENSION_ID, {"mimeTypes": [MIME_TYPE]})],
             input_handler=input_handler,
             local_roots_for_thread=local_roots_for_thread,
             cleanup_timeout_seconds=cleanup_timeout_seconds,

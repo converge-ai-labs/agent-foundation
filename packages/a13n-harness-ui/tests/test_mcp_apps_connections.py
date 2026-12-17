@@ -399,9 +399,9 @@ async def test_configuration_retirement_rejects_new_borrowers_but_finishes_admit
         )
         async with AppToolset(connection, connections.captures) as admitted:
             if change == "binding":
-                connections.retain_bindings({"counter": "new"})
+                connections.retain_bindings({("counter", "new")})
             else:
-                connections.retain_thread_servers("thread-one", set())
+                connections.retain_thread_connections("thread-one", lambda _: False)
             assert not connection.connected
             with pytest.raises(RuntimeError, match="retired"):
                 async with AppToolset(connection, connections.captures):
@@ -627,7 +627,7 @@ async def test_retirement_drains_an_admitted_app_call_without_reauthorizing_late
         pending = asyncio.create_task(HostToolset(connection).call_app_tool("business", {}, authorize=authorize))
         async with asyncio.timeout(5):
             await entered.wait()
-        connections.retain_bindings({"server": "changed"})
+        connections.retain_bindings({("server", "changed")})
         assert not connection.connected
         assert not connection._stop.is_set()
         release.set()

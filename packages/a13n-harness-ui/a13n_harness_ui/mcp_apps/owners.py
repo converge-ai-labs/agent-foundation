@@ -13,6 +13,7 @@ from a13n_harness_ui.composition.resolver import AgentCompositionResolver, Threa
 from a13n_harness_ui.composition.service import CompositionAcceptanceService
 from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
 from a13n_harness_ui.errors import HarnessUiError
+from a13n_harness_ui.mcp_apps.connections import APP_EXTENSION_ID
 from a13n_harness_ui.mcp_runtime.connections import Connections
 from a13n_harness_ui.storage import LocalStore, Thread
 from a13n_harness_ui.working_directories import resolve_thread_working_directories
@@ -78,6 +79,8 @@ class CurrentOwners:
             thread = await self.store.threads.get(thread.parent_thread_id)
         if thread is None:
             raise HarnessUiError("The App's owning Thread is unavailable.", code="mcp_app_owner_unavailable")
+        if thread.configuration.agent_source.kind == "acp_agent":
+            raise HarnessUiError("MCP Apps are unavailable in outbound ACP Threads.", code="mcp_app_owner_unavailable")
         node = await self._resolve_agent(source, thread)
         for name in reversed(route):
             edge = next((item for item in node.children if item.name == name), None)
@@ -90,24 +93,34 @@ class CurrentOwners:
         """Generic children own sticky selections; App authority follows the current root route."""
         source = await self.configurations.current()
         for thread_id in {item.thread_id for item in connections.current()}:
-            selected: set[str] = set()
+            generic: set[str] = set()
+            apps: set[str] = set()
             thread = await self.store.threads.get(thread_id)
             if source is not None and thread is not None and not thread.archived and thread.memory_scope is None:
-                try:
-                    node = await self._resolve_agent(source, thread)
-                except HarnessUiError:
-                    pass
+                if thread.configuration.agent_source.kind == "acp_agent":
+                    generic.update(thread.configuration.mcp_server_ids)
+                    generic.intersection_update(source.document.mcp.host_owned_servers)
                 else:
-                    selected.update(
-                        item.server_id for item in node.mcp_servers if item.host_owned and not item.apps_enabled
-                    )
-                try:
-                    owner = await self.resolve(thread_id)
-                except HarnessUiError:
-                    pass
-                else:
-                    selected.update(item.server_id for item in owner.node.mcp_servers if item.apps_enabled)
-            connections.retain_thread_servers(thread_id, selected)
+                    try:
+                        node = await self._resolve_agent(source, thread)
+                    except HarnessUiError:
+                        pass
+                    else:
+                        generic.update(
+                            item.server_id for item in node.mcp_servers if item.host_owned and not item.apps_enabled
+                        )
+                    try:
+                        owner = await self.resolve(thread_id)
+                    except HarnessUiError:
+                        pass
+                    else:
+                        apps.update(item.server_id for item in owner.node.mcp_servers if item.apps_enabled)
+            connections.retain_thread_connections(
+                thread_id,
+                lambda item, apps=apps, generic=generic: (
+                    item.server_id in (apps if APP_EXTENSION_ID in item.extension_ids else generic)
+                ),
+            )
 
     def permissions(self, owner: AppOwner) -> ToolPermissionsCapability:
         recipe = next(

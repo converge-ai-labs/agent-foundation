@@ -47,7 +47,7 @@ The optional `AGENTS.md` beside the root YAML is global user-role guidance. Its 
 
 [File Memory](08-file-memory.md) owns the root `memory` mapping, default-on switches, Model selection, and the runtime `memory/` directory beside this root. Memory files and maintenance bookkeeping are not resource sources or accepted-generation inputs.
 
-[MCP Apps Host](09-mcp-apps.md#opt-in-and-compatibility) owns the default-disabled `webui.mcp_apps` mapping and the separate-origin sandbox configuration. Its server selection is automatically unioned with each root and child Agent's generic MCP selection in WebUI, without rewriting Agent resources or sticky Thread selections or overriding tool permissions.
+[MCP Apps Host](09-mcp-apps.md#opt-in-and-compatibility) owns the default-disabled `webui.mcp_apps` mapping and the separate-origin sandbox configuration. WebUI adds this selection to native root and child Agents without rewriting Agent resources or sticky Thread selections or overriding tool permissions. Outbound ACP roots use their generic MCP selection.
 
 [Bot and Connector Ingress](12-bot-and-connector-ingress.md#configuration-and-scheduling) owns `webui.bot` Agent and Model selections, optional instructions, and scheduling settings. Its `bot/` workspace is runtime content beside the selected root YAML, not a resource source. Private Connector settings and credentials use the instance database under that contract, not this file-resource catalog.
 
