@@ -43,6 +43,7 @@ from ag_ui.core.events import (
 )
 from pydantic import BaseModel, Field, PlainSerializer, PydanticSchemaGenerationError, TypeAdapter, model_serializer
 from pydantic_ai.agent.spec import AgentSpec
+from pydantic_ai.capabilities import ModelFallback
 from pydantic_ai.messages import (
     CapabilityEvent,
     EnqueuedMessagesEvent,
@@ -50,11 +51,15 @@ from pydantic_ai.messages import (
     FunctionToolResultEvent,
     ModelMessage,
     ModelRequest,
+    ModelResponse,
+    ModelResponseRejectedEvent,
     NativeToolCallPart,
     NativeToolReturnPart,
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
+    RetryFeedbackPart,
+    RetryInfo,
     TextPart,
     TextPartDelta,
     ThinkingPart,
@@ -1074,7 +1079,8 @@ async def test_real_harness_stream_observes_lifecycle_text_and_terminal_events()
     events = observer.snapshot()
     custom_names = [event.name for event in events if isinstance(event, CustomEvent)]
     assert custom_names.count("a13n.harness.lifecycle") == 2
-    assert any(isinstance(event, TextMessageStartEvent) for event in events)
+    [start] = [event for event in events if isinstance(event, TextMessageStartEvent)]
+    assert start.message_id == f"{terminal.run_id}:request-0:part-0:text"
     assert any(isinstance(event, TextMessageContentEvent) and event.delta == "hello" for event in events)
     assert any(isinstance(event, TextMessageEndEvent) for event in events)
     assert isinstance(events[0], RunStartedEvent)
@@ -1086,6 +1092,98 @@ async def test_real_harness_stream_observes_lifecycle_text_and_terminal_events()
     assert events[-1].result == "hello"
     serialized = [TypeAdapter(Event).dump_python(event, mode="json", by_alias=True) for event in events]
     assert all(isinstance(event, dict) for event in serialized)
+
+
+@pytest.mark.anyio
+async def test_streaming_model_fallback_projects_rejected_and_accepted_text_as_separate_messages() -> None:
+    async def primary(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        yield "discarded"
+
+    async def secondary(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        yield "accepted"
+
+    def rejects(response: ModelResponse) -> bool:
+        return response.text == "discarded"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=primary),
+        capabilities=(ModelFallback(FunctionModel(stream_function=secondary), fallback_on=rejects),),
+    )
+    observer = HarnessAguiObserver()
+    async with executable.stream("start", bindings=RunBindings.embedded()) as run_stream:
+        async for item in run_stream:
+            observer.observe(item)
+
+    events = observer.snapshot()
+    [rejection] = [
+        index
+        for index, event in enumerate(events)
+        if isinstance(event, CustomEvent) and event.name == "a13n.pydantic_ai.model_response_rejected"
+    ]
+    for attempt, expected in enumerate(("discarded", "accepted")):
+        attempt_events = events[:rejection] if attempt == 0 else events[rejection + 1 :]
+        [start] = [event for event in attempt_events if isinstance(event, TextMessageStartEvent)]
+        [content] = [event for event in attempt_events if isinstance(event, TextMessageContentEvent)]
+        [end] = [event for event in attempt_events if isinstance(event, TextMessageEndEvent)]
+        suffix = ":attempt-1" if attempt else ""
+        assert (
+            start.message_id
+            == content.message_id
+            == end.message_id
+            == (f"{observer.run_id}:request-0{suffix}:part-0:text")
+        )
+        assert content.delta == expected
+    assert isinstance(events[-1], RunFinishedEvent) and events[-1].result == "accepted"
+
+
+def test_rejected_attempt_closes_open_parts_and_resumes_with_distinct_ids() -> None:
+    observer = HarnessAguiObserver()
+    text = TextPart("discarded", id="provider-text")
+    thinking = ThinkingPart("discarded reasoning")
+    tool_delta = ToolCallPartDelta(tool_name_delta="lookup")
+    tool_end = PartEndEvent(index=2, part=ToolCallPart("lookup"))
+    observer.observe(_event(0, PartStartEvent(index=0, part=text)))
+    observer.observe(_event(1, PartStartEvent(index=1, part=thinking)))
+    observer.observe(_event(2, PartDeltaEvent(index=2, delta=tool_delta)))
+    [end_text, end_thinking, rejected] = observer.observe(
+        _event(
+            3,
+            ModelResponseRejectedEvent(
+                response=ModelResponse(parts=[text, thinking]),
+                reason=RetryFeedbackPart("retry", retry=RetryInfo(cause="model_retry", attempt=1, max_retries=1)),
+                run_step=1,
+                attempt=1,
+            ),
+        )
+    )
+    assert isinstance(end_text, TextMessageEndEvent) and end_text.message_id == "provider-text"
+    assert isinstance(end_thinking, ReasoningMessageEndEvent)
+    assert end_thinking.message_id == "run-1:request-0:part-1:reasoning"
+    assert isinstance(rejected, CustomEvent) and rejected.name == "a13n.pydantic_ai.model_response_rejected"
+
+    saved = observer.export()
+    observer = HarnessAguiObserver.restore(type(saved).model_validate_json(saved.model_dump_json()))
+    [start_text, _] = observer.observe(_event(4, PartStartEvent(index=0, part=TextPart("new", id=text.id))))
+    [start_thinking, _] = observer.observe(_event(5, PartStartEvent(index=1, part=ThinkingPart("new reasoning"))))
+    observer.observe(_event(6, PartDeltaEvent(index=2, delta=tool_delta)))
+    tool_start, *_ = observer.observe(_event(7, tool_end))
+    assert isinstance(start_text, TextMessageStartEvent)
+    assert start_text.message_id == "run-1:request-0:attempt-1:part-0:text"
+    assert isinstance(start_thinking, ReasoningMessageStartEvent)
+    assert start_thinking.message_id == "run-1:request-0:attempt-1:part-1:reasoning"
+    assert isinstance(tool_start, ToolCallStartEvent)
+    assert tool_start.tool_call_id == "run-1:request-0:attempt-1:part-2:tool"
+
+    observer.observe(
+        _event(
+            8, HarnessExtensionEvent(kind="lifecycle", payload={"type": "model_request_started", "request_index": 1})
+        )
+    )
+    next_request = observer.observe(_event(9, PartStartEvent(index=0, part=TextPart("next request"))))
+    [next_start] = [event for event in next_request if isinstance(event, TextMessageStartEvent)]
+    assert next_start.message_id == "run-1:request-1:part-0:text"
 
 
 @pytest.mark.anyio
@@ -1578,6 +1676,7 @@ def test_observer_resumes_older_cursor_without_closing_its_open_text_early() -> 
     observer.observe(_event(1, PartStartEvent(index=0, part=part)))
     saved = observer.export()
     previous_version = saved.model_dump(mode="json")
+    previous_version["state"].pop("request_attempt")
     previous_version["state"].pop("parts_request_index")
     previous_version["state"].pop("text_message_ids")
     previous_version["state"]["parts"]["0"].pop("citations")

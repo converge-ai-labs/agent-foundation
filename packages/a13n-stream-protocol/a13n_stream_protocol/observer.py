@@ -53,6 +53,7 @@ from pydantic_ai.messages import (
     DeferredToolResultsEvent,
     EnqueuedMessagesEvent,
     FunctionToolResultEvent,
+    ModelResponseRejectedEvent,
     NativeToolCallPart,
     OutputToolResultEvent,
     PartDeltaEvent,
@@ -114,6 +115,7 @@ class _PartCursor:
 @dataclass(slots=True)
 class _ObserverState:
     request_index: int = 0
+    request_attempt: int = 0
     parts_request_index: int | None = None
     parts: dict[int, _PartCursor] = field(default_factory=dict)
     text_message_ids: dict[int, str] = field(default_factory=dict)
@@ -333,6 +335,10 @@ class HarnessAguiObserver:
                 ),
             )
             events = [custom]
+        elif isinstance(source, ModelResponseRejectedEvent):
+            events = _close_parts(item, state)
+            state.request_attempt += 1
+            events.append(_custom_pydantic_event(item, source))
         elif isinstance(source, PartStartEvent):
             events = _convert_part_start(item, source, state)
         elif isinstance(source, PartDeltaEvent):
@@ -572,10 +578,14 @@ def _convert_input(item: HarnessEvent, source: InputTextEvent | InputMediaEvent)
 
 
 def _text_part_id(item: HarnessEvent, state: _ObserverState, index: int, provider_id: str | None) -> str:
-    # Responses can reuse the provider's message ID across several text parts.
-    if provider_id and not any(key != index and value == provider_id for key, value in state.text_message_ids.items()):
+    # Responses can reuse a provider message ID across parts and fallback attempts.
+    if (
+        state.request_attempt == 0
+        and provider_id
+        and all(key == index or value != provider_id for key, value in state.text_message_ids.items())
+    ):
         return provider_id
-    return _part_id(item.run_id, state.request_index, index, "text")
+    return _part_id(item.run_id, state, index, "text")
 
 
 def _convert_part_start(item: HarnessEvent, event: PartStartEvent, state: _ObserverState) -> list[Event]:
@@ -607,7 +617,7 @@ def _start_part(item: HarnessEvent, event: PartStartEvent, state: _ObserverState
         return events
     if isinstance(part, ThinkingPart):
         # A provider reasoning item can contain several summary parts with the same id.
-        message_id = _part_id(item.run_id, state.request_index, event.index, "reasoning")
+        message_id = _part_id(item.run_id, state, event.index, "reasoning")
         cursor = _PartCursor(
             kind="reasoning",
             part_id=message_id,
@@ -719,9 +729,7 @@ def _convert_part_end(item: HarnessEvent, event: PartEndEvent, state: _ObserverS
         return events
     if isinstance(part, ThinkingPart):
         message_id = (
-            existing.part_id
-            if existing is not None
-            else _part_id(item.run_id, state.request_index, event.index, "reasoning")
+            existing.part_id if existing is not None else _part_id(item.run_id, state, event.index, "reasoning")
         )
         cursor, opened = _ending_cursor(existing, "reasoning", message_id)
         events = []
@@ -804,7 +812,8 @@ def _observe_request_lifecycle(event: HarnessExtensionEvent, state: _ObserverSta
     if payload.get("type") != "model_request_started":
         return
     request_index = payload.get("request_index")
-    if isinstance(request_index, int) and request_index >= 0:
+    if isinstance(request_index, int) and request_index >= 0 and request_index != state.request_index:
+        state.request_attempt = 0
         # Steering can announce the next request before the previous stream drains.
         # Text indices reset at the next native PartStart, not at its announcement.
         state.request_index = request_index
@@ -878,7 +887,7 @@ def _ensure_part_cursor(
         return existing, False
     cursor = _PartCursor(
         kind=kind,
-        part_id=_part_id(item.run_id, state.request_index, index, kind),
+        part_id=_part_id(item.run_id, state, index, kind),
     )
     state.parts[index] = cursor
     return cursor, True
@@ -899,7 +908,7 @@ def _ensure_tool_cursor(
         return existing, False
     cursor = _PartCursor(
         kind="tool_call",
-        part_id=delta.tool_call_id or _part_id(item.run_id, state.request_index, index, "tool"),
+        part_id=delta.tool_call_id or _part_id(item.run_id, state, index, "tool"),
         tool_name=None,
     )
     state.parts[index] = cursor
@@ -920,8 +929,9 @@ def _ending_cursor(
     return existing, False
 
 
-def _part_id(run_id: str, request_index: int, part_index: int, kind: str) -> str:
-    return f"{run_id}:request-{request_index}:part-{part_index}:{kind}"
+def _part_id(run_id: str, state: _ObserverState, part_index: int, kind: str) -> str:
+    attempt = f":attempt-{state.request_attempt}" if state.request_attempt else ""
+    return f"{run_id}:request-{state.request_index}{attempt}:part-{part_index}:{kind}"
 
 
 def _tool_args_text(value: object) -> str:

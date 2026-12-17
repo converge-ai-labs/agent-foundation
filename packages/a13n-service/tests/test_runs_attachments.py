@@ -783,12 +783,7 @@ async def test_audio_attachment_admission_uses_static_profiles_and_budget(case):
             ),
         )
 
-    config = {"supports_audio_file_input": True}
-    serving = (
-        model("gpt-audio", "chat_completions")
-        if case in {"native", "oversized"}
-        else model("gpt-5", "responses", policy=config)
-    )
+    serving = model("gpt-audio", "chat_completions") if case in {"native", "oversized"} else model("gpt-5", "responses")
     if case == "openrouter-reader":
         serving = model("openai/gpt-5", "chat_completions", provider="openrouter")
     if case == "same-model":

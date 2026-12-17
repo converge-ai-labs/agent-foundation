@@ -577,10 +577,21 @@ async def test_final_directory_rejects_deferral_added_by_outer_capability() -> N
         id="late-source",
         defer_loading=True,
     )
+
+    visible: list[set[str]] = []
+
+    def inspect(_step: int, info: AgentInfo) -> None:
+        visible.append({tool.name for tool in info.function_tools})
+
     result, returns = await _run(
-        (_ToolSearchSurfaceCapability(ProxyToolSearchConfig(), frozenset({"late"})), source), []
+        (_ToolSearchSurfaceCapability(ProxyToolSearchConfig(), frozenset({"late"})), source),
+        [("load_capability", {"id": "late-source"})],
+        inspect=inspect,
     )
     assert result.status == "failed"
+    assert result.failure is not None
+    assert result.failure.details == {"exception_type": "UserError"}
+    assert visible == [{"load_capability"}]
     assert returns == []
 
 

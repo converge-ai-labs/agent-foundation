@@ -3,16 +3,11 @@ from pathlib import Path
 
 import pytest
 import yaml
-from a13n_harness.providers.model.openrouter import supports_catalog_audio
 from a13n_harness.spec import HarnessModelCharacteristics, ModelCapability
 from a13n_harness_ui.composition import AgentCompositionResolver
 from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.configuration.setup import SetupSelection, preview_setup, publish_setup
 from a13n_harness_ui.model_presets import known_model_capabilities, known_model_characteristics
-from pydantic_ai.models.openai import OpenAIResponsesModel
-from pydantic_ai.providers.openai import OpenAIProvider
-from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTCredentials, OpenAIChatGPTProvider
-from pydantic_ai.providers.openai_codex import OpenAICodexProvider
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
 
@@ -46,6 +41,11 @@ MEDIA = frozenset(
         ("openrouter:custom", None),
         ("openai-chat:gpt-audio-1.5", AUDIO),
         ("openai:gpt-audio-1.5", frozenset()),
+        ("openai:gpt-6.3-astra", IMAGE | AUDIO),
+        ("openai-responses:gpt-6.3-astra", IMAGE | AUDIO),
+        ("openai-codex:gpt-6.3-astra", IMAGE | AUDIO),
+        ("openai-chatgpt:gpt-6.3-astra", IMAGE | AUDIO),
+        ("openrouter:openai/gpt-6.3-astra", IMAGE),
         ("openai-chat:gpt-6.3-astra", IMAGE),
         ("vercel:openai/gpt-6.3-astra", IMAGE),
         ("openai-codex:gpt-audio-1.5", frozenset()),
@@ -55,41 +55,6 @@ MEDIA = frozenset(
 )
 def test_known_media_uses_exact_catalog_identity_and_transport(route, expected) -> None:
     assert known_model_capabilities(route) == expected
-
-
-@pytest.mark.parametrize("route", ["openai", "openai-responses", "openai-codex", "openai-chatgpt"])
-def test_astra_responses_audio_defaults_match_installed_profile(route):
-    name = "gpt-6.3-astra"
-    if route == "openai-codex":
-        # Codex uses the Responses adapter with its own provider profile.
-        from a13n_harness.providers.model.apis import MODEL_APIS
-
-        profile = MODEL_APIS["openai.responses"].transport_media_profile(
-            {}, provider_profile=OpenAICodexProvider.model_profile(name)
-        )
-    else:
-        provider = (
-            OpenAIChatGPTProvider(
-                credentials=OpenAIChatGPTCredentials(
-                    client_id="fixture",
-                    access_token="offline-test",
-                    refresh_token="offline-test",
-                    scope="chatgpt.tokens.use.direct",
-                )
-            )
-            if route == "openai-chatgpt"
-            else OpenAIProvider(api_key="offline-test")
-        )
-        profile = OpenAIResponsesModel(name, provider=provider).profile
-    audio = (
-        profile.get("supports_audio_file_input") is True and profile.get("supported_audio_media_types") != frozenset()
-    )
-    assert known_model_capabilities(f"{route}:{name}") == (IMAGE | AUDIO if audio else IMAGE)
-
-
-def test_astra_openrouter_audio_defaults_follow_exact_catalog_profile():
-    name = "openai/gpt-6.3-astra"
-    assert known_model_capabilities(f"openrouter:{name}") == (IMAGE | AUDIO if supports_catalog_audio(name) else IMAGE)
 
 
 def test_native_google_starter_never_infers_arbitrary_video_url_support(monkeypatch) -> None:

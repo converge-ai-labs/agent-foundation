@@ -275,7 +275,10 @@ async def test_codeact_deferred_tools_follow_discovery_and_loading(tmp_path: Pat
             # Exercise the realtime instruction projection with the same prepared
             # manager and discovery state as the ordinary request.
             codeact = next(cap for cap in ctx.capabilities.values() if isinstance(cap, CodeActCapability))
-            assert ctx.tools["double"].defer_loading  # Discovery never clears the authored flag.
+            if gate == "capability" and requests < 2:
+                assert "double" not in ctx.tools  # Unloaded Capabilities do not list their tools.
+            else:
+                assert ctx.tools["double"].defer_loading  # Discovery never clears the authored flag.
             live = await codeact._live_instructions(replace(ctx, model=Mock(spec=RealtimeModel)))
             assert ("`double`" in live) is (requests >= 2)
             assert "`load_capability`" not in live

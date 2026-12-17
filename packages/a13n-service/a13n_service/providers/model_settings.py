@@ -50,6 +50,8 @@ _EXCLUDED = frozenset(
         "google_cached_content",
         "openai_conversation_id",
         "openai_previous_response_id",
+        # 24-hour persistent reasoning needs lifecycle, effort-conflict, compaction and display review.
+        "openai_reasoning_deadline",
         # Server-side tools: they search the account's vector stores or the web and run computer use, billed per
         # call outside token pricing and `max_usage`.
         "openai_native_tools",
