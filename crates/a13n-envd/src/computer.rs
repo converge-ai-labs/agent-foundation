@@ -341,7 +341,6 @@ pub(crate) struct Computer {
     ids: ShortIdAllocator,
     observations: Mutex<VecDeque<Basis>>,
     native: native::Backend,
-    pub(crate) accessibility_mapping: std::sync::Arc<tokio::sync::Semaphore>,
     clipboard_budget: Mutex<Option<crate::filesystem::StagingReservation>>,
 }
 
@@ -351,7 +350,6 @@ impl Computer {
             ids,
             observations: Mutex::new(VecDeque::new()),
             native: native::Backend::default(),
-            accessibility_mapping: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             clipboard_budget: Mutex::new(None),
         }
     }

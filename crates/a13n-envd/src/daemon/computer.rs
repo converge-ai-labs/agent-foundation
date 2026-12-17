@@ -209,6 +209,10 @@ impl Session {
         &self,
         params: eip::ComputerOpenScreenStreamParams,
     ) -> Result<eip::ComputerOpenScreenStreamResult, EIPError> {
+        let route_generation = self
+            .transfers
+            .screen_route_generation()
+            .map_err(map_transfer_error)?;
         let (work, admitted) =
             self.admit_owned_record("computer.open_screen_stream", &params.context, &params)?;
         let operation = match admitted {
@@ -229,7 +233,9 @@ impl Session {
                         protocol_error(ErrorType::InternalError, "screen stream worker failed")
                     })??;
             let reader = transfers
-                .open_screen_stream(capture, || ledger.interruption(&operation_id))
+                .open_screen_stream(route_generation, capture, || {
+                    ledger.interruption(&operation_id)
+                })
                 .await
                 .map_err(map_transfer_error)?;
             if let Some(interruption) = ledger.interruption(&operation_id) {

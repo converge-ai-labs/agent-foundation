@@ -429,13 +429,27 @@ impl TransferRegistry {
         Ok((FileReaderHandle(handle), expires_at))
     }
 
+    pub(crate) fn screen_route_generation(&self) -> Result<u64, TransferError> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.session_closed {
+            return Err(TransferError::SessionClosed);
+        }
+        Ok(state.route_generation)
+    }
+
     pub(crate) async fn open_screen_stream(
         &self,
+        route_generation: u64,
         capture: ScreenCapture,
         interruption: impl Fn() -> Option<OperationInterruption>,
     ) -> Result<FileReaderHandle, TransferError> {
         self.expire().await;
         check_screen_interruption(interruption())?;
+        let reservation = self.reserve_record_for(Some(route_generation))?;
         let session_slot = self
             .inner
             .screen_stream_slot
@@ -445,7 +459,6 @@ impl TransferRegistry {
         let instance_slot = SCREEN_STREAM_SLOTS
             .try_acquire()
             .map_err(|_| TransferError::Busy)?;
-        let reservation = self.reserve_record()?;
         let (deadline, _) = self.transfer_deadline(None)?;
         let handle = self
             .inner
@@ -1621,12 +1634,21 @@ impl TransferRegistry {
     }
 
     fn reserve_record(&self) -> Result<TransferReservation, TransferError> {
+        self.reserve_record_for(None)
+    }
+
+    fn reserve_record_for(
+        &self,
+        route_generation: Option<u64>,
+    ) -> Result<TransferReservation, TransferError> {
         let mut state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if state.session_closed {
+        if state.session_closed
+            || route_generation.is_some_and(|expected| expected != state.route_generation)
+        {
             return Err(TransferError::SessionClosed);
         }
         let terminal = state.terminal_order.len();
@@ -2236,6 +2258,7 @@ mod tests {
         let checks = std::cell::Cell::new(0);
         let result = transfers
             .open_screen_stream(
+                transfers.screen_route_generation().unwrap(),
                 super::ScreenCapture {
                     interval: Duration::from_secs(1),
                 },
@@ -2248,9 +2271,55 @@ mod tests {
         assert!(matches!(result, Err(TransferError::Timeout)));
         let reader = transfers
             .open_screen_stream(
+                transfers.screen_route_generation().unwrap(),
                 super::ScreenCapture {
                     interval: Duration::from_secs(1),
                 },
+                || None,
+            )
+            .await
+            .unwrap();
+        transfers.close_screen_stream(&reader).await.unwrap();
+    }
+
+    #[cfg(not(all(
+        feature = "desktop",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    )))]
+    #[tokio::test]
+    async fn screen_geometry_finishing_after_takeover_cannot_publish() {
+        let (_tree, _config, _filesystem, transfers, _outbound) = setup(60_000);
+        let capture = || super::ScreenCapture {
+            interval: Duration::from_secs(1),
+        };
+        let (started, capturing) = tokio::sync::oneshot::channel();
+        let (release, captured) = tokio::sync::oneshot::channel();
+        let old_registry = transfers.clone();
+        let old_open = tokio::spawn(async move {
+            let old_generation = old_registry.screen_route_generation().unwrap();
+            started.send(()).unwrap();
+            captured.await.unwrap();
+            old_registry
+                .open_screen_stream(old_generation, capture(), || None)
+                .await
+        });
+        capturing.await.unwrap();
+        transfers.detach().await;
+        assert!(matches!(
+            transfers.screen_route_generation(),
+            Err(TransferError::SessionClosed)
+        ));
+        let (route, _outbound) = mpsc::channel(16);
+        transfers.attach(route).unwrap();
+        release.send(()).unwrap();
+        assert!(matches!(
+            old_open.await.unwrap(),
+            Err(TransferError::SessionClosed)
+        ));
+        let reader = transfers
+            .open_screen_stream(
+                transfers.screen_route_generation().unwrap(),
+                capture(),
                 || None,
             )
             .await

@@ -17,7 +17,8 @@ use x11rb::{
 pub(super) struct Backend {
     // Never reconnect within a Session: old geometry must not authorize a new X server.
     desktop: OnceLock<Result<Desktop, EIPError>>,
-    clipboard: Mutex<Option<super::x11_clipboard::Clipboard>>,
+    clipboard_owner: Mutex<Option<super::x11_clipboard::Clipboard>>,
+    clipboard_reader: Mutex<Option<super::x11_clipboard::Clipboard>>,
 }
 
 struct Desktop {
@@ -37,12 +38,11 @@ fn unsupported(message: &str) -> EIPError {
 
 impl Backend {
     fn with_clipboard<T>(
-        &self,
+        worker: &Mutex<Option<super::x11_clipboard::Clipboard>>,
         f: impl FnOnce(&super::x11_clipboard::Clipboard) -> Result<T, EIPError>,
     ) -> Result<T, EIPError> {
         check_display_type()?;
-        let mut clipboard = self
-            .clipboard
+        let mut clipboard = worker
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A timed-out socket is revoked. Do not start another worker until
@@ -60,22 +60,29 @@ impl Backend {
         max: u32,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<ComputerReadClipboardResult, EIPError> {
-        self.with_clipboard(|clipboard| clipboard.read(max, interrupted))
+        // Revoking a stalled selection read must not close the window that
+        // owns the Session's published selection.
+        Self::with_clipboard(&self.clipboard_reader, |clipboard| {
+            clipboard.read(max, interrupted)
+        })
     }
     pub(super) fn write_clipboard(
         &self,
         text: &str,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Effect, EIPError> {
-        self.with_clipboard(|clipboard| clipboard.write(text, interrupted))
+        Self::with_clipboard(&self.clipboard_owner, |clipboard| {
+            clipboard.write(text, interrupted)
+        })
     }
     pub(super) fn close_clipboard(&self) {
-        drop(
-            self.clipboard
+        for worker in [&self.clipboard_reader, &self.clipboard_owner] {
+            let clipboard = worker
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take(),
-        );
+                .take();
+            drop(clipboard);
+        }
     }
 }
 

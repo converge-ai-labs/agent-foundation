@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
     convert::Infallible,
-    io::{self, BufReader},
+    future::Future,
+    io::{self, BufReader, IoSlice},
     pin::Pin,
     sync::{Arc, Mutex, PoisonError},
     task::{Context, Poll},
@@ -20,11 +21,11 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpListener,
     sync::{OwnedSemaphorePermit, Semaphore, mpsc},
     task::JoinSet,
-    time::{Instant, MissedTickBehavior, timeout, timeout_at},
+    time::{Instant, MissedTickBehavior, Sleep, timeout, timeout_at},
 };
 use tokio_rustls::{TlsAcceptor, rustls};
 
@@ -47,6 +48,7 @@ const MAX_HTTP_CONNECTIONS: usize = 256;
 const MAX_HTTP_STREAMS: usize = MAX_HTTP_CONNECTIONS - 32;
 const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+const HTTP_WRITE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 const TRANSFER_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -259,6 +261,7 @@ pub(crate) async fn serve(
                 let connection = state.daemon.connection_guard();
                 connections.spawn(async move {
                     let _connection = connection;
+                    let stream = WriteIdle::new(stream, HTTP_WRITE_IDLE_TIMEOUT);
                     let result = match tls {
                         Some(acceptor) => match timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
                             Ok(Ok(stream)) => serve_connection(stream, state).await,
@@ -304,6 +307,89 @@ pub(crate) async fn serve(
         ));
     }
     Ok(())
+}
+
+/// Bounds outbound socket backpressure independently of response-body polling.
+struct WriteIdle<I> {
+    stream: I,
+    budget: Duration,
+    pending: Option<Pin<Box<Sleep>>>,
+}
+
+impl<I> WriteIdle<I> {
+    fn new(stream: I, budget: Duration) -> Self {
+        Self {
+            stream,
+            budget,
+            pending: None,
+        }
+    }
+
+    fn progress<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        result: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        if result.is_ready() {
+            self.pending = None;
+            return result;
+        }
+        let deadline = self
+            .pending
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(self.budget)));
+        if deadline.as_mut().poll(cx).is_ready() {
+            Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "HTTP write made no progress",
+            )))
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for WriteIdle<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for WriteIdle<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.stream).poll_write(cx, buf);
+        self.progress(cx, result)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
+        self.progress(cx, result)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.stream).poll_flush(cx);
+        self.progress(cx, result)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.stream).poll_shutdown(cx);
+        self.progress(cx, result)
+    }
 }
 
 async fn serve_connection<I>(stream: I, state: Arc<HttpState>) -> io::Result<()>
@@ -928,13 +1014,12 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn dropped_transfer_route_releases_key_and_admission() {
+    fn test_route_state() -> Arc<HttpState> {
         let daemon = Arc::new(Daemon::new(&Config::for_test("http-route")).unwrap());
         let (tx, _carrier_rx) = mpsc::channel(4);
         let carrier = daemon.http_carrier(tx);
         let admission = Arc::new(Semaphore::new(1));
-        let state = Arc::new(HttpState {
+        Arc::new(HttpState {
             daemon,
             carrier,
             credential: Vec::new(),
@@ -944,9 +1029,74 @@ mod tests {
             max_transfer_chunk_bytes: 0,
             transfer_timeout: Duration::from_secs(1),
             control_admission: admission.clone(),
-            transfer_admission: admission.clone(),
+            transfer_admission: admission,
             routes: Arc::default(),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn write_idle_budget_renews_with_progress() {
+        let budget = Duration::from_secs(2);
+        let (server, mut client) = tokio::io::duplex(1);
+        let mut stream = WriteIdle::new(server, budget);
+        let writer = tokio::spawn(async move { stream.write_all(b"abcd").await });
+        let started = Instant::now();
+        for expected in b"abcd" {
+            tokio::time::sleep(budget / 2).await;
+            assert_eq!(client.read_u8().await.unwrap(), *expected);
+        }
+        assert!(started.elapsed() > budget);
+        writer.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_download_drops_route_and_releases_streaming_slot() {
+        let state = test_route_state();
+        let admission = state.transfer_admission.clone();
+        let key = ("missing-selector".to_owned(), "missing-handle".to_owned());
+        let permit = admission.clone().try_acquire_owned().unwrap();
+        let (route, _rx) = TransferRoute::register(state.clone(), key.clone(), permit).unwrap();
+        let route = Mutex::new(Some(route));
+        let (mut client, server) = tokio::io::duplex(64);
+        let server = tokio::spawn(async move {
+            http1::Builder::new()
+                .serve_connection(
+                    TokioIo::new(WriteIdle::new(server, Duration::from_millis(25))),
+                    service_fn(move |_: Request<Incoming>| {
+                        let route = route.lock().unwrap().take().expect("one HTTP request");
+                        async move {
+                            let stream = stream::unfold(route, |route| async {
+                                let chunk = Frame::data(Bytes::from_static(&[b'x'; 4096]));
+                                Some((Ok::<_, io::Error>(chunk), route))
+                            });
+                            Ok::<_, Infallible>(response_with_body(
+                                StatusCode::OK,
+                                BINARY_CONTENT_TYPE,
+                                StreamBody::new(stream).boxed(),
+                            ))
+                        }
+                    }),
+                )
+                .await
         });
+        client
+            .write_all(b"GET /eip/transfer HTTP/1.1\r\nHost: example\r\n\r\n")
+            .await
+            .unwrap();
+        // Keep the peer connected without reading. Hyper cannot advance its body.
+        let _released = timeout(Duration::from_secs(2), admission.acquire())
+            .await
+            .expect("stalled client must not hold streaming admission")
+            .unwrap();
+        assert!(!state.routes.lock().unwrap().contains_key(&key));
+        assert!(server.await.unwrap().is_err());
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn dropped_transfer_route_releases_key_and_admission() {
+        let state = test_route_state();
+        let admission = state.transfer_admission.clone();
         let key = ("missing-selector".to_owned(), "missing-handle".to_owned());
         let permit = admission.clone().try_acquire_owned().unwrap();
         let (route, _rx) = TransferRoute::register(state.clone(), key.clone(), permit).unwrap();

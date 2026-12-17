@@ -1966,11 +1966,17 @@ impl SearchPage {
                 .iter()
                 .filter(|line| (start..=end).contains(&line.number))
         };
-        let size = json_size(&item)?
-            + preview.escaped_bytes
-            + context()
-                .map(|line| line.escaped_bytes + 2 * u64::from(line.terminated))
-                .sum::<u64>();
+        let context_bytes = context()
+            .map(|line| line.escaped_bytes + 2 * u64::from(line.terminated))
+            .sum::<u64>();
+        // A nonempty context includes the optional field's JSON framing.
+        // Count it with a one-byte sentinel before copying the shared lines.
+        if context_bytes != 0 {
+            item.context.push('x');
+        }
+        let size = json_size(&item)? + preview.escaped_bytes + context_bytes
+            - u64::from(context_bytes != 0);
+        item.context.clear();
         if self.encoded_bytes.saturating_add(size) > self.max_bytes {
             self.byte_limited = true;
             return Ok(());
@@ -2547,6 +2553,52 @@ mod tests {
                 })
                 .unwrap(),
             }
+        }
+    }
+
+    #[test]
+    fn search_charges_nonempty_context_framing_before_retaining_each_item() {
+        let path = EIPPath {
+            path: "/search.txt".into(),
+        };
+        let text = "found \"it\"";
+        let preview = text.to_owned();
+        let lines = std::collections::VecDeque::from([super::SearchLine {
+            number: 1,
+            escaped_bytes: super::json_size(&preview).unwrap() - 2,
+            text: preview.clone(),
+            terminated: true,
+            truncated: false,
+        }]);
+        let item_bytes = super::json_size(&super::FileSearchMatch {
+            path: path.clone(),
+            line_number: 1,
+            preview,
+            preview_truncated: false,
+            context: format!("{text}\n"),
+            context_start_line: 1,
+        })
+        .unwrap();
+        for (budget, retained) in [
+            (item_bytes - 1, 0),
+            (item_bytes, 1),
+            (2 * item_bytes - 1, 1),
+            (2 * item_bytes, 2),
+        ] {
+            let mut page = super::SearchPage {
+                matches: Vec::new(),
+                matched: 0,
+                encoded_bytes: 0,
+                byte_limited: false,
+                offset: 0,
+                max_results: 2,
+                max_bytes: budget,
+            };
+            page.push(&path, 1, 0, &lines).unwrap();
+            page.push(&path, 1, 0, &lines).unwrap();
+            assert_eq!(page.matches.len(), retained);
+            assert_eq!(page.encoded_bytes, item_bytes * retained as u64);
+            assert_eq!(page.byte_limited, retained < 2);
         }
     }
 

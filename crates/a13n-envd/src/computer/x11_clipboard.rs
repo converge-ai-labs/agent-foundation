@@ -978,6 +978,29 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an isolated Xvfb DISPLAY"]
+    fn cancelled_read_preserves_the_clipboard_selection_owned_by_the_session() {
+        let backend = super::super::x11::Backend::default();
+        assert_eq!(
+            backend
+                .write_clipboard("published", &|| false)
+                .unwrap()
+                .effect,
+            ComputerEffect::Executed
+        );
+        let (grabber, _) = x11rb::connect(None).unwrap();
+        grabber.grab_server().unwrap().check().unwrap();
+        let cancelled = backend.read_clipboard(16384, &|| true);
+        grabber.ungrab_server().unwrap().check().unwrap();
+        assert_eq!(cancelled.unwrap_err().data.error_type, ErrorType::Cancelled);
+        let independent = clipboard();
+        assert_eq!(
+            independent.read(16384, &|| false).unwrap().text.as_deref(),
+            Some("published")
+        );
+    }
+
+    #[test]
     fn clipboard_request_timestamp_wraparound() {
         assert!(request_is_current(0, 100));
         assert!(request_is_current(100, 100));
