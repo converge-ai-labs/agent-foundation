@@ -267,7 +267,7 @@ class EIPDeviceConnection:
             limits=self._descriptor.limits,
             max_in_flight=self._max_in_flight,
             owner_epoch=selector.owner_epoch,
-            detach_on_failure=True,
+            attaching_device=(selector.device_id, selector.generation),
         )
         client = EIPClient(requester)
         try:
