@@ -322,7 +322,7 @@ class ComputerService:
                         agent_instance_id="computer",
                     ),
                     deferred_tools_supported=False,
-                    instruction_reference_root=str(workspace),
+                    instruction_reference_root=workspace.as_posix(),
                 ),
             )
             run = ComputerRun(
