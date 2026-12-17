@@ -169,6 +169,12 @@ export function toolSummary(
   return info.generatedSummary ? t(info.summary) : info.summary;
 }
 
+function commandPreview(source: string) {
+  const command = source.trim();
+  const end = command.search(/[\r\n]/);
+  return end < 0 ? command : `${command.slice(0, end).trimEnd()} …`;
+}
+
 export function describeTool(tool: ToolView) {
   const input = parsed(tool.input);
   const args = record(input) ? input : {};
@@ -521,7 +527,7 @@ export function describeTool(tool: ToolView) {
         break;
       case "run_command":
         generatedLabel = true;
-        label = "Run command";
+        label = command ? "Run" : "Run command";
         kind = "shell";
         break;
       case "manage_task": {
@@ -592,8 +598,13 @@ export function describeTool(tool: ToolView) {
     }
   }
 
-  if (shell && command && tool.name !== "shell_exec")
-    summary = [summary, command].filter(Boolean).join(" - ");
+  if (command) {
+    const preview = commandPreview(command);
+    summary =
+      tool.name === "shell_signal" && text(args.signal)
+        ? `${text(args.signal)} · ${preview}`
+        : preview;
+  }
   // An unfinished or omitted argument object cannot establish default targets.
   if (!record(input) && !hasResult && !tool.edit && !tool.editOmitted)
     summary = "";
@@ -637,8 +648,19 @@ export function describeTool(tool: ToolView) {
       label = title;
       generatedLabel = false;
     }
-    summary = command || summary || text(args.toolSummary) || path;
-    if (label === summary) summary = "";
+    summary = summary || text(args.toolSummary) || path;
+    if (
+      kind === "shell" &&
+      command &&
+      !generatedLabel &&
+      (label.trim() === command.trim() ||
+        label.trim() === summary ||
+        /[\r\n]/.test(label))
+    ) {
+      label = "Run";
+      generatedLabel = true;
+    }
+    if (!command && label === summary) summary = "";
   }
   if (
     hasResult &&
@@ -906,8 +928,7 @@ export function hostLookupPath(path: string): string | undefined {
 export const MAX_ACTIVITY_TOOLS = 16;
 export type ActivityKind =
   "explore" | "shell" | "web" | "edit" | "work" | "subagents" | "executions";
-export function activityKind(tool: ToolView): ActivityKind | undefined {
-  if (tool.outcome === "skipped") return undefined;
+function namedActivity(tool: ToolView): ActivityKind | undefined {
   if (executionTools.has(tool.name)) return "executions";
   if (
     [
@@ -940,6 +961,23 @@ export function activityKind(tool: ToolView): ActivityKind | undefined {
       ].includes(tool.name))
   )
     return "subagents";
+}
+
+// Progress and skipped steps can bypass grouping without changing their identity.
+export function stepKind(
+  tool: ToolView,
+  info: ReturnType<typeof describeTool>,
+) {
+  if (tool.name === "spawn_subagent") return "subagents";
+  const activity = namedActivity(tool);
+  if (activity === "executions" && info.shell) return "shell";
+  return activity ?? info.kind;
+}
+
+export function activityKind(tool: ToolView): ActivityKind | undefined {
+  if (tool.outcome === "skipped") return undefined;
+  const activity = namedActivity(tool);
+  if (activity) return activity;
   const kind = describeTool(tool).kind;
   if (kind === "edit" || kind === "shell" || kind === "web") return kind;
   if (kind === "file" || kind === "search") return "explore";
@@ -1079,6 +1117,13 @@ export function activitySummary(tools: ToolView[]) {
   const last = infos.at(-1);
   return {
     title,
+    // A batch has one disclosure. Hint at the latest command, not a process handle.
+    preview:
+      tools.length === 1
+        ? infos[0]
+        : kind === "shell"
+          ? infos.findLast((info) => info.command)
+          : undefined,
     issue: issues.length > 0,
     running: infos.some((info) => info.running),
     status: [

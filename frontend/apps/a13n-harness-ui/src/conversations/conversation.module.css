@@ -2611,7 +2611,8 @@ div:has(+ .execution) > .assistantMessage {
   }
 }
 .executionDuration {
-  color: var(--a13n-text-muted);
+  color: var(--a13n-tertiary);
+  font-size: var(--a13n-text-sm);
   font-weight: 400;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -2654,10 +2655,33 @@ div:has(+ .execution) > .assistantMessage {
   margin-block-start: 0;
   margin-inline-start: 0;
 }
+.stepIcon {
+  display: none;
+}
+.executionSteps {
+  --step-inset: 24px;
+}
+.executionSteps .stepIcon {
+  display: block;
+  margin: 0;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--harness-log-text);
+}
+.executionSteps .reasoningBody {
+  margin-inline-start: var(--step-inset);
+}
+@media (pointer: coarse) {
+  .reasoning > summary,
+  .executionToggle {
+    min-height: 44px;
+  }
+}
 @media (pointer: fine) {
   .executionContent {
-    --execution-row-height: 22px;
-    --execution-row-padding: 1px;
+    --execution-row-height: 28px;
+    --execution-row-padding: 4px;
   }
   .executionContent .reasoning > summary,
   .executionContent .activity > summary {

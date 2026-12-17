@@ -3,7 +3,7 @@
 .tool {
   --tool-row: var(--execution-row-height, 28px);
   /* One indentation step, shared by reasoning and tool details. */
-  --tool-inset: 8px;
+  --tool-inset: var(--step-inset, 8px);
   min-width: 0;
   margin: 0;
   font-size: var(--a13n-text-body);
@@ -85,8 +85,7 @@
   line-height: 20px;
 }
 .title strong {
-  flex: 0 0 auto;
-  max-width: 100%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -94,12 +93,20 @@
   color: inherit;
 }
 .title > span {
+  /* Give the target only the space left after the icon and action. */
+  flex: 1 1 0px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font: inherit;
-  color: inherit;
+  color: var(--a13n-secondary);
+}
+.tool [data-command] {
+  font: var(--harness-code-size)/20px var(--font-mono);
+}
+.title > [data-command] {
+  max-width: 60ch;
 }
 .phase {
   display: inline-flex;

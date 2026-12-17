@@ -187,7 +187,7 @@ it("keeps shell output readable and exposes complete input and result without De
   expect(html.indexOf('data-tool-id="two"')).toBeLessThan(
     html.indexOf("After"),
   );
-  fireEvent.click(screen.getByRole("button", { name: /Ran 1 command/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Run printf hello" }));
   expect(
     within(screen.getByRole("region", { name: "stdout" })).getByText("hello"),
   ).toBeTruthy();

@@ -13,7 +13,20 @@ import {
 import { Link } from "react-router";
 import { useTranslation } from "../i18n";
 import { useCanLinkThread, useGuestAccess } from "../transport/context";
-import { ArrowSquareOut, Check, Copy } from "@phosphor-icons/react";
+import {
+  ArrowSquareOut,
+  Check,
+  Copy,
+  Code,
+  FileText,
+  Globe,
+  ListChecks,
+  MagnifyingGlass,
+  PencilSimple,
+  TerminalWindow,
+  UsersThree,
+  Wrench,
+} from "@phosphor-icons/react";
 import { structuredPatch } from "diff";
 import {
   describeTool,
@@ -21,6 +34,7 @@ import {
   toolSummary,
   questionReceipt,
   activityKind,
+  stepKind,
   activitySummary,
   hostLookupPath,
   parsed,
@@ -642,7 +656,11 @@ function ToolOperation({ tool }: { tool: ToolView }) {
         <ActiveLabel className={styles.operationName} running={detail.running}>
           {toolLabel(detail, t)}
         </ActiveLabel>
-        <span className={styles.operationSummary} title={detail.summary}>
+        <span
+          className={styles.operationSummary}
+          data-command={detail.command ? "" : undefined}
+          title={detail.summary}
+        >
           {toolSummary(detail, t)}
         </span>
         {!handoff && detail.showPhase && (
@@ -888,10 +906,26 @@ function CollaborationDetails({ tool }: { tool: ToolView }) {
   );
 }
 
+const stepIcons = {
+  file: FileText,
+  search: MagnifyingGlass,
+  explore: MagnifyingGlass,
+  edit: PencilSimple,
+  shell: TerminalWindow,
+  web: Globe,
+  work: ListChecks,
+  subagents: UsersThree,
+  thread: UsersThree,
+  code: Code,
+  executions: Wrench,
+  tool: Wrench,
+};
+
 export const ToolCall = memo(function ToolCall({ tool }: { tool: ToolView }) {
   const { t } = useTranslation();
   const info = describeTool(tool);
   const bg = useBackground();
+  const StepIcon = stepIcons[stepKind(tool, info)];
   const handoff = useBackgroundHandoff(
     !tool.acp || tool.acp.hostTool === true ? tool : undefined,
   );
@@ -917,13 +951,19 @@ export const ToolCall = memo(function ToolCall({ tool }: { tool: ToolView }) {
       <DisclosureSection
         title={
           <span className={styles.title}>
+            <StepIcon aria-hidden="true" className={conversation.stepIcon} />
             <strong>
               <ActiveLabel running={info.running}>
                 {toolLabel(info, t)}
               </ActiveLabel>
             </strong>{" "}
             {!child && info.summary && (
-              <span title={info.summary}>{toolSummary(info, t)}</span>
+              <span
+                data-command={info.command ? "" : undefined}
+                title={info.summary}
+              >
+                {toolSummary(info, t)}
+              </span>
             )}
           </span>
         }
@@ -1073,8 +1113,15 @@ export const ToolActivity = memo(function ToolActivity({
       </>
     );
   const info = activitySummary(tools);
-  const single = tools.length === 1 ? describeTool(tools[0]) : undefined;
-  const target = single && toolSummary(single, t);
+  const preview = info.preview;
+  const single = tools.length === 1 ? preview : undefined;
+  const target = preview && toolSummary(preview, t);
+  const StepIcon = stepIcons[single ? stepKind(tools[0], single) : kind];
+  const showAction =
+    single &&
+    (kind === "work" ||
+      kind === "executions" ||
+      (kind === "shell" && single.generatedLabel));
   return (
     <section
       className={`${styles.tool} ${styles.group}`}
@@ -1089,14 +1136,22 @@ export const ToolActivity = memo(function ToolActivity({
       <DisclosureSection
         title={
           <span className={styles.title}>
+            <StepIcon aria-hidden="true" className={conversation.stepIcon} />
             <strong>
               <ActiveLabel running={info.running}>
-                {kind === "work" && single
+                {showAction
                   ? toolLabel(single, t)
                   : activityText(info.title, t)}
               </ActiveLabel>
             </strong>{" "}
-            {target && <span title={target}>{target}</span>}
+            {target && (
+              <span
+                data-command={preview?.command ? "" : undefined}
+                title={target}
+              >
+                {target}
+              </span>
+            )}
           </span>
         }
         actions={handoff}
