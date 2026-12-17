@@ -3348,6 +3348,62 @@ async def test_acp_unconfirmed_prompt_replays_context_and_idle_compaction_invali
         assert "<agent-context" in prompts[-1] and "<inbox-reminder>" in prompts[-1]
 
 
+@pytest.mark.parametrize("during_run", [False, True], ids=["setup-catalog", "active-list"])
+async def test_resident_acp_notices_withheld_tools_and_restores_them_only_on_change(
+    tmp_path: Path, during_run: bool
+) -> None:
+    sessions = AcpSessions()
+    toolset: FunctionToolset[AgentContext] = FunctionToolset()
+
+    @toolset.tool_plain
+    def lookup() -> str:
+        return "found"
+
+    journal = tmp_path / "wire.jsonl"
+    resource = _resource().model_copy(
+        update={"args": (str(_PEER), "ui", "use-http", "resident", f"steer-journal={journal}")}
+    )
+    state = None
+    notices = []
+    prompts = [(available, "echo-prompt") for available in (True, False, False, True, True)]
+    if during_run:
+        prompts = [(False, "echo-prompt"), (True, "echo-tools"), *prompts[1:]]
+    try:
+        for available, prompt in prompts:
+            turn = AcpTurn(
+                sessions,
+                resource,
+                "digest",
+                AcpSessionSetup(cwd=str(tmp_path)),
+                lambda _: None,
+                toolsets=(toolset,) if available else (),
+            )
+            executable = HarnessBuilder().build(AgentSpec(), output_type=str, plugins=(turn,))
+            result = await executable.run(prompt, previous_state=state)
+            assert result.status == "completed" and result.output is not None, result.failure
+            state = result.state
+            payload = json.loads(result.output)
+            if prompt == "echo-tools":
+                assert "lookup" in payload["tools"]
+                continue
+            texts = [block["text"] for block in payload if block["type"] == "text"]
+            notices.append(
+                [
+                    text
+                    for text in texts
+                    if "Host tools unavailable" in text or "host tools advertised on the current connection" in text
+                ]
+            )
+    finally:
+        await sessions.close()
+
+    assert sum(json.loads(line)["kind"] == "initialize" for line in journal.read_text().splitlines()) == 1
+    initial, withheld, still_withheld, restored, still_available = notices
+    assert not initial and not still_withheld and not still_available
+    assert len(withheld) == 1 and "lookup" in withheld[0] and "Do not call" in withheld[0]
+    assert len(restored) == 1 and "available again" in restored[0]
+
+
 async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp_path: Path) -> None:
     from a13n_harness_ui.acp_sessions import AcpSessionState
     from a13n_harness_ui.app import open_harness_ui_app
