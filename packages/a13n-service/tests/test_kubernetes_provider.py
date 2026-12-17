@@ -675,7 +675,8 @@ async def test_service_freezes_private_bootstrap_retries_and_retirement_receipt(
 async def test_session_recovery_uses_pod_identity_not_forwarded_port(native, monkeypatch):
     from contextlib import asynccontextmanager
 
-    from a13n_envd_client.eip.v1 import SessionDescriptor
+    from a13n_envd_client import SessionSelector
+    from a13n_envd_client.eip import v1 as eip
     from a13n_harness.environment.session_recovery import EnvdSessionRecovery
     from a13n_harness.providers.environment.kubernetes import http
     from a13n_harness.providers.environment.remote_envd.configuration import (
@@ -688,24 +689,58 @@ async def test_session_recovery_uses_pod_identity_not_forwarded_port(native, mon
     native.runtime.profile = native.runtime.profile.model_copy(update={"allow_port_forward": True})
     native.runtime.connection._cluster = native.runtime.profile
     target = await allocated(native, config)
-    descriptor = SessionDescriptor.model_construct(
+    descriptor = eip.SessionDescriptor(
         device_id=target.environment_id,
-        generation="generation",
+        generation=1,
         session_id="original-session",
         owner_epoch=1,
-        available_methods=tuple(http.REQUIRED_METHODS),
-        egress=None,
-        boundary=None,
+        working_directory="/",
+        path_style=eip.PathStyle.POSIX,
+        system_info=eip.SystemInfo(os=eip.OperatingSystem.LINUX),
+        available_methods=tuple(sorted(http.REQUIRED_METHODS)),
+        limits=eip.EIPLimits(
+            max_request_bytes=65536,
+            max_response_bytes=65536,
+            max_concurrent_operations=4,
+            max_processes=1,
+            max_operation_duration_ms=1000,
+            max_output_preview_bytes=1024,
+            max_output_bytes_per_stream=65536,
+            max_transfer_frame_bytes=131072,
+            max_concurrent_file_transfers=2,
+            max_file_transfer_bytes=65536,
+            max_file_bytes=65536,
+        ),
+        execution_features=eip.ExecutionFeatures(
+            process_count_limit=False,
+            memory_bytes_limit=False,
+            cpu_time_limit=False,
+            signal_interrupt=False,
+            signal_terminate=False,
+        ),
+        lifecycle=eip.SessionLifecyclePolicy(idle_timeout_ms=30000),
+        boundary=eip.ExecutionBoundary(
+            sandbox=eip.DisabledSandbox(mode="disabled"),
+            egress=eip.EgressMode.INHERIT,
+            privilege_gain_blocked=False,
+            backend=eip.ExecutionBackend.NATIVE,
+            policy_digest="a" * 64,
+        ),
     )
     opened = AsyncMock()
     opened.descriptor = descriptor
     opened.session_id = descriptor.session_id
     opened.__aenter__.return_value = opened
     opened.use = Mock(return_value=opened)
+
+    async def attach(selector: SessionSelector):
+        opened.descriptor = descriptor.model_copy(update={"owner_epoch": selector.owner_epoch})
+        return opened
+
     device = SimpleNamespace(
-        descriptor=SimpleNamespace(device_id=target.environment_id, generation="generation", boundary=None),
+        descriptor=SimpleNamespace(device_id=target.environment_id, generation=1, boundary=descriptor.boundary),
         open_session=AsyncMock(return_value=opened),
-        attach_session=AsyncMock(return_value=opened),
+        attach_session=AsyncMock(side_effect=attach),
     )
     addresses = iter(("http://127.0.0.1:41001", "http://127.0.0.1:41002"))
 
@@ -728,7 +763,7 @@ async def test_session_recovery_uses_pod_identity_not_forwarded_port(native, mon
     async with http.session(native.runtime, target, config, session_recovery=resumed):
         assert resumed.state.descriptor.session_id == "original-session"
     device.open_session.assert_awaited_once()
-    device.attach_session.assert_awaited_once_with(descriptor, owner_epoch=descriptor.owner_epoch + 1)
+    device.attach_session.assert_awaited_once_with(SessionSelector(target.environment_id, 1, "original-session", 2))
     assert opened.use.call_count == 2
     assert opened.detach.await_count == 2
 

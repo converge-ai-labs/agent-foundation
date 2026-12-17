@@ -17332,7 +17332,6 @@
             ]
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "memory_events",
@@ -18780,7 +18779,6 @@
             "title": "Udp Sockets"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "title": "ConnectionMetrics"
       },
@@ -19618,7 +19616,6 @@
             "title": "Steal"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "title": "CpuTimeSeconds"
       },
@@ -19741,7 +19738,6 @@
             "title": "Retained Output Bytes"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "sessions",
@@ -20201,7 +20197,6 @@
             "title": "Path"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "name",
@@ -20250,7 +20245,6 @@
             "title": "Next Offset"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "path"
@@ -20437,7 +20431,6 @@
             "title": "In Progress"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "identity"
@@ -20459,7 +20452,6 @@
             "title": "Truncated"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "truncated"
@@ -21555,7 +21547,6 @@
         "title": "EventDeclaration"
       },
       "ExecutionIdentity": {
-        "additionalProperties": false,
         "properties": {
           "uid": {
             "maximum": 4294967295,
@@ -22152,7 +22143,6 @@
             "title": "Truncated"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "truncated"
@@ -22219,7 +22209,6 @@
             "title": "Available Inodes"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "total_bytes",
@@ -22241,7 +22230,6 @@
             ]
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "title": "FilesystemObservation"
       },
@@ -23765,7 +23753,6 @@
             "title": "Period Usec"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "kind",
@@ -23788,7 +23775,6 @@
             "title": "Bytes"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "kind",
@@ -24763,7 +24749,6 @@
             "title": "Oom Group Kill"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "title": "MemoryEvents"
       },
@@ -25028,7 +25013,6 @@
             ]
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "sequence",
@@ -26133,7 +26117,6 @@
             "title": "Transmit Drops"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "identity"
@@ -26155,7 +26138,6 @@
             "title": "Truncated"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "truncated"
@@ -27690,7 +27672,6 @@
             ]
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "title": "Pressure"
       },
@@ -27721,7 +27702,6 @@
             "title": "Total Usec"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "avg10_percent",
@@ -27764,7 +27744,6 @@
             ]
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "title": "Pressures"
       },
@@ -31892,7 +31871,6 @@
             "title": "Cpu Model"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "os"
@@ -32104,7 +32082,6 @@
             "title": "Handle Count"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "title": "SystemMetrics"
       },
@@ -35254,7 +35231,6 @@
             "title": "Kind"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "kind"
@@ -35269,7 +35245,6 @@
             "title": "Kind"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "kind"

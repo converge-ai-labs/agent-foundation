@@ -500,7 +500,7 @@ async def test_eip_computer_transport_loss_requires_inspection_not_new_run_repla
         projection = caught.value.safe_projection()
         assert projection["retry_hint"] == "reconcile_first"
         assert projection["details"]["dispatch_stage"] == "unknown"
-        assert "do not automatically replay" in projection["details"]["hint"].lower()
+        assert "before repeating any side effect" in projection["details"]["hint"].lower()
         assert "private" not in str(projection)
         assert len(sent) == 1
 
@@ -664,6 +664,7 @@ def test_eip_zoom_advertisement_requires_exact_method_and_reader_cleanup():
     from types import SimpleNamespace
 
     from a13n_envd_client.eip import v1 as eip
+    from a13n_envd_client.transport import MIN_RESPONSE_BYTES, MIN_TRANSFER_FRAME_BYTES, EffectiveLimits
     from a13n_harness.providers.environment.eip.binding import EIPEnvironmentSession, _convert_descriptor
 
     for methods, expected in (
@@ -701,13 +702,13 @@ def test_eip_zoom_advertisement_requires_exact_method_and_reader_cleanup():
                 available_methods=methods,
                 limits=eip.EIPLimits(
                     max_request_bytes=1024,
-                    max_response_bytes=1024,
+                    max_response_bytes=MIN_RESPONSE_BYTES,
                     max_concurrent_operations=4,
                     max_processes=1,
                     max_operation_duration_ms=1000,
                     max_output_preview_bytes=1,
                     max_output_bytes_per_stream=1,
-                    max_transfer_frame_bytes=128,
+                    max_transfer_frame_bytes=MIN_TRANSFER_FRAME_BYTES,
                     max_concurrent_file_transfers=2,
                     max_file_transfer_bytes=1024,
                     max_file_bytes=1024,
@@ -720,9 +721,17 @@ def test_eip_zoom_advertisement_requires_exact_method_and_reader_cleanup():
                     signal_terminate=False,
                 ),
             )
-            assert _convert_descriptor(descriptor).permissions.operations == expected
+            session = SimpleNamespace(
+                descriptor=descriptor,
+                effective_limits=EffectiveLimits(
+                    descriptor.limits.max_request_bytes,
+                    descriptor.limits.max_response_bytes,
+                    descriptor.limits.max_transfer_frame_bytes,
+                ),
+            )
+            assert _convert_descriptor(session).permissions.operations == expected
             adapter = EIPEnvironmentSession(
-                session=SimpleNamespace(descriptor=descriptor),
+                session=session,
                 provider_key="http_envd",
                 environment_id="env-test",
                 execution_id="exec-test",

@@ -330,7 +330,7 @@ async fn smoke(kind: eip::VmBackend, image: Option<&str>) {
         if result["status"]["exit_code"] != 0 {
             return Err(io::Error::other(format!("guest command failed: {result}")));
         }
-        let closed = client.close_worker().await?;
+        let closed = client.close_worker(crate::daemon::CloseCause::Closed).await?;
         client.shutdown();
         Ok((ready, closed))
     }

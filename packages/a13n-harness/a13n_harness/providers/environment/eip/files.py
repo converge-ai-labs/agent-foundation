@@ -35,6 +35,7 @@ from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.trees import encoded_path_prefix_bytes
 from a13n_harness.environment.trees import list_tree as list_tree_from_operations
 from a13n_harness.providers.environment.eip._common import (
+    RESPONSE_ENVELOPE_RESERVE_BYTES,
     convert_receipt,
     invoke,
     new_context,
@@ -100,7 +101,7 @@ class EIPFileOperator:
                     include_hidden=request.include_hidden,
                     metadata_byte_limit=request.max_bytes,
                     path_prefix_bytes=prefix_bytes,
-                    result_byte_limit=max(1, self._session.max_response_bytes - 4096),
+                    result_byte_limit=max(1, self._session.max_response_bytes - RESPONSE_ENVELOPE_RESERVE_BYTES),
                 )
             )
         )

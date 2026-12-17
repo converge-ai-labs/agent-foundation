@@ -683,7 +683,7 @@ async def test_cancel_during_admission_starts_once_then_terminates(tmp_path, mon
     ("operation", "code"),
     [
         ("wait", "environment_unavailable"),
-        ("inspect", "environment_denied"),
+        ("wait", "environment_denied"),
         ("read_output", "environment_reference_stale"),
     ],
 )

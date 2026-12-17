@@ -29,6 +29,8 @@ from a13n_harness.environment.models import (
 from a13n_harness.providers.environment._file_patterns import PATTERN_HINTS
 
 _UINT64_MAX = 2**64 - 1
+# EIP page payloads leave room for the correlation ID and response envelope.
+RESPONSE_ENVELOPE_RESERVE_BYTES = 1024
 
 
 def session_client(session: EIPSession) -> eip.EIPClient:
