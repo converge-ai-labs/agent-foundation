@@ -57,6 +57,7 @@ struct TransferState {
     detached_handles: BTreeSet<String>,
     terminal_order: VecDeque<(String, Instant)>,
     reservations: usize,
+    route_generation: u64,
     session_closed: bool,
 }
 
@@ -75,6 +76,7 @@ impl Drop for ProducerGuard {
 
 struct TransferReservation {
     registry: TransferRegistry,
+    route_generation: u64,
     capacity: Option<ResourcePermit>,
     active: bool,
 }
@@ -114,7 +116,7 @@ struct ReaderRecord {
     outstanding: VecDeque<u64>,
     credit_changed: Arc<Notify>,
     digest: Option<ContentDigest>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    deadline: Instant,
     last_progress: Instant,
     cancellation: watch::Sender<bool>,
     close_result: Option<FileReaderCloseResult>,
@@ -127,9 +129,9 @@ impl ReaderRecord {
             && self.outstanding.is_empty()
         {
             // Diff suppression pauses the byte stream with no outstanding credit.
-            self.expires_at <= chrono::Utc::now()
+            self.deadline <= Instant::now()
         } else {
-            expired(self.expires_at, self.last_progress, idle_ttl)
+            expired(self.deadline, self.last_progress, idle_ttl)
         }
     }
 }
@@ -160,7 +162,7 @@ struct WriterRecord {
     hasher: Sha256,
     digest: Option<ContentDigest>,
     max_transfer_bytes: u64,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    deadline: Instant,
     last_progress: Instant,
 }
 
@@ -315,7 +317,7 @@ impl TransferRegistry {
             .outbound
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if state.reservations != 0 || outbound.is_some() {
+        if outbound.is_some() {
             return Err(TransferError::Conflict);
         }
         state.session_closed = false;
@@ -347,7 +349,8 @@ impl TransferRegistry {
         {
             return Err(TransferError::Limit);
         }
-        let expires_at = self.transfer_expiry(params.transfer_timeout_ms)?;
+        let (deadline, duration) = self.transfer_deadline(params.transfer_timeout_ms)?;
+        let expires_at = display_expiry(duration)?;
         let handle = self
             .inner
             .selector_ids
@@ -368,7 +371,7 @@ impl TransferRegistry {
             outstanding: VecDeque::new(),
             credit_changed: Arc::new(Notify::new()),
             digest: None,
-            expires_at,
+            deadline,
             last_progress: Instant::now(),
             cancellation,
             close_result: None,
@@ -395,7 +398,8 @@ impl TransferRegistry {
             .shrink_to(bytes.len() as u64)
             .map_err(map_path_error)?;
         let reservation = self.reserve_record()?;
-        let expires_at = self.transfer_expiry(None)?;
+        let (deadline, duration) = self.transfer_deadline(None)?;
+        let expires_at = display_expiry(duration)?;
         let handle = self
             .inner
             .selector_ids
@@ -416,7 +420,7 @@ impl TransferRegistry {
             outstanding: VecDeque::new(),
             credit_changed: Arc::new(Notify::new()),
             digest: None,
-            expires_at,
+            deadline,
             last_progress: Instant::now(),
             cancellation,
             close_result: None,
@@ -428,8 +432,10 @@ impl TransferRegistry {
     pub(crate) async fn open_screen_stream(
         &self,
         capture: ScreenCapture,
+        interruption: impl Fn() -> Option<OperationInterruption>,
     ) -> Result<FileReaderHandle, TransferError> {
         self.expire().await;
+        check_screen_interruption(interruption())?;
         let session_slot = self
             .inner
             .screen_stream_slot
@@ -440,7 +446,7 @@ impl TransferRegistry {
             .try_acquire()
             .map_err(|_| TransferError::Busy)?;
         let reservation = self.reserve_record()?;
-        let expires_at = self.transfer_expiry(None)?;
+        let (deadline, _) = self.transfer_deadline(None)?;
         let handle = self
             .inner
             .selector_ids
@@ -465,11 +471,12 @@ impl TransferRegistry {
             outstanding: VecDeque::new(),
             credit_changed: Arc::new(Notify::new()),
             digest: None,
-            expires_at,
+            deadline,
             last_progress: Instant::now(),
             cancellation,
             close_result: None,
         };
+        check_screen_interruption(interruption())?;
         reservation.insert(
             handle.clone(),
             TransferRecord::Reader(Arc::new(Mutex::new(reader))),
@@ -629,7 +636,8 @@ impl TransferRegistry {
             .try_clone()
             .map(tokio::fs::File::from_std)
             .map_err(|_| TransferError::Internal)?;
-        let expires_at = self.transfer_expiry(params.transfer_timeout_ms)?;
+        let (deadline, duration) = self.transfer_deadline(params.transfer_timeout_ms)?;
+        let expires_at = display_expiry(duration)?;
         let handle = self
             .inner
             .selector_ids
@@ -650,7 +658,7 @@ impl TransferRegistry {
             hasher: Sha256::new(),
             digest: None,
             max_transfer_bytes,
-            expires_at,
+            deadline,
             last_progress: Instant::now(),
         }));
         reservation.insert(handle.clone(), TransferRecord::Writer(record))?;
@@ -707,7 +715,7 @@ impl TransferRegistry {
             TransferRecord::Reader(_) => return Err(TransferError::WrongKind),
         };
         let mut writer = record.lock().await;
-        if expired(writer.expires_at, writer.last_progress, self.inner.idle_ttl) {
+        if expired(writer.deadline, writer.last_progress, self.inner.idle_ttl) {
             writer.phase = WriterPhase::Aborted;
             let cleanup = self.discard_writer_candidate(&mut writer);
             drop(writer);
@@ -805,6 +813,12 @@ impl TransferRegistry {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             state.session_closed = true;
+            // Old native opens can finish after a new route attaches. They may
+            // release their reservations, but cannot publish into that route.
+            state.route_generation = state
+                .route_generation
+                .checked_add(1)
+                .expect("transfer route generation overflow");
             state.records.values().cloned().collect::<Vec<_>>()
         };
         let mut operation_owned = BTreeSet::new();
@@ -1182,9 +1196,9 @@ impl TransferRegistry {
                 return Ok(());
             }
             let changed = reader.credit_changed.clone();
-            let remaining = (reader.expires_at - chrono::Utc::now())
-                .to_std()
-                .unwrap_or_default()
+            let remaining = reader
+                .deadline
+                .saturating_duration_since(Instant::now())
                 .min(
                     self.inner
                         .idle_ttl
@@ -1253,8 +1267,7 @@ impl TransferRegistry {
             writer.phase,
             WriterPhase::Committing | WriterPhase::Committed | WriterPhase::UnknownOutcome
         );
-        if !operation_owned && expired(writer.expires_at, writer.last_progress, self.inner.idle_ttl)
-        {
+        if !operation_owned && expired(writer.deadline, writer.last_progress, self.inner.idle_ttl) {
             writer.phase = WriterPhase::Aborted;
             return Err(TransferError::Expired);
         }
@@ -1523,11 +1536,7 @@ impl TransferRegistry {
                         ) {
                             Some(writer.handle.clone())
                         } else if writer.phase == WriterPhase::Committing
-                            || !expired(
-                                writer.expires_at,
-                                writer.last_progress,
-                                self.inner.idle_ttl,
-                            )
+                            || !expired(writer.deadline, writer.last_progress, self.inner.idle_ttl)
                         {
                             None
                         } else {
@@ -1594,10 +1603,10 @@ impl TransferRegistry {
         Ok(requested.min(self.inner.max_operation_duration))
     }
 
-    fn transfer_expiry(
+    fn transfer_deadline(
         &self,
         requested_ms: Option<u64>,
-    ) -> Result<chrono::DateTime<chrono::Utc>, TransferError> {
+    ) -> Result<(Instant, Duration), TransferError> {
         let requested = requested_ms
             .map(Duration::from_millis)
             .unwrap_or(self.inner.max_duration)
@@ -1605,9 +1614,10 @@ impl TransferRegistry {
         if requested.is_zero() {
             return Err(TransferError::Expired);
         }
-        chrono::Duration::from_std(requested)
-            .map(|duration| chrono::Utc::now() + duration)
-            .map_err(|_| TransferError::Internal)
+        let deadline = Instant::now()
+            .checked_add(requested)
+            .ok_or(TransferError::Internal)?;
+        Ok((deadline, requested))
     }
 
     fn reserve_record(&self) -> Result<TransferReservation, TransferError> {
@@ -1638,6 +1648,7 @@ impl TransferRegistry {
             .ok_or(TransferError::Internal)?;
         Ok(TransferReservation {
             registry: self.clone(),
+            route_generation: state.route_generation,
             capacity: Some(capacity),
             active: true,
         })
@@ -1740,7 +1751,7 @@ impl TransferReservation {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if state.session_closed {
+        if state.session_closed || state.route_generation != self.route_generation {
             return Err(TransferError::SessionClosed);
         }
         if state.records.contains_key(&handle) {
@@ -2068,12 +2079,25 @@ fn set_permissions_from(
     Ok(())
 }
 
-fn expired(
-    absolute: chrono::DateTime<chrono::Utc>,
-    last_progress: Instant,
-    idle_ttl: Duration,
-) -> bool {
-    absolute <= chrono::Utc::now() || last_progress.elapsed() >= idle_ttl
+fn check_screen_interruption(
+    interruption: Option<OperationInterruption>,
+) -> Result<(), TransferError> {
+    match interruption {
+        Some(OperationInterruption::Cancelled) => Err(TransferError::Cancelled),
+        Some(OperationInterruption::TimedOut) => Err(TransferError::Timeout),
+        None => Ok(()),
+    }
+}
+
+fn display_expiry(duration: Duration) -> Result<chrono::DateTime<chrono::Utc>, TransferError> {
+    let duration = chrono::Duration::from_std(duration).map_err(|_| TransferError::Internal)?;
+    chrono::Utc::now()
+        .checked_add_signed(duration)
+        .ok_or(TransferError::Internal)
+}
+
+fn expired(absolute: Instant, last_progress: Instant, idle_ttl: Duration) -> bool {
+    absolute <= Instant::now() || last_progress.elapsed() >= idle_ttl
 }
 
 fn map_path_error(error: PathError) -> TransferError {
@@ -2200,6 +2224,38 @@ mod tests {
         let (sender, receiver) = mpsc::channel(16);
         transfers.attach(sender).expect("begins transfer session");
         (tree, config, filesystem, transfers, receiver)
+    }
+
+    #[cfg(not(all(
+        feature = "desktop",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    )))]
+    #[tokio::test]
+    async fn expired_screen_operation_does_not_publish_or_hold_its_slot() {
+        let (_tree, _config, _filesystem, transfers, _outbound) = setup(60_000);
+        let checks = std::cell::Cell::new(0);
+        let result = transfers
+            .open_screen_stream(
+                super::ScreenCapture {
+                    interval: Duration::from_secs(1),
+                },
+                || {
+                    checks.set(checks.get() + 1);
+                    (checks.get() > 1).then_some(super::OperationInterruption::TimedOut)
+                },
+            )
+            .await;
+        assert!(matches!(result, Err(TransferError::Timeout)));
+        let reader = transfers
+            .open_screen_stream(
+                super::ScreenCapture {
+                    interval: Duration::from_secs(1),
+                },
+                || None,
+            )
+            .await
+            .unwrap();
+        transfers.close_screen_stream(&reader).await.unwrap();
     }
 
     #[tokio::test]
@@ -2395,6 +2451,36 @@ mod tests {
             .expect("released reservation admits later work");
         drop(replacement);
         assert_eq!(transfers.inner.state.lock().unwrap().reservations, 0);
+    }
+
+    #[tokio::test]
+    async fn attach_fences_a_reservation_from_the_previous_route() {
+        let (_, _, device, transfers, _) = setup(60_000);
+        let filesystem = device.for_session();
+        let (reader, _) = transfers
+            .open_image_reader(vec![1], filesystem.reserve_staging(1).unwrap())
+            .await
+            .unwrap();
+        let stale_record = transfers.record(&reader.0).unwrap();
+        transfers.detach().await;
+        let (first, _first_rx) = mpsc::channel(8);
+        transfers.attach(first).unwrap();
+        let reservation = transfers.reserve_record().unwrap();
+        transfers.detach().await;
+        let (second, _second_rx) = mpsc::channel(8);
+        transfers
+            .attach(second)
+            .expect("an old native open must not strand the new route");
+        assert!(matches!(
+            reservation.insert(reader.0.clone(), stale_record),
+            Err(TransferError::SessionClosed)
+        ));
+        assert!(transfers.record(&reader.0).is_err());
+        assert_eq!(transfers.inner.state.lock().unwrap().reservations, 0);
+        transfers
+            .open_image_reader(vec![2], filesystem.reserve_staging(1).unwrap())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -2778,7 +2864,7 @@ mod tests {
             };
             // The producer is asleep on CREDIT. Set the absolute expiry under its lock and let
             // maintenance win before that producer gets another turn; no wall-clock race.
-            reader.lock().await.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1);
+            reader.lock().await.deadline = std::time::Instant::now();
             transfers.expire().await;
             if peer_first {
                 frame.kind = DataFrameKind::Reset;
@@ -2852,7 +2938,7 @@ mod tests {
                 else {
                     panic!("reader");
                 };
-                reader.lock().await.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1);
+                reader.lock().await.deadline = std::time::Instant::now();
                 if close_first {
                     assert!(matches!(
                         transfers.close_reader(&opened.reader).await,

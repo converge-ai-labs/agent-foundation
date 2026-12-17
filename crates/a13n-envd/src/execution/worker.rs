@@ -65,6 +65,7 @@ impl WorkerConfig {
     fn config(&self) -> io::Result<Config> {
         Ok(Config {
             supervised: false,
+            launcher: false,
             health: crate::health::Options::default(),
             monitoring: None,
             computer_use: self.computer_use,

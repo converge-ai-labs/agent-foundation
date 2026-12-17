@@ -1,96 +1,272 @@
-//! Session-owned CLIPBOARD selection service on the existing X connection.
+//! Session-owned CLIPBOARD selection service with an independently revocable X connection.
 use super::{clipboard::*, x11::*, *};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
+use std::{
+    os::fd::{AsFd, AsRawFd, OwnedFd},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+        mpsc,
+    },
 };
 use x11rb::{
     connection::Connection,
     protocol::{Event, xproto::*},
-    rust_connection::RustConnection,
+    reexports::x11rb_protocol::{parse_display::parse_display, xauth::get_auth},
+    rust_connection::{DefaultStream, RustConnection},
     wrapper::ConnectionExt as _,
 };
+
+const DEADLINE: Duration = Duration::from_secs(5);
+const WAIT_SLICE: Duration = Duration::from_millis(5);
 
 pub(super) struct Clipboard {
     commands: mpsc::Sender<Command>,
     worker: Option<std::thread::JoinHandle<()>>,
+    socket: Arc<Mutex<Socket>>,
 }
+
+enum Socket {
+    Connecting,
+    Connected(OwnedFd),
+    Closed,
+}
+
+impl Socket {
+    fn close(&mut self) -> bool {
+        if let Self::Connected(fd) = std::mem::replace(self, Self::Closed) {
+            // Wake a blocked X11 setup, reply, check or flush. This connection
+            // belongs only to the clipboard worker, not other desktop operations.
+            unsafe { libc::shutdown(fd.as_raw_fd(), libc::SHUT_RDWR) };
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Default)]
+struct Request(AtomicU8);
+
+impl Request {
+    const PENDING: u8 = 0;
+    const DISPATCHED: u8 = 1;
+    const CANCELLED: u8 = 2;
+
+    fn dispatch(&self) -> bool {
+        self.0
+            .compare_exchange(
+                Self::PENDING,
+                Self::DISPATCHED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::CANCELLED
+    }
+
+    fn cancel(&self) -> bool {
+        self.0.swap(Self::CANCELLED, Ordering::AcqRel) == Self::DISPATCHED
+    }
+}
+
 enum Command {
     Read(
         u32,
-        Arc<AtomicBool>,
+        Arc<Request>,
         mpsc::Sender<Result<ComputerReadClipboardResult, EIPError>>,
     ),
-    Write(
-        String,
-        Arc<AtomicBool>,
-        mpsc::Sender<Result<Effect, EIPError>>,
-    ),
+    Write(String, Arc<Request>, mpsc::Sender<Result<Effect, EIPError>>),
+}
+
+impl Command {
+    fn fail(self, error: EIPError) {
+        match self {
+            Self::Read(_, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Write(_, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
 }
 
 impl Clipboard {
-    pub(super) fn start(connection: Arc<RustConnection>, root: u32) -> Result<Self, EIPError> {
-        let state = State::new(connection, root)?;
+    pub(super) fn start() -> Result<Self, EIPError> {
         let (commands, receiver) = mpsc::channel();
+        let socket = Arc::new(Mutex::new(Socket::Connecting));
+        let owned = socket.clone();
         let worker = std::thread::Builder::new()
             .name("envd-clipboard".into())
-            .spawn(move || state.run(receiver))
+            .spawn(move || match connect(&owned) {
+                Ok(state) => state.run(receiver),
+                Err(error) => {
+                    if let Ok(command) = receiver.recv() {
+                        Command::fail(command, error);
+                    }
+                }
+            })
             .map_err(|_| unavailable())?;
         Ok(Self {
             commands,
             worker: Some(worker),
+            socket,
         })
     }
+
     pub(super) fn read(
         &self,
         max: u32,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<ComputerReadClipboardResult, EIPError> {
         let (tx, rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.commands
-            .send(Command::Read(max, cancel.clone(), tx))
-            .map_err(|_| unavailable())?;
-        wait(rx, cancel, interrupted)
+        let request = Arc::new(Request::default());
+        self.send(Command::Read(max, request.clone(), tx))?;
+        wait(
+            rx,
+            &request,
+            &self.socket,
+            Instant::now() + DEADLINE,
+            interrupted,
+            |_| None,
+        )
     }
+
     pub(super) fn write(
         &self,
         text: &str,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Effect, EIPError> {
         let (tx, rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.commands
-            .send(Command::Write(text.into(), cancel.clone(), tx))
-            .map_err(|_| unavailable())?;
-        wait(rx, cancel, interrupted)
+        let request = Arc::new(Request::default());
+        self.send(Command::Write(text.into(), request.clone(), tx))?;
+        wait(
+            rx,
+            &request,
+            &self.socket,
+            Instant::now() + DEADLINE,
+            interrupted,
+            |dispatched| dispatched.then(|| effect(ComputerEffect::Unknown)),
+        )
+    }
+
+    fn is_closed(&self) -> bool {
+        matches!(
+            *self
+                .socket
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Socket::Closed
+        )
+    }
+
+    pub(super) fn can_replace(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| worker.is_finished())
+    }
+
+    fn send(&self, command: Command) -> Result<(), EIPError> {
+        if self.is_closed() {
+            return Err(unavailable());
+        }
+        self.commands.send(command).map_err(|_| unavailable())
     }
 }
+
 impl Drop for Clipboard {
     fn drop(&mut self) {
-        // Disconnect commands, then join. Destroying only our window cannot erase
-        // a selection that another client acquired meanwhile.
         let (replacement, _) = mpsc::channel();
         drop(std::mem::replace(&mut self.commands, replacement));
-        if let Some(worker) = self.worker.take() {
+        let connected = self
+            .socket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close();
+        // A not-yet-connected worker may still be resolving a remote DISPLAY.
+        // It cannot install a socket once closed and owns no selection.
+        if let Some(worker) = self.worker.take()
+            && (connected || worker.is_finished())
+        {
             let _ = worker.join();
         }
     }
 }
+
+fn connect(socket: &Mutex<Socket>) -> Result<State, EIPError> {
+    let display = parse_display(None).map_err(|_| unavailable())?;
+    let (stream, (family, address)) = display
+        .connect_instruction()
+        .find_map(|address| DefaultStream::connect(&address).ok())
+        .ok_or_else(unavailable)?;
+    {
+        let mut slot = socket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*slot, Socket::Closed) {
+            return Err(unavailable());
+        }
+        *slot = Socket::Connected(
+            stream
+                .as_fd()
+                .try_clone_to_owned()
+                .map_err(|_| unavailable())?,
+        );
+    }
+    let (auth_name, auth_data) = get_auth(family, &address, display.display)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let screen = usize::from(display.screen);
+    let connection =
+        RustConnection::connect_to_stream_with_auth_info(stream, screen, auth_name, auth_data)
+            .map_err(|_| unavailable())?;
+    reject_xwayland(&connection)?;
+    let root = connection.setup().roots[screen].root;
+    State::new(Arc::new(connection), root)
+}
+
 fn wait<T>(
     rx: mpsc::Receiver<Result<T, EIPError>>,
-    cancel: Arc<AtomicBool>,
+    request: &Request,
+    socket: &Mutex<Socket>,
+    deadline: Instant,
     interrupted: &dyn Fn() -> bool,
+    evidence: impl FnOnce(bool) -> Option<T>,
 ) -> Result<T, EIPError> {
     loop {
-        if interrupted() {
-            cancel.store(true, Ordering::Release);
+        match rx.try_recv() {
+            Ok(result) => return result,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return evidence(request.cancel()).ok_or_else(unavailable);
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
         }
-        match rx.recv_timeout(Duration::from_millis(5)) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let cancelled = interrupted();
+        if remaining.is_zero() || cancelled {
+            let dispatched = request.cancel();
+            socket
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .close();
+            return evidence(dispatched).ok_or_else(|| {
+                if cancelled {
+                    error(ErrorType::Cancelled, "clipboard operation interrupted")
+                } else {
+                    error(ErrorType::Timeout, "clipboard selection timed out")
+                }
+            });
+        }
+        match rx.recv_timeout(remaining.min(WAIT_SLICE)) {
             Ok(result) => return result,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(_) => return Err(unavailable()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return evidence(request.cancel()).ok_or_else(unavailable);
+            }
         }
     }
 }
@@ -321,9 +497,9 @@ impl State {
             .check()
             .map_err(|_| unavailable())
     }
-    fn next(&mut self, deadline: Instant, cancel: &AtomicBool) -> Result<Event, EIPError> {
+    fn next(&mut self, deadline: Instant, cancel: &Request) -> Result<Event, EIPError> {
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.cancelled() {
                 return Err(error(
                     ErrorType::Cancelled,
                     "clipboard operation interrupted",
@@ -343,7 +519,7 @@ impl State {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
-    fn write(&mut self, text: String, cancel: &AtomicBool) -> Result<Effect, EIPError> {
+    fn write(&mut self, text: String, cancel: &Request) -> Result<Effect, EIPError> {
         let deadline = Instant::now() + Duration::from_secs(5);
         self.connection
             .change_property8(
@@ -364,7 +540,7 @@ impl State {
                 break e.time;
             }
         };
-        if cancel.load(Ordering::Acquire) {
+        if !cancel.dispatch() {
             return Ok(effect(ComputerEffect::NotExecuted));
         }
         // After issuing SetSelectionOwner, every failure carries mutation evidence.
@@ -391,7 +567,7 @@ impl State {
     fn read(
         &mut self,
         max: u32,
-        cancel: &AtomicBool,
+        cancel: &Request,
     ) -> Result<ComputerReadClipboardResult, EIPError> {
         let owner = self
             .connection
@@ -433,7 +609,7 @@ impl State {
         window: u32,
         max: u32,
         deadline: Instant,
-        cancel: &AtomicBool,
+        cancel: &Request,
     ) -> Result<ComputerReadClipboardResult, EIPError> {
         let targets = self.receive(window, self.targets, deadline, cancel)?;
         let target = if let Some((kind, format, bytes)) = targets {
@@ -474,7 +650,7 @@ impl State {
         window: u32,
         target: u32,
         deadline: Instant,
-        cancel: &AtomicBool,
+        cancel: &Request,
     ) -> Result<Option<(u32, u8, Vec<u8>)>, EIPError> {
         self.connection
             .delete_property(window, self.property)
@@ -571,11 +747,39 @@ impl Drop for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn stalled_socket_is_revoked_and_dispatched_write_is_unknown() {
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        let (mut native, _silent_server) = UnixStream::pair().unwrap();
+        let socket = Mutex::new(Socket::Connected(
+            native.as_fd().try_clone_to_owned().unwrap(),
+        ));
+        let request = Request::default();
+        assert!(request.dispatch());
+        let (reply, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            assert_eq!(native.read(&mut [0]).unwrap(), 0);
+            drop(reply);
+        });
+        let result = wait(
+            rx,
+            &request,
+            &socket,
+            Instant::now() + Duration::from_millis(10),
+            &|| false,
+            |dispatched| dispatched.then(|| effect(ComputerEffect::Unknown)),
+        )
+        .unwrap();
+        assert_eq!(result.effect, ComputerEffect::Unknown);
+        assert!(matches!(*socket.lock().unwrap(), Socket::Closed));
+        worker.join().unwrap();
+    }
 
     fn clipboard() -> Clipboard {
-        let (connection, screen) = x11rb::connect(None).unwrap();
-        let root = connection.setup().roots[screen].root;
-        Clipboard::start(Arc::new(connection), root).unwrap()
+        Clipboard::start().unwrap()
     }
 
     // Independent X client that can serve direct data, INCR chunks, or stall.
@@ -763,6 +967,8 @@ mod tests {
             ErrorType::Cancelled
         );
         assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(reader.is_closed());
+        let reader = clipboard();
         let start = Instant::now();
         assert_eq!(
             reader.read(16384, &|| false).unwrap_err().data.error_type,
@@ -800,7 +1006,7 @@ mod tests {
         let (other, _) = x11rb::connect(None).unwrap();
         let window = State::window(&other, root).unwrap();
         for multiple in [false, true] {
-            state.write("old".into(), &AtomicBool::new(false)).unwrap();
+            state.write("old".into(), &Request::default()).unwrap();
             let old = state.acquired;
             let target = if multiple { state.multiple } else { state.utf8 };
             other.delete_property(window, state.plain).unwrap();
@@ -832,7 +1038,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(2);
             while state.acquired == old {
                 assert!(Instant::now() < deadline);
-                state.write("new".into(), &AtomicBool::new(false)).unwrap();
+                state.write("new".into(), &Request::default()).unwrap();
             }
             state.serve(&request);
             let notify = loop {
@@ -881,7 +1087,7 @@ mod tests {
         let (connection, screen) = x11rb::connect(None).unwrap();
         let root = connection.setup().roots[screen].root;
         let mut state = State::new(Arc::new(connection), root).unwrap();
-        state.write("old".into(), &AtomicBool::new(false)).unwrap();
+        state.write("old".into(), &Request::default()).unwrap();
         let (other, _) = x11rb::connect(None).unwrap();
         let window = State::window(&other, root).unwrap();
         other

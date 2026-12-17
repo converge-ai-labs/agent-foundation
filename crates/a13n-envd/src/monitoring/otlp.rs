@@ -1,6 +1,10 @@
 //! Native export uses SDK instruments/readers and the official OTLP transport.
-//! Callbacks only project the daemon cache; they never perform native collection.
-use std::{collections::HashSet, sync::Arc, time::Duration};
+//! Metric families share one projection of each native observation.
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use opentelemetry::{
     Key, KeyValue,
@@ -19,7 +23,7 @@ use opentelemetry_sdk::{
 };
 
 use super::{
-    State,
+    Observation, State, elapsed_ms,
     projection::{self, Number, Sink},
 };
 use crate::{config::ConfigError, eip::DeviceMetricsResult};
@@ -262,102 +266,172 @@ pub(super) fn start(
         device_id,
         generation,
         names: HashSet::new(),
-        description: String::new(),
-        counter: false,
+        projected: Arc::default(),
     };
     instruments.refresh();
     Ok(Some((provider, instruments)))
 }
 
-/// Registration happens once per catalog metric, including metrics first made
-/// available by a later sample. SDK callbacks read the current cache each time,
-/// so absent/stale values are omitted rather than retained as current gauges.
+type Families = HashMap<String, Family>;
+
+struct Family {
+    description: String,
+    counter: bool,
+    points: Vec<(f64, Vec<KeyValue>)>,
+}
+
+struct Projected {
+    source: Option<Observation>,
+    fresh: bool,
+    families: Arc<Families>,
+}
+
+type ProjectionCache = Mutex<Option<Projected>>;
+
+/// Registration happens once for each family, including those first available
+/// in a later sample. Collection reads only the requested family's points.
 pub(super) struct Instruments {
     meter: Meter,
     state: Arc<State>,
     device_id: String,
     generation: u64,
     names: HashSet<String>,
-    description: String,
-    counter: bool,
+    projected: Arc<ProjectionCache>,
 }
+
 impl Instruments {
     pub(super) fn refresh(&mut self) {
-        let report = self.state.report(&self.device_id, self.generation);
-        projection::visit(&report, self);
-    }
-}
-impl Sink for Instruments {
-    fn family(&mut self, _name: &str, help: &str, kind: &str) {
-        self.description = help.to_owned();
-        self.counter = kind == "counter";
-    }
-    fn sample(&mut self, name: &str, _value: impl Into<Number>, _labels: &[(&str, &str)]) {
-        if !self.names.insert(name.to_owned()) {
-            return;
-        }
-        let state = self.state.clone();
-        let device_id = self.device_id.clone();
-        let generation = self.generation;
-        let selected = name.to_owned();
-        let callback = move |observer: &dyn AsyncInstrument<f64>| {
-            let report = state.report(&device_id, generation);
-            observe(&report, &selected, observer);
-        };
-        // OTLP doubles represent the full unsigned native range without signed
-        // overflow. The EIP and scrape paths retain exact unsigned integers.
-        if self.counter {
-            self.meter
-                .f64_observable_counter(format!("envd_{name}"))
-                .with_description(self.description.clone())
-                .with_callback(callback)
-                .build();
-        } else {
-            self.meter
-                .f64_observable_gauge(format!("envd_{name}"))
-                .with_description(self.description.clone())
-                .with_callback(callback)
-                .build();
+        let (families, _) = project_cached(
+            &self.projected,
+            &self.state,
+            &self.device_id,
+            self.generation,
+        );
+        for (name, family) in families.iter() {
+            if family.points.is_empty() || !self.names.insert(name.clone()) {
+                continue;
+            }
+            let state = self.state.clone();
+            let device_id = self.device_id.clone();
+            let generation = self.generation;
+            let selected = name.clone();
+            let projected = self.projected.clone();
+            let callback = move |observer: &dyn AsyncInstrument<f64>| {
+                let (families, age_ms) = project_cached(&projected, &state, &device_id, generation);
+                if let Some(family) = families.get(&selected) {
+                    for (value, attributes) in &family.points {
+                        let value = if selected == "sample_age_seconds" {
+                            age_ms as f64 / 1000.0
+                        } else {
+                            *value
+                        };
+                        observer.observe(value, attributes);
+                    }
+                }
+            };
+            // OTLP doubles represent the full unsigned native range without signed
+            // overflow. The EIP and scrape paths retain exact unsigned integers.
+            if family.counter {
+                self.meter
+                    .f64_observable_counter(format!("envd_{name}"))
+                    .with_description(family.description.clone())
+                    .with_callback(callback)
+                    .build();
+            } else {
+                self.meter
+                    .f64_observable_gauge(format!("envd_{name}"))
+                    .with_description(family.description.clone())
+                    .with_callback(callback)
+                    .build();
+            }
         }
     }
 }
 
-fn observe(report: &DeviceMetricsResult, selected: &str, observer: &dyn AsyncInstrument<f64>) {
-    struct Observation<'a> {
-        selected: &'a str,
-        observer: &'a dyn AsyncInstrument<f64>,
-        identity: [KeyValue; 2],
+fn project_cached(
+    cache: &ProjectionCache,
+    state: &State,
+    device_id: &str,
+    generation: u64,
+) -> (Arc<Families>, u64) {
+    let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let source = state.latest.borrow().clone();
+    let interval = state.options.sample_interval_ms;
+    let age_ms = source.as_ref().map_or(0, |observed| elapsed_ms(observed.0));
+    let fresh = source.is_some() && age_ms <= 2 * interval;
+    if let Some(existing) = &*cached
+        && existing.fresh == fresh
+        && match (&source, &existing.source) {
+            (Some(current), Some(previous)) => Arc::ptr_eq(current, previous),
+            (None, None) => true,
+            _ => false,
+        }
+    {
+        return (existing.families.clone(), age_ms);
     }
-    impl Sink for Observation<'_> {
-        fn family(&mut self, _: &str, _: &str, _: &str) {}
-        fn sample(&mut self, name: &str, value: impl Into<Number>, labels: &[(&str, &str)]) {
-            if name != self.selected {
-                return;
-            }
-            let value = match value.into() {
-                Number::Unsigned(v) => v as f64,
-                Number::Float(v) => v,
-            };
-            let mut attributes = self.identity.to_vec();
-            attributes.extend(
-                labels
-                    .iter()
-                    .map(|(k, v)| KeyValue::new((*k).to_owned(), (*v).to_owned())),
+    let report = DeviceMetricsResult {
+        device_id: device_id.to_owned(),
+        generation,
+        sample_interval_ms: interval,
+        sample: source.as_ref().map(|observed| {
+            let mut sample = observed.1.clone();
+            sample.sample_age_ms = age_ms;
+            sample
+        }),
+    };
+    let mut projection = MetricProjection {
+        families: HashMap::new(),
+        identity: [
+            KeyValue::new("device_id", report.device_id.clone()),
+            KeyValue::new("generation", generation.to_string()),
+        ],
+    };
+    projection::visit(&report, &mut projection);
+    let families = Arc::new(projection.families);
+    *cached = Some(Projected {
+        source,
+        fresh,
+        families: families.clone(),
+    });
+    (families, age_ms)
+}
+
+struct MetricProjection {
+    families: Families,
+    identity: [KeyValue; 2],
+}
+
+impl Sink for MetricProjection {
+    fn family(&mut self, name: &str, help: &str, kind: &str) {
+        if !self.families.contains_key(name) {
+            self.families.insert(
+                name.to_owned(),
+                Family {
+                    description: help.to_owned(),
+                    counter: kind == "counter",
+                    points: Vec::new(),
+                },
             );
-            self.observer.observe(value, &attributes);
         }
     }
-    projection::visit(
-        report,
-        &mut Observation {
-            selected,
-            observer,
-            identity: [
-                KeyValue::new("device_id", report.device_id.clone()),
-                KeyValue::new("generation", report.generation.to_string()),
-            ],
-        },
-    );
+
+    fn sample(&mut self, name: &str, value: impl Into<Number>, labels: &[(&str, &str)]) {
+        let value = match value.into() {
+            Number::Unsigned(value) => value as f64,
+            Number::Float(value) => value,
+        };
+        let mut attributes = self.identity.to_vec();
+        attributes.extend(
+            labels
+                .iter()
+                .map(|(key, value)| KeyValue::new((*key).to_owned(), (*value).to_owned())),
+        );
+        self.families
+            .get_mut(name)
+            .expect("projection declares family before samples")
+            .points
+            .push((value, attributes));
+    }
 }
 
 #[cfg(test)]
@@ -390,8 +464,7 @@ mod tests {
             device_id: "device-test".into(),
             generation: 42,
             names: HashSet::new(),
-            description: String::new(),
-            counter: false,
+            projected: Arc::default(),
         };
         // Both single-series and additionally labeled gauges/counters disappear
         // between exports. A lower native total is a reset, never an increment.
@@ -426,6 +499,9 @@ mod tests {
                 observed,
                 serde_json::from_value(sample).unwrap(),
             ))));
+            let (projected, _) = project_cached(&instruments.projected, &state, "device-test", 42);
+            let (reused, _) = project_cached(&instruments.projected, &state, "device-test", 42);
+            assert!(Arc::ptr_eq(&projected, &reused));
             instruments.refresh();
             provider.force_flush().unwrap();
             let mut values = BTreeMap::<String, Vec<f64>>::new();

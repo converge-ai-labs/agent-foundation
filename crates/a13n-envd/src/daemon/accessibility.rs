@@ -52,13 +52,15 @@ impl Session {
                 .get("projection_observation_id")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let point_computer = computer.clone();
-            let mut payload = tokio::task::spawn_blocking(move || {
-                prepare_screenshot_point(&point_computer, &mut payload)?;
-                Ok::<_, EIPError>(payload)
-            })
-            .await
-            .map_err(|_| protocol_error(ErrorType::InternalError, "screenshot mapping failed"))??;
+            let interrupted = || ledger.interruption(&worker_id);
+            if payload["scope"]["kind"] == "screenshot_point" {
+                let point_computer = computer.clone();
+                payload = mapping_before(&computer, deadline, interrupted, move || {
+                    prepare_screenshot_point(&point_computer, &mut payload)?;
+                    Ok(payload)
+                })
+                .await?;
+            }
             if let Some(object) = payload.as_object_mut() {
                 object.remove("projection_observation_id");
             }
@@ -77,14 +79,8 @@ impl Session {
                 .await
                 .map_err(|failure| failure.error)?;
             if let Some(projection) = projection {
-                value = tokio::task::spawn_blocking(move || {
-                    computer.project_accessibility(&projection, &mut value)?;
-                    Ok::<_, EIPError>(value)
-                })
-                .await
-                .map_err(|_| {
-                    protocol_error(ErrorType::InternalError, "screenshot projection failed")
-                })??;
+                value =
+                    project_before(&computer, &projection, value, deadline, interrupted).await?;
             }
             if let Some(max) = max_bytes
                 && crate::accessibility::budget::result_bytes(method, &value, 0)? > max
@@ -204,6 +200,78 @@ impl Session {
         });
         drop(work);
         self.await_owned_operation(&id, owned).await
+    }
+}
+
+async fn project_before(
+    computer: &Arc<crate::computer::Computer>,
+    projection: &str,
+    mut semantic: Value,
+    deadline: tokio::time::Instant,
+    interrupted: impl Fn() -> Option<OperationInterruption>,
+) -> Result<Value, EIPError> {
+    let mut candidate = semantic.clone();
+    let id = projection.to_owned();
+    let owner = computer.clone();
+    match mapping_before(computer, deadline, interrupted, move || {
+        owner.project_accessibility(&id, &mut candidate)?;
+        Ok(candidate)
+    })
+    .await
+    {
+        Ok(projected) => Ok(projected),
+        Err(_) => {
+            crate::computer::Computer::unavailable_accessibility_projection(
+                projection,
+                &mut semantic,
+            )?;
+            Ok(semantic)
+        }
+    }
+}
+
+async fn mapping_before<T: Send + 'static>(
+    computer: &crate::computer::Computer,
+    deadline: tokio::time::Instant,
+    interrupted: impl Fn() -> Option<OperationInterruption>,
+    map: impl FnOnce() -> Result<T, EIPError> + Send + 'static,
+) -> Result<T, EIPError> {
+    let mapping = async {
+        let slot = computer
+            .accessibility_mapping
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| {
+                protocol_error(ErrorType::InternalError, "screenshot mapping unavailable")
+            })?;
+        tokio::task::spawn_blocking(move || {
+            // A timed-out waiter must not admit unbounded additional native mapping work.
+            let _slot = slot;
+            map()
+        })
+        .await
+        .map_err(|_| protocol_error(ErrorType::InternalError, "screenshot mapping failed"))?
+    };
+    let interruption = async {
+        loop {
+            if let Some(reason) = interrupted() {
+                return protocol_error(
+                    match reason {
+                        OperationInterruption::Cancelled => ErrorType::Cancelled,
+                        OperationInterruption::TimedOut => ErrorType::Timeout,
+                    },
+                    "screenshot mapping interrupted",
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        error = interruption => Err(error),
+        _ = tokio::time::sleep_until(deadline) => Err(protocol_error(ErrorType::Timeout, "screenshot mapping exceeded its deadline")),
+        result = mapping => result,
     }
 }
 
@@ -396,6 +464,32 @@ mod tests {
         assert_eq!(result.receipt.method, METHOD);
         assert_eq!(result.receipt.session_id, "ses-test");
         assert!(ledger.resolve(METHOD, "op-test").unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn mapping_uses_the_helper_deadline_and_keeps_semantic_data() {
+        let computer = Arc::new(crate::computer::Computer::new(
+            crate::operation::ShortIdAllocator::for_generation(1),
+        ));
+        let _busy = computer.accessibility_mapping.try_acquire().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(10);
+        let error = mapping_before(&computer, deadline, || None, || Ok(()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.data.error_type, ErrorType::Timeout);
+        let semantic = json!({"nodes":[observation()]});
+        let value = project_before(&computer, "obs_test", semantic.clone(), deadline, || None)
+            .await
+            .unwrap();
+        assert_eq!(
+            value["nodes"][0]["reference"],
+            semantic["nodes"][0]["reference"]
+        );
+        assert_eq!(value["nodes"][0]["native_role"], "entry");
+        assert_eq!(
+            value["nodes"][0]["image_projection"]["status"],
+            "unavailable"
+        );
     }
 
     #[tokio::test]

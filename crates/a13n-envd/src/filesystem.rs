@@ -34,6 +34,7 @@ pub(crate) struct DeviceFilesystem {
     staging_quota: StagingQuota,
     session_staging_limits: (u64, u64),
     pending_cleanup: Mutex<Vec<OwnedCandidate>>,
+    cleanup_owner: Mutex<()>,
     staging_directories: Arc<Vec<(PathBuf, Dir)>>,
 }
 
@@ -287,6 +288,7 @@ impl DeviceFilesystem {
         Ok(Arc::new(Self {
             max_file_bytes: config.limits.max_file_bytes,
             pending_cleanup: Mutex::new(Vec::new()),
+            cleanup_owner: Mutex::new(()),
             staging_directories: Arc::new(Vec::new()),
             staging_quota: StagingQuota::new(
                 config.limits.max_device_staged_file_bytes,
@@ -306,6 +308,7 @@ impl DeviceFilesystem {
             staging_quota: self.staging_quota.for_session(self.session_staging_limits),
             session_staging_limits: self.session_staging_limits,
             pending_cleanup: Mutex::new(Vec::new()),
+            cleanup_owner: Mutex::new(()),
         })
     }
 
@@ -340,6 +343,18 @@ impl DeviceFilesystem {
 
     /// Retry failed native deletion without releasing its Session owner or Device charge.
     pub(crate) fn retry_cleanup(&self) -> bool {
+        self.retry_cleanup_with(OwnedCandidate::delete)
+    }
+
+    fn retry_cleanup_with(
+        &self,
+        delete: impl Fn(&mut OwnedCandidate) -> Result<(), PathError>,
+    ) -> bool {
+        let _owner = match self.cleanup_owner.try_lock() {
+            Ok(owner) => owner,
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        };
         let pending = std::mem::take(
             &mut *self
                 .pending_cleanup
@@ -348,7 +363,7 @@ impl DeviceFilesystem {
         );
         let mut failed = Vec::new();
         for mut candidate in pending {
-            if candidate.delete().is_err() {
+            if delete(&mut candidate).is_err() {
                 self.staging_quota
                     .inner
                     .cleanup_failures
@@ -1000,7 +1015,25 @@ mod tests {
         assert!(candidate.delete().is_err());
         drop(candidate);
         assert_eq!(first.pending_cleanup.lock().unwrap().len(), 1);
-        assert!(!first.retry_cleanup());
+        let started = std::sync::Barrier::new(2);
+        let checked = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let sweep = scope.spawn(|| {
+                first.retry_cleanup_with(|candidate| {
+                    started.wait();
+                    checked.wait();
+                    candidate.delete()
+                })
+            });
+            started.wait();
+            let observed_clean = first.retry_cleanup();
+            checked.wait();
+            assert!(
+                !observed_clean,
+                "in-flight cleanup still owns the candidate"
+            );
+            assert!(!sweep.join().unwrap());
+        });
         assert!(matches!(
             sibling.create_candidate(&destination),
             Err(PathError::Quota)

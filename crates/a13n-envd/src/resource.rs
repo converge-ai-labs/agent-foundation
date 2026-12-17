@@ -80,7 +80,7 @@ const MAX_SEARCH_BYTES_PER_FILE: u64 = 64 * 1024 * 1024;
 const MAX_SEARCH_BYTES_PER_OPERATION: u64 = 256 * 1024 * 1024;
 
 type IgnoreStack = Arc<Vec<Arc<IgnoreSpec>>>;
-type TraversalEntry = (PathBuf, String, u32, IgnoreStack);
+type TraversalEntry = (PathBuf, String, u32, IgnoreStack, bool);
 const RESPONSE_RESERVE_BYTES: u64 = 4096;
 const MAX_GIT_IGNORE_BYTES: u64 = 1024 * 1024;
 
@@ -687,11 +687,15 @@ impl ResourceRegistry {
             .metadata(&params.root, true)
             .map_err(map_path_error)?;
         let single_file = metadata.is_file();
-        let mut page = PageCollector::new(
-            params.offset,
-            params.max_results,
-            self.response_item_limit(),
-        );
+        let mut page = SearchPage {
+            matches: Vec::new(),
+            matched: 0,
+            encoded_bytes: 0,
+            byte_limited: false,
+            offset: params.offset,
+            max_results: u64::from(params.max_results),
+            max_bytes: self.response_item_limit(),
+        };
         let mut scanned_bytes = 0_u64;
         let mut scanned_files = 0_u32;
         let max_file_bytes = params.max_file_bytes.min(MAX_SEARCH_BYTES_PER_FILE);
@@ -706,15 +710,17 @@ impl ResourceRegistry {
             {
                 return Ok(true);
             }
-            if params
-                .max_files
-                .is_some_and(|max_files| scanned_files >= max_files)
-            {
-                return Err(ResourceError::Limit);
-            }
-            scanned_files = scanned_files.checked_add(1).ok_or(ResourceError::Limit)?;
             self.check_cancelled(&params.context.operation_id)?;
-            let file_matches = match search_file(
+            scanned_files += 1;
+            // Keep the previous files' page intact if this file has invalid text
+            // even after its final retained match.
+            let checkpoint = (
+                page.matches.len(),
+                page.matched,
+                page.encoded_bytes,
+                page.byte_limited,
+            );
+            match search_file(
                 &filesystem,
                 &entry.info.path,
                 &content,
@@ -723,20 +729,19 @@ impl ResourceRegistry {
                 params.max_matches_per_file,
                 max_file_bytes,
                 &mut scanned_bytes,
+                &mut page,
                 &self.inner.operations,
                 &params.context.operation_id,
             ) {
-                Ok(matches) => matches,
-                Err(ResourceError::Unsupported) => return Ok(true),
+                Ok(()) => {}
+                Err(ResourceError::Unsupported) => {
+                    page.matches.truncate(checkpoint.0);
+                    (page.matched, page.encoded_bytes, page.byte_limited) =
+                        (checkpoint.1, checkpoint.2, checkpoint.3);
+                }
                 Err(error) => return Err(error),
-            };
-            for matched in file_matches {
-                let mut key = entry.relative_path.as_bytes().to_vec();
-                key.push(0);
-                key.extend_from_slice(&matched.line_number.to_be_bytes());
-                page.push(key, matched)?;
             }
-            Ok(true)
+            Ok(params.max_files.is_none_or(|max| scanned_files < max))
         };
         let omitted = if single_file {
             search_entry(FileListEntry {
@@ -758,11 +763,13 @@ impl ResourceRegistry {
                 search_entry,
             )?
         };
-        let (matches, has_more) = page.finish()?;
+        if page.byte_limited && page.matches.is_empty() {
+            return Err(ResourceError::OutputLimit);
+        }
         Ok(FileSearchResult {
-            matches,
+            has_more: page.matched > params.offset.saturating_add(page.matches.len() as u64),
+            matches: page.matches,
             offset: params.offset,
-            has_more,
             omitted_unrepresentable_entries: omitted,
         })
     }
@@ -896,40 +903,53 @@ impl ResourceRegistry {
             .resolve_target(&params.path)
             .map_err(map_path_error)?;
         let opened = filesystem.open_regular(&target).map_err(map_path_error)?;
-        let bytes = read_file_bounded(
-            opened.file,
-            filesystem.max_file_bytes,
-            &self.inner.operations,
-            &params.context.operation_id,
-        )?;
-        let source = std::str::from_utf8(&bytes).map_err(|_| ResourceError::Unsupported)?;
-        if source.contains('\0') {
-            return Err(ResourceError::Unsupported);
-        }
-        let (result, hunks) = apply_unified_diff(source, &params.patch)?;
-        if result.len() as u64 > filesystem.max_file_bytes {
-            return Err(ResourceError::Limit);
-        }
-        self.check_cancelled(&params.context.operation_id)?;
         let mut candidate = filesystem
             .create_candidate(&target)
             .map_err(map_path_error)?;
-        candidate
-            .reserve_bytes(result.len() as u64)
-            .map_err(map_path_error)?;
-        candidate
-            .file
-            .write_all(result.as_bytes())
-            .map_err(|_| ResourceError::Io)?;
+        let max_bytes = filesystem.max_file_bytes;
+        let mut output_bytes = 0_u64;
+        let mut digest = Sha256::new();
+        let mut pending = Vec::with_capacity(64 * 1024);
+        let mut flush = |chunk: &[u8]| {
+            candidate
+                .reserve_bytes(chunk.len() as u64)
+                .map_err(map_path_error)?;
+            candidate
+                .file
+                .write_all(chunk)
+                .map_err(|_| ResourceError::Io)
+        };
+        let hunks = apply_unified_diff(
+            BufReader::new(opened.file),
+            &params.patch,
+            max_bytes,
+            || self.check_cancelled(&params.context.operation_id),
+            |chunk| {
+                output_bytes = output_bytes
+                    .checked_add(chunk.len() as u64)
+                    .ok_or(ResourceError::Limit)?;
+                if output_bytes > max_bytes {
+                    return Err(ResourceError::Limit);
+                }
+                digest.update(chunk);
+                pending.extend_from_slice(chunk);
+                if pending.len() >= 64 * 1024 {
+                    flush(&pending)?;
+                    pending.clear();
+                }
+                Ok(())
+            },
+        )?;
+        flush(&pending)?;
         set_permissions_from(&candidate.file, &opened.metadata).map_err(|_| ResourceError::Io)?;
-        let expected_digest = format!("{:x}", Sha256::digest(result.as_bytes()));
+        let expected_digest = format!("{:x}", digest.finalize());
         self.check_cancelled(&params.context.operation_id)?;
         let mut info = commit_candidate(
             &filesystem,
             &target,
             FileWriteMode::Replace,
             &mut candidate,
-            result.len() as u64,
+            output_bytes,
             &expected_digest,
         )?;
         info.path = params.path.clone();
@@ -1312,7 +1332,7 @@ where
     )?;
     pending.reverse();
     let mut discovered = 0_usize;
-    while let Some((relative, relative_path, depth, ignore_specs)) = pending.pop() {
+    while let Some((relative, relative_path, depth, ignore_specs, _)) = pending.pop() {
         check_operation(operations, operation_id)?;
         discovered = discovered.checked_add(1).ok_or(ResourceError::Limit)?;
         if discovered > MAX_TRAVERSAL_ENTRIES {
@@ -1400,9 +1420,21 @@ fn read_children_counting(
         if children.len() >= max_children {
             return Err(ResourceError::Limit);
         }
-        children.push((child_relative, relative_path, depth, ignore_specs.clone()));
+        children.push((
+            child_relative,
+            relative_path,
+            depth,
+            ignore_specs.clone(),
+            is_directory,
+        ));
     }
-    children.sort_by(|left, right| left.1.as_bytes().cmp(right.1.as_bytes()));
+    // Compare subtrees with their separator so DFS yields files in bytewise path order.
+    children.sort_by(|left, right| {
+        left.1
+            .bytes()
+            .chain(left.4.then_some(b'/'))
+            .cmp(right.1.bytes().chain(right.4.then_some(b'/')))
+    });
     Ok((children, omitted))
 }
 
@@ -1881,13 +1913,96 @@ fn truncate_chars(value: &str, max_chars: usize) -> (&str, bool) {
     }
 }
 
-struct PendingSearchMatch {
-    line_number: u64,
-    preview: String,
-    preview_truncated: bool,
-    context: String,
-    context_start_line: u64,
-    remaining_context: u32,
+struct SearchPage {
+    matches: Vec<FileSearchMatch>,
+    matched: u64,
+    encoded_bytes: u64,
+    byte_limited: bool,
+    offset: u64,
+    max_results: u64,
+    max_bytes: u64,
+}
+
+struct SearchLine {
+    number: u64,
+    text: String,
+    terminated: bool,
+    truncated: bool,
+    escaped_bytes: u64,
+}
+
+impl SearchPage {
+    fn observe_match(&mut self) -> bool {
+        self.matched += 1;
+        let index = self.matched.saturating_sub(self.offset);
+        index > 0 && index <= self.max_results && !self.byte_limited
+    }
+
+    fn push(
+        &mut self,
+        path: &EIPPath,
+        number: u64,
+        radius: u64,
+        lines: &VecDeque<SearchLine>,
+    ) -> Result<(), ResourceError> {
+        if self.byte_limited {
+            return Ok(());
+        }
+        let start = number.saturating_sub(radius).max(1);
+        let end = number + radius;
+        let preview = lines
+            .get((number - lines[0].number) as usize)
+            .expect("match within context window");
+        let mut item = FileSearchMatch {
+            path: path.clone(),
+            line_number: number,
+            preview: String::new(),
+            preview_truncated: preview.truncated,
+            context: String::new(),
+            context_start_line: start,
+        };
+        let context = || {
+            lines
+                .iter()
+                .filter(|line| (start..=end).contains(&line.number))
+        };
+        let size = json_size(&item)?
+            + preview.escaped_bytes
+            + context()
+                .map(|line| line.escaped_bytes + 2 * u64::from(line.terminated))
+                .sum::<u64>();
+        if self.encoded_bytes.saturating_add(size) > self.max_bytes {
+            self.byte_limited = true;
+            return Ok(());
+        }
+        self.encoded_bytes += size;
+        item.preview = preview.text.clone();
+        for line in context() {
+            item.context.push_str(&line.text);
+            if line.terminated {
+                item.context.push('\n');
+            }
+        }
+        self.matches.push(item);
+        Ok(())
+    }
+}
+
+fn json_size(value: &impl Serialize) -> Result<u64, ResourceError> {
+    struct Count(u64);
+    impl Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len() as u64;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Count(0);
+    serde_json::to_writer(&mut size, value).map_err(|_| ResourceError::Internal)?;
+    Ok(size.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1900,22 +2015,23 @@ fn search_file(
     max_matches_per_file: Option<u32>,
     max_file_bytes: u64,
     operation_scanned: &mut u64,
+    page: &mut SearchPage,
     operations: &OperationLedger,
     operation_id: &str,
-) -> Result<Vec<FileSearchMatch>, ResourceError> {
+) -> Result<(), ResourceError> {
     let opened = filesystem.open_regular(path).map_err(map_path_error)?;
     let requested_chars = usize::try_from(max_line_length).map_err(|_| ResourceError::Limit)?;
     let match_limit = max_matches_per_file
         .unwrap_or(MAX_TRAVERSAL_ENTRIES as u32)
-        .min(MAX_TRAVERSAL_ENTRIES as u32) as usize;
+        .min(MAX_TRAVERSAL_ENTRIES as u32);
     let mut reader = BufReader::new(opened.file);
     let mut file_scanned = 0_u64;
     let mut line_number = 0_u64;
-    let mut matched = 0_usize;
-    let mut matches = Vec::new();
-    let mut before = VecDeque::<(u64, String)>::with_capacity(context_lines as usize);
-    let mut pending = Vec::<PendingSearchMatch>::new();
-    let mut reached_match_limit = false;
+    let mut matched = 0_u32;
+    let radius = u64::from(context_lines);
+    let window_size = 2 * radius as usize + 1;
+    let mut context = VecDeque::with_capacity(window_size);
+    let mut pending = VecDeque::new();
     loop {
         check_operation(operations, operation_id)?;
         let remaining = max_file_bytes
@@ -1924,11 +2040,9 @@ fn search_file(
         let Some(mut line_bytes) = read_bounded_search_line(&mut reader, remaining)? else {
             break;
         };
-        let read = u64::try_from(line_bytes.len()).map_err(|_| ResourceError::Limit)?;
-        file_scanned = file_scanned.checked_add(read).ok_or(ResourceError::Limit)?;
-        *operation_scanned = operation_scanned
-            .checked_add(read)
-            .ok_or(ResourceError::Limit)?;
+        let read = line_bytes.len() as u64;
+        file_scanned += read;
+        *operation_scanned += read;
         if line_bytes.contains(&0) {
             return Err(ResourceError::Unsupported);
         }
@@ -1937,83 +2051,40 @@ fn search_file(
             line_bytes.pop();
         }
         let line = std::str::from_utf8(&line_bytes).map_err(|_| ResourceError::Unsupported)?;
-        line_number = line_number.checked_add(1).ok_or(ResourceError::Limit)?;
-        let (preview, preview_truncated) = truncate_chars(line, requested_chars);
-        let mut rendered = preview.to_owned();
-        if terminated {
-            rendered.push('\n');
-        }
-
-        let mut remaining_pending = Vec::with_capacity(pending.len());
-        for mut item in pending {
-            item.context.push_str(&rendered);
-            item.remaining_context -= 1;
-            if item.remaining_context == 0 {
-                matches.push(FileSearchMatch {
-                    path: path.clone(),
-                    line_number: item.line_number,
-                    preview: item.preview,
-                    preview_truncated: item.preview_truncated,
-                    context: item.context,
-                    context_start_line: item.context_start_line,
-                });
-            } else {
-                remaining_pending.push(item);
-            }
-        }
-        pending = remaining_pending;
-        if reached_match_limit && pending.is_empty() {
-            break;
-        }
-
-        if matcher.matches(line) && matched < match_limit {
-            let context_start_line = before.front().map_or(line_number, |(number, _)| *number);
-            let mut context = String::new();
-            for (_, value) in &before {
-                context.push_str(value);
-            }
-            context.push_str(&rendered);
-            let item = PendingSearchMatch {
-                line_number,
-                preview: preview.to_owned(),
-                preview_truncated,
-                context,
-                context_start_line,
-                remaining_context: context_lines,
-            };
-            if context_lines == 0 {
-                matches.push(FileSearchMatch {
-                    path: path.clone(),
-                    line_number: item.line_number,
-                    preview: item.preview,
-                    preview_truncated: item.preview_truncated,
-                    context: item.context,
-                    context_start_line: item.context_start_line,
-                });
-            } else {
-                pending.push(item);
-            }
+        line_number += 1;
+        if matched < match_limit && matcher.matches(line) {
             matched += 1;
-            reached_match_limit = matched == match_limit;
-        }
-        if context_lines > 0 {
-            if before.len() == context_lines as usize {
-                before.pop_front();
+            if page.observe_match() {
+                pending.push_back(line_number);
             }
-            before.push_back((line_number, rendered));
+        }
+        // The ring stores each context line once, no matter how many matching
+        // centers share it. After the page/cap, only validate the remaining text.
+        if !pending.is_empty()
+            || (!page.byte_limited
+                && matched < match_limit
+                && page.matched < page.offset.saturating_add(page.max_results))
+        {
+            let (preview, truncated) = truncate_chars(line, requested_chars);
+            if context.len() == window_size {
+                context.pop_front();
+            }
+            context.push_back(SearchLine {
+                number: line_number,
+                text: preview.to_owned(),
+                terminated,
+                truncated,
+                escaped_bytes: json_size(&preview)? - 2,
+            });
+        }
+        if let Some(number) = pending.pop_front_if(|number| *number + radius == line_number) {
+            page.push(path, number, radius, &context)?;
         }
     }
-    for item in pending {
-        matches.push(FileSearchMatch {
-            path: path.clone(),
-            line_number: item.line_number,
-            preview: item.preview,
-            preview_truncated: item.preview_truncated,
-            context: item.context,
-            context_start_line: item.context_start_line,
-        });
+    for number in pending {
+        page.push(path, number, radius, &context)?;
     }
-    Ok(matches)
+    Ok(())
 }
 
 fn read_bounded_search_line<R: BufRead>(
@@ -2046,42 +2117,116 @@ fn read_bounded_search_line<R: BufRead>(
     }
 }
 
-fn apply_unified_diff(source: &str, patch: &str) -> Result<(String, u64), ResourceError> {
-    let source_lines = source.split_inclusive('\n').collect::<Vec<_>>();
-    let patch_lines = patch.split_inclusive('\n').collect::<Vec<_>>();
-    let mut index = 0_usize;
-    if patch_lines
-        .get(index)
-        .is_some_and(|line| line.starts_with("--- "))
-    {
-        index += 1;
+struct PatchInput<R> {
+    reader: R,
+    remaining: u64,
+    validation: Vec<u8>,
+}
+
+impl<R: BufRead> PatchInput<R> {
+    fn line(
+        &mut self,
+        check: &impl Fn() -> Result<(), ResourceError>,
+        mut consume: impl FnMut(&[u8]) -> Result<(), ResourceError>,
+    ) -> Result<bool, ResourceError> {
+        let mut present = false;
+        let mut incomplete = 0;
+        loop {
+            check()?;
+            let available = self.reader.fill_buf().map_err(|_| ResourceError::Io)?;
+            if available.is_empty() {
+                return if incomplete == 0 {
+                    Ok(present)
+                } else {
+                    Err(ResourceError::Unsupported)
+                };
+            }
+            let newline = available.iter().position(|byte| *byte == b'\n');
+            let chunk = &available[..newline.map_or(available.len(), |index| index + 1)];
+            self.remaining = self
+                .remaining
+                .checked_sub(chunk.len() as u64)
+                .ok_or(ResourceError::Limit)?;
+            if chunk.contains(&0) {
+                return Err(ResourceError::Unsupported);
+            }
+            let bytes = if incomplete == 0 {
+                chunk
+            } else {
+                self.validation.truncate(incomplete);
+                self.validation.extend_from_slice(chunk);
+                &self.validation
+            };
+            incomplete = match std::str::from_utf8(bytes) {
+                Ok(_) => 0,
+                Err(error) if error.error_len().is_none() => {
+                    let tail = &bytes[error.valid_up_to()..];
+                    let size = tail.len();
+                    let mut saved = [0; 3];
+                    saved[..size].copy_from_slice(tail);
+                    self.validation.clear();
+                    self.validation.extend_from_slice(&saved[..size]);
+                    size
+                }
+                Err(_) => return Err(ResourceError::Unsupported),
+            };
+            consume(chunk)?;
+            let read = chunk.len();
+            self.reader.consume(read);
+            present = true;
+            if newline.is_some() {
+                return Ok(true);
+            }
+        }
     }
-    if patch_lines
-        .get(index)
-        .is_some_and(|line| line.starts_with("+++ "))
-    {
-        index += 1;
+}
+
+fn apply_unified_diff(
+    source: impl BufRead,
+    patch: &str,
+    max_source_bytes: u64,
+    check: impl Fn() -> Result<(), ResourceError>,
+    mut output: impl FnMut(&[u8]) -> Result<(), ResourceError>,
+) -> Result<u64, ResourceError> {
+    let mut source = PatchInput {
+        reader: source,
+        remaining: max_source_bytes,
+        validation: Vec::new(),
+    };
+    let mut patch_lines = patch.split_inclusive('\n').peekable();
+    for prefix in ["--- ", "+++ "] {
+        if patch_lines
+            .peek()
+            .is_some_and(|line| line.starts_with(prefix))
+        {
+            patch_lines.next();
+        }
     }
-    let mut output = String::new();
     let mut output_lines = 0_usize;
     let mut source_index = 0_usize;
     let mut hunks = 0_u64;
-    while index < patch_lines.len() {
+    while let Some(header) = patch_lines.next() {
+        check()?;
         if hunks >= MAX_PATCH_HUNKS {
             return Err(ResourceError::Limit);
         }
-        let header = patch_lines[index].trim_end_matches(['\r', '\n']);
-        let (old_start, old_count, new_start, new_count) = parse_hunk_header(header)?;
+        let (old_start, old_count, new_start, new_count) =
+            parse_hunk_header(header.trim_end_matches(['\r', '\n']))?;
         let target = if old_count == 0 {
             old_start
         } else {
             old_start.checked_sub(1).ok_or(ResourceError::Invalid)?
         };
-        if target < source_index || target > source_lines.len() {
+        if target < source_index {
             return Err(ResourceError::Conflict);
         }
-        output.extend(source_lines[source_index..target].iter().copied());
-        output_lines += target - source_index;
+        while source_index < target {
+            if !source.line(&check, &mut output)? {
+                return Err(ResourceError::Conflict);
+            }
+            output_lines += 1;
+            source_index += 1;
+        }
         let new_target = if new_count == 0 {
             new_start
         } else {
@@ -2090,56 +2235,49 @@ fn apply_unified_diff(source: &str, patch: &str) -> Result<(String, u64), Resour
         if new_target != output_lines {
             return Err(ResourceError::Invalid);
         }
-        source_index = target;
-        index += 1;
         hunks += 1;
         let mut observed_old = 0_usize;
         let mut observed_new = 0_usize;
-        while index < patch_lines.len() && !patch_lines[index].starts_with("@@ ") {
-            let line = patch_lines[index];
-            if line.len() > MAX_PATCH_LINE_BYTES || line.starts_with("\\ No newline at end of file")
+        while let Some(line) = patch_lines.next_if(|line| !line.starts_with("@@ ")) {
+            check()?;
+            let tag = match line.as_bytes().first().copied() {
+                Some(tag @ (b' ' | b'-' | b'+')) if line.len() <= MAX_PATCH_LINE_BYTES => tag,
+                _ => return Err(ResourceError::Invalid),
+            };
+            let mut value = &line[1..];
+            if patch_lines
+                .next_if(|next| {
+                    next.trim_end_matches(['\r', '\n']) == "\\ No newline at end of file"
+                })
+                .is_some()
             {
-                return Err(ResourceError::Invalid);
-            }
-            let (tag, mut value) = line.split_at(1);
-            let no_newline = patch_lines.get(index + 1).is_some_and(|next| {
-                next.trim_end_matches(['\r', '\n']) == "\\ No newline at end of file"
-            });
-            if no_newline {
                 value = value
                     .strip_suffix("\r\n")
                     .or_else(|| value.strip_suffix('\n'))
                     .ok_or(ResourceError::Invalid)?;
             }
-            match tag {
-                " " => {
-                    if source_lines.get(source_index).copied() != Some(value) {
-                        return Err(ResourceError::Conflict);
-                    }
-                    output.push_str(value);
-                    output_lines += 1;
-                    source_index += 1;
-                    observed_old += 1;
-                    observed_new += 1;
+            if tag != b'+' {
+                let mut expected = value.as_bytes();
+                if !source.line(&check, |chunk| {
+                    expected = expected
+                        .strip_prefix(chunk)
+                        .ok_or(ResourceError::Conflict)?;
+                    Ok(())
+                })? || !expected.is_empty()
+                {
+                    return Err(ResourceError::Conflict);
                 }
-                "-" => {
-                    if source_lines.get(source_index).copied() != Some(value) {
-                        return Err(ResourceError::Conflict);
-                    }
-                    source_index += 1;
-                    observed_old += 1;
-                }
-                "+" => {
-                    output.push_str(value);
-                    output_lines += 1;
-                    observed_new += 1;
-                }
-                _ => return Err(ResourceError::Invalid),
+                source_index += 1;
+                observed_old += 1;
+            }
+            if tag != b'-' {
+                output(value.as_bytes())?;
+                output_lines += 1;
+                observed_new += 1;
             }
             if observed_old > old_count || observed_new > new_count {
                 return Err(ResourceError::Invalid);
             }
-            index += if no_newline { 2 } else { 1 };
         }
         if observed_old != old_count || observed_new != new_count {
             return Err(ResourceError::Invalid);
@@ -2148,8 +2286,8 @@ fn apply_unified_diff(source: &str, patch: &str) -> Result<(String, u64), Resour
     if hunks == 0 {
         return Err(ResourceError::Invalid);
     }
-    output.extend(source_lines[source_index..].iter().copied());
-    Ok((output, hunks))
+    while source.line(&check, &mut output)? {}
+    Ok(hunks)
 }
 
 fn parse_hunk_header(header: &str) -> Result<(usize, usize, usize, usize), ResourceError> {
@@ -2413,6 +2551,38 @@ mod tests {
     }
 
     #[test]
+    fn search_file_ceiling_returns_a_truncated_page_in_path_order() {
+        let fixture = Fixture::read_only();
+        fs::create_dir(fixture.native.join("a")).unwrap();
+        fs::write(fixture.native.join("a/child.txt"), "needle\n").unwrap();
+        fs::write(fixture.native.join("a.txt"), "needle\n").unwrap();
+        let params = FileSearchParams {
+            context: context("file-ceiling"),
+            root: fixture.path("/"),
+            query: "needle".to_owned(),
+            mode: SearchMode::Regex,
+            case_sensitive: true,
+            offset: 0,
+            max_results: 2,
+            include_hidden: false,
+            max_line_length: 2_000,
+            include_pattern: "**/*.txt".to_owned(),
+            respect_git_ignore: false,
+            context_lines: 0,
+            max_matches_per_file: Some(1),
+            max_files: Some(1),
+            max_file_bytes: super::MAX_SEARCH_BYTES_PER_FILE,
+        };
+        let first = fixture
+            .resources
+            .search(&fixture.filesystem, &params)
+            .unwrap();
+        assert_eq!(first.matches.len(), 1);
+        assert_eq!(first.matches[0].path, fixture.path("/a.txt"));
+        assert!(!first.has_more);
+    }
+
+    #[test]
     fn single_file_search_preserves_filters_paging_and_explicit_selection() {
         let fixture = Fixture::read_only();
         fs::create_dir(fixture.native.join("ignored")).unwrap();
@@ -2486,9 +2656,12 @@ mod tests {
                 .is_empty()
         );
         params.max_file_bytes = super::MAX_SEARCH_BYTES_PER_FILE;
+        // A full page and per-file cap must not hide invalid data later in a file.
+        params.max_matches_per_file = Some(1);
+        params.context_lines = 0;
         for (name, bytes) in [
-            ("binary", b"\0harness-ui".as_slice()),
-            ("invalid", b"\xffharness-ui".as_slice()),
+            ("binary", b"harness-ui\n\0".as_slice()),
+            ("invalid", b"harness-ui\n\xff".as_slice()),
         ] {
             fs::write(fixture.native.join(name), bytes).unwrap();
             params.root = fixture.path(&format!("/{name}"));
@@ -2562,7 +2735,7 @@ mod tests {
             ),
         ];
         for (source, patch, expected) in cases {
-            let (result, hunks) = apply_unified_diff(source, patch).expect("patch applies");
+            let (result, hunks) = patch_bytes(source, patch).expect("patch applies");
             assert_eq!(result, expected);
             assert_eq!(hunks, 1);
         }
@@ -3607,21 +3780,70 @@ mod tests {
         assert!(!fixture.native.join("tree").exists());
     }
 
+    fn patch_bytes(source: &str, patch: &str) -> Result<(String, u64), ResourceError> {
+        let mut output = Vec::new();
+        let hunks = apply_unified_diff(
+            BufReader::with_capacity(3, source.as_bytes()),
+            patch,
+            u64::MAX,
+            || Ok(()),
+            |bytes| {
+                output.extend_from_slice(bytes);
+                Ok(())
+            },
+        )?;
+        Ok((String::from_utf8(output).unwrap(), hunks))
+    }
+
     #[test]
     fn validates_patch_counts_and_no_newline_markers() {
         assert!(matches!(
-            apply_unified_diff("one\ntwo\n", "@@ -1,1 +1,1 @@\n one\n-two\n+three\n"),
+            patch_bytes("one\ntwo\n", "@@ -1,1 +1,1 @@\n one\n-two\n+three\n"),
             Err(ResourceError::Invalid)
         ));
         assert!(matches!(
-            apply_unified_diff("one\ntwo\n", "@@ -2 +9 @@\n-two\n+three\n"),
+            patch_bytes("one\ntwo\n", "@@ -2 +9 @@\n-two\n+three\n"),
             Err(ResourceError::Invalid)
         ));
         let patch =
             "@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
-        let (result, hunks) = apply_unified_diff("old", patch).expect("no-newline patch applies");
+        let (result, hunks) = patch_bytes("old", patch).expect("no-newline patch applies");
         assert_eq!(result, "new");
         assert_eq!(hunks, 1);
+    }
+
+    #[test]
+    fn patch_preserves_split_utf8_and_rejects_non_ascii_tags() {
+        let patch = "@@ -2 +2 @@\n-old\n+new\n";
+        assert_eq!(
+            patch_bytes("xx𐍈é\nold\n💚\n", patch).unwrap(),
+            ("xx𐍈é\nnew\n💚\n".into(), 1)
+        );
+        assert!(matches!(
+            patch_bytes("old\n", "@@ -1 +1 @@\néold\n"),
+            Err(ResourceError::Invalid)
+        ));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn oversized_streamed_patch_discards_candidate_and_releases_quota() {
+        let fixture = Fixture::with_staging_limits(2 * 1024 * 1024, 1);
+        let target = fixture.native.join("target.txt");
+        let original = "old\n".to_owned() + &"x".repeat(1024 * 1024 - 4);
+        fs::write(&target, &original).unwrap();
+        let params = FilePatchTextParams {
+            context: context("patch-limit"),
+            path: fixture.path("/target.txt"),
+            patch_format: "unified_diff".to_owned(),
+            patch: "@@ -1 +1 @@\n-old\n+longer replacement\n".to_owned(),
+        };
+        assert!(matches!(
+            fixture.resources.patch_text(&fixture.filesystem, &params),
+            Err(ResourceError::Limit)
+        ));
+        assert_eq!(fs::read_to_string(&target).unwrap(), original);
+        let _all_quota = fixture.filesystem.reserve_staging(2 * 1024 * 1024).unwrap();
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

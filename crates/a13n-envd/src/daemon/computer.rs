@@ -219,6 +219,8 @@ impl Session {
         let id = params.context.operation_id.clone();
         let computer = self.computer.clone();
         let transfers = self.transfers.clone();
+        let ledger = self.operations.clone();
+        let operation_id = id.clone();
         let owned = self.operations.spawn_owned(id.clone(), async move {
             let (capture, target) =
                 tokio::task::spawn_blocking(move || ScreenCapture::open(computer, &params))
@@ -227,9 +229,16 @@ impl Session {
                         protocol_error(ErrorType::InternalError, "screen stream worker failed")
                     })??;
             let reader = transfers
-                .open_screen_stream(capture)
+                .open_screen_stream(capture, || ledger.interruption(&operation_id))
                 .await
                 .map_err(map_transfer_error)?;
+            if let Some(interruption) = ledger.interruption(&operation_id) {
+                let _ = transfers.close_screen_stream(&reader).await;
+                return Err(map_transfer_error(match interruption {
+                    OperationInterruption::Cancelled => TransferError::Cancelled,
+                    OperationInterruption::TimedOut => TransferError::Timeout,
+                }));
+            }
             let result = eip::ComputerOpenScreenStreamResult {
                 reader,
                 target_id: target.target_id,

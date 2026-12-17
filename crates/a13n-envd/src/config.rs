@@ -232,6 +232,9 @@ pub(crate) struct Config {
     /// Private supervisor lifetime pipe; preserved across managed-broker reexec.
     #[serde(default)]
     pub(crate) supervised: bool,
+    /// Local launcher mode; preserved across managed-broker reexec.
+    #[serde(default)]
+    pub(crate) launcher: bool,
     #[serde(default)]
     pub(crate) health: crate::health::Options,
     #[serde(default)]
@@ -269,6 +272,15 @@ pub(crate) struct Config {
     pub(crate) command: Option<CommandConfig>,
     #[serde(skip)]
     pub(crate) runtime: Option<RuntimeState>,
+}
+
+fn resolve_default_working_directory(path: PathBuf) -> Result<String, ConfigError> {
+    let invalid = || ConfigError::new("default_working_directory must be an absolute native path");
+    if !path.is_absolute() {
+        return Err(invalid());
+    }
+    let path = fs::canonicalize(&path).unwrap_or(path);
+    crate::device_path::from_native(&path).map_err(|_| invalid())
 }
 
 impl Config {
@@ -376,11 +388,7 @@ impl Config {
             .map(Ok)
             .unwrap_or_else(env::current_dir)
             .map_err(|error| ConfigError::new(format!("cannot resolve startup cwd: {error}")))?;
-        let default_native = fs::canonicalize(&default_native).unwrap_or(default_native);
-        let default_working_directory =
-            crate::device_path::from_native(&default_native).map_err(|_| {
-                ConfigError::new("default_working_directory must be an absolute native path")
-            })?;
+        let default_working_directory = resolve_default_working_directory(default_native)?;
         let directory_discovery = file.directory_discovery.unwrap_or(true);
         validate_presentation(file.name.as_deref(), "name", 256)?;
         validate_presentation(file.description.as_deref(), "description", 4096)?;
@@ -483,6 +491,7 @@ impl Config {
         };
         Ok(Self {
             supervised: false,
+            launcher: false,
             health: file.health,
             monitoring: file.monitoring,
             computer_use,
@@ -515,6 +524,7 @@ impl Config {
     pub(crate) fn for_test(device_id: &str) -> Self {
         Self {
             supervised: false,
+            launcher: false,
             health: crate::health::Options::default(),
             monitoring: None,
             computer_use: false,
@@ -1380,6 +1390,19 @@ impl Error for ConfigError {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_working_directory_checks_raw_path_before_canonicalizing() {
+        use super::resolve_default_working_directory;
+        assert!(std::path::Path::new(".").is_dir());
+        assert!(resolve_default_working_directory(".".into()).is_err());
+        let root = tempfile::tempdir().unwrap();
+        let absent = root.path().join("not-created");
+        assert_eq!(
+            resolve_default_working_directory(absent.clone()).unwrap(),
+            crate::device_path::from_native(&absent).unwrap()
+        );
+    }
+
     use std::{fs, time::SystemTime};
 
     use super::parse_reverse_websocket_config;

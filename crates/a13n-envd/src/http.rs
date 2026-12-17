@@ -3,7 +3,7 @@ use std::{
     convert::Infallible,
     io::{self, BufReader},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     task::{Context, Poll},
     time::Duration,
 };
@@ -18,12 +18,13 @@ use hyper::{
     server::conn::http1,
     service::service_fn,
 };
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpListener,
-    sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc},
-    time::{MissedTickBehavior, timeout},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
+    task::JoinSet,
+    time::{Instant, MissedTickBehavior, timeout, timeout_at},
 };
 use tokio_rustls::{TlsAcceptor, rustls};
 
@@ -41,6 +42,12 @@ const TRANSFER_HANDLE_HEADER: HeaderName = HeaderName::from_static("eip-transfer
 const TRANSFER_DIRECTION_HEADER: HeaderName = HeaderName::from_static("eip-transfer-direction");
 const JSON_CONTENT_TYPE: &str = "application/json";
 const BINARY_CONTENT_TYPE: &str = "application/octet-stream";
+const MAX_HTTP_CONNECTIONS: usize = 256;
+// Streaming attachments must leave room for new control and DELETE connections.
+const MAX_HTTP_STREAMS: usize = MAX_HTTP_CONNECTIONS - 32;
+const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const HTTP_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 const TRANSFER_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -78,49 +85,71 @@ impl Body for ControlResponseBody {
     }
 }
 
-type TransferRoutes = Arc<Mutex<HashMap<(String, String), mpsc::Sender<DataFrame>>>>;
+type TransferKey = (String, String);
+// A disabled sender still owns its key until the attachment finishes or resets.
+type TransferRoutes = Mutex<HashMap<TransferKey, Option<mpsc::Sender<DataFrame>>>>;
 
-struct HttpTransfer {
-    selector: String,
-    routes: TransferRoutes,
+struct TransferRoute {
+    state: Arc<HttpState>,
+    key: Option<TransferKey>,
+    offset: u64,
+    permit: Option<OwnedSemaphorePermit>,
 }
 
-impl HttpTransfer {
-    fn key(&self, handle: &str) -> (String, String) {
-        (self.selector.clone(), handle.to_owned())
+impl TransferRoute {
+    fn register(
+        state: Arc<HttpState>,
+        key: TransferKey,
+        permit: OwnedSemaphorePermit,
+    ) -> Option<(Self, mpsc::Receiver<DataFrame>)> {
+        let (tx, rx) = mpsc::channel(crate::transfer::TRANSFER_ROUTE_FRAMES);
+        {
+            let mut routes = state.routes.lock().unwrap_or_else(PoisonError::into_inner);
+            match routes.entry(key.clone()) {
+                std::collections::hash_map::Entry::Occupied(_) => return None,
+                std::collections::hash_map::Entry::Vacant(route) => route.insert(Some(tx)),
+            };
+        }
+        Some((
+            Self {
+                state,
+                key: Some(key),
+                offset: 0,
+                permit: Some(permit),
+            },
+            rx,
+        ))
+    }
+
+    fn finish(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.state.remove_route(&key);
+        }
+    }
+}
+
+impl Drop for TransferRoute {
+    fn drop(&mut self) {
+        let Some(key) = self.key.take() else { return };
+        let state = self.state.clone();
+        let offset = self.offset;
+        let permit = self.permit.take();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = timeout(
+                TRANSFER_WAIT_TIMEOUT,
+                reset_http_transfer(&state.daemon, &state.carrier, &key.0, &key.1, offset),
+            )
+            .await;
+            state.remove_route(&key);
+        });
     }
 }
 
 struct ReaderBodyState {
     receiver: mpsc::Receiver<DataFrame>,
-    routes: TransferRoutes,
-    session_id: String,
-    carrier: Arc<Carrier>,
-    daemon: Arc<Daemon>,
-    handle: String,
-    offset: u64,
+    route: TransferRoute,
     route_changed: tokio::sync::watch::Receiver<()>,
-    timeout: Duration,
-    complete: bool,
-    _permit: OwnedSemaphorePermit,
-}
-
-impl Drop for ReaderBodyState {
-    fn drop(&mut self) {
-        if self.complete {
-            return;
-        }
-        let routes = Arc::clone(&self.routes);
-        let daemon = Arc::clone(&self.daemon);
-        let handle = self.handle.clone();
-        let session_id = self.session_id.clone();
-        let carrier = self.carrier.clone();
-        let offset = self.offset;
-        tokio::spawn(async move {
-            reset_http_transfer(&daemon, &carrier, &session_id, &handle, offset).await;
-            routes.lock().await.remove(&(session_id, handle));
-        });
-    }
 }
 
 struct HttpState {
@@ -134,7 +163,16 @@ struct HttpState {
     control_admission: Arc<Semaphore>,
     transfer_admission: Arc<Semaphore>,
     carrier: Arc<Carrier>,
-    routes: TransferRoutes,
+    routes: Arc<TransferRoutes>,
+}
+
+impl HttpState {
+    fn remove_route(&self, key: &TransferKey) {
+        self.routes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(key);
+    }
 }
 
 pub(crate) async fn serve(
@@ -143,34 +181,11 @@ pub(crate) async fn serve(
     http: &HttpConfig,
 ) -> io::Result<()> {
     let credential = read_credential(&http.credential_file).await?;
-    let routes: TransferRoutes = Arc::new(Mutex::new(HashMap::new()));
+    let listener = TcpListener::bind(http.bind).await?;
+    let tls = build_tls_acceptor(http)?;
+    let routes = Arc::new(TransferRoutes::default());
     let (data_tx, mut data_rx) = mpsc::channel::<DataFrame>(128);
     let carrier = daemon.http_carrier(data_tx);
-    let dispatcher_routes = routes.clone();
-    let dispatcher_daemon = daemon.clone();
-    let dispatcher_carrier = carrier.clone();
-    let dispatcher = tokio::spawn(async move {
-        while let Some(frame) = data_rx.recv().await {
-            let key = (frame.session_id.clone(), frame.handle.clone());
-            let route = dispatcher_routes.lock().await.get(&key).cloned();
-            if let Some(route) = route
-                && let Err(
-                    mpsc::error::TrySendError::Full(frame)
-                    | mpsc::error::TrySendError::Closed(frame),
-                ) = route.try_send(frame)
-            {
-                dispatcher_routes.lock().await.remove(&key);
-                reset_http_transfer(
-                    &dispatcher_daemon,
-                    &dispatcher_carrier,
-                    &frame.session_id,
-                    &frame.handle,
-                    frame.offset,
-                )
-                .await;
-            }
-        }
-    });
     let state = Arc::new(HttpState {
         daemon: Arc::clone(&daemon),
         credential,
@@ -190,31 +205,64 @@ pub(crate) async fn serve(
             })?,
         )),
         transfer_admission: Arc::new(Semaphore::new(
-            usize::try_from(config.limits.max_device_file_transfers).map_err(|_| {
-                invalid_data("max_device_file_transfers does not fit this platform")
-            })?,
+            usize::try_from(config.limits.max_device_file_transfers)
+                .unwrap_or(usize::MAX)
+                .min(MAX_HTTP_STREAMS),
         )),
         carrier,
         routes,
     });
-    let listener = TcpListener::bind(http.bind).await?;
-    let tls = build_tls_acceptor(http)?;
+    let dispatcher_routes = state.routes.clone();
+    let dispatcher = tokio::spawn(async move {
+        while let Some(frame) = data_rx.recv().await {
+            let key = (frame.session_id.clone(), frame.handle.clone());
+            let mut routes = dispatcher_routes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(route) = routes.get_mut(&key)
+                && let Some(sender) = route
+                && sender.try_send(frame).is_err()
+            {
+                // Wake the owning HTTP attachment; its guard handles reset and removal.
+                *route = None;
+            }
+        }
+    });
+    let maintenance = tokio::spawn({
+        let daemon = daemon.clone();
+        async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                daemon.maintenance().await;
+            }
+        }
+    });
     let mut shutdown = std::pin::pin!(crate::shutdown::wait(config.supervised));
-    let mut maintenance = tokio::time::interval(Duration::from_secs(1));
-    maintenance.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    loop {
+    let mut connections = JoinSet::new();
+    let outcome = loop {
         tokio::select! {
-            accepted = listener.accept() => {
-                let (stream, _) = accepted?;
+            biased;
+            signal = &mut shutdown => break signal,
+            _ = connections.join_next(), if !connections.is_empty() => {},
+            accepted = listener.accept(), if connections.len() < MAX_HTTP_CONNECTIONS => {
+                let (stream, _) = match accepted {
+                    Ok(accepted) => accepted,
+                    Err(error) => break Err(error),
+                };
+                if stream.set_nodelay(true).is_err() {
+                    continue;
+                }
                 let state = Arc::clone(&state);
                 let tls = tls.clone();
                 let connection = state.daemon.connection_guard();
-                tokio::spawn(async move {
+                connections.spawn(async move {
                     let _connection = connection;
                     let result = match tls {
-                        Some(acceptor) => match acceptor.accept(stream).await {
-                            Ok(stream) => serve_connection(stream, state).await,
-                            Err(_) => Ok(()),
+                        Some(acceptor) => match timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                            Ok(Ok(stream)) => serve_connection(stream, state).await,
+                            Ok(Err(_)) | Err(_) => Ok(()),
                         },
                         None => serve_connection(stream, state).await,
                     };
@@ -228,18 +276,28 @@ pub(crate) async fn serve(
                     }
                 });
             }
-            _ = maintenance.tick() => {
-                state.daemon.maintenance().await;
-            },
-            signal = &mut shutdown => {
-                signal?;
-                break;
-            }
         }
-    }
+    };
+    // Fence this transport before closing any Session; supervise all shutdown
+    // work under one absolute deadline, even if a Session spends its full budget.
+    let deadline = Instant::now() + SESSION_DRAIN_TIMEOUT;
     state.carrier.close();
+    drop(listener);
+    maintenance.abort();
     dispatcher.abort();
-    if !daemon.drain(SESSION_DRAIN_TIMEOUT).await {
+    connections.abort_all();
+    let drained = timeout_at(deadline, async {
+        let (drained, _, _, ()) = tokio::join!(
+            daemon.drain(deadline.saturating_duration_since(Instant::now())),
+            maintenance,
+            dispatcher,
+            async { while connections.join_next().await.is_some() {} },
+        );
+        drained
+    })
+    .await;
+    outcome?;
+    if !matches!(drained, Ok(true)) {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "HTTP generation drain exceeded its deadline",
@@ -253,6 +311,8 @@ where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HTTP_HEADER_TIMEOUT)
         .serve_connection(
             TokioIo::new(stream),
             service_fn(move |request| {
@@ -306,7 +366,13 @@ async fn control(request: Request<Incoming>, state: Arc<HttpState>) -> HttpRespo
     if request.headers().contains_key(&SESSION_HEADER) {
         return empty_response(StatusCode::BAD_REQUEST);
     }
-    let body = match read_body_bounded(request.into_body(), state.max_request_bytes).await {
+    let body = match read_body_before(
+        request.into_body(),
+        state.max_request_bytes,
+        Instant::now() + HTTP_BODY_TIMEOUT,
+    )
+    .await
+    {
         Ok(body) => body,
         Err(status) => return empty_response(status),
     };
@@ -360,87 +426,58 @@ async fn transfer(request: Request<Incoming>, state: Arc<HttpState>) -> HttpResp
     if !matches!(direction, "read" | "write") {
         return empty_response(StatusCode::BAD_REQUEST);
     }
-    let session = Arc::new(HttpTransfer {
-        selector: selector.to_owned(),
-        routes: state.routes.clone(),
-    });
+    let selector = selector.to_owned();
+    let reading = direction == "read";
     if handle.is_empty() || handle.len() > 512 {
         return empty_response(StatusCode::BAD_REQUEST);
     }
 
     if resetting {
-        if read_body_bounded(request.into_body(), 0).await.is_err() {
-            return empty_response(StatusCode::BAD_REQUEST);
+        let deadline = Instant::now() + TRANSFER_WAIT_TIMEOUT;
+        if let Err(status) = require_empty_body(request.into_body(), HTTP_BODY_TIMEOUT).await {
+            return empty_response(status);
         }
-        // The owner keeps its admission slot until native cleanup settles even
-        // if the HTTP request times out or the caller disconnects.
+        // Native cleanup retains admission even if the HTTP waiter disconnects.
         let cleanup = tokio::spawn(async move {
             let _permit = permit;
             state
                 .daemon
-                .delete_transfer(&state.carrier, session.selector.clone(), handle)
+                .delete_transfer(&state.carrier, selector, handle)
                 .await
         });
-        return empty_response(match timeout(TRANSFER_WAIT_TIMEOUT, cleanup).await {
+        return empty_response(match timeout_at(deadline, cleanup).await {
             Ok(Ok(Ok(()))) => StatusCode::NO_CONTENT,
             Ok(Ok(Err(_))) => StatusCode::CONFLICT,
             Ok(Err(_)) => StatusCode::INTERNAL_SERVER_ERROR,
             Err(_) => StatusCode::GATEWAY_TIMEOUT,
         });
     }
-    let (tx, rx) = mpsc::channel(crate::transfer::TRANSFER_ROUTE_FRAMES);
-    {
-        let mut routes = session.routes.lock().await;
-        let key = session.key(&handle);
-        if routes.contains_key(&key) {
+    let body = request.into_body();
+    // Validate a read's empty request body before owning its transfer key.
+    // An invalid body must not reset another attachment.
+    if reading {
+        if let Err(status) = require_empty_body(body, HTTP_BODY_TIMEOUT).await {
+            return empty_response(status);
+        }
+        let Some((route, rx)) = TransferRoute::register(state, (selector, handle), permit) else {
             return empty_response(StatusCode::CONFLICT);
-        }
-        routes.insert(key, tx);
-    }
-    match direction {
-        "read" => {
-            reader_transfer(
-                request.into_body(),
-                state,
-                Arc::clone(&session),
-                handle,
-                rx,
-                permit,
-            )
-            .await
-        }
-        "write" => {
-            writer_transfer(
-                request.into_body(),
-                state,
-                Arc::clone(&session),
-                handle,
-                rx,
-                permit,
-            )
-            .await
-        }
-        _ => unreachable!("transfer direction validated before route registration"),
+        };
+        reader_transfer(route, rx).await
+    } else {
+        let Some((route, rx)) = TransferRoute::register(state, (selector, handle), permit) else {
+            return empty_response(StatusCode::CONFLICT);
+        };
+        writer_transfer(body, route, rx).await
     }
 }
 
-async fn reader_transfer(
-    mut body: Incoming,
-    state: Arc<HttpState>,
-    session: Arc<HttpTransfer>,
-    handle: String,
-    mut rx: mpsc::Receiver<DataFrame>,
-    permit: OwnedSemaphorePermit,
-) -> HttpResponse {
-    if body.frame().await.is_some() {
-        session.routes.lock().await.remove(&session.key(&handle));
-        return empty_response(StatusCode::BAD_REQUEST);
-    }
+async fn reader_transfer(route: TransferRoute, mut rx: mpsc::Receiver<DataFrame>) -> HttpResponse {
+    let state = &route.state;
+    let (session_id, handle) = route.key.as_ref().expect("registered transfer");
     let Ok(route_changed) = state
         .daemon
-        .subscribe_transfer_route(&state.carrier, &session.selector)
+        .subscribe_transfer_route(&state.carrier, session_id)
     else {
-        session.routes.lock().await.remove(&session.key(&handle));
         return empty_response(StatusCode::CONFLICT);
     };
     let attached = state
@@ -448,7 +485,7 @@ async fn reader_transfer(
         .handle_data_frame(
             &state.carrier,
             DataFrame {
-                session_id: session.selector.clone(),
+                session_id: session_id.clone(),
                 kind: DataFrameKind::Attach,
                 handle: handle.clone(),
                 offset: 0,
@@ -458,44 +495,35 @@ async fn reader_transfer(
         )
         .await;
     if attached.is_err() {
-        session.routes.lock().await.remove(&session.key(&handle));
         return empty_response(StatusCode::CONFLICT);
     }
     match timeout(TRANSFER_WAIT_TIMEOUT, rx.recv()).await {
         Ok(Some(frame)) if frame.kind == DataFrameKind::Attached => {}
         _ => {
-            session.routes.lock().await.remove(&session.key(&handle));
             return empty_response(StatusCode::CONFLICT);
         }
     }
     let chunks = stream::unfold(
         ReaderBodyState {
             receiver: rx,
-            routes: Arc::clone(&session.routes),
-            session_id: session.selector.clone(),
-            carrier: state.carrier.clone(),
-            daemon: Arc::clone(&state.daemon),
-            handle,
-            offset: 0,
+            route,
             route_changed,
-            timeout: state.transfer_timeout,
-            complete: false,
-            _permit: permit,
         },
         |mut transfer| async move {
-            if transfer.complete {
+            let Some((session_id, handle)) = &transfer.route.key else {
                 return None;
-            }
-            if transfer.offset > 0
-                && transfer
+            };
+            let state = &transfer.route.state;
+            if transfer.route.offset > 0
+                && state
                     .daemon
                     .handle_data_frame(
-                        &transfer.carrier,
+                        &state.carrier,
                         DataFrame {
-                            session_id: transfer.session_id.clone(),
+                            session_id: session_id.clone(),
                             kind: DataFrameKind::Credit,
-                            handle: transfer.handle.clone(),
-                            offset: transfer.offset,
+                            handle: handle.clone(),
+                            offset: transfer.route.offset,
                             payload: Vec::new(),
                             reset_status: None,
                         },
@@ -508,40 +536,27 @@ async fn reader_transfer(
             let message = tokio::select! {
                 biased;
                 _ = transfer.route_changed.changed() => Ok(None),
-                result = timeout(transfer.timeout, transfer.receiver.recv()) => result,
+                result = timeout(state.transfer_timeout, transfer.receiver.recv()) => result,
             };
             match message {
                 Ok(Some(frame)) if frame.kind == DataFrameKind::Chunk => {
-                    transfer.offset = frame.offset.saturating_add(frame.payload.len() as u64);
+                    transfer.route.offset = frame.offset.saturating_add(frame.payload.len() as u64);
                     Some((
-                        Ok::<Frame<Bytes>, io::Error>(Frame::data(Bytes::from(frame.payload))),
+                        Ok::<_, io::Error>(Frame::data(Bytes::from(frame.payload))),
                         transfer,
                     ))
                 }
                 Ok(Some(frame)) if frame.kind == DataFrameKind::End => {
-                    transfer.complete = true;
-                    transfer
-                        .routes
-                        .lock()
-                        .await
-                        .remove(&(transfer.session_id.clone(), transfer.handle.clone()));
+                    transfer.route.finish();
                     None
                 }
-                Ok(Some(_)) | Ok(None) | Err(_) => {
-                    transfer.complete = true;
-                    transfer
-                        .routes
-                        .lock()
-                        .await
-                        .remove(&(transfer.session_id.clone(), transfer.handle.clone()));
-                    Some((
-                        Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "EIP reader transfer reset",
-                        )),
-                        transfer,
-                    ))
-                }
+                Ok(Some(_)) | Ok(None) | Err(_) => Some((
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "EIP reader transfer reset",
+                    )),
+                    transfer,
+                )),
             }
         },
     );
@@ -551,18 +566,17 @@ async fn reader_transfer(
 
 async fn writer_transfer(
     mut body: Incoming,
-    state: Arc<HttpState>,
-    session: Arc<HttpTransfer>,
-    handle: String,
+    mut route: TransferRoute,
     mut rx: mpsc::Receiver<DataFrame>,
-    _permit: OwnedSemaphorePermit,
 ) -> HttpResponse {
+    let state = &route.state;
+    let (session_id, handle) = route.key.as_ref().expect("registered transfer");
     if state
         .daemon
         .handle_data_frame(
             &state.carrier,
             DataFrame {
-                session_id: session.selector.clone(),
+                session_id: session_id.clone(),
                 kind: DataFrameKind::Attach,
                 handle: handle.clone(),
                 offset: 0,
@@ -573,13 +587,11 @@ async fn writer_transfer(
         .await
         .is_err()
     {
-        session.routes.lock().await.remove(&session.key(&handle));
         return empty_response(StatusCode::CONFLICT);
     }
     match timeout(TRANSFER_WAIT_TIMEOUT, rx.recv()).await {
         Ok(Some(frame)) if frame.kind == DataFrameKind::Attached => {}
         _ => {
-            session.routes.lock().await.remove(&session.key(&handle));
             return empty_response(StatusCode::CONFLICT);
         }
     }
@@ -588,15 +600,6 @@ async fn writer_transfer(
         let next_frame = match timeout(state.transfer_timeout, body.frame()).await {
             Ok(next_frame) => next_frame,
             Err(_) => {
-                reset_http_transfer(
-                    &state.daemon,
-                    &state.carrier,
-                    &session.selector,
-                    &handle,
-                    offset,
-                )
-                .await;
-                session.routes.lock().await.remove(&session.key(&handle));
                 return empty_response(StatusCode::REQUEST_TIMEOUT);
             }
         };
@@ -606,15 +609,6 @@ async fn writer_transfer(
         let frame = match frame {
             Ok(frame) => frame,
             Err(_) => {
-                reset_http_transfer(
-                    &state.daemon,
-                    &state.carrier,
-                    &session.selector,
-                    &handle,
-                    offset,
-                )
-                .await;
-                session.routes.lock().await.remove(&session.key(&handle));
                 return empty_response(StatusCode::BAD_REQUEST);
             }
         };
@@ -623,15 +617,6 @@ async fn writer_transfer(
         };
         let next = offset.saturating_add(data.len() as u64);
         if next > state.max_transfer_bytes {
-            reset_http_transfer(
-                &state.daemon,
-                &state.carrier,
-                &session.selector,
-                &handle,
-                offset,
-            )
-            .await;
-            session.routes.lock().await.remove(&session.key(&handle));
             return empty_response(StatusCode::PAYLOAD_TOO_LARGE);
         }
         for chunk in data.chunks(state.max_transfer_chunk_bytes) {
@@ -640,7 +625,7 @@ async fn writer_transfer(
                 .handle_data_frame(
                     &state.carrier,
                     DataFrame {
-                        session_id: session.selector.clone(),
+                        session_id: session_id.clone(),
                         kind: DataFrameKind::Chunk,
                         handle: handle.clone(),
                         offset,
@@ -650,7 +635,6 @@ async fn writer_transfer(
                 )
                 .await
             {
-                session.routes.lock().await.remove(&session.key(&handle));
                 return empty_response(match error {
                     crate::transfer::TransferError::Source => {
                         // Finish bounded HTTP framing before replying. Dropping an
@@ -671,19 +655,11 @@ async fn writer_transfer(
                 });
             }
             offset += chunk.len() as u64;
+            route.offset = offset;
             match timeout(state.transfer_timeout, rx.recv()).await {
                 Ok(Some(frame))
                     if frame.kind == DataFrameKind::Credit && frame.offset == offset => {}
                 _ => {
-                    reset_http_transfer(
-                        &state.daemon,
-                        &state.carrier,
-                        &session.selector,
-                        &handle,
-                        offset,
-                    )
-                    .await;
-                    session.routes.lock().await.remove(&session.key(&handle));
                     return empty_response(StatusCode::CONFLICT);
                 }
             }
@@ -694,7 +670,7 @@ async fn writer_transfer(
         .handle_data_frame(
             &state.carrier,
             DataFrame {
-                session_id: session.selector.clone(),
+                session_id: session_id.clone(),
                 kind: DataFrameKind::End,
                 handle: handle.clone(),
                 offset,
@@ -705,16 +681,16 @@ async fn writer_transfer(
         .await
         .is_err()
     {
-        session.routes.lock().await.remove(&session.key(&handle));
         return empty_response(StatusCode::CONFLICT);
     }
     let status = match timeout(TRANSFER_WAIT_TIMEOUT, rx.recv()).await {
         Ok(Some(frame)) if frame.kind == DataFrameKind::EndAck && frame.offset == offset => {
+            route.finish();
             StatusCode::NO_CONTENT
         }
         _ => StatusCode::CONFLICT,
     };
-    session.routes.lock().await.remove(&session.key(&handle));
+
     empty_response(status)
 }
 
@@ -750,6 +726,24 @@ async fn discard_body_bounded(mut body: Incoming, mut remaining: u64) -> Result<
         }
     }
     Ok(())
+}
+
+async fn require_empty_body(body: Incoming, budget: Duration) -> Result<(), StatusCode> {
+    match read_body_before(body, 0, Instant::now() + budget).await {
+        Ok(_) => Ok(()),
+        Err(StatusCode::REQUEST_TIMEOUT) => Err(StatusCode::REQUEST_TIMEOUT),
+        Err(_) => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn read_body_before(
+    body: Incoming,
+    maximum: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, StatusCode> {
+    timeout_at(deadline, read_body_bounded(body, maximum))
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
 }
 
 async fn read_body_bounded(mut body: Incoming, maximum: usize) -> Result<Vec<u8>, StatusCode> {
@@ -896,4 +890,72 @@ pub(crate) async fn read_credential(path: &std::path::Path) -> io::Result<Vec<u8
         return Err(invalid_data("invalid HTTP attachment credential"));
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn unfinished_empty_body_is_timed_out_without_accepting_nonempty_bodies() {
+        for (body, status) in [("", "408"), ("x", "400")] {
+            let (mut client, server) = tokio::io::duplex(1024);
+            let server = tokio::spawn(async move {
+                let connection = http1::Builder::new().serve_connection(
+                    TokioIo::new(server),
+                    service_fn(|request: Request<Incoming>| async {
+                        let status =
+                            require_empty_body(request.into_body(), Duration::from_millis(25))
+                                .await
+                                .err()
+                                .unwrap_or(StatusCode::NO_CONTENT);
+                        Ok::<_, Infallible>(empty_response(status))
+                    }),
+                );
+                let _ = connection.await;
+            });
+            client.write_all(format!("DELETE /eip/transfer HTTP/1.1\r\nHost: example\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{body}").as_bytes()).await.unwrap();
+            let mut status_line = [0; 13];
+            timeout(Duration::from_secs(2), client.read_exact(&mut status_line))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&status_line[..12], format!("HTTP/1.1 {status}").as_bytes());
+            drop(client);
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_transfer_route_releases_key_and_admission() {
+        let daemon = Arc::new(Daemon::new(&Config::for_test("http-route")).unwrap());
+        let (tx, _carrier_rx) = mpsc::channel(4);
+        let carrier = daemon.http_carrier(tx);
+        let admission = Arc::new(Semaphore::new(1));
+        let state = Arc::new(HttpState {
+            daemon,
+            carrier,
+            credential: Vec::new(),
+            max_request_bytes: 0,
+            max_response_bytes: 0,
+            max_transfer_bytes: 0,
+            max_transfer_chunk_bytes: 0,
+            transfer_timeout: Duration::from_secs(1),
+            control_admission: admission.clone(),
+            transfer_admission: admission.clone(),
+            routes: Arc::default(),
+        });
+        let key = ("missing-selector".to_owned(), "missing-handle".to_owned());
+        let permit = admission.clone().try_acquire_owned().unwrap();
+        let (route, _rx) = TransferRoute::register(state.clone(), key.clone(), permit).unwrap();
+        assert!(state.routes.lock().unwrap().contains_key(&key));
+        drop(route);
+        let _permit = timeout(Duration::from_secs(1), admission.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!state.routes.lock().unwrap().contains_key(&key));
+    }
 }

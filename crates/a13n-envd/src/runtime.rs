@@ -75,7 +75,15 @@ impl RuntimeState {
             let Some(display_name) = name.to_str() else {
                 return Err("runtime parent contains a non-UTF-8 entry".to_owned());
             };
-            if !display_name.starts_with("generation-") {
+            if !display_name
+                .strip_prefix("generation-")
+                .is_some_and(|suffix| {
+                    suffix.len() == 32
+                        && suffix
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                })
+            {
                 return Err(format!(
                     "runtime parent contains unexpected entry: {display_name}"
                 ));
@@ -297,16 +305,42 @@ mod tests {
     }
 
     #[test]
+    fn startup_reports_and_preserves_unrecognized_generation_names() {
+        for name in [
+            "generation-workspace",
+            "generation-0123456789abcdef0123456789abcde",
+            "generation-0123456789abcdef0123456789abcdeF",
+        ] {
+            let parent = tempfile::tempdir().unwrap();
+            let unknown = parent.path().join(name);
+            fs::create_dir(&unknown).unwrap();
+            fs::write(unknown.join("keep"), b"workspace").unwrap();
+            let error = RuntimeState::prepare(parent.path()).err().unwrap();
+            assert!(error.contains(name), "{error}");
+            assert_eq!(fs::read(unknown.join("keep")).unwrap(), b"workspace");
+        }
+    }
+
+    #[test]
     fn startup_removes_stale_generation_and_creates_private_layout() {
         let parent =
             std::env::temp_dir().join(format!("a13n-envd-runtime-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&parent);
-        fs::create_dir_all(parent.join("generation-stale/spool")).expect("stale tree");
-        fs::write(parent.join("generation-stale/spool/output"), b"bytes").expect("stale bytes");
+        fs::create_dir_all(parent.join("generation-0123456789abcdef0123456789abcdef/spool"))
+            .expect("stale tree");
+        fs::write(
+            parent.join("generation-0123456789abcdef0123456789abcdef/spool/output"),
+            b"bytes",
+        )
+        .expect("stale bytes");
         let runtime = RuntimeState::prepare(&parent).expect("runtime");
         assert!(runtime.spool().is_dir());
         assert_eq!(fs::read_dir(runtime.generation()).unwrap().count(), 1);
-        assert!(!parent.join("generation-stale").exists());
+        assert!(
+            !parent
+                .join("generation-0123456789abcdef0123456789abcdef")
+                .exists()
+        );
         drop(runtime);
         fs::remove_file(parent.join(".a13n-envd.lock")).expect("lock file");
         fs::remove_dir(parent).expect("parent");

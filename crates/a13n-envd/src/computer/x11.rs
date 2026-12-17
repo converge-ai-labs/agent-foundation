@@ -40,20 +40,18 @@ impl Backend {
         &self,
         f: impl FnOnce(&super::x11_clipboard::Clipboard) -> Result<T, EIPError>,
     ) -> Result<T, EIPError> {
-        let desktop = self
-            .desktop
-            .get_or_init(Desktop::connect)
-            .as_ref()
-            .map_err(Clone::clone)?;
+        check_display_type()?;
         let mut clipboard = self
             .clipboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if clipboard.is_none() {
-            *clipboard = Some(super::x11_clipboard::Clipboard::start(
-                desktop.connection.clone(),
-                desktop.root(),
-            )?);
+        // A timed-out socket is revoked. Do not start another worker until
+        // the previous one has exited (remote DISPLAY can block in connect).
+        if clipboard
+            .as_ref()
+            .is_none_or(|clipboard| clipboard.can_replace())
+        {
+            *clipboard = Some(super::x11_clipboard::Clipboard::start()?);
         }
         f(clipboard.as_ref().unwrap())
     }
@@ -81,28 +79,38 @@ impl Backend {
     }
 }
 
+pub(super) fn check_display_type() -> Result<(), EIPError> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
+    {
+        return Err(unsupported(
+            "Wayland and XWayland computer use are not supported",
+        ));
+    }
+    if std::env::var("DISPLAY").map_or(true, |v| v.is_empty()) {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+pub(super) fn reject_xwayland(connection: &RustConnection) -> Result<(), EIPError> {
+    if connection
+        .query_extension(b"XWAYLAND")
+        .map_err(|_| unavailable())?
+        .reply()
+        .map_err(|_| unavailable())?
+        .present
+    {
+        return Err(unsupported("XWayland computer use is not supported"));
+    }
+    Ok(())
+}
+
 impl Desktop {
     fn connect() -> Result<Self, EIPError> {
-        if std::env::var_os("WAYLAND_DISPLAY").is_some()
-            || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
-        {
-            return Err(unsupported(
-                "Wayland and XWayland computer use are not supported",
-            ));
-        }
-        if std::env::var("DISPLAY").map_or(true, |v| v.is_empty()) {
-            return Err(unavailable());
-        }
+        check_display_type()?;
         let (connection, screen) = x11rb::connect(None).map_err(|_| unavailable())?;
-        if connection
-            .query_extension(b"XWAYLAND")
-            .map_err(|_| unavailable())?
-            .reply()
-            .map_err(|_| unavailable())?
-            .present
-        {
-            return Err(unsupported("XWayland computer use is not supported"));
-        }
+        reject_xwayland(&connection)?;
         connection
             .xtest_get_version(2, 2)
             .map_err(|_| unavailable())?
