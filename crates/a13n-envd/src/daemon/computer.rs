@@ -15,8 +15,9 @@ impl Session {
         params: eip::ComputerReadClipboardParams,
     ) -> Result<eip::ComputerReadClipboardResult, EIPError> {
         self.ensure_ready()?;
-        let (work, admitted) =
-            self.admit_owned_record("computer.read_clipboard", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.read_clipboard", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -51,7 +52,9 @@ impl Session {
     ) -> Result<eip::ComputerWriteClipboardResult, EIPError> {
         const METHOD: &str = "computer.write_clipboard";
         self.ensure_ready()?;
-        let (work, admitted) = self.admit_owned_record(METHOD, &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record(METHOD, &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -118,8 +121,9 @@ impl Session {
         params: eip::ComputerDescribeParams,
     ) -> Result<eip::ComputerDescribeResult, EIPError> {
         self.ensure_ready()?;
-        let (work, admitted) =
-            self.admit_owned_record("computer.describe", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.describe", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -148,8 +152,9 @@ impl Session {
         params: eip::ComputerObserveParams,
     ) -> Result<eip::ComputerObserveResult, EIPError> {
         self.ensure_ready()?;
-        let (work, admitted) =
-            self.admit_owned_record("computer.observe", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.observe", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -220,8 +225,9 @@ impl Session {
         {
             return Err(map_transfer_error(TransferError::SessionClosed));
         }
-        let (work, admitted) =
-            self.admit_owned_record("computer.open_screen_stream", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.open_screen_stream", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -285,8 +291,9 @@ impl Session {
         &self,
         params: eip::ComputerCloseScreenStreamParams,
     ) -> Result<eip::ComputerCloseScreenStreamResult, EIPError> {
-        let (work, admitted) =
-            self.admit_owned_record("computer.close_screen_stream", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.close_screen_stream", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -312,8 +319,9 @@ impl Session {
         params: eip::ComputerZoomParams,
     ) -> Result<eip::ComputerZoomResult, EIPError> {
         self.ensure_ready()?;
-        let (work, admitted) =
-            self.admit_owned_record("computer.zoom", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.zoom", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -376,12 +384,14 @@ impl Session {
                 "not a computer image reader",
             ));
         }
-        let operation =
-            match self.admit_record("computer.close_observation", &params.context, &params)? {
-                BeginOutcome::New(operation) => operation,
-                BeginOutcome::Replay(value) => return self.decode_replay(value),
-                BeginOutcome::ReplayFailure(error) => return Err(*error),
-            };
+        let operation = match self
+            .begin_record("computer.close_observation", &params.context, &params)
+            .await?
+        {
+            BeginOutcome::New(operation) => operation,
+            BeginOutcome::Replay(value) => return self.decode_replay(value),
+            BeginOutcome::ReplayFailure(error) => return Err(*error),
+        };
         let result = self
             .transfers
             .close_reader(&params.reader)
@@ -399,7 +409,7 @@ impl Session {
         action: Action,
     ) -> Result<eip::ComputerActionResult, EIPError> {
         self.ensure_ready()?;
-        let (work, operation) = self.admit_owned_record(method, context, params)?;
+        let (work, operation) = self.admit_owned_record(method, context, params).await?;
         let operation = match operation {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),

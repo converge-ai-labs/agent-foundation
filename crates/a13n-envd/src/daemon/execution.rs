@@ -28,6 +28,7 @@ pub(crate) struct Reservation {
     staging: crate::filesystem::SessionStagingReservation,
     pub clean: Arc<AtomicBool>,
     pub started: bool,
+    pub opening_slot: Option<Arc<Mutex<Option<OwnedSemaphorePermit>>>>,
 }
 impl Drop for Reservation {
     fn drop(&mut self) {
@@ -73,6 +74,7 @@ impl Daemon {
                 .ok()?,
             clean: Arc::new(AtomicBool::new(false)),
             started: false,
+            opening_slot: None,
         })
     }
 
@@ -100,7 +102,7 @@ impl Daemon {
             .map_err(policy_error)?;
         #[cfg(target_os = "linux")]
         let controlled = policy.is_some();
-        let reservation = self.reserve_worker().ok_or_else(|| {
+        let mut reservation = self.reserve_worker().ok_or_else(|| {
             protocol_error(ErrorType::Busy, "Session worker capacity is exhausted")
         })?;
         // Parent records own routing and lifecycle only. Guest executable paths
@@ -109,9 +111,18 @@ impl Daemon {
         if vm.is_some() {
             parent_config.command = None;
         }
-        let mut session = self
-            .build_session(parent_config, carrier.id, cwd.clone(), lifecycle.clone())
+        let (mut session, slot) = self
+            .build_session(
+                parent_config,
+                carrier.id,
+                cwd.clone(),
+                lifecycle.clone(),
+                slot,
+            )
             .await?;
+        // Remote bootstraps may also own work beyond the caller's await.
+        let opening_slot = Arc::new(Mutex::new(Some(slot)));
+        reservation.opening_slot = Some(opening_slot.clone());
         let id = session.descriptor.session_id.clone();
         #[cfg(target_os = "linux")]
         let mut hide = self.config.bootstrap_files.clone();
@@ -271,7 +282,10 @@ impl Daemon {
                     "Session maximum lifetime expired during startup",
                 ))
             } else {
-                drop(slot);
+                opening_slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
                 sessions.insert(id, session.clone());
                 Ok(())
             }

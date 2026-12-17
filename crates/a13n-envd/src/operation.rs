@@ -378,13 +378,24 @@ impl OperationLedger {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn begin<P: Serialize>(
         &self,
         method: &str,
         context: &EIPCallContext,
         params: &P,
     ) -> Result<BeginOutcome, LedgerError> {
-        self.begin_with_drain_snapshot(method, context, params)
+        self.begin_session_operation(method, context, params, true)
+    }
+
+    pub(crate) fn begin_session_operation<P: Serialize>(
+        &self,
+        method: &str,
+        context: &EIPCallContext,
+        params: &P,
+        allow_device_eviction: bool,
+    ) -> Result<BeginOutcome, LedgerError> {
+        self.begin_with_drain_snapshot(method, context, params, allow_device_eviction)
             .map(|(outcome, _)| outcome)
     }
 
@@ -429,7 +440,7 @@ impl OperationLedger {
         context: &EIPCallContext,
         params: &P,
     ) -> Result<(BeginOutcome, bool), LedgerError> {
-        self.begin_with_drain_snapshot("environment.readiness", context, params)
+        self.begin_with_drain_snapshot("environment.readiness", context, params, false)
     }
 
     fn begin_with_drain_snapshot<P: Serialize>(
@@ -437,6 +448,7 @@ impl OperationLedger {
         method: &str,
         context: &EIPCallContext,
         params: &P,
+        allow_device_eviction: bool,
     ) -> Result<(BeginOutcome, bool), LedgerError> {
         let replay_class = replay_class(method)?;
         let admission = crate::eip::METHODS
@@ -505,6 +517,12 @@ impl OperationLedger {
             Keepalive => count(state, Keepalive) >= 1,
         };
         while full(&state) {
+            if admission == Ordinary
+                && !allow_device_eviction
+                && self.inner.device_capacity.available_permits() == 0
+            {
+                return Err(LedgerError::DeviceCapacity);
+            }
             let borrower = admission == Ordinary
                 && count(&state, Ordinary) < ordinary
                 && count(&state, Reconcile) > RECONCILIATION_RECORD_RESERVE;
@@ -522,7 +540,7 @@ impl OperationLedger {
                 if let Ok(permit) = self.inner.device_capacity.clone().try_acquire_owned() {
                     break Some(permit);
                 }
-                if !state.reclaim_oldest_terminal(Ordinary) {
+                if !allow_device_eviction || !state.reclaim_oldest_terminal(Ordinary) {
                     return Err(LedgerError::DeviceCapacity);
                 }
             }
@@ -723,8 +741,8 @@ impl OperationLedger {
             .prune(Instant::now(), self.inner.terminal_ttl);
     }
 
-    pub(crate) fn validate_deadline(&self, context: &EIPCallContext) -> Result<(), LedgerError> {
-        operation_deadline(context.timeout_ms, Instant::now(), self.inner.max_duration).map(|_| ())
+    pub(crate) fn deadline_for(&self, context: &EIPCallContext) -> Result<Instant, LedgerError> {
+        operation_deadline(context.timeout_ms, Instant::now(), self.inner.max_duration)
     }
 
     pub(crate) fn contains(&self, id: &str) -> bool {
@@ -755,6 +773,27 @@ impl OperationLedger {
                 || own_candidate
                 || !state.reclaimable[class_index(Reconcile)].is_empty()
         }
+    }
+
+    pub(crate) fn ordinary_unpinned_by(&self, group: [(&str, &str); 3]) -> bool {
+        let group = group.map(|(kind, value)| format!("{kind}:{value}"));
+        let state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        group
+            .iter()
+            .filter_map(|selector| state.by_selector.get(selector))
+            .flatten()
+            .any(|(id, attempt)| {
+                state.records.get(id).is_some_and(|record| {
+                    record.attempt == *attempt
+                        && record.admission == AdmissionClass::Ordinary
+                        && record.reclaimable_after_delivery()
+                        && record.pins.iter().all(|selector| group.contains(selector))
+                })
+            })
     }
 
     pub(crate) fn reclaim_ordinary(&self) -> bool {
@@ -1248,10 +1287,11 @@ impl LedgerState {
 
 impl OperationRecord {
     fn reclaimable(&self) -> bool {
-        matches!(self.status, RecordStatus::Terminal)
-            && self.deliveries == 0
-            && !self.owned
-            && self.pins.is_empty()
+        self.reclaimable_after_delivery() && self.pins.is_empty()
+    }
+
+    fn reclaimable_after_delivery(&self) -> bool {
+        matches!(self.status, RecordStatus::Terminal) && self.deliveries == 0 && !self.owned
     }
 }
 

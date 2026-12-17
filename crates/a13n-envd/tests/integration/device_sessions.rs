@@ -662,7 +662,7 @@ async fn pinned_start_leaves_capacity_for_reconciliation_and_control() {
 #[tokio::test]
 async fn process_record_pressure_reclaims_completed_output_groups() {
     let mut device = Device::start(shell_config(json!({
-        "max_processes":1, "max_process_records":1,
+        "max_processes":1, "max_process_records":1, "max_operation_records":1,
         "max_device_processes":2, "max_device_process_records":2
     })))
     .await;
@@ -671,16 +671,27 @@ async fn process_record_pressure_reclaims_completed_output_groups() {
         .call(
             Some(&session),
             "process.start",
-            shell_params("first", "printf one"),
+            shell_params(
+                "first",
+                "printf one; while [ ! -f finish ]; do sleep .01; done",
+            ),
         )
         .await;
     let handle = first["process"]["handle"].clone();
-    let mut wait = context("wait");
-    wait["handle"] = handle.clone();
-    wait["condition"] = json!("tree_cleaned");
-    device.call(Some(&session), "process.wait", wait).await;
-    // `tree_cleaned` can precede release of the supervisor reader's last record reference.
-    // Retry only an explicit capacity rejection; a successful start ends the loop.
+    let saturated = device
+        .response(
+            Some(&session),
+            "process.start",
+            shell_params("while-live", "printf wrong"),
+        )
+        .await;
+    assert_eq!(
+        saturated["error"]["data"]["error_type"], "busy",
+        "{saturated}"
+    );
+    std::fs::write(device.root.join("alpha/finish"), b"").unwrap();
+    // Wait for native cleanup via admission; process.wait itself needs the only
+    // Ordinary ledger slot. Retry only explicit capacity rejections.
     tokio::time::timeout(Duration::from_secs(5), async {
         for attempt in 0_u64.. {
             let second = device
@@ -694,10 +705,6 @@ async fn process_record_pressure_reclaims_completed_output_groups() {
                 break;
             }
             assert_eq!(second["error"]["data"]["error_type"], "busy", "{second}");
-            assert_eq!(
-                second["error"]["message"], "process capacity is unavailable",
-                "{second}"
-            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

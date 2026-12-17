@@ -426,6 +426,46 @@ impl ExecutionManager {
         }
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) async fn test_completed_start(
+        &self,
+        accepted: u64,
+        output: &[u8],
+    ) -> StartedProcess {
+        let (stdout, stderr) = self.inner.retention.create_live_pair().await.unwrap();
+        stdout.append(output).await;
+        stdout.complete().await;
+        stderr.complete().await;
+        // Supply a control pipe without executing the internal supervisor in the test binary.
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let control = child.stdin.take().unwrap();
+        child.wait().await.unwrap();
+        let mut state = RecordState::starting(self.inner.capacity.reserve().unwrap(), accepted);
+        state.status.phase = ProcessPhase::Exited;
+        state.status.cleanup = CleanupOutcome::Complete;
+        state.initial_stdin_accepted = Some(accepted);
+        let handle = ProcessHandle("proc-test-acknowledged".to_owned());
+        let record = Arc::new(ProcessRecord {
+            handle: handle.clone(),
+            exposed: true,
+            state: Mutex::new(state),
+            stdout: StreamOutput::new(stdout),
+            stderr: StreamOutput::new(stderr),
+            control: Arc::new(AsyncMutex::new(control)),
+            stdin_operation: AsyncMutex::new(()),
+            signal_operation: AsyncMutex::new(()),
+            changed: Notify::new(),
+            manager: Arc::downgrade(&self.inner),
+        });
+        self.state().records.insert(handle.0, record.clone());
+        StartedProcess { record }
+    }
+
     fn prepare_request(
         &self,
         filesystem: &Arc<DeviceFilesystem>,
@@ -733,7 +773,7 @@ impl ExecutionManager {
         }
     }
 
-    async fn finish_interrupted_start(
+    pub(crate) async fn finish_interrupted_start(
         &self,
         started: &StartedProcess,
         error: ProcessError,
@@ -801,7 +841,9 @@ impl ExecutionManager {
         &self,
         ttl: Duration,
         needed: impl Fn() -> bool,
-    ) -> Vec<(String, String)> {
+        eligible: impl Fn([(&str, &str); 3]) -> bool,
+        mut release_pins: impl FnMut([(&str, &str); 3]),
+    ) {
         let candidates = {
             let state = self.state();
             let mut candidates: Vec<_> = state
@@ -817,14 +859,14 @@ impl ExecutionManager {
                         .max(record.stdout.output.last_access())
                         .max(record.stderr.output.last_access());
                     (is_terminal_phase(status.status.phase)
-                        && status.status.cleanup == CleanupOutcome::Complete)
-                        .then(|| (access, handle.clone()))
+                        && status.status.cleanup == CleanupOutcome::Complete
+                        && eligible(record.history_selectors()))
+                    .then(|| (access, handle.clone()))
                 })
                 .collect();
             candidates.sort_by_key(|(access, _)| *access);
             candidates
         };
-        let mut released = Vec::new();
         for (access, handle) in candidates {
             if access.elapsed() < ttl && !needed() {
                 break;
@@ -834,7 +876,7 @@ impl ExecutionManager {
                 let Some(record) = state.records.get(&handle) else {
                     continue;
                 };
-                if Arc::strong_count(record) != 1 {
+                if Arc::strong_count(record) != 1 || !eligible(record.history_selectors()) {
                     continue;
                 }
                 record.clone()
@@ -854,18 +896,9 @@ impl ExecutionManager {
             }
             if complete {
                 self.state().records.remove(&handle);
-                released.push(("process".to_owned(), handle));
-                released.push((
-                    "output".to_owned(),
-                    record.stdout.output.reference().0.clone(),
-                ));
-                released.push((
-                    "output".to_owned(),
-                    record.stderr.output.reference().0.clone(),
-                ));
+                release_pins(record.history_selectors());
             }
         }
-        released
     }
 
     pub(crate) async fn drain(&self, budget: Duration, reason: StopReason) -> bool {
@@ -1094,6 +1127,14 @@ impl RecordState {
 }
 
 impl ProcessRecord {
+    fn history_selectors(&self) -> [(&str, &str); 3] {
+        [
+            ("process", &self.handle.0),
+            ("output", &self.stdout.output.reference().0),
+            ("output", &self.stderr.output.reference().0),
+        ]
+    }
+
     /// Called by the ledger's owned task. Deadlines can stop queued work or
     /// release its waiter, but never drop a partial frame or its in-flight fence.
     async fn send_control(

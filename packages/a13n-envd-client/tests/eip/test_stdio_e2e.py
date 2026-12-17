@@ -816,6 +816,9 @@ def test_configured_daemon_command_process_and_output_plane(tmp_path: Path) -> N
             )
         )
 
+        # Windows' async pipe writer can acknowledge the entire 2 MiB staging
+        # buffer before the payload reads it. Force a second blocked write there.
+        initial_payload_size = 2 * 1024 * 1024 + 1 if sys.platform == "win32" else 300_000
         blocked_initial_start = asyncio.create_task(
             session.client.process_start(
                 ProcessStartParams(
@@ -836,7 +839,7 @@ def test_configured_daemon_command_process_and_output_plane(tmp_path: Path) -> N
                         cwd=EIPPath(path=device_path(native)),
                         initial_stdin=EncodedBytes(
                             encoding="base64",
-                            data=base64.b64encode(b"x" * 300_000).decode().rstrip("="),
+                            data=base64.b64encode(b"x" * initial_payload_size).decode().rstrip("="),
                         ),
                     ),
                 )
@@ -857,7 +860,7 @@ def test_configured_daemon_command_process_and_output_plane(tmp_path: Path) -> N
         evidence = blocked_start_error.value.error.data
         assert evidence.error_type is ErrorType.CANCELLED
         assert evidence.accepted_stdin_bytes is not None
-        assert 0 < evidence.accepted_stdin_bytes < 300_000
+        assert 0 < evidence.accepted_stdin_bytes < initial_payload_size
         assert evidence.process is not None
         assert evidence.receipt is not None
         assert evidence.process.status.cleanup.value == "complete"

@@ -320,8 +320,10 @@ impl Runtime {
         let (booted, boot) = oneshot::channel();
         // Linux PDEATHSIG follows the spawning thread, not merely its process.
         // Keep that thread alive for the complete child lifetime.
-        let child =
-            tokio::task::spawn_blocking(move || match bootstrap(plan, config, runtime.as_ref()) {
+        let opening_slot = reservation.opening_slot.clone();
+        let child = tokio::task::spawn_blocking(move || {
+            let _opening_slot = opening_slot;
+            match bootstrap(plan, config, runtime.as_ref()) {
                 Ok((mut child, socket, network, death)) => {
                     if booted.send(Ok((socket, network, death))).is_ok() {
                         let _ = stopped_child.recv();
@@ -334,7 +336,8 @@ impl Runtime {
                     let _ = booted.send(Err(error));
                     Err(io::Error::other("worker bootstrap failed"))
                 }
-            });
+            }
+        });
         let (socket, network, death) = boot.await.map_err(io::Error::other)??;
         socket.set_nonblocking(true)?;
         // SAFETY: AsyncFd owns this pidfd; its descriptor stays open and unchanged.

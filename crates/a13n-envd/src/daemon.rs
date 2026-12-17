@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{
     Notify, OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore, mpsc, watch,
@@ -47,6 +48,7 @@ tokio::task_local! {
 }
 
 const MAX_STRING_REQUEST_ID_BYTES: usize = 128;
+const SESSION_CLEANUP_BUDGET: Duration = Duration::from_secs(10);
 mod accessibility;
 mod computer;
 mod configuration;
@@ -810,17 +812,11 @@ impl Daemon {
         let sessions: Vec<_> = self.sessions().values().cloned().collect();
         let mut closing = tokio::task::JoinSet::new();
         for session in sessions {
-            let cause = {
-                let mut state = session.session.state();
-                if state.expired() {
-                    state.begin_drain(CloseCause::Expired);
-                }
-                state.close_cause
-            };
+            let cause = session.expiry_or_pending_close();
             if let Some(cause) = cause {
                 closing.spawn(async move {
                     let clean = session
-                        .close_with_cause(Duration::from_secs(10), cause)
+                        .close_with_cause(SESSION_CLEANUP_BUDGET, cause)
                         .await;
                     (session.descriptor.session_id.clone(), clean)
                 });
@@ -1468,9 +1464,9 @@ impl EipDeviceHandler for DeviceRequest<'_> {
                 "required session method is unavailable",
             ));
         }
-        let session = self
+        let (session, slot) = self
             .daemon
-            .build_session(config, self.carrier.id, cwd, lifecycle)
+            .build_session(config, self.carrier.id, cwd, lifecycle, slot)
             .await?;
         let id = session.descriptor.session_id.clone();
         let session = Arc::new(session);
@@ -1545,10 +1541,11 @@ impl Daemon {
         owner: u64,
         cwd: String,
         lifecycle: eip::SessionLifecyclePolicy,
-    ) -> Result<Session, EIPError> {
+        slot: OwnedSemaphorePermit,
+    ) -> Result<(Session, OwnedSemaphorePermit), EIPError> {
         let id = self.ids.next("session").map_err(map_ledger_error)?;
         let factory = self.session_factory();
-        tokio::task::spawn_blocking(move || {
+        spawn_session_construction(slot, move || {
             Session::new(&factory, &config, owner, id, cwd, lifecycle)
         })
         .await
@@ -1632,6 +1629,15 @@ impl Session {
             retained_output_bytes: self.retention.retained_bytes()?,
         })
     }
+}
+
+// Blocking construction outlives an aborted waiter. The result or the blocking
+// task keeps the reservation alive until construction has actually settled.
+fn spawn_session_construction<T: Send + 'static, E: Send + 'static>(
+    slot: OwnedSemaphorePermit,
+    build: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> tokio::task::JoinHandle<Result<(T, OwnedSemaphorePermit), E>> {
+    tokio::task::spawn_blocking(move || build().map(|session| (session, slot)))
 }
 
 impl SessionAdmissionState {
@@ -1842,7 +1848,7 @@ impl Session {
         if self.session.state().lifecycle == SessionState::Closed {
             return;
         }
-        self.collect_process_history(self.history_ttl, || false)
+        self.collect_process_history(self.history_ttl, || false, |_| true)
             .await;
         self.collect_output_history(self.history_ttl, || false)
             .await;
@@ -1863,29 +1869,106 @@ impl Session {
             .collect()
     }
 
+    fn expiry_or_pending_close(&self) -> Option<CloseCause> {
+        let mut state = self.session.state();
+        if state.expired() {
+            state.begin_drain(CloseCause::Expired);
+        }
+        state.close_cause
+    }
+
+    async fn reclaim_expired_device_history(&self, deadline: Instant, needed: &impl Fn() -> bool) {
+        if !needed() {
+            return;
+        }
+        let cleanup_deadline = (Instant::now() + SESSION_CLEANUP_BUDGET).min(deadline);
+        let mut closing = FuturesUnordered::new();
+        let mut healthy = Vec::new();
+        for sibling in self.sibling_sessions() {
+            if let Some(cause) = sibling.expiry_or_pending_close() {
+                closing.push(tokio::spawn(async move {
+                    if sibling
+                        .close_with_cause(SESSION_CLEANUP_BUDGET, cause)
+                        .await
+                        && let Some(registry) = sibling.sessions.upgrade()
+                    {
+                        registry
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&sibling.descriptor.session_id);
+                    }
+                }));
+            } else {
+                healthy.push(sibling);
+            }
+        }
+        // Cleanup stays owned after its waiter exits. Stop waiting once enough
+        // capacity is released; a slow sibling must not delay unrelated admission.
+        let _ = tokio::time::timeout_at(cleanup_deadline.into(), async {
+            while needed() && closing.next().await.is_some() {}
+        })
+        .await;
+        if needed() {
+            let collect = async {
+                self.collect_expired_history().await;
+                for sibling in healthy {
+                    if !needed() {
+                        break;
+                    }
+                    sibling.collect_expired_history().await;
+                }
+            };
+            let _ = tokio::time::timeout_at(cleanup_deadline.into(), collect).await;
+        }
+    }
+
     #[allow(clippy::result_large_err, reason = "generated EIP error contract")]
     async fn prepare_start_history(
         &self,
         method: &str,
         context: &eip::EIPCallContext,
     ) -> Result<(), EIPError> {
-        self.operations
-            .validate_deadline(context)
+        let deadline = self
+            .operations
+            .deadline_for(context)
             .map_err(map_ledger_error)?;
         // Replays and conflicts do not allocate any physical resource.
         if !self.operations.contains(&context.operation_id) {
-            if !self.operations.can_admit_ordinary() {
-                return Err(map_ledger_error(LedgerError::Capacity));
-            }
             use HistoryResource::{ProcessRecord, Spool, TransferRecord};
             match method {
                 "process.start" | "shell.exec" => {
                     let execution = self.execution_manager()?;
+                    self.reclaim_expired_device_history(deadline, &|| {
+                        !self.device_capacity.processes.has_active_slot()
+                    })
+                    .await;
                     if !execution.has_active_slot() {
                         return Err(map_process_error(ProcessError::Busy));
                     }
+                    if !self.operations.can_admit_ordinary() {
+                        // The completed command may itself pin the only ledger slot.
+                        // Only collect a local group that can actually free that pin set.
+                        self.reclaim_expired_device_history(deadline, &|| {
+                            !self.device_capacity.processes.has_record_slot()
+                                || self.retention.pair_deficit().1
+                                || self.device_capacity.operations.available_permits() == 0
+                        })
+                        .await;
+                        if !self.operations.can_admit_ordinary()
+                            && let Ok(_exclusive) = self.history.try_write()
+                        {
+                            self.collect_process_history(
+                                Duration::MAX,
+                                || !self.operations.can_admit_ordinary(),
+                                |group| self.operations.ordinary_unpinned_by(group),
+                            )
+                            .await;
+                        }
+                        self.check_ordinary_capacity()?;
+                    }
                     self.reclaim_deficit(
                         ProcessRecord,
+                        deadline,
                         || execution.needs_local_record(),
                         || !self.device_capacity.processes.has_record_slot(),
                     )
@@ -1897,6 +1980,7 @@ impl Session {
                     }
                     self.reclaim_deficit(
                         Spool,
+                        deadline,
                         || self.retention.pair_deficit().0,
                         || self.retention.pair_deficit().1,
                     )
@@ -1907,13 +1991,19 @@ impl Session {
                     }
                 }
                 "file.open_reader" | "file.open_writer" | "computer.open_screen_stream" => {
+                    self.check_ordinary_capacity()?;
                     self.transfers.expire().await;
+                    self.reclaim_expired_device_history(deadline, &|| {
+                        !self.device_capacity.transfers.has_active_slot()
+                    })
+                    .await;
                     let screen_stream = method == "computer.open_screen_stream";
                     if !self.transfers.has_active_slot(screen_stream) {
                         return Err(map_transfer_error(TransferError::Busy));
                     }
                     self.reclaim_deficit(
                         TransferRecord,
+                        deadline,
                         || self.transfers.needs_local_record(),
                         || !self.device_capacity.transfers.has_record_slot(),
                     )
@@ -1932,14 +2022,26 @@ impl Session {
         Ok(())
     }
 
+    #[allow(clippy::result_large_err)]
+    fn check_ordinary_capacity(&self) -> Result<(), EIPError> {
+        if self.operations.can_admit_ordinary() {
+            Ok(())
+        } else {
+            Err(map_ledger_error(LedgerError::Capacity))
+        }
+    }
+
     async fn reclaim_deficit(
         &self,
         resource: HistoryResource,
+        deadline: Instant,
         local_deficit: impl Fn() -> bool,
         device_deficit: impl Fn() -> bool,
     ) {
+        self.reclaim_expired_device_history(deadline, &device_deficit)
+            .await;
         let needed = || local_deficit() || device_deficit();
-        if !needed() {
+        if !needed() || Instant::now() >= deadline {
             return;
         }
         self.reclaim_history(resource, needed).await;
@@ -1948,7 +2050,7 @@ impl Session {
             return;
         }
         for sibling in self.sibling_sessions() {
-            if !device_deficit() {
+            if !device_deficit() || Instant::now() >= deadline {
                 break;
             }
             sibling.reclaim_history(resource, &device_deficit).await;
@@ -1964,12 +2066,14 @@ impl Session {
         };
         match resource {
             HistoryResource::ProcessRecord => {
-                self.collect_process_history(Duration::MAX, needed).await
+                self.collect_process_history(Duration::MAX, needed, |_| true)
+                    .await
             }
             HistoryResource::Spool => {
                 self.collect_output_history(Duration::MAX, &needed).await;
                 if needed() {
-                    self.collect_process_history(Duration::MAX, needed).await;
+                    self.collect_process_history(Duration::MAX, needed, |_| true)
+                        .await;
                 }
             }
             HistoryResource::TransferRecord => {
@@ -1978,18 +2082,29 @@ impl Session {
         }
     }
 
-    async fn collect_process_history(&self, ttl: Duration, needed: impl Fn() -> bool) {
+    async fn collect_process_history(
+        &self,
+        ttl: Duration,
+        needed: impl Fn() -> bool,
+        eligible: impl Fn([(&str, &str); 3]) -> bool,
+    ) {
         if let Some(execution) = &self.execution {
-            for (kind, selector) in execution.collect(ttl, needed).await {
-                self.operations.release_selector(&kind, &selector);
-            }
+            execution
+                .collect(ttl, needed, eligible, |selectors| {
+                    for (kind, selector) in selectors {
+                        self.operations.release_selector(kind, selector);
+                    }
+                })
+                .await;
         }
     }
 
     async fn collect_output_history(&self, ttl: Duration, needed: impl Fn() -> bool) {
-        for selector in self.retention.collect(ttl, needed).await {
-            self.operations.release_selector("output", &selector);
-        }
+        self.retention
+            .collect(ttl, needed, |selector| {
+                self.operations.release_selector("output", selector);
+            })
+            .await;
     }
 
     fn subscribe_closed(&self) -> watch::Receiver<bool> {
@@ -2187,59 +2302,69 @@ impl Session {
     }
 
     #[allow(clippy::result_large_err)]
-    fn admit_record<P: Serialize>(
-        &self,
-        method: &str,
-        context: &eip::EIPCallContext,
-        params: &P,
-    ) -> Result<BeginOutcome, EIPError> {
-        let session = self.session.state();
-        if session.lifecycle != SessionState::Ready {
-            return Err(protocol_error(
-                ErrorType::NotReady,
-                "session readiness is not established",
-            ));
-        }
-        self.begin_record(method, context, params)
-    }
-
-    #[allow(clippy::result_large_err)]
-    fn admit_owned_record<'a, P: Serialize>(
+    async fn admit_owned_record<'a, P: Serialize>(
         &'a self,
         method: &str,
         context: &eip::EIPCallContext,
         params: &P,
     ) -> Result<(SessionWorkGuard<'a>, BeginOutcome), EIPError> {
+        // Pressure admission can await another Session's close. Only take a
+        // work guard once admitted, so sibling cleanup never waits on this retry.
+        let operation = self.begin_record(method, context, params).await?;
         let work = self
             .session
             .admit_work()
             .ok_or_else(|| protocol_error(ErrorType::NotReady, "session is not initialized"))?;
-        let operation = self.begin_record(method, context, params)?;
         Ok((work, operation))
     }
 
     #[allow(clippy::result_large_err)]
-    fn begin_record<P: Serialize>(
+    async fn begin_record<P: Serialize>(
         &self,
         method: &str,
         context: &eip::EIPCallContext,
         params: &P,
     ) -> Result<BeginOutcome, EIPError> {
-        let outcome = self.operations.begin(method, context, params);
+        let deadline = self
+            .operations
+            .deadline_for(context)
+            .map_err(map_ledger_error)?;
+        let attempt = |allow_device_eviction| {
+            let session = self.session.state();
+            if session.lifecycle != SessionState::Ready {
+                return Err(protocol_error(
+                    ErrorType::NotReady,
+                    "session readiness is not established",
+                ));
+            }
+            Ok(self.operations.begin_session_operation(
+                method,
+                context,
+                params,
+                allow_device_eviction,
+            ))
+        };
+        let outcome = attempt(false)?;
         if !matches!(outcome, Err(LedgerError::DeviceCapacity)) {
             return outcome.map_err(map_ledger_error);
         }
-        // The typed ledger has already ruled out replay, conflict and local exhaustion.
-        // No target ledger lock may be held while reclaiming siblings.
+        let needed = || self.device_capacity.operations.available_permits() == 0;
+        self.reclaim_expired_device_history(deadline, &needed).await;
+        if Instant::now() >= deadline {
+            return Err(map_ledger_error(LedgerError::DeadlineExpired));
+        }
+        let outcome = attempt(true)?;
+        if !matches!(outcome, Err(LedgerError::DeviceCapacity)) {
+            return outcome.map_err(map_ledger_error);
+        }
+        // Prefer releasing our own history over taking history from another Session.
         for sibling in self.sibling_sessions() {
-            if self.device_capacity.operations.available_permits() > 0 {
+            if !needed() {
                 break;
             }
             sibling.operations.reclaim_ordinary();
         }
-        self.operations
-            .begin(method, context, params)
-            .map_err(map_ledger_error)
+        attempt(true)?.map_err(map_ledger_error)
     }
 
     #[allow(clippy::result_large_err)]
@@ -3149,7 +3274,10 @@ impl EipSessionHandler for Session {
         params: EnvironmentDescribeParams,
     ) -> Result<EnvironmentDescribeResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("environment.describe", &params.context, &params)? {
+        let operation = match self
+            .begin_record("environment.describe", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3233,7 +3361,9 @@ impl EipSessionHandler for Session {
             .ok_or_else(|| protocol_error(ErrorType::NotReady, "session is not initialized"))?;
         self.prepare_start_history("file.open_reader", &params.context)
             .await?;
-        let operation = self.begin_record("file.open_reader", &params.context, &params)?;
+        let operation = self
+            .begin_record("file.open_reader", &params.context, &params)
+            .await?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -3254,7 +3384,10 @@ impl EipSessionHandler for Session {
         params: eip::FileReaderCloseParams,
     ) -> Result<eip::FileReaderCloseResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("file.close_reader", &params.context, &params)? {
+        let operation = match self
+            .begin_record("file.close_reader", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3278,7 +3411,9 @@ impl EipSessionHandler for Session {
             .ok_or_else(|| protocol_error(ErrorType::NotReady, "session is not initialized"))?;
         self.prepare_start_history("file.open_writer", &params.context)
             .await?;
-        let operation = self.begin_record("file.open_writer", &params.context, &params)?;
+        let operation = self
+            .begin_record("file.open_writer", &params.context, &params)
+            .await?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -3299,7 +3434,10 @@ impl EipSessionHandler for Session {
         params: eip::FileWriterAbortParams,
     ) -> Result<eip::FileWriterAbortResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("file.abort_writer", &params.context, &params)? {
+        let operation = match self
+            .begin_record("file.abort_writer", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3323,7 +3461,10 @@ impl EipSessionHandler for Session {
             .session
             .admit_work()
             .ok_or_else(|| protocol_error(ErrorType::NotReady, "session is not initialized"))?;
-        let operation = match self.begin_record("file.commit_writer", &params.context, &params)? {
+        let operation = match self
+            .begin_record("file.commit_writer", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3375,7 +3516,10 @@ impl EipSessionHandler for Session {
         params: eip::FileStatParams,
     ) -> Result<eip::FileStatResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("file.stat", &params.context, &params)? {
+        let operation = match self
+            .begin_record("file.stat", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3396,7 +3540,10 @@ impl EipSessionHandler for Session {
         params: eip::FileReadTextParams,
     ) -> Result<eip::FileReadTextResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("file.read_text", &params.context, &params)? {
+        let operation = match self
+            .begin_record("file.read_text", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3417,12 +3564,14 @@ impl EipSessionHandler for Session {
         params: eip::FileDiscoverDocumentsParams,
     ) -> Result<eip::FileDiscoverDocumentsResult, EIPError> {
         self.ensure_ready()?;
-        let operation =
-            match self.admit_record("file.discover_documents", &params.context, &params)? {
-                BeginOutcome::Replay(value) => return self.decode_replay(value),
-                BeginOutcome::ReplayFailure(error) => return Err(*error),
-                BeginOutcome::New(operation) => operation,
-            };
+        let operation = match self
+            .begin_record("file.discover_documents", &params.context, &params)
+            .await?
+        {
+            BeginOutcome::Replay(value) => return self.decode_replay(value),
+            BeginOutcome::ReplayFailure(error) => return Err(*error),
+            BeginOutcome::New(operation) => operation,
+        };
         let resources = self.page_resources();
         let filesystem = self.filesystem.clone();
         let call = params.clone();
@@ -3440,7 +3589,10 @@ impl EipSessionHandler for Session {
         params: eip::FileListParams,
     ) -> Result<eip::FileListResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("file.list", &params.context, &params)? {
+        let operation = match self
+            .begin_record("file.list", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3461,7 +3613,10 @@ impl EipSessionHandler for Session {
         params: eip::FileTreeParams,
     ) -> Result<eip::FileTreeResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("file.tree", &params.context, &params)? {
+        let operation = match self
+            .begin_record("file.tree", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3482,7 +3637,10 @@ impl EipSessionHandler for Session {
         params: eip::FileFindParams,
     ) -> Result<eip::FileFindResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("file.find", &params.context, &params)? {
+        let operation = match self
+            .begin_record("file.find", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3503,7 +3661,10 @@ impl EipSessionHandler for Session {
         params: eip::FileSearchParams,
     ) -> Result<eip::FileSearchResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("file.search", &params.context, &params)? {
+        let operation = match self
+            .begin_record("file.search", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3524,8 +3685,9 @@ impl EipSessionHandler for Session {
         params: eip::FileWriteTextParams,
     ) -> Result<eip::FileWriteTextResult, EIPError> {
         self.ensure_ready()?;
-        let (work, operation) =
-            self.admit_owned_record("file.write_text", &params.context, &params)?;
+        let (work, operation) = self
+            .admit_owned_record("file.write_text", &params.context, &params)
+            .await?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -3577,7 +3739,9 @@ impl EipSessionHandler for Session {
         params: eip::FileMkdirParams,
     ) -> Result<eip::FileMkdirResult, EIPError> {
         self.ensure_ready()?;
-        let (work, operation) = self.admit_owned_record("file.mkdir", &params.context, &params)?;
+        let (work, operation) = self
+            .admit_owned_record("file.mkdir", &params.context, &params)
+            .await?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -3629,8 +3793,9 @@ impl EipSessionHandler for Session {
         params: eip::FilePatchTextParams,
     ) -> Result<eip::FilePatchTextResult, EIPError> {
         self.ensure_ready()?;
-        let (work, operation) =
-            self.admit_owned_record("file.patch_text", &params.context, &params)?;
+        let (work, operation) = self
+            .admit_owned_record("file.patch_text", &params.context, &params)
+            .await?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -3682,7 +3847,9 @@ impl EipSessionHandler for Session {
         params: eip::FileCopyParams,
     ) -> Result<eip::FileCopyResult, EIPError> {
         self.ensure_ready()?;
-        let (work, operation) = self.admit_owned_record("file.copy", &params.context, &params)?;
+        let (work, operation) = self
+            .admit_owned_record("file.copy", &params.context, &params)
+            .await?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -3733,7 +3900,9 @@ impl EipSessionHandler for Session {
         params: eip::FileMoveParams,
     ) -> Result<eip::FileMoveResult, EIPError> {
         self.ensure_ready()?;
-        let (work, operation) = self.admit_owned_record("file.move", &params.context, &params)?;
+        let (work, operation) = self
+            .admit_owned_record("file.move", &params.context, &params)
+            .await?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -3784,7 +3953,9 @@ impl EipSessionHandler for Session {
         params: eip::FileRemoveParams,
     ) -> Result<eip::FileRemoveResult, EIPError> {
         self.ensure_ready()?;
-        let (work, operation) = self.admit_owned_record("file.remove", &params.context, &params)?;
+        let (work, operation) = self
+            .admit_owned_record("file.remove", &params.context, &params)
+            .await?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -3836,7 +4007,10 @@ impl EipSessionHandler for Session {
     ) -> Result<eip::OperationCancelResult, EIPError> {
         self.ensure_ready()?;
         let deadline = effective_deadline(params.context.timeout_ms, self.max_operation_duration)?;
-        let operation = match self.admit_record("operation.cancel", &params.context, &params)? {
+        let operation = match self
+            .begin_record("operation.cancel", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3883,7 +4057,10 @@ impl EipSessionHandler for Session {
         // Snapshot the target before this observation competes for ledger capacity. The
         // target may itself be reclaimable reconciliation evidence.
         let receipt = self.operations.receipt_by_operation(&params.operation_id);
-        let operation = match self.admit_record("receipt.get", &params.context, &params)? {
+        let operation = match self
+            .begin_record("receipt.get", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3900,7 +4077,10 @@ impl EipSessionHandler for Session {
         params: eip::OutputReadParams,
     ) -> Result<eip::OutputReadResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("output.read", &params.context, &params)? {
+        let operation = match self
+            .begin_record("output.read", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3924,7 +4104,10 @@ impl EipSessionHandler for Session {
         params: eip::OutputReleaseParams,
     ) -> Result<eip::OutputReleaseResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("output.release", &params.context, &params)? {
+        let operation = match self
+            .begin_record("output.release", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3959,7 +4142,10 @@ impl EipSessionHandler for Session {
         params: eip::PortInspectParams,
     ) -> Result<eip::PortInspectResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("port.inspect", &params.context, &params)? {
+        let operation = match self
+            .begin_record("port.inspect", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -3982,7 +4168,10 @@ impl EipSessionHandler for Session {
                 "port.wait requires a finite context deadline",
             )
         })?;
-        let operation = match self.admit_record("port.wait", &params.context, &params)? {
+        let operation = match self
+            .begin_record("port.wait", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -4028,7 +4217,9 @@ impl EipSessionHandler for Session {
             .await?;
         let execution = self.execution_manager()?;
         let filesystem = self.filesystem.clone();
-        let operation = self.begin_record("process.start", &params.context, &params)?;
+        let operation = self
+            .begin_record("process.start", &params.context, &params)
+            .await?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -4090,35 +4281,10 @@ impl EipSessionHandler for Session {
                     }
                 };
                 if let Some(interruption) = operations.interruption(&params.context.operation_id) {
-                    let reason = match interruption {
-                        OperationInterruption::Cancelled => {
-                            crate::supervisor::StopReason::Cancelled
-                        }
-                        OperationInterruption::TimedOut => crate::supervisor::StopReason::Timeout,
-                    };
-                    if let Err(error) = execution
-                        .interrupt_started(
-                            &started,
-                            reason,
-                            Instant::now() + Duration::from_secs(3),
-                        )
-                        .await
-                    {
-                        return Err(mutation_failure(
-                            operation,
-                            "process.start",
-                            map_started_process_error(error, &started, &execution),
-                        ));
-                    }
-                    execution.release_started(&started);
-                    let error_type = match interruption {
-                        OperationInterruption::Cancelled => ErrorType::Cancelled,
-                        OperationInterruption::TimedOut => ErrorType::Timeout,
-                    };
                     return Err(mutation_failure(
                         operation,
                         "process.start",
-                        protocol_error(error_type, "process start was interrupted"),
+                        interrupted_background_start(&execution, &started, interruption).await,
                     ));
                 }
                 let (operation, receipt) =
@@ -4150,12 +4316,14 @@ impl EipSessionHandler for Session {
         params: eip::ProcessResolveStartParams,
     ) -> Result<eip::ProcessStartResult, EIPError> {
         self.ensure_ready()?;
-        let operation =
-            match self.admit_record("process.resolve_start", &params.context, &params)? {
-                BeginOutcome::Replay(value) => return self.decode_replay(value),
-                BeginOutcome::ReplayFailure(error) => return Err(*error),
-                BeginOutcome::New(operation) => operation,
-            };
+        let operation = match self
+            .begin_record("process.resolve_start", &params.context, &params)
+            .await?
+        {
+            BeginOutcome::Replay(value) => return self.decode_replay(value),
+            BeginOutcome::ReplayFailure(error) => return Err(*error),
+            BeginOutcome::New(operation) => operation,
+        };
         let value = self
             .operations
             .resolve("process.start", &params.target_operation_id)
@@ -4185,7 +4353,10 @@ impl EipSessionHandler for Session {
         params: eip::ProcessInspectParams,
     ) -> Result<eip::ProcessInspectResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("process.inspect", &params.context, &params)? {
+        let operation = match self
+            .begin_record("process.inspect", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -4205,7 +4376,10 @@ impl EipSessionHandler for Session {
         params: eip::ProcessWaitParams,
     ) -> Result<eip::ProcessWaitResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("process.wait", &params.context, &params)? {
+        let operation = match self
+            .begin_record("process.wait", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -4227,7 +4401,7 @@ impl EipSessionHandler for Session {
     ) -> Result<eip::ProcessWriteStdinResult, EIPError> {
         const METHOD: &str = "process.write_stdin";
         self.ensure_ready()?;
-        let operation = match self.admit_record(METHOD, &params.context, &params)? {
+        let operation = match self.begin_record(METHOD, &params.context, &params).await? {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -4279,7 +4453,7 @@ impl EipSessionHandler for Session {
     ) -> Result<eip::ProcessCloseStdinResult, EIPError> {
         const METHOD: &str = "process.close_stdin";
         self.ensure_ready()?;
-        let operation = match self.admit_record(METHOD, &params.context, &params)? {
+        let operation = match self.begin_record(METHOD, &params.context, &params).await? {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -4322,7 +4496,7 @@ impl EipSessionHandler for Session {
     ) -> Result<eip::ProcessSignalResult, EIPError> {
         const METHOD: &str = "process.signal";
         self.ensure_ready()?;
-        let operation = match self.admit_record(METHOD, &params.context, &params)? {
+        let operation = match self.begin_record(METHOD, &params.context, &params).await? {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -4369,7 +4543,7 @@ impl EipSessionHandler for Session {
     ) -> Result<eip::ProcessKillResult, EIPError> {
         const METHOD: &str = "process.kill";
         self.ensure_ready()?;
-        let operation = match self.admit_record(METHOD, &params.context, &params)? {
+        let operation = match self.begin_record(METHOD, &params.context, &params).await? {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -4421,7 +4595,10 @@ impl EipSessionHandler for Session {
         params: eip::ProcessReleaseParams,
     ) -> Result<eip::ProcessReleaseResult, EIPError> {
         self.ensure_ready()?;
-        let operation = match self.admit_record("process.release", &params.context, &params)? {
+        let operation = match self
+            .begin_record("process.release", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -4458,7 +4635,10 @@ impl EipSessionHandler for Session {
         self.ensure_ready()?;
         self.prepare_start_history("shell.exec", &params.context)
             .await?;
-        let operation = match self.admit_record("shell.exec", &params.context, &params)? {
+        let operation = match self
+            .begin_record("shell.exec", &params.context, &params)
+            .await?
+        {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
@@ -4907,6 +5087,19 @@ fn map_process_error(error: ProcessError) -> EIPError {
     let mut mapped = protocol_error(error_type, message);
     mapped.data.retry_hint = retry_hint;
     mapped
+}
+
+async fn interrupted_background_start(
+    execution: &ExecutionManager,
+    started: &crate::process::StartedProcess,
+    interruption: OperationInterruption,
+) -> EIPError {
+    let error = match interruption {
+        OperationInterruption::Cancelled => ProcessError::Cancelled,
+        OperationInterruption::TimedOut => ProcessError::Timeout,
+    };
+    let failure = execution.finish_interrupted_start(started, error).await;
+    map_initial_stdin_failure(failure.error, started, execution, true)
 }
 
 fn map_initial_stdin_failure(
@@ -6117,6 +6310,7 @@ mod tests {
                 &target_params.context,
                 &target_params,
             )
+            .await
             .expect("target admission succeeds");
         let BeginOutcome::New(target) = target else {
             panic!("new target operation expected");
@@ -6212,6 +6406,29 @@ mod tests {
         .expect("transport teardown stays bounded");
         assert!(!closed);
         drop(stalled);
+    }
+
+    #[tokio::test]
+    async fn abandoned_session_construction_keeps_its_reserved_slot() {
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let slot = slots.clone().try_acquire_owned().unwrap();
+        let (started, wait_for_start) = tokio::sync::oneshot::channel();
+        let (finish, continue_build) = std::sync::mpsc::channel();
+        let waiter = super::spawn_session_construction(slot, move || {
+            started.send(()).unwrap();
+            continue_build.recv().unwrap();
+            Ok::<_, ()>(())
+        });
+        wait_for_start.await.unwrap();
+        drop(waiter);
+        assert!(slots.clone().try_acquire_owned().is_err());
+        finish.send(()).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), slots.acquire())
+                .await
+                .unwrap()
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -6399,6 +6616,86 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(fixture.device.retention_quota.usage().0, 2);
+        assert!(fixture.device.drain(Duration::from_secs(1)).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_admission_reclaims_expired_device_spool_before_healthy_history() {
+        let tree = TempTree::new();
+        let mut config = Config::for_test("env-test");
+        config.runtime =
+            Some(crate::runtime::RuntimeState::prepare(&tree.child("runtime")).unwrap());
+        config.command = Some(
+            serde_json::from_value(json!({
+                "full_control": false, "base_environment": {},
+                "trusted_executable_roots": ["/bin", "/usr/bin"], "shell_profiles": [],
+                "max_arguments": 16, "max_argument_bytes": 4096,
+                "max_environment_entries": 16, "max_environment_bytes": 4096
+            }))
+            .unwrap(),
+        );
+        config.limits.max_output_preview_bytes = 4;
+        config.limits.max_output_bytes_per_stream = 4;
+        config.limits.max_spool_bytes = 16;
+        config.limits.max_device_spool_bytes = 16;
+        let fixture = Fixture::new(&config, 8);
+        initialize(&fixture).await;
+        let opened = fixture
+            .call("session.open", fixture.open_params(json!([])))
+            .await;
+        let expired_id = opened["result"]["descriptor"]["session_id"]
+            .as_str()
+            .unwrap();
+        let expired = fixture.device.lookup(expired_id).unwrap();
+        let slow = fixture
+            .call("session.open", fixture.open_params(json!([])))
+            .await;
+        let slow = fixture
+            .device
+            .lookup(slow["result"]["descriptor"]["session_id"].as_str().unwrap())
+            .unwrap();
+        let slow_cleanup = slow.cleanup.lock().await;
+        let (a, b) = expired.retention.create_live_pair().await.unwrap();
+        a.append(b"1234").await;
+        b.append(b"5678").await;
+        a.complete().await;
+        b.complete().await;
+        let (kept, empty) = fixture.retention.create_live_pair().await.unwrap();
+        kept.append(b"ok").await;
+        kept.complete().await;
+        empty.complete().await;
+        kept.detach();
+        empty.detach();
+        assert_eq!(fixture.retention.pair_deficit(), (false, true));
+        let expired_at = super::Instant::now() - config.session_idle_timeout;
+        expired.session.state().last_activity = expired_at;
+        slow.session.state().last_activity = expired_at;
+        let ran = tokio::time::timeout(Duration::from_secs(2), fixture.call("shell.exec", json!({
+            "context": {"operation_id": "pressure-shell"},
+            "request": {"command": {"kind": "argv", "executable_spec": {"kind": "name", "name": "sh"}, "arguments": ["-c", "exit 0"]}},
+        }))).await.expect("available capacity must not wait for unrelated cleanup");
+        drop(slow_cleanup);
+        // The test binary cannot handshake as the native supervisor. A receipt
+        // establishes dispatch admission, independent of that native failure.
+        assert!(
+            fixture
+                .operations
+                .receipt_by_operation("pressure-shell")
+                .is_some(),
+            "{ran}"
+        );
+        assert!(fixture.device.lookup(expired_id).is_err());
+        let output = fixture
+            .call(
+                "output.read",
+                json!({
+                    "context": {"operation_id": "read-kept"}, "reference": kept.reference(),
+                    "start_offset": 0, "max_bytes": 2,
+                }),
+            )
+            .await;
+        assert_eq!(output["result"]["data"]["data"], "b2s", "{output}");
         assert!(fixture.device.drain(Duration::from_secs(1)).await);
     }
 
@@ -6972,6 +7269,49 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn interruption_after_initial_ack_preserves_background_evidence() {
+        let tree = TempTree::new();
+        let mut config = Config::for_test("env-test");
+        config.runtime =
+            Some(crate::runtime::RuntimeState::prepare(&tree.child("runtime")).unwrap());
+        config.command = Some(
+            serde_json::from_value(json!({
+                "full_control": false, "base_environment": {},
+                "trusted_executable_roots": ["/bin", "/usr/bin"], "shell_profiles": [],
+                "max_arguments": 16, "max_argument_bytes": 4096,
+                "max_environment_entries": 16, "max_environment_bytes": 4096
+            }))
+            .unwrap(),
+        );
+        let fixture = Fixture::new(&config, 8);
+        initialize(&fixture).await;
+        let execution = fixture.execution.as_ref().unwrap();
+        let started = execution.test_completed_start(7, b"kept").await;
+        let error = super::interrupted_background_start(
+            execution,
+            &started,
+            super::OperationInterruption::Cancelled,
+        )
+        .await;
+        assert_eq!(error.data.error_type, crate::eip::ErrorType::Cancelled);
+        assert_eq!(error.data.accepted_stdin_bytes, Some(7));
+        let process = error
+            .data
+            .process
+            .expect("confirmed process evidence survives cancellation");
+        assert_eq!(
+            execution.inspect(&process.handle).unwrap().handle,
+            process.handle
+        );
+        let output = fixture.call("output.read", json!({
+            "context": {"operation_id": "read-after-ack"}, "reference": process.output.stdout.reference,
+            "start_offset": 0, "max_bytes": 4,
+        })).await;
+        assert_eq!(output["result"]["data"]["data"], "a2VwdA", "{output}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn abandoned_process_start_waiter_retains_terminal_evidence() {
         use std::{future::Future, task::Poll};
         for draining in [false, true] {
@@ -7034,6 +7374,7 @@ mod tests {
             assert!(matches!(
                 daemon
                     .begin_record("process.start", &params.context, &params)
+                    .await
                     .unwrap(),
                 BeginOutcome::ReplayFailure(_)
             ));
@@ -7059,6 +7400,7 @@ mod tests {
         };
         let operation = match daemon
             .begin_record("file.write_text", &params.context, &params)
+            .await
             .expect("operation is admitted")
         {
             BeginOutcome::New(operation) => operation,
@@ -7145,6 +7487,7 @@ mod tests {
         let retry = params;
         let replay = daemon
             .begin_record("file.write_text", &retry.context, &retry)
+            .await
             .expect("same operation identity replays");
         let BeginOutcome::Replay(result) = replay else {
             panic!("completed result replay expected");
@@ -7172,6 +7515,7 @@ mod tests {
         };
         let operation = match daemon
             .begin_record("file.write_text", &params.context, &params)
+            .await
             .expect("operation is admitted")
         {
             BeginOutcome::New(operation) => operation,

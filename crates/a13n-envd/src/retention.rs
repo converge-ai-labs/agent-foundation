@@ -516,7 +516,12 @@ impl RetentionStore {
     }
 
     /// The Session history gate excludes admitted reads and response handoffs.
-    pub(crate) async fn collect(&self, ttl: Duration, needed: impl Fn() -> bool) -> Vec<String> {
+    pub(crate) async fn collect(
+        &self,
+        ttl: Duration,
+        needed: impl Fn() -> bool,
+        mut release_pin: impl FnMut(&str),
+    ) {
         let mut candidates: Vec<_> = self
             .objects()
             .values()
@@ -527,16 +532,14 @@ impl RetentionStore {
             })
             .collect();
         candidates.sort_by_key(|(access, _)| *access);
-        let mut released = Vec::new();
         for (access, reference) in candidates {
             if access.elapsed() < ttl && !needed() {
                 break;
             }
             if self.release_reference(&reference).await.is_ok() {
-                released.push(reference.0);
+                release_pin(&reference.0);
             }
         }
-        released
     }
 
     pub(crate) async fn close(&self) -> bool {
@@ -947,10 +950,15 @@ mod tests {
         assert!(!store.close().await);
         fs::remove_dir(&stdout.object.path).unwrap();
         fs::rename(displaced, &stdout.object.path).unwrap();
-        assert_eq!(
-            store.collect(Duration::ZERO, || false).await,
-            vec![stdout.reference().0.clone()]
-        );
+        let mut collected = Vec::new();
+        store
+            .collect(
+                Duration::ZERO,
+                || false,
+                |selector| collected.push(selector.to_owned()),
+            )
+            .await;
+        assert_eq!(collected, [stdout.reference().0.clone()]);
         assert_eq!(store.quota(), (0, 0));
         store.abort_pair([&stdout, &stderr]).await;
         assert_eq!(store.quota(), (0, 0));
@@ -1064,16 +1072,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(read.next_offset, 8);
-        assert_eq!(
-            store.collect(ttl, || false).await,
-            [stderr.reference().0.clone()]
-        );
+        let mut collected = Vec::new();
+        store
+            .collect(
+                ttl,
+                || false,
+                |selector| collected.push(selector.to_owned()),
+            )
+            .await;
+        assert_eq!(collected, [stderr.reference().0.clone()]);
 
+        collected.clear();
         stdout.object.state.lock().unwrap().last_access = stale;
-        assert_eq!(
-            store.collect(ttl, || false).await,
-            [stdout.reference().0.clone()]
-        );
+        store
+            .collect(
+                ttl,
+                || false,
+                |selector| collected.push(selector.to_owned()),
+            )
+            .await;
+        assert_eq!(collected, [stdout.reference().0.clone()]);
         cleanup(parent, config, store);
     }
 

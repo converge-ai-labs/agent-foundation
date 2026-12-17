@@ -204,7 +204,11 @@ def test_real_daemon_authenticates_transfers_and_reconnects(tmp_path: Path, tls:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="uses POSIX subprocess pipes and shutdown")
-def test_disconnect_abandons_wait_but_preserves_owned_stdin_evidence(tmp_path: Path) -> None:
+@pytest.mark.parametrize("isolated", [False, True], ids=["local", "isolated-worker"])
+def test_disconnect_abandons_wait_but_preserves_owned_stdin_evidence(tmp_path: Path, isolated: bool) -> None:
+    if isolated and sys.platform != "linux":
+        pytest.skip("requires the Linux no-new-privileges worker")
+
     async def scenario() -> None:
         server, accepted, endpoint = await open_listener(tls=False, authorize=lambda _connection, _request: None)
         runtime, workspace, credential, config = prepare_config(tmp_path)
@@ -214,6 +218,7 @@ def test_disconnect_abandons_wait_but_preserves_owned_stdin_evidence(tmp_path: P
                 {
                     "default_working_directory": str(workspace),
                     "trusted_executable_roots": [str(python.parent)],
+                    **({"execution": {"allow_sudo": False}} if isolated else {}),
                     "limits": {"max_concurrent_operations": 4, "max_operation_records": 4},
                 }
             )
