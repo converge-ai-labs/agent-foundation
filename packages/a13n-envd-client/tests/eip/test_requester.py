@@ -13,6 +13,7 @@ from a13n_envd_client import (
     EIPSessionStateError,
     EIPTransferError,
     EIPTransportClosedError,
+    EIPTransportError,
     EIPTransportFrame,
     RequestCoordinator,
 )
@@ -976,13 +977,26 @@ def test_reattachment_protocol_failure_detaches_only_exact_owner(failure: str):
 
 
 @pytest.mark.parametrize("reply_first", [False, True])
-def test_cancelled_session_attach_releases_late_reply_without_touching_sibling(reply_first: bool):
+@pytest.mark.parametrize("send_error", [False, True])
+def test_cancelled_session_attach_detaches_exact_owner_without_touching_sibling(reply_first: bool, send_error: bool):
     async def scenario():
         transport = FakeTransport()
         device = await initialized(transport)
         sibling = await opened(device, transport, "ses-sibling")
         task = asyncio.create_task(device.attach_session(descriptor()))
         attach = await transport.request()
+        if send_error:
+            send = transport.send
+
+            async def detach_send(frame: EIPTransportFrame) -> None:
+                await send(frame)
+                if (
+                    isinstance(frame, ControlFrame)
+                    and decode_model(frame.payload, JsonRpcRequest).method == "session.detach"
+                ):
+                    raise EIPTransportError("detach may have been sent")
+
+            transport.send = detach_send
         result = {"descriptor": descriptor().model_copy(update={"owner_epoch": 2}).model_dump(mode="json")}
         if reply_first:
             device._requester._handle_control(
@@ -995,13 +1009,37 @@ def test_cancelled_session_attach_releases_late_reply_without_touching_sibling(r
             await task
         if not reply_first:
             transport.reply(attach, result)
-        await device._requester.wait_session_released("ses-a", owner_epoch=3, timeout=1)
+        detach = await transport.request()
+        assert (detach.method, detach.eip_session, detach.eip_owner_epoch) == ("session.detach", "ses-a", 2)
+        assert detach.eip_max_response_bytes == device.effective_limits.max_response_bytes
         alive = asyncio.create_task(sibling.readiness())
         probe = await transport.request()
         assert (probe.method, probe.eip_session) == ("environment.readiness", "ses-sibling")
         transport.reply(probe, readiness("ses-sibling"))
-        assert (await alive).ready and not device.is_closed and transport.sent.empty()
+        assert (await alive).ready and detach.id in device._requester._pending
+        transport.reply(detach, {"detached": True})
+        await device._requester.wait_session_released("ses-a", owner_epoch=3, timeout=1)
+        assert not device.is_closed and not transport.closed and transport.sent.empty()
         await closed(sibling, transport)
+        await device.close()
+
+    asyncio.run(scenario())
+
+
+def test_abandoned_attach_does_not_detach_an_unconfirmed_epoch():
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        task = asyncio.create_task(device.attach_session(descriptor()))
+        attach = await transport.request()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        transport.reply(
+            attach, {"descriptor": descriptor().model_copy(update={"owner_epoch": 3}).model_dump(mode="json")}
+        )
+        await device._requester.wait_session_released("ses-a", owner_epoch=3, timeout=1)
+        assert not device.is_closed and transport.sent.empty()
         await device.close()
 
     asyncio.run(scenario())
