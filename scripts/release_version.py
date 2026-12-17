@@ -71,6 +71,7 @@ RELEASE_VERSION_PATTERN = re.compile(
 )
 _VERSION_LINE_PATTERN = re.compile(r'^(\s*version\s*=\s*")[^"]*(".*?)(\r?\n)?$')
 _DEPENDENCY_LINE_PATTERN = re.compile(r'^(?P<prefix>\s*")(?P<requirement>[^"]+)(?P<suffix>".*?)(?P<newline>\r?\n)?$')
+_PYDANTIC_AI_MINOR_LINE = re.compile(r"pydantic-ai(?:-slim)?(?:\[[^\]]+\])?\s*==\s*(\d+\.\d+)\.\*\s*")
 
 
 class ReleaseVersionError(ValueError):
@@ -297,38 +298,59 @@ def _resolve_diff_revisions(root: Path, *, event_name: str, before_push: str) ->
     return None
 
 
+def _pydantic_ai_minor_lines(root: Path, revision: str, manifest: Path) -> frozenset[str]:
+    label = f"{revision}:{manifest.as_posix()}"
+    try:
+        document = tomllib.loads(_git(root, "show", label))
+    except tomllib.TOMLDecodeError as error:
+        raise ReleaseVersionError(f"Cannot read TOML from {label}: {error}") from error
+    project = _mapping(document.get("project"), f"project in {label}")
+    dependencies = project.get("dependencies", [])
+    if not isinstance(dependencies, list):
+        raise ReleaseVersionError(f"Invalid project.dependencies in {label}")
+    return frozenset(
+        match[1]
+        for dependency in dependencies
+        if isinstance(dependency, str) and (match := _PYDANTIC_AI_MINOR_LINE.fullmatch(dependency))
+    )
+
+
 def changed_harness_pin_consumers(
     root: Path,
     *,
     event_name: str = "",
     before_push: str = "",
 ) -> tuple[str, ...]:
-    """Return consumers whose package manifest or Harness-group pins changed."""
+    """Select consumers to test against their published Harness-group pins."""
     revisions = _resolve_diff_revisions(root, event_name=event_name, before_push=before_push)
     if revisions is None:
         return ()
     base, head = revisions
     manifests = {consumer: _RELEASE_DEPENDENCY_MANIFESTS[consumer].as_posix() for consumer in HARNESS_PIN_CONSUMERS}
     pins_file = RELEASE_DEPENDENCIES_FILE.as_posix()
-    changed = set(
-        _git(root, "diff", "--name-only", "--no-renames", base, head, "--", pins_file, *manifests.values()).splitlines()
-    )
+    paths = (pins_file, *manifests.values(), *(path.as_posix() for path in HARNESS_MANIFESTS))
+    changed = set(_git(root, "diff", "--name-only", "--no-renames", base, head, "--", *paths).splitlines())
+    manifest_consumers = {consumer for consumer, manifest in manifests.items() if manifest in changed}
+    # The workspace exercises the new shared SDK line. Unchanged published pins can resolve it only after
+    # Harness ships on that line; advancing a consumer pin always exercises the published packages.
+    if manifest_consumers and any(
+        path.as_posix() in changed
+        and _git_file_exists(root, base, path)
+        and _git_file_exists(root, head, path)
+        and _pydantic_ai_minor_lines(root, base, path) != _pydantic_ai_minor_lines(root, head, path)
+        for path in HARNESS_MANIFESTS
+    ):
+        manifest_consumers.clear()
     if pins_file not in changed:
-        return tuple(consumer for consumer in HARNESS_PIN_CONSUMERS if manifests[consumer] in changed)
-    after = parse_release_dependencies(
-        _git(root, "show", f"{head}:{RELEASE_DEPENDENCIES_FILE.as_posix()}"),
-        label=f"{head}:{RELEASE_DEPENDENCIES_FILE}",
-    )
+        return tuple(consumer for consumer in HARNESS_PIN_CONSUMERS if consumer in manifest_consumers)
+    after = parse_release_dependencies(_git(root, "show", f"{head}:{pins_file}"), label=f"{head}:{pins_file}")
     if not _git_file_exists(root, base, RELEASE_DEPENDENCIES_FILE):
         return HARNESS_PIN_CONSUMERS
-    before = parse_release_dependencies(
-        _git(root, "show", f"{base}:{RELEASE_DEPENDENCIES_FILE.as_posix()}"),
-        label=f"{base}:{RELEASE_DEPENDENCIES_FILE}",
-    )
+    before = parse_release_dependencies(_git(root, "show", f"{base}:{pins_file}"), label=f"{base}:{pins_file}")
     return tuple(
         consumer
         for consumer in HARNESS_PIN_CONSUMERS
-        if manifests[consumer] in changed
+        if consumer in manifest_consumers
         or any(before[consumer][package] != after[consumer][package] for package in HARNESS_PACKAGES)
     )
 
