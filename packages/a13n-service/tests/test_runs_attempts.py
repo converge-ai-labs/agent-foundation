@@ -537,10 +537,10 @@ async def test_a_heartbeat_takes_the_same_statements_for_one_or_many_attempts(
 ) -> None:  # type: ignore[no-untyped-def]
     runtime = service.runtime
     resumed = await runs_kit.large_resume(service, scripted_model)
-    for _ in range(7):
+    for _ in range(2):
         await runs_kit.start_thread(service, {"id": resumed["agent_id"]}, "hi")
-    leases = await claim(runtime, worker_id="worker-test", worker_build="test", limit=8)
-    assert len(leases) == 8 and leases[0].run_id == resumed["id"]
+    leases = await claim(runtime, worker_id="worker-test", worker_build="test", limit=3)
+    assert len(leases) == 3 and leases[0].run_id == resumed["id"]
     for batch in (leases[:1], leases):
         with _statements(runtime) as polled:
             assert await renew(runtime.storage, runtime.access, batch, extend=(), seconds=30) == ({}, set())

@@ -58,7 +58,7 @@ else:
     assert result.returncode == 0, result.stderr
 
 
-def test_update_entrypoint_never_loads_runtime_or_terminal_renderer() -> None:
+def test_cli_entrypoints_defer_unneeded_imports_at_every_stage() -> None:
     script = """
 import sys
 from pathlib import Path
@@ -70,45 +70,19 @@ for arguments in (['update'], ['update', '--help']):
     main(arguments)
     for prefix in ('a13n_harness', 'pydantic', 'sqlalchemy', 'prompt_toolkit', 'httpx2', 'a13n_harness_ui.app'):
         assert not any(name == prefix or name.startswith(prefix + '.') for name in sys.modules), (arguments, prefix)
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=_ENTRYPOINT_TIMEOUT_SECONDS,
-    )
-    assert result.returncode == 0, result.stderr
 
 
-def test_startup_view_imports_without_loading_execution_dependencies() -> None:
-    script = """
 import importlib
-import sys
 for module in ('skill_input', 'interactive.startup', 'interactive.onboarding', 'interactive.updates'):
     importlib.import_module(f'a13n_harness_ui.{module}')
     loaded = {'a13n_harness', 'pydantic_ai', 'a13n_harness_ui.app', 'a13n_harness_ui.storage'} & sys.modules.keys()
     assert not loaded, (module, loaded)
+
+importlib.import_module('a13n_harness_ui.interactive.runtime')
+assert not {'openai', 'pydantic_ai.models.openai'} & sys.modules.keys()
 """
     result = subprocess.run(
         [sys.executable, "-c", script],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=_ENTRYPOINT_TIMEOUT_SECONDS,
-    )
-    assert result.returncode == 0, result.stderr
-
-
-def test_runtime_import_defers_unused_provider_sdks() -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; "
-            "import a13n_harness_ui.interactive.runtime; "
-            "assert not {'openai', 'pydantic_ai.models.openai'} & sys.modules.keys()",
-        ],
         check=False,
         capture_output=True,
         text=True,

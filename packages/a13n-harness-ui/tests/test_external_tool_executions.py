@@ -491,8 +491,7 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch):
                 assert journal.read_text().count("Private answer") == attempts
 
 
-@pytest.mark.parametrize("action", ["clear", "rewind"])
-async def test_context_changes_supersede_open_and_undelivered_requests(tmp_path, monkeypatch, action):
+async def test_context_changes_supersede_open_and_undelivered_requests(tmp_path, monkeypatch):
     async def stream(messages, info):
         yield "Done."
 
@@ -500,30 +499,31 @@ async def test_context_changes_supersede_open_and_undelivered_requests(tmp_path,
     async with open_harness_ui_app(
         settings(tmp_path), configuration_path=_write_configuration(tmp_path), instrumentation=None
     ) as app:
-        chat = await app.create_thread()
-        thread_id = chat.thread_id
-        receipt = await app.submit_thread(thread_id=thread_id, prompt="Initial prompt")
-        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         app._tool_executions.deliver = None
-        pending = await admit(app, thread_id)
-        answered = await admit(app, thread_id, "answered")
-        await answer(app, thread_id, answered.execution_id)
-        fork = await app.fork_thread(thread_id)
-        assert await app.tool_executions(fork.thread_id, kind="external") == ()
-        if action == "clear":
-            detail = await app.get_thread(thread_id)
-            await app.clear_thread_context(thread_id=thread_id, expected_continuation_id=detail.continuation_id)
-        else:
-            await app.edit_thread_message(
-                thread_id=thread_id,
-                selection=await selection_for(app, thread_id, 0),
-                prompt=ComposerInput(("Replacement",)),
-            )
-        assert await app.tool_executions(thread_id, active=True, kind="external") == ()
-        assert await app._store.tool_executions.pending(thread_id) == ()
-        for item in (pending, answered):
-            with pytest.raises(ThreadError, match="superseded"):
-                await answer(app, thread_id, item.execution_id)
+        for action in ("clear", "rewind"):
+            chat = await app.create_thread()
+            thread_id = chat.thread_id
+            receipt = await app.submit_thread(thread_id=thread_id, prompt="Initial prompt")
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            pending = await admit(app, thread_id)
+            answered = await admit(app, thread_id, "answered")
+            await answer(app, thread_id, answered.execution_id)
+            if action == "clear":
+                fork = await app.fork_thread(thread_id)
+                assert await app.tool_executions(fork.thread_id, kind="external") == ()
+                detail = await app.get_thread(thread_id)
+                await app.clear_thread_context(thread_id=thread_id, expected_continuation_id=detail.continuation_id)
+            else:
+                await app.edit_thread_message(
+                    thread_id=thread_id,
+                    selection=await selection_for(app, thread_id, 0),
+                    prompt=ComposerInput(("Replacement",)),
+                )
+            assert await app.tool_executions(thread_id, active=True, kind="external") == ()
+            assert await app._store.tool_executions.pending(thread_id) == ()
+            for item in (pending, answered):
+                with pytest.raises(ThreadError, match="superseded"):
+                    await answer(app, thread_id, item.execution_id)
 
 
 async def test_native_question_mode_and_shared_transcript(tmp_path, monkeypatch):

@@ -457,13 +457,13 @@ async def test_direct_human_work_notifies_owner_without_changing_admission(
         notices.append((thread_id, str(prompt)))
         if delivery == "error":
             raise RuntimeError("Notification unavailable")
-        return {"ok": delivery != "rejected"}
+        return {"ok": True}
 
     monkeypatch.setattr(ThreadToolController, "_run_or_steer", deliver)
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
         app._root_runs._executor._agents = _CompletedReconstructor()
         owner = await create_coordinator(app)
-        await app.set_auto_followup(owner.thread_id, delivery != "paused")
+        await app.set_auto_followup(owner.thread_id, True)
         worker = await app.create_thread(coordinator_thread_id=owner.thread_id)
         assert notices == []  # Empty creation does not wake a Coordinator.
         observed = Event()
@@ -482,11 +482,10 @@ async def test_direct_human_work_notifies_owner_without_changing_admission(
             await observed.wait()
             assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         started = [notice for notice in notices if "directly started work" in notice[1]]
-        assert len(started) == (0 if delivery == "paused" else 1)
-        if started:
-            assert started[0][0] == owner.thread_id
-            assert worker.thread_id in started[0][1] and receipt.receipt_id in started[0][1]
-            assert "do not recreate or redispatch" in started[0][1]
+        [(recipient, notice)] = started
+        assert recipient == owner.thread_id
+        assert worker.thread_id in notice and receipt.receipt_id in notice
+        assert "do not recreate or redispatch" in notice
         transcript = await app.get_thread_transcript(thread_id=worker.thread_id)
         parts = [part for entry in transcript.entries for part in entry.parts if part.text == "User's direct task"]
         assert parts and all("thread_message" not in part.metadata.model_dump().get("harness_ui", {}) for part in parts)

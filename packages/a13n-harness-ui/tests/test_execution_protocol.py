@@ -26,16 +26,10 @@ from .test_configuration_protocol import HEADERS, settled
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
-@pytest.mark.parametrize(
-    "child_output",
-    [
-        "Long finding.\n\n" * 6000 + "Final retained paragraph.",
-    ],
-    ids=["paginated-output"],
-)
 async def test_child_question_competing_response_history_and_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_output: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    child_output = "Long finding.\n\n" * 6000 + "Final retained paragraph."
     root = _write_configuration(tmp_path, allow_agent_creation=True)
     config = yaml.safe_load(root.read_text())
     config["inbox"] = {"auto_mark_read": False}
@@ -193,10 +187,9 @@ async def test_child_question_competing_response_history_and_restart(
             with pytest.raises(HarnessUiError) as unavailable:
                 await app.child_review(parent_thread_id=thread_id, execution_id="execution-missing")
             assert unavailable.value.code == "subagent_execution_unavailable"
-            child_review = await app.child_review(parent_thread_id=thread_id, execution_id=child["execution_id"])
-            if len(child_output) <= 32 * 1024:
-                assert child_review.summary == child_output
-                assert child_review.truncated is False
+            review = await app.child_review(parent_thread_id=thread_id, execution_id=child["execution_id"])
+            assert review.lifecycle == "closed"
+            assert child_output.endswith(review.summary) and 0 < len(review.summary) < len(child_output)
             output_page = await api.get(prefix + f"/children/{child['execution_id']}/saved-output", params={"limit": 1})
             assert output_page.status_code == 200, output_page.text
             output = output_page.json()["outputs"][0]
@@ -229,9 +222,7 @@ async def test_child_question_competing_response_history_and_restart(
                 "execution_id"
             ]
             restored_review = await app.child_review(parent_thread_id=thread_id, execution_id=child["execution_id"])
-            if len(child_output) <= 32 * 1024:
-                assert restored_review.summary == child_output
-                assert restored_review.truncated is False
+            assert restored_review.lifecycle == review.lifecycle and restored_review.summary == review.summary
             assert (await api.get(prefix + "/decisions")).json() is None
 
 

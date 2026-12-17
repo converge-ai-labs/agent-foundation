@@ -842,44 +842,26 @@ it("keeps a shared pagination failure across the polling interval and retries on
   }
 });
 
-it.each([
-  [null, "Review the draft", "Review the draft"],
-  [null, "", "Untitled thread"],
-  ["Untitled conversation", "Review the draft", "Untitled conversation"],
-])(
-  "resolves a focused Thread title (%s, %s)",
-  async (title, excerpt, expected) => {
-    leadTitle = title;
-    leadExcerpt = excerpt;
-    accessTitle = "Stale grant title";
-    document.title = "Previous page";
-    const view = render(<BrowserApp />);
-    await screen.findByRole("heading", { level: 1, name: expected });
-    expect(document.title).toBe(`${expected} - Harness UI`);
-    view.unmount();
-    expect(document.title).toBe("Previous page");
-  },
-);
-
 it("converges a running Thread's renamed and cleared titles through access polling and restores the title on denial", async () => {
   vi.useFakeTimers();
   leadActivity = "running";
   leadExcerpt = "Saved opening prompt";
+  accessTitle = "Stale grant title";
   document.title = "Previous page";
   render(<BrowserApp />);
   const advance = async (ms: number) =>
     act(async () => {
       await vi.advanceTimersByTimeAsync(ms);
     });
-  await advance(200);
-  expect(
+  await vi.waitFor(() =>
     screen.getByRole("heading", { level: 1, name: "Design together" }),
-  ).toBeTruthy();
-  leadTitle = "Renamed live Thread";
+  );
+  accessTitle = undefined;
+  leadTitle = "Untitled conversation";
   leadVersion++;
   await advance(5_100);
   expect(
-    screen.getByRole("heading", { level: 1, name: "Renamed live Thread" }),
+    screen.getByRole("heading", { level: 1, name: "Untitled conversation" }),
   ).toBeTruthy();
   leadTitle = null;
   leadVersion++;
@@ -888,6 +870,13 @@ it("converges a running Thread's renamed and cleared titles through access polli
     screen.getByRole("heading", { level: 1, name: "Saved opening prompt" }),
   ).toBeTruthy();
   expect(document.title).toBe("Saved opening prompt - Harness UI");
+  leadExcerpt = "";
+  leadVersion++;
+  await advance(5_100);
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Untitled thread" }),
+  ).toBeTruthy();
+  expect(document.title).toBe("Untitled thread - Harness UI");
   accessStatus = 410;
   await advance(5_100);
   expect(

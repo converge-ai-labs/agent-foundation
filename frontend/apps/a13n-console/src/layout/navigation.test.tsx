@@ -584,30 +584,27 @@ function sampleApp(
   };
 }
 
-it.each([
-  ["zh-CN", "en"],
-  [undefined, "zh-CN"],
-])(
-  "uses the effective locale (%s ?? %s) for App navigation and the page title",
-  (resolved, language) => {
-    access.resolvedLanguage = resolved;
-    access.language = language;
-    access.apps = [
-      sampleApp({
-        bridge: 1,
-        navigation: { label: { en: "Reports", "zh-CN": "报告" } },
-        pages: [
-          {
-            id: "one",
-            label: { en: "Overview", "zh-CN": "概览" },
-            component: () => null,
-          },
-          { id: "two", label: "Details", component: () => null },
-        ],
-      }),
-    ];
-    render(
-      <QueryClientProvider client={new QueryClient()}>
+it("uses the resolved App locale before falling back to the configured language", () => {
+  access.resolvedLanguage = "en";
+  access.language = "zh-CN";
+  access.apps = [
+    sampleApp({
+      bridge: 1,
+      navigation: { label: { en: "Reports", "zh-CN": "报告" } },
+      pages: [
+        {
+          id: "one",
+          label: { en: "Overview", "zh-CN": "概览" },
+          component: () => null,
+        },
+        { id: "two", label: "Details", component: () => null },
+      ],
+    }),
+  ];
+  const client = new QueryClient();
+  const content = () => (
+    <AppearanceProvider>
+      <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={["/workspace/ws_design/apps/sample/one"]}>
           <Routes>
             <Route path="/workspace/:workspaceId" element={<Shell />}>
@@ -615,13 +612,20 @@ it.each([
             </Route>
           </Routes>
         </MemoryRouter>
-      </QueryClientProvider>,
-    );
-    expect(screen.getByRole("button", { name: "报告" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "概览" })).toBeTruthy();
-    expect(document.title).toBe("概览");
-  },
-);
+      </QueryClientProvider>
+    </AppearanceProvider>
+  );
+  const { rerender } = renderUI(content());
+  expect(screen.getByRole("button", { name: "Reports" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Overview" })).toBeTruthy();
+  expect(document.title).toBe("Overview");
+
+  access.resolvedLanguage = undefined;
+  rerender(content());
+  expect(screen.getByRole("button", { name: "报告" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "概览" })).toBeTruthy();
+  expect(document.title).toBe("概览");
+});
 
 it("shows a page skeleton while a deep App route suspends", () => {
   const Pending = lazy(() => new Promise(() => {}));
@@ -647,75 +651,91 @@ it("shows a page skeleton while a deep App route suspends", () => {
   ).toBe("page");
 });
 
-it.each([
-  ["robot", RobotIcon],
-  [undefined, PuzzlePieceIcon],
-] as const)(
-  "uses the %s App settings icon and keeps contributed text out of the host catalog",
-  async (icon, ExpectedIcon) => {
-    access.resolvedLanguage = "zh-CN";
-    access.translations = {
-      General: "常规",
-      "App heading": "Wrong host heading",
-      "App description": "Wrong host description",
-    };
-    const key = "app.sample.reporting";
-    access.apps = [
-      sampleApp({
-        bridge: 1,
-        navigation: { icon },
-        settings: [
-          {
-            scope: "workspace",
-            id: "reporting",
-            label: { en: "Reports", "zh-CN": "App heading" },
-            description: { en: "Report options", "zh-CN": "App description" },
-            component: () => null,
-          },
-        ],
-      }),
-    ];
-    const { container } = render(
-      <MemoryRouter initialEntries={[`/workspace/ws_design/settings/${key}`]}>
-        <Routes>
-          <Route
-            path="/workspace/:workspaceId/settings/:section"
-            element={
-              <SettingsLayout
-                scope="workspace"
-                content={{ [key]: <p>Report content</p> }}
-              />
-            }
-          />
-        </Routes>
-      </MemoryRouter>,
+it("uses explicit and default App settings icons without translating contributed text in the host catalog", async () => {
+  access.resolvedLanguage = "zh-CN";
+  access.translations = {
+    General: "常规",
+    "App heading": "Wrong host heading",
+    "App description": "Wrong host description",
+  };
+  const key = "app.sample.reporting";
+  access.apps = [
+    sampleApp({
+      bridge: 1,
+      navigation: { icon: "robot" },
+      settings: [
+        {
+          scope: "workspace",
+          id: "reporting",
+          label: { en: "Reports", "zh-CN": "App heading" },
+          description: { en: "Report options", "zh-CN": "App description" },
+          component: () => null,
+        },
+      ],
+    }),
+  ];
+  const fallback = sampleApp({
+    bridge: 1,
+    settings: [
+      {
+        scope: "workspace",
+        id: "fallback",
+        label: "Fallback",
+        component: () => null,
+      },
+    ],
+  });
+  access.apps.push({
+    ...fallback,
+    app: { ...fallback.app, app_id: "fallback" },
+  });
+  const { container } = render(
+    <MemoryRouter initialEntries={[`/workspace/ws_design/settings/${key}`]}>
+      <Routes>
+        <Route
+          path="/workspace/:workspaceId/settings/:section"
+          element={
+            <SettingsLayout
+              scope="workspace"
+              content={{ [key]: <p>Report content</p> }}
+            />
+          }
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const navigation = within(
+    screen.getByRole("navigation", { name: "Settings navigation" }),
+  );
+  expect(navigation.getByRole("link", { name: "常规" })).toBeTruthy();
+  const link = navigation.getByRole("link", {
+    name: "App heading",
+    current: "page",
+  });
+  const references = renderUI(
+    <>
+      <RobotIcon size={14} />
+      <PuzzlePieceIcon size={14} />
+    </>,
+  );
+  const [robot, puzzle] = references.container.querySelectorAll("svg");
+  expect(link.querySelector("svg")).toEqual(robot);
+  expect(
+    navigation.getByRole("link", { name: "Fallback" }).querySelector("svg"),
+  ).toEqual(puzzle);
+  expect(
+    screen.getByRole("heading", { level: 1, name: "App heading" }),
+  ).toBeTruthy();
+  expect(
+    container.querySelector('button[aria-controls="settings-outline"] + span')
+      ?.textContent,
+  ).toBe("App heading");
+  expect(screen.getByText("App description")).toBeTruthy();
+  await userEvent
+    .setup()
+    .type(
+      screen.getByRole("searchbox", { name: "Search settings" }),
+      "app heading",
     );
-    const navigation = within(
-      screen.getByRole("navigation", { name: "Settings navigation" }),
-    );
-    expect(navigation.getByRole("link", { name: "常规" })).toBeTruthy();
-    const link = navigation.getByRole("link", {
-      name: "App heading",
-      current: "page",
-    });
-    const reference = renderUI(<ExpectedIcon size={14} />);
-    expect(link.querySelector("svg")).toEqual(
-      reference.container.querySelector("svg"),
-    );
-    expect(
-      screen.getByRole("heading", { level: 1, name: "App heading" }),
-    ).toBeTruthy();
-    expect(
-      container.querySelector('button[aria-controls="settings-outline"] + span')
-        ?.textContent,
-    ).toBe("App heading");
-    expect(screen.getByText("App description")).toBeTruthy();
-    await userEvent
-      .setup()
-      .type(
-        screen.getByRole("searchbox", { name: "Search settings" }),
-        "app heading",
-      );
-    expect(navigation.getAllByRole("link")).toEqual([link]);
-  },
-);
+  expect(navigation.getAllByRole("link")).toEqual([link]);
+});

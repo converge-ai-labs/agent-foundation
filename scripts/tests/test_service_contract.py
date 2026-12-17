@@ -7,7 +7,6 @@ import shutil
 import subprocess
 from importlib.metadata import version
 from pathlib import Path
-from sys import executable
 
 import pytest
 from a13n_service.infra import http
@@ -381,16 +380,19 @@ def test_export_rewrites_only_changed_documents(tmp_path):
     assert json.loads(changed.read_text()) == {"a": 2}
 
 
-def test_export_cli_can_ignore_agent_session_settings():
-    result = subprocess.run(
-        [executable, str(EXPORTER), "--check", "--clean-env"],
-        cwd=ROOT,
-        env={**os.environ, "A13N_HARNESS_UI_API_KEY": "synthetic-agent-value"},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
+def test_export_cli_can_ignore_agent_session_settings(monkeypatch):
+    load_distribution = contract.load_distribution
+
+    def load_clean_distribution(reference):
+        assert "A13N_HARNESS_UI_API_KEY" not in os.environ
+        return load_distribution(reference)
+
+    # Give the CLI an isolated environment: --clean-env removes keys in place.
+    monkeypatch.setattr(os, "environ", {**os.environ, "A13N_HARNESS_UI_API_KEY": "synthetic-agent-value"})
+    monkeypatch.setattr(contract, "load_distribution", load_clean_distribution)
+    monkeypatch.setattr("sys.argv", ["export", "--skills-only", "--check", "--clean-env"])
+    contract.main()
+    assert "A13N_HARNESS_UI_API_KEY" not in os.environ
 
 
 def test_console_generation_stamp_tracks_input_output_and_dependency_lock(tmp_path):

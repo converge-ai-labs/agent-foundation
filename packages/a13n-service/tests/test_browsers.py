@@ -156,11 +156,7 @@ class Supplier:
         pass
 
 
-async def setup(service, runs_kit, *, supplier=None, supports_stop=False, **policies):
-    if any(task.get_name() == "control-sweeps" for task in service.app.state.background):
-        await runs_kit.pause_sweeps(service)
-    supplier = supplier or Supplier()
-
+def install_browser_provider(service, supplier, *, supports_stop=False):
     async def factory(config, credential, policy):
         return supplier
 
@@ -176,6 +172,13 @@ async def setup(service, runs_kit, *, supplier=None, supports_stop=False, **poli
     )
     service.runtime = replace(service.runtime, registry=Registry.of((*OSS.providers, definition)))
     service.app.state.runtime = service.runtime
+
+
+async def setup(service, runs_kit, *, supplier=None, supports_stop=False, **policies):
+    if any(task.get_name() == "control-sweeps" for task in service.app.state.background):
+        await runs_kit.pause_sweeps(service)
+    supplier = supplier or Supplier()
+    install_browser_provider(service, supplier, supports_stop=supports_stop)
     response = await service.client.post(
         f"{service.api}/browser-providers", json={"type": "fake_browser", "name": "Test"}
     )
@@ -188,8 +191,8 @@ async def setup(service, runs_kit, *, supplier=None, supports_stop=False, **poli
 
 
 @pytest.mark.parametrize("supports_stop", [False, True])
-async def test_browser_provider_type_exposes_stop_capability(service, runs_kit, supports_stop):
-    await setup(service, runs_kit, supports_stop=supports_stop)
+async def test_browser_provider_type_exposes_stop_capability(service, supports_stop):
+    install_browser_provider(service, Supplier(), supports_stop=supports_stop)
     response = await service.client.get("/api/v1/provider-types/browser")
     assert response.status_code == 200
     definition = next(item for item in response.json()["items"] if item["type"] == "fake_browser")
@@ -1038,9 +1041,9 @@ async def test_stale_handback_keeps_completed_inline_delegate(service, runs_kit,
     assert "Human control ended" not in str(requests[-1]["messages"])
 
 
-@pytest.mark.parametrize(("background", "retake_first", "handoff"), [(True, True, False), (True, False, True)])
+@pytest.mark.parametrize(("retake_first", "handoff"), [(True, False), (False, True)])
 async def test_handback_is_committed_before_compaction_can_observe_it(
-    service, runs_kit, scripted_model, monkeypatch, background, retake_first, handoff
+    service, runs_kit, scripted_model, monkeypatch, retake_first, handoff
 ):
     from a13n_harness.capabilities import context
     from a13n_service.runs import checkpoints
@@ -1051,7 +1054,7 @@ async def test_handback_is_committed_before_compaction_can_observe_it(
         service,
         runs_kit,
         scripted_model,
-        background_compaction={"enabled": background},
+        background_compaction={"enabled": True},
         model_characteristics={"context_window_tokens": 10},
         summarize=handoff,
     )
@@ -1103,7 +1106,7 @@ async def test_handback_is_committed_before_compaction_can_observe_it(
     state = await checkpoints.load_state(service.runtime.objects, pointer)
     assert ("Human control ended" in state.harness.model_dump_json()) is not retake_first
     assert summary.await_count == (0 if retake_first else 1)
-    assert bool(fallback_calls) is (background and not retake_first)
+    assert bool(fallback_calls) is not retake_first
 
 
 @pytest.mark.parametrize(

@@ -342,16 +342,6 @@ async def test_publication_retry_commits_result_and_notification_once(
         )
 
 
-async def test_admission_requires_current_attempt_and_matching_thread(execution_http, scripted_model, runs_kit):
-    _, lease = await _origin(execution_http, scripted_model, runs_kit)
-    store, record = Store(execution_http.runtime), _record(lease)
-    with pytest.raises(ToolExecutionAdmissionRejected):
-        await _save(store, replace(lease, token="stale"), StoredToolExecution(record))
-    with pytest.raises(LeaseLost):
-        await _save(store, lease, StoredToolExecution(record.model_copy(update={"thread_id": "other"})))
-    assert await store.get(lease.thread_id, record.execution_id) is None
-
-
 async def test_admission_waits_for_thread_before_locking_run(execution_http, scripted_model, runs_kit, monkeypatch):
     from a13n_service.infra.db import lock, short_session
     from a13n_service.runs import attempts
@@ -360,6 +350,12 @@ async def test_admission_waits_for_thread_before_locking_run(execution_http, scr
 
     _, lease = await _origin(execution_http, scripted_model, runs_kit)
     store, record = Store(execution_http.runtime), _record(lease)
+    with pytest.raises(ToolExecutionAdmissionRejected):
+        await _save(store, replace(lease, token="stale"), StoredToolExecution(record))
+    with pytest.raises(LeaseLost):
+        await _save(store, lease, StoredToolExecution(record.model_copy(update={"thread_id": "other"})))
+    assert await store.get(lease.thread_id, record.execution_id) is None
+
     entered = asyncio.Event()
     admission_pid = None
     native_lock = attempts.lock
@@ -393,28 +389,24 @@ async def test_admission_waits_for_thread_before_locking_run(execution_http, scr
     assert await store.get(lease.thread_id, record.execution_id) is not None
 
 
-async def test_shared_codeact_late_writes_and_fresh_snapshot_do_not_overwrite_each_other(
+async def test_codeact_reads_and_concurrent_writes_track_committed_values_across_owners(
     service, scripted_model, runs_kit
 ):
     _, lease = await _origin(service, scripted_model, runs_kit)
-    a, b = (SharedCodeActState(service.runtime.storage, lease.thread_id) for _ in range(2))
-    seed = CodeActStoredValues(values={"seed": "original"})
-    await a.initialize(lease.thread_id, seed)
-    await a.store("late", 42, CodeActConfig())
-    await b.initialize(lease.thread_id, seed)
-    await asyncio.gather(a.store("a", 1, CodeActConfig()), b.store("b", 2, CodeActConfig()))
-    assert (await b.snapshot()).values == {"seed": "original", "late": 42, "a": 1, "b": 2}
-    await a.forget("seed")
-    assert not await b.forget("seed")
-    assert "seed" not in (await b.snapshot()).values
-
-
-async def test_codeact_load_tracks_committed_values_across_owners(service, scripted_model, runs_kit):
-    _, lease = await _origin(service, scripted_model, runs_kit)
     writer, reader = (SharedCodeActState(service.runtime.storage, lease.thread_id) for _ in range(2))
-    for owner in (writer, reader):
-        await owner.initialize(lease.thread_id, CodeActStoredValues())
+    seed = CodeActStoredValues(values={"seed": "original"})
     config = CodeActConfig()
+    await writer.initialize(lease.thread_id, seed)
+    await writer.store("late", 42, config)
+    await reader.initialize(lease.thread_id, seed)
+    await asyncio.gather(writer.store("a", 1, config), reader.store("b", 2, config))
+    assert (await reader.snapshot()).values == {"seed": "original", "late": 42, "a": 1, "b": 2}
+    await writer.forget("seed")
+    assert not await reader.forget("seed")
+    assert "seed" not in (await reader.snapshot()).values
+
+    for key in ("a", "b", "late"):
+        assert await writer.forget(key)
     value: list[JsonValue] = [1]
     await writer.store("orders", value, config)
     value.append(2)
