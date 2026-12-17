@@ -1,15 +1,31 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import ssl
+import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
-from a13n_envd_client import AcceptedWebSocketTransport, EIPDeviceConnection
-from a13n_envd_client.eip.v1 import EIPPath, FileWriteMode
+from a13n_envd_client import AcceptedWebSocketTransport, EIPDeviceConnection, EIPMethodError, EIPTransportClosedError
+from a13n_envd_client.eip.v1 import (
+    ArgvCommand,
+    CommandRequest,
+    EIPCallContext,
+    EIPPath,
+    EncodedBytes,
+    ErrorType,
+    ExecutableName,
+    FileWriteMode,
+    ProcessStartParams,
+    ProcessWaitCondition,
+    ProcessWaitParams,
+    ProcessWriteStdinParams,
+    ReceiptGetParams,
+)
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.http11 import Request, Response
 
@@ -183,6 +199,123 @@ def test_real_daemon_authenticates_transfers_and_reconnects(tmp_path: Path, tls:
             await server.wait_closed()
         assert observed_authorization == [f"Bearer {_TOKEN}", f"Bearer {_TOKEN}"]
         assert _TOKEN.encode() not in stderr
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="uses POSIX subprocess pipes and shutdown")
+def test_disconnect_abandons_wait_but_preserves_owned_stdin_evidence(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        server, accepted, endpoint = await open_listener(tls=False, authorize=lambda _connection, _request: None)
+        runtime, workspace, credential, config = prepare_config(tmp_path)
+        python = Path(sys.executable).resolve()
+        config.write_text(
+            json.dumps(
+                {
+                    "default_working_directory": str(workspace),
+                    "trusted_executable_roots": [str(python.parent)],
+                    "limits": {"max_concurrent_operations": 4, "max_operation_records": 4},
+                }
+            )
+        )
+        process = await start_daemon(
+            a13n_envd_binary(), endpoint=endpoint, credential_file=credential, config_file=config, runtime_dir=runtime
+        )
+        size = 300_000
+        try:
+            first_connection = await asyncio.wait_for(accepted.get(), timeout=5)
+            first_device = await EIPDeviceConnection.initialize(
+                AcceptedWebSocketTransport(first_connection), expected_device_id=_DEVICE_ID, request_timeout=10
+            )
+            first = await first_device.open_session(required_methods=("process.start", "process.write_stdin"))
+            started = await first.client.process_start(
+                ProcessStartParams(
+                    context=EIPCallContext(operation_id="blocked-reader"),
+                    request=CommandRequest(
+                        command=ArgvCommand(
+                            kind="argv",
+                            executable_spec=ExecutableName(kind="name", name=python.name),
+                            arguments=(
+                                "-c",
+                                "import os,pathlib,sys,time\n"
+                                "os.read(0, 1)\n"
+                                "pathlib.Path('read-started').touch()\n"
+                                "while not pathlib.Path('resume-stdin').exists(): time.sleep(0.01)\n"
+                                "print(len(sys.stdin.buffer.read()) + 1, flush=True)\n"
+                                "while not pathlib.Path('exit-process').exists(): time.sleep(0.01)\n",
+                            ),
+                        ),
+                        keep_stdin_open=True,
+                    ),
+                )
+            )
+            waiting = ProcessWaitParams(
+                context=EIPCallContext(operation_id="wait-over-disconnect", timeout_ms=15_000),
+                handle=started.process.handle,
+                condition=ProcessWaitCondition.TREE_CLEANED,
+            )
+            writing = ProcessWriteStdinParams(
+                context=EIPCallContext(operation_id="write-over-disconnect", timeout_ms=15_000),
+                handle=started.process.handle,
+                data=EncodedBytes(encoding="base64", data=base64.b64encode(b"x" * size).decode().rstrip("=")),
+                close_after_write=True,
+            )
+            wait = asyncio.create_task(first.client.process_wait(waiting))
+            write = asyncio.create_task(first.client.process_write_stdin(writing))
+            async with asyncio.timeout(5):
+                while not (workspace / "read-started").exists():
+                    await asyncio.sleep(0.01)
+            await first_connection.close()
+            replies = await asyncio.gather(wait, write, return_exceptions=True)
+            assert all(isinstance(reply, EIPTransportClosedError) for reply in replies), replies
+            await first_device.close()
+
+            second_connection = await asyncio.wait_for(accepted.get(), timeout=5)
+            second_device = await EIPDeviceConnection.initialize(
+                AcceptedWebSocketTransport(second_connection), expected_device_id=_DEVICE_ID, request_timeout=10
+            )
+            second = await second_device.attach_session(first.descriptor)
+            # The old carrier request was aborted before its response existed.
+            # Its active-only ID is available immediately on the new attachment.
+            short_wait = waiting.model_copy(
+                update={"context": EIPCallContext(operation_id="wait-over-disconnect", timeout_ms=100)}
+            )
+            with pytest.raises(EIPMethodError) as expired:
+                await second.client.process_wait(short_wait)
+            assert expired.value.error.data.error_type is ErrorType.TIMEOUT
+            with pytest.raises(EIPMethodError) as pending:
+                await second.client.process_write_stdin(writing)
+            assert pending.value.error.data.error_type is ErrorType.OPERATION_IN_PROGRESS
+
+            (workspace / "resume-stdin").touch()
+            async with asyncio.timeout(5):
+                while True:
+                    try:
+                        written = await second.client.process_write_stdin(writing)
+                        break
+                    except EIPMethodError as error:
+                        assert error.error.data.error_type is ErrorType.OPERATION_IN_PROGRESS
+                        await asyncio.sleep(0.01)
+            assert written.accepted_bytes == size
+            assert not written.stdin_open
+            retained = await second.client.receipt_get(
+                ReceiptGetParams(
+                    context=EIPCallContext(operation_id="recovered-receipt"), operation_id=writing.context.operation_id
+                )
+            )
+            assert retained.receipt == written.receipt
+            (workspace / "exit-process").touch()
+            finished = await second.client.process_wait(waiting)
+            reader = second.open_output(finished.process.output.stdout.reference)
+            assert b"".join([chunk async for chunk in reader]).strip() == str(size).encode()
+            await second.close()
+            await second_device.close()
+        finally:
+            try:
+                await stop_daemon(process)
+            finally:
+                server.close()
+                await server.wait_closed()
 
     asyncio.run(scenario())
 

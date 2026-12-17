@@ -1,5 +1,6 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -20,10 +21,20 @@ const RECONCILIATION_RECORD_RESERVE: usize = 1;
 
 tokio::task_local! {
     static CARRIER_ATTEMPT: u64;
+    static DELIVERY: RefCell<Option<OperationDelivery>>;
 }
 
 pub(crate) async fn scope_carrier_attempt<F: Future>(attempt: u64, future: F) -> F::Output {
-    CARRIER_ATTEMPT.scope(attempt, future).await
+    CARRIER_ATTEMPT
+        .scope(attempt, DELIVERY.scope(RefCell::new(None), future))
+        .await
+}
+
+pub(crate) fn take_delivery_handoff() -> Option<OperationDelivery> {
+    DELIVERY
+        .try_with(|delivery| delivery.borrow_mut().take())
+        .ok()
+        .flatten()
 }
 
 #[derive(Clone)]
@@ -55,7 +66,10 @@ struct LedgerInner {
 #[derive(Default)]
 struct LedgerState {
     records: BTreeMap<String, OperationRecord>,
-    terminal_order: VecDeque<String>,
+    reclaimable: [BTreeSet<(Instant, String)>; 4],
+    by_selector: BTreeMap<String, BTreeSet<(String, u64)>>,
+    counts: [usize; 4],
+    owned: usize,
     pending: BTreeMap<String, PendingOperationState>,
     next_attempt: u64,
     draining: bool,
@@ -91,12 +105,14 @@ struct OperationRecord {
     failure: Option<EIPError>,
     pins: BTreeSet<String>,
     owned: bool,
+    deliveries: usize,
+    delivered: bool,
 }
 
 enum RecordStatus {
     Active,
     Completing,
-    Terminal { completed_at: Instant },
+    Terminal,
 }
 
 pub(crate) enum BeginOutcome {
@@ -113,11 +129,13 @@ pub(crate) struct OperationLease {
     finished: bool,
 }
 
-pub(crate) struct ActiveResponseHandoff {
+pub(crate) struct OperationDelivery {
     ledger: OperationLedger,
     operation_id: String,
     attempt: u64,
     completed: bool,
+    #[cfg(test)]
+    legacy: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +166,7 @@ pub(crate) enum LedgerError {
     InProgress,
     TerminalFailure,
     Capacity,
+    DeviceCapacity,
     Encoding,
 }
 
@@ -268,17 +287,19 @@ impl OperationLedger {
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if state.draining {
-                None
-            } else {
-                state.records.get_mut(&operation_id).and_then(|record| {
-                    if record.owned || !matches!(record.status, RecordStatus::Active) {
-                        None
-                    } else {
-                        record.owned = true;
-                        Some(record.attempt)
-                    }
-                })
+            let draining = state.draining;
+            match state.records.get_mut(&operation_id) {
+                Some(record)
+                    if !draining
+                        && !record.owned
+                        && matches!(record.status, RecordStatus::Active) =>
+                {
+                    record.owned = true;
+                    let attempt = record.attempt;
+                    state.owned += 1;
+                    Some(attempt)
+                }
+                _ => None,
             }
         };
         let Some(attempt) = attempt else {
@@ -293,6 +314,15 @@ impl OperationLedger {
         };
         tokio::spawn(async move {
             let result = future.await;
+            if let Err(error) = &result {
+                let mut state = guard
+                    .ledger
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                state.publish_failure(&guard.operation_id, guard.attempt, error.clone());
+            }
             drop(guard);
             let _ = result_tx.send(Some(result));
         });
@@ -321,14 +351,13 @@ impl OperationLedger {
     pub(crate) async fn wait_until_owned_idle(&self) {
         loop {
             let notified = self.inner.owned_idle.notified();
-            let idle = !self
+            let idle = self
                 .inner
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .records
-                .values()
-                .any(|record| record.owned);
+                .owned
+                == 0;
             if idle {
                 return;
             }
@@ -374,15 +403,14 @@ impl OperationLedger {
         state.prune(now, self.inner.terminal_ttl);
         let record = state
             .records
-            .get_mut(operation_id)
+            .get(operation_id)
             .ok_or(LedgerError::TerminalFailure)?;
         if record.method != method {
             return Err(LedgerError::Collision);
         }
-        record.last_access = now;
-        match record.status {
+        let outcome = match record.status {
             RecordStatus::Active | RecordStatus::Completing => Err(LedgerError::InProgress),
-            RecordStatus::Terminal { .. } => {
+            RecordStatus::Terminal => {
                 if let Some(result) = &record.result {
                     Ok(Ok(result.clone()))
                 } else if let Some(failure) = &record.failure {
@@ -391,7 +419,9 @@ impl OperationLedger {
                     Err(LedgerError::TerminalFailure)
                 }
             }
-        }
+        };
+        state.touch(operation_id, now);
+        outcome
     }
 
     pub(crate) fn begin_readiness<P: Serialize>(
@@ -423,14 +453,15 @@ impl OperationLedger {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         state.prune(now, self.inner.terminal_ttl);
-        if let Some(record) = state.records.get_mut(&context.operation_id) {
-            record.last_access = now;
+        let operation_id = &context.operation_id;
+        let carrier_attempt = CARRIER_ATTEMPT.try_with(|attempt| *attempt).ok();
+        if let Some(record) = state.records.get(operation_id) {
             let outcome = if record.method != method || record.request_digest != request_digest {
                 Err(LedgerError::Collision)
             } else {
                 match &record.status {
                     RecordStatus::Active | RecordStatus::Completing => Err(LedgerError::InProgress),
-                    RecordStatus::Terminal { .. } => {
+                    RecordStatus::Terminal => {
                         if record.replay_class != ReplayClass::TerminalEvidence {
                             Err(LedgerError::TerminalFailure)
                         } else if let Some(result) = &record.result {
@@ -444,7 +475,16 @@ impl OperationLedger {
                 }
             };
             let ready = !state.draining;
-            let admitted = outcome.is_ok() && state.mark_pending_admitted(&context.operation_id);
+            if outcome.is_ok() {
+                let attempt = record.attempt;
+                state.touch(operation_id, now);
+                if carrier_attempt.is_some() {
+                    state.unindex(operation_id);
+                    state.records.get_mut(operation_id).unwrap().deliveries += 1;
+                    self.install_delivery(operation_id, attempt);
+                }
+            }
+            let admitted = outcome.is_ok() && state.mark_pending_admitted(operation_id);
             drop(state);
             if admitted {
                 self.inner.pending_changed.notify_waiters();
@@ -453,13 +493,7 @@ impl OperationLedger {
         }
         use AdmissionClass::{Control, Keepalive, Ordinary, Reconcile};
         let ordinary = self.inner.ordinary_record_capacity;
-        let count = |state: &LedgerState, class| {
-            state
-                .records
-                .values()
-                .filter(|r| r.admission == class)
-                .count()
-        };
+        let count = |state: &LedgerState, class| state.counts[class_index(class)];
         let shared = ordinary.saturating_add(RECONCILIATION_RECORD_RESERVE);
         let full = |state: &LedgerState| match admission {
             Ordinary => {
@@ -471,8 +505,9 @@ impl OperationLedger {
             Keepalive => count(state, Keepalive) >= 1,
         };
         while full(&state) {
-            let borrower =
-                admission == Ordinary && count(&state, Reconcile) > RECONCILIATION_RECORD_RESERVE;
+            let borrower = admission == Ordinary
+                && count(&state, Ordinary) < ordinary
+                && count(&state, Reconcile) > RECONCILIATION_RECORD_RESERVE;
             if !(borrower && state.reclaim_oldest_terminal(Reconcile)
                 || state.reclaim_oldest_terminal(admission))
             {
@@ -488,7 +523,7 @@ impl OperationLedger {
                     break Some(permit);
                 }
                 if !state.reclaim_oldest_terminal(Ordinary) {
-                    return Err(LedgerError::Capacity);
+                    return Err(LedgerError::DeviceCapacity);
                 }
             }
         };
@@ -497,8 +532,9 @@ impl OperationLedger {
             .checked_add(1)
             .ok_or(LedgerError::Capacity)?;
         let attempt = state.next_attempt;
+        state.counts[class_index(admission)] += 1;
         state.records.insert(
-            context.operation_id.clone(),
+            operation_id.clone(),
             OperationRecord {
                 _capacity: capacity,
                 last_access: now,
@@ -507,7 +543,7 @@ impl OperationLedger {
                 replay_class,
                 admission,
                 attempt,
-                carrier_attempt: CARRIER_ATTEMPT.try_with(|attempt| *attempt).ok(),
+                carrier_attempt,
                 status: RecordStatus::Active,
                 cancellation_requested: false,
                 cancellation: None,
@@ -517,8 +553,13 @@ impl OperationLedger {
                 failure: None,
                 pins: BTreeSet::new(),
                 owned: false,
+                deliveries: usize::from(carrier_attempt.is_some()),
+                delivered: false,
             },
         );
+        if carrier_attempt.is_some() {
+            self.install_delivery(operation_id, attempt);
+        }
         let ready = !state.draining;
         let admitted = state.mark_pending_admitted(&context.operation_id);
         drop(state);
@@ -547,7 +588,7 @@ impl OperationLedger {
             return OperationCancelStatus::NotFound;
         };
         match record.status {
-            RecordStatus::Completing | RecordStatus::Terminal { .. } => {
+            RecordStatus::Completing | RecordStatus::Terminal => {
                 OperationCancelStatus::AlreadyTerminal
             }
             RecordStatus::Active => {
@@ -582,16 +623,14 @@ impl OperationLedger {
     }
 
     pub(crate) fn receipt_by_operation(&self, operation_id: &str) -> Option<OperationReceipt> {
-        self.inner
+        let mut state = self
+            .inner
             .state
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .records
-            .get_mut(operation_id)
-            .and_then(|record| {
-                record.last_access = Instant::now();
-                record.receipt.clone()
-            })
+            .unwrap_or_else(PoisonError::into_inner);
+        let receipt = state.records.get(operation_id)?.receipt.clone();
+        state.touch(operation_id, Instant::now());
+        receipt
     }
 
     pub(crate) fn failure_by_operation(&self, operation_id: &str) -> Option<EIPError> {
@@ -610,58 +649,46 @@ impl OperationLedger {
         params: &serde_json::Value,
         failure: EIPError,
     ) {
-        let Some(operation_id) = params
-            .as_object()
-            .and_then(|params| params.get("context"))
-            .and_then(serde_json::Value::as_object)
-            .and_then(|context| context.get("operation_id"))
-            .and_then(serde_json::Value::as_str)
-        else {
+        let Some(operation_id) = operation_id_from_params(params) else {
             return;
         };
-        let Ok(request_digest) = canonical_request_digest(method, params) else {
-            return;
-        };
+        let attempt = CARRIER_ATTEMPT.try_with(|attempt| *attempt).ok();
         let mut state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut pins = selector_pins_from_failure(method, &failure);
-        let published = if let Some(record) = state.records.get_mut(operation_id) {
-            if record.method == method
-                && record.request_digest == request_digest
-                && matches!(record.status, RecordStatus::Completing)
-                && record.result.is_none()
-                && record.failure.is_none()
-            {
-                if record.replay_class == ReplayClass::TerminalEvidence {
-                    record.status = RecordStatus::Terminal {
-                        completed_at: Instant::now(),
-                    };
-                    record.receipt = failure.data.receipt.clone();
-                    record.failure = Some(failure);
-                    record.pins = std::mem::take(&mut pins);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if published {
-            state.terminal_order.push_back(operation_id.to_owned());
+        if let Some(record) = state.records.get(operation_id)
+            && record.method == method
+            && record.carrier_attempt == attempt
+            && !record.owned
+        {
+            let attempt = record.attempt;
+            state.publish_failure(operation_id, attempt, failure);
         }
     }
 
+    fn install_delivery(&self, operation_id: &str, attempt: u64) {
+        DELIVERY.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            assert!(slot.is_none(), "one operation per carrier attempt");
+            *slot = Some(OperationDelivery {
+                ledger: self.clone(),
+                operation_id: operation_id.to_owned(),
+                attempt,
+                completed: false,
+                #[cfg(test)]
+                legacy: false,
+            });
+        });
+    }
+
+    #[cfg(test)]
     pub(crate) fn active_response_handoff<P: Serialize>(
         &self,
         method: &str,
         params: &P,
-    ) -> Option<ActiveResponseHandoff> {
+    ) -> Option<OperationDelivery> {
         let params_value = serde_json::to_value(params).ok()?;
         let operation_id = operation_id_from_params(&params_value)?;
         let request_digest = canonical_request_digest(method, params).ok()?;
@@ -679,41 +706,63 @@ impl OperationLedger {
         {
             return None;
         }
-        Some(ActiveResponseHandoff {
+        Some(OperationDelivery {
             ledger: self.clone(),
             operation_id: operation_id.to_owned(),
             attempt: record.attempt,
             completed: false,
+            legacy: true,
         })
     }
 
-    pub(crate) fn collect(&self, pressure: bool) {
+    pub(crate) fn collect(&self) {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .prune(Instant::now(), self.inner.terminal_ttl);
+    }
+
+    pub(crate) fn validate_deadline(&self, context: &EIPCallContext) -> Result<(), LedgerError> {
+        operation_deadline(context.timeout_ms, Instant::now(), self.inner.max_duration).map(|_| ())
+    }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
         let mut state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         state.prune(Instant::now(), self.inner.terminal_ttl);
-        if pressure {
-            for admission in [
-                AdmissionClass::Ordinary,
-                AdmissionClass::Reconcile,
-                AdmissionClass::Control,
-                AdmissionClass::Keepalive,
-            ] {
-                while state.reclaim_oldest_terminal(admission) {}
-            }
-        }
+        state.records.contains_key(id)
     }
 
-    pub(crate) fn under_pressure(&self) -> bool {
+    pub(crate) fn can_admit_ordinary(&self) -> bool {
+        use AdmissionClass::{Ordinary, Reconcile};
         let state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        state.records.len() >= self.inner.ordinary_record_capacity
-            || self.inner.device_capacity.available_permits() == 0
+        let ordinary = state.counts[class_index(Ordinary)];
+        let reconcile = state.counts[class_index(Reconcile)];
+        let limit = self.inner.ordinary_record_capacity;
+        let own_candidate = !state.reclaimable[class_index(Ordinary)].is_empty();
+        if ordinary >= limit {
+            own_candidate
+        } else {
+            ordinary + reconcile < limit.saturating_add(RECONCILIATION_RECORD_RESERVE)
+                || own_candidate
+                || !state.reclaimable[class_index(Reconcile)].is_empty()
+        }
+    }
+
+    pub(crate) fn reclaim_ordinary(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reclaim_oldest_terminal(AdmissionClass::Ordinary)
     }
 
     pub(crate) fn release_selector(&self, kind: &str, value: &str) {
@@ -723,11 +772,77 @@ impl OperationLedger {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        for record in state.records.values_mut() {
-            record.pins.remove(&selector);
+        if let Some(attempts) = state.by_selector.remove(&selector) {
+            for (id, attempt) in attempts {
+                if let Some(record) = state.records.get_mut(&id)
+                    && record.attempt == attempt
+                {
+                    record.pins.remove(&selector);
+                    state.refresh(&id);
+                }
+            }
         }
     }
 
+    fn finish_delivery(&self, operation_id: &str, attempt: u64, delivered: bool) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(record) = state.records.get_mut(operation_id)
+            && record.attempt == attempt
+        {
+            record.deliveries = record
+                .deliveries
+                .checked_sub(1)
+                .expect("one guard per delivery");
+            record.delivered |= delivered;
+            if delivered {
+                record.last_access = Instant::now();
+            }
+            self.settle_abandoned(&mut state, operation_id);
+        }
+    }
+
+    // Both the waiter and native owner can leave first. The last one retires
+    // ActiveOnly or records uncertainty if no owner could prove the mutation outcome.
+    fn settle_abandoned(&self, state: &mut LedgerState, operation_id: &str) {
+        if let Some(record) = state.records.get(operation_id)
+            && record.carrier_attempt.is_some()
+            && !record.owned
+            && record.deliveries == 0
+            && matches!(record.status, RecordStatus::Completing)
+        {
+            match record.replay_class {
+                ReplayClass::ActiveOnly => {
+                    state.remove_record(operation_id);
+                    return;
+                }
+                ReplayClass::TerminalEvidence => {
+                    let receipt = OperationReceipt {
+                        operation_id: operation_id.to_owned(),
+                        method: record.method.clone(),
+                        device_id: self.inner.device_id.clone(),
+                        session_id: self.inner.session_id.clone(),
+                        generation: self.inner.generation,
+                        request_digest: record.request_digest.clone(),
+                        stage: ReceiptStage::Unknown,
+                        outcome: Some(ReceiptOutcome::Unknown),
+                        observed_at: chrono::Utc::now(),
+                    };
+                    let error = crate::daemon::unknown_mutation_error(
+                        &receipt,
+                        "operation completion was not confirmed",
+                    );
+                    state.publish_failure(operation_id, record.attempt, error);
+                }
+            }
+        }
+        state.refresh(operation_id);
+    }
+
+    #[cfg(test)]
     fn complete_active_handoff(&self, operation_id: &str, attempt: u64) {
         let mut state = self
             .inner
@@ -789,8 +904,10 @@ impl OperationLedger {
                 && record.attempt == attempt
             {
                 record.owned = false;
+                state.owned -= 1;
+                self.settle_abandoned(&mut state, operation_id);
             }
-            !state.records.values().any(|record| record.owned)
+            state.owned == 0
         };
         if idle {
             self.inner.owned_idle.notify_waiters();
@@ -934,6 +1051,7 @@ impl OperationLease {
             record.result = None;
             record.failure = None;
         }
+        self.ledger.settle_abandoned(&mut state, &self.operation_id);
         self.finished = true;
     }
 
@@ -958,13 +1076,13 @@ impl OperationLease {
             selector_pins(method, result.as_ref(), failure.as_ref())
         });
         if let Some(record) = state.records.get_mut(&self.operation_id) {
-            record.status = RecordStatus::Terminal { completed_at: now };
+            record.status = RecordStatus::Terminal;
             record.last_access = now;
             record.result = result;
             record.failure = failure;
             record.receipt = receipt;
-            record.pins = pins;
-            state.terminal_order.push_back(self.operation_id.clone());
+            state.add_pins(&self.operation_id, pins);
+            state.refresh(&self.operation_id);
         }
         self.finished = true;
     }
@@ -982,21 +1100,29 @@ impl Drop for OwnedOperationTaskGuard {
     }
 }
 
-impl ActiveResponseHandoff {
+impl OperationDelivery {
     pub(crate) fn complete(mut self) {
+        self.settle(true);
+    }
+
+    fn settle(&mut self, delivered: bool) {
+        if std::mem::replace(&mut self.completed, true) {
+            return;
+        }
+        #[cfg(test)]
+        if self.legacy {
+            self.ledger
+                .complete_active_handoff(&self.operation_id, self.attempt);
+            return;
+        }
         self.ledger
-            .complete_active_handoff(&self.operation_id, self.attempt);
-        self.completed = true;
+            .finish_delivery(&self.operation_id, self.attempt, delivered);
     }
 }
 
-impl Drop for ActiveResponseHandoff {
+impl Drop for OperationDelivery {
     fn drop(&mut self) {
-        if !self.completed {
-            self.ledger
-                .complete_active_handoff(&self.operation_id, self.attempt);
-            self.completed = true;
-        }
+        self.settle(false);
     }
 }
 
@@ -1021,6 +1147,7 @@ impl Drop for OperationLease {
         {
             record.status = RecordStatus::Completing;
         }
+        self.ledger.settle_abandoned(&mut state, &self.operation_id);
         self.finished = true;
     }
 }
@@ -1037,49 +1164,103 @@ impl LedgerState {
     }
 
     fn prune(&mut self, now: Instant, ttl: Duration) {
-        let mut retained = VecDeque::with_capacity(self.terminal_order.len());
-        while let Some(operation_id) = self.terminal_order.pop_front() {
-            let expired = self.records.get(&operation_id).is_some_and(|record| {
-                !record.owned
-                    && record.pins.is_empty()
-                    && matches!(
-                        record.status,
-                        RecordStatus::Terminal { completed_at }
-                            if now.duration_since(record.last_access.max(completed_at)) >= ttl
-                    )
-            });
-            if expired {
-                self.remove_record(&operation_id);
-            } else if self.records.contains_key(&operation_id) {
-                retained.push_back(operation_id);
+        for index in 0..self.reclaimable.len() {
+            while let Some((accessed, id)) = self.reclaimable[index].first() {
+                if now.saturating_duration_since(*accessed) < ttl {
+                    break;
+                }
+                let id = id.clone();
+                self.remove_record(&id);
             }
         }
-        self.terminal_order = retained;
+    }
+
+    fn add_pins(&mut self, operation_id: &str, pins: BTreeSet<String>) {
+        let record = self.records.get_mut(operation_id).unwrap();
+        for selector in &pins {
+            self.by_selector
+                .entry(selector.clone())
+                .or_default()
+                .insert((operation_id.to_owned(), record.attempt));
+        }
+        record.pins = pins;
+    }
+
+    fn publish_failure(&mut self, operation_id: &str, attempt: u64, error: EIPError) {
+        if let Some(record) = self.records.get_mut(operation_id)
+            && record.attempt == attempt
+            && matches!(record.status, RecordStatus::Completing)
+            && record.replay_class == ReplayClass::TerminalEvidence
+        {
+            let pins = selector_pins_from_failure(&record.method, &error);
+            record.status = RecordStatus::Terminal;
+            record.last_access = Instant::now();
+            record.receipt = error.data.receipt.clone();
+            record.failure = Some(error);
+            self.add_pins(operation_id, pins);
+            self.refresh(operation_id);
+        }
+    }
+
+    fn touch(&mut self, operation_id: &str, now: Instant) {
+        self.unindex(operation_id);
+        if let Some(record) = self.records.get_mut(operation_id) {
+            record.last_access = now;
+        }
+        self.refresh(operation_id);
+    }
+
+    fn unindex(&mut self, operation_id: &str) {
+        if let Some(record) = self.records.get(operation_id)
+            && record.reclaimable()
+        {
+            self.reclaimable[class_index(record.admission)]
+                .remove(&(record.last_access, operation_id.to_owned()));
+        }
+    }
+
+    fn refresh(&mut self, operation_id: &str) {
+        if let Some(record) = self.records.get(operation_id)
+            && record.reclaimable()
+        {
+            self.reclaimable[class_index(record.admission)]
+                .insert((record.last_access, operation_id.to_owned()));
+        }
     }
 
     fn reclaim_oldest_terminal(&mut self, admission: AdmissionClass) -> bool {
-        let oldest = self
-            .records
-            .iter()
-            .filter(|(_, record)| {
-                record.admission == admission
-                    && !record.owned
-                    && record.pins.is_empty()
-                    && matches!(record.status, RecordStatus::Terminal { .. })
-            })
-            .min_by_key(|(_, record)| record.last_access)
-            .map(|(id, _)| id.clone());
-        if let Some(id) = oldest {
-            self.remove_record(&id);
-            self.terminal_order.retain(|retained| retained != &id);
-            true
-        } else {
-            false
-        }
+        let Some((_, id)) = self.reclaimable[class_index(admission)].first() else {
+            return false;
+        };
+        let id = id.clone();
+        self.remove_record(&id);
+        true
     }
 
     fn remove_record(&mut self, operation_id: &str) -> Option<OperationRecord> {
-        self.records.remove(operation_id)
+        self.unindex(operation_id);
+        let record = self.records.remove(operation_id)?;
+        self.counts[class_index(record.admission)] -= 1;
+        debug_assert!(record.pins.is_empty() && !record.owned);
+        Some(record)
+    }
+}
+
+impl OperationRecord {
+    fn reclaimable(&self) -> bool {
+        matches!(self.status, RecordStatus::Terminal)
+            && self.deliveries == 0
+            && !self.owned
+            && self.pins.is_empty()
+    }
+}
+
+fn class_index(admission: AdmissionClass) -> usize {
+    match admission {
+        AdmissionClass::Ordinary => 0,
+        AdmissionClass::Reconcile => 1,
+        AdmissionClass::Control => 2,
+        AdmissionClass::Keepalive => 3,
     }
 }
 
@@ -1427,8 +1608,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn dispatched_failure_is_published_atomically_after_lease_completion() {
+    #[tokio::test]
+    async fn only_the_admitting_carrier_can_publish_a_dispatched_failure() {
         let ledger = OperationLedger::new(
             "env".to_owned(),
             7,
@@ -1446,30 +1627,43 @@ mod tests {
             operation_id: "failed".to_owned(),
             timeout_ms: None,
         };
-        let BeginOutcome::New(lease) = ledger
-            .begin("file.write_text", &context, &params)
-            .expect("operation begins")
-        else {
-            panic!("new operation expected")
-        };
-        drop(lease);
+        let handoff = super::scope_carrier_attempt(1, async {
+            let BeginOutcome::New(lease) = ledger
+                .begin("file.write_text", &context, &params)
+                .expect("operation begins")
+            else {
+                panic!("new operation expected")
+            };
+            drop(lease);
 
-        assert!(matches!(
-            ledger.begin("file.write_text", &context, &params),
-            Err(LedgerError::InProgress)
-        ));
+            assert!(matches!(
+                ledger.begin("file.write_text", &context, &params),
+                Err(LedgerError::InProgress)
+            ));
 
-        let failure = serde_json::from_value::<EIPError>(serde_json::json!({
-            "code": -32011,
-            "message": "missing",
-            "data": {
-                "error_type": "not_found_or_denied",
-                "retry_hint": "never",
-                "dispatch_stage": "completed"
-            }
-        }))
-        .expect("typed failure");
-        ledger.finish_dispatched_failure("file.write_text", &params, failure);
+            let failure = serde_json::from_value::<EIPError>(serde_json::json!({
+                "code": -32011,
+                "message": "missing",
+                "data": {
+                    "error_type": "not_found_or_denied",
+                    "retry_hint": "never",
+                    "dispatch_stage": "completed"
+                }
+            }))
+            .expect("typed failure");
+            super::scope_carrier_attempt(2, async {
+                ledger.finish_dispatched_failure("file.write_text", &params, failure.clone());
+                assert!(matches!(
+                    ledger.begin("file.write_text", &context, &params),
+                    Err(LedgerError::InProgress)
+                ));
+            })
+            .await;
+            ledger.finish_dispatched_failure("file.write_text", &params, failure);
+            super::take_delivery_handoff().unwrap()
+        })
+        .await;
+        handoff.complete();
 
         let BeginOutcome::ReplayFailure(replayed) = ledger
             .begin("file.write_text", &context, &params)
@@ -1924,6 +2118,52 @@ mod tests {
                 .expect("completed unpinned evidence becomes reclaimable"),
             BeginOutcome::New(_)
         ));
+    }
+
+    #[test]
+    fn ordered_reclamation_frees_only_the_deficit_in_a_large_ledger() {
+        let ledger = OperationLedger::new(
+            "env".to_owned(),
+            1,
+            "session".to_owned(),
+            4096,
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(60),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(4096)),
+        );
+        for n in 0..4098 {
+            let context = EIPCallContext {
+                operation_id: format!("write-{n}"),
+                timeout_ms: None,
+            };
+            let params = serde_json::json!({"context": context});
+            let BeginOutcome::New(lease) =
+                ledger.begin("file.write_text", &context, &params).unwrap()
+            else {
+                panic!("new operation expected");
+            };
+            lease
+                .finish(&serde_json::json!({"index": n}), None)
+                .unwrap();
+        }
+        assert_eq!(ledger.record_stats().1, 4096);
+        assert!(matches!(
+            ledger.resolve("file.write_text", "write-1"),
+            Err(LedgerError::TerminalFailure)
+        ));
+        assert_eq!(
+            ledger
+                .resolve("file.write_text", "write-2")
+                .unwrap()
+                .unwrap()["index"],
+            2
+        );
+        assert!(ledger.reclaim_ordinary());
+        assert!(matches!(
+            ledger.resolve("file.write_text", "write-3"),
+            Err(LedgerError::TerminalFailure)
+        ));
+        assert_eq!(ledger.record_stats().1, 4095);
     }
 
     #[test]

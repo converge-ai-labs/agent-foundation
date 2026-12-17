@@ -207,12 +207,19 @@ impl Session {
 
     pub(super) async fn open_screen_stream(
         &self,
+        route_generation: u64,
         params: eip::ComputerOpenScreenStreamParams,
     ) -> Result<eip::ComputerOpenScreenStreamResult, EIPError> {
-        let route_generation = self
+        self.prepare_start_history("computer.open_screen_stream", &params.context)
+            .await?;
+        if self
             .transfers
             .screen_route_generation()
-            .map_err(map_transfer_error)?;
+            .map_err(map_transfer_error)?
+            != route_generation
+        {
+            return Err(map_transfer_error(TransferError::SessionClosed));
+        }
         let (work, admitted) =
             self.admit_owned_record("computer.open_screen_stream", &params.context, &params)?;
         let operation = match admitted {
@@ -225,13 +232,28 @@ impl Session {
         let transfers = self.transfers.clone();
         let ledger = self.operations.clone();
         let operation_id = id.clone();
+        #[cfg(all(
+            test,
+            feature = "desktop",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ))]
+        let fixture_capture = self.test_screen_capture.load(Ordering::Relaxed);
         let owned = self.operations.spawn_owned(id.clone(), async move {
-            let (capture, target) =
-                tokio::task::spawn_blocking(move || ScreenCapture::open(computer, &params))
-                    .await
-                    .map_err(|_| {
-                        protocol_error(ErrorType::InternalError, "screen stream worker failed")
-                    })??;
+            let (capture, target) = tokio::task::spawn_blocking(move || {
+                #[cfg(all(
+                    test,
+                    feature = "desktop",
+                    any(target_os = "linux", target_os = "macos", target_os = "windows")
+                ))]
+                if fixture_capture {
+                    return Ok(ScreenCapture::test_fixture(computer));
+                }
+                ScreenCapture::open(computer, &params)
+            })
+            .await
+            .map_err(|_| {
+                protocol_error(ErrorType::InternalError, "screen stream worker failed")
+            })??;
             let reader = transfers
                 .open_screen_stream(route_generation, capture, || {
                     ledger.interruption(&operation_id)

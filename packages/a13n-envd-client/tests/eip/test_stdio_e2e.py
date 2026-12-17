@@ -826,7 +826,11 @@ def test_configured_daemon_command_process_and_output_plane(tmp_path: Path) -> N
                         command=ArgvCommand(
                             kind="argv",
                             executable_spec=ExecutableName(kind="name", name=python.name),
-                            arguments=("-c", "import time; time.sleep(30)"),
+                            arguments=(
+                                "-c",
+                                "import pathlib,sys,time; sys.stdin.buffer.read(1); "
+                                "print('partial-start', flush=True); pathlib.Path('initial-ack').touch(); time.sleep(30)",
+                            ),
                         ),
                         cwd=EIPPath(path=device_path(native)),
                         initial_stdin=EncodedBytes(
@@ -837,7 +841,9 @@ def test_configured_daemon_command_process_and_output_plane(tmp_path: Path) -> N
                 )
             )
         )
-        await asyncio.sleep(0)
+        async with asyncio.timeout(5):
+            while not (native / "initial-ack").exists():
+                await asyncio.sleep(0.01)
         blocked_cancellation = await session.client.operation_cancel(
             OperationCancelParams(
                 context=EIPCallContext(operation_id="process-blocked-initial-cancel-e2e"),
@@ -847,7 +853,26 @@ def test_configured_daemon_command_process_and_output_plane(tmp_path: Path) -> N
         assert blocked_cancellation.status is OperationCancelStatus.CANCELLATION_REQUESTED
         with pytest.raises(EIPMethodError) as blocked_start_error:
             await blocked_initial_start
-        assert blocked_start_error.value.error.data.error_type.value == "cancelled"
+        evidence = blocked_start_error.value.error.data
+        assert evidence.error_type is ErrorType.CANCELLED
+        assert evidence.accepted_stdin_bytes is not None
+        assert 0 < evidence.accepted_stdin_bytes < 300_000
+        assert evidence.process is not None
+        assert evidence.receipt is not None
+        assert evidence.process.status.cleanup.value == "complete"
+        reader = session.open_output(evidence.process.output.stdout.reference)
+        assert b"".join([chunk async for chunk in reader]).strip() == b"partial-start"
+        await session.client.process_release(
+            ProcessReleaseParams(
+                context=EIPCallContext(operation_id="release-partial-start"), handle=evidence.process.handle
+            )
+        )
+        for stream in (evidence.process.output.stdout, evidence.process.output.stderr):
+            await session.client.output_release(
+                OutputReleaseParams(
+                    context=EIPCallContext(operation_id=f"release-{stream.reference}"), reference=stream.reference
+                )
+            )
 
         foreground_wait = asyncio.create_task(
             session.client.shell_exec(

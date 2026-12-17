@@ -511,7 +511,7 @@ mod tests {
         let config = Config::for_test("accessibility-close");
         let daemon = Daemon::new(&config).unwrap();
         let session = Session::new(
-            &daemon,
+            &daemon.session_factory(),
             &config,
             1,
             "session-test".to_owned(),

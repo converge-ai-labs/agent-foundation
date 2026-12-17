@@ -171,14 +171,10 @@ impl RetentionQuota {
         })
     }
 
-    fn under_pressure(&self, bytes: u64, objects: usize) -> bool {
+    fn needs_space(&self, bytes: u64, objects: usize) -> bool {
         let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         state.bytes.saturating_add(bytes) > self.max_bytes
             || state.objects.saturating_add(objects) > self.max_objects
-            || self
-                .parent
-                .as_ref()
-                .is_some_and(|parent| parent.under_pressure(bytes, objects))
     }
 
     fn reserve(&self, bytes: u64, objects: usize) -> bool {
@@ -507,28 +503,35 @@ impl RetentionStore {
         Ok(true)
     }
 
-    pub(crate) fn under_pressure(&self) -> bool {
-        self.inner
-            .quota
-            .under_pressure(self.inner.max_output_bytes_per_stream.saturating_mul(2), 2)
+    pub(crate) fn pair_deficit(&self) -> (bool, bool) {
+        let bytes = self.inner.max_output_bytes_per_stream.saturating_mul(2);
+        let quota = &self.inner.quota;
+        (
+            quota.needs_space(bytes, 2),
+            quota
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.needs_space(bytes, 2)),
+        )
     }
 
     /// The Session history gate excludes admitted reads and response handoffs.
-    pub(crate) async fn collect(&self, ttl: Duration, pressure: bool) -> Vec<String> {
+    pub(crate) async fn collect(&self, ttl: Duration, needed: impl Fn() -> bool) -> Vec<String> {
         let mut candidates: Vec<_> = self
             .objects()
             .values()
             .filter_map(|object| {
                 let state = object.state.lock().unwrap_or_else(PoisonError::into_inner);
-                (state.producer_complete
-                    && !state.attached
-                    && (pressure || state.last_access.elapsed() >= ttl))
+                (state.producer_complete && !state.attached)
                     .then(|| (state.last_access, object.reference.clone()))
             })
             .collect();
         candidates.sort_by_key(|(access, _)| *access);
         let mut released = Vec::new();
-        for (_, reference) in candidates {
+        for (access, reference) in candidates {
+            if access.elapsed() < ttl && !needed() {
+                break;
+            }
             if self.release_reference(&reference).await.is_ok() {
                 released.push(reference.0);
             }
@@ -612,6 +615,7 @@ impl LiveOutput {
                 state.content_complete = false;
                 return AppendOutcome::WriteFailed;
             };
+            let was_over_limit = state.produced_bytes > self.object.reservation.limit;
             state.produced_bytes = produced;
             let remaining = self
                 .object
@@ -623,7 +627,7 @@ impl LiveOutput {
             if crossed {
                 state.content_complete = false;
             }
-            (state.retained_bytes, write_len, crossed)
+            (state.retained_bytes, write_len, crossed && !was_over_limit)
         };
         if write_len > 0 {
             let mut writer = self.object.writer.lock().await;
@@ -944,7 +948,7 @@ mod tests {
         fs::remove_dir(&stdout.object.path).unwrap();
         fs::rename(displaced, &stdout.object.path).unwrap();
         assert_eq!(
-            store.collect(Duration::ZERO, true).await,
+            store.collect(Duration::ZERO, || false).await,
             vec![stdout.reference().0.clone()]
         );
         assert_eq!(store.quota(), (0, 0));
@@ -984,6 +988,7 @@ mod tests {
         ));
 
         assert_eq!(stdout.append(b"abcdef").await, AppendOutcome::LimitCrossed);
+        assert_eq!(stdout.append(b"gh").await, AppendOutcome::Complete);
         stdout.complete().await;
         assert_eq!(store.quota(), (8, 2), "one stream cannot settle the pair");
         assert_eq!(stderr.append(b"z").await, AppendOutcome::Complete);
@@ -992,7 +997,7 @@ mod tests {
         assert_eq!(store.quota(), (5, 2), "pair settles exactly once");
 
         let stdout_info = stdout.snapshot().expect("stdout snapshot");
-        assert_eq!(stdout_info.produced_bytes, 6);
+        assert_eq!(stdout_info.produced_bytes, 8);
         assert_eq!(stdout_info.retained_bytes, 4);
         assert!(!stdout_info.content_complete);
         let result = store
@@ -1060,13 +1065,13 @@ mod tests {
             .unwrap();
         assert_eq!(read.next_offset, 8);
         assert_eq!(
-            store.collect(ttl, false).await,
+            store.collect(ttl, || false).await,
             [stderr.reference().0.clone()]
         );
 
         stdout.object.state.lock().unwrap().last_access = stale;
         assert_eq!(
-            store.collect(ttl, false).await,
+            store.collect(ttl, || false).await,
             [stdout.reference().0.clone()]
         );
         cleanup(parent, config, store);

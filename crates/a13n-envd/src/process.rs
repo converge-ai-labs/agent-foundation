@@ -25,13 +25,13 @@ use crate::{
     operation::ShortIdAllocator,
     retention::{AppendOutcome, LiveOutput, RetentionError, RetentionStore},
     supervisor::{
-        self, ControlSignal, LaunchPlan, OutputStream, StopReason, SupervisorCleanup,
-        SupervisorEvent, SupervisorRequest,
+        self, ControlSignal, LaunchPlan, OutputStream, StdinControlKind, StopReason,
+        SupervisorCleanup, SupervisorEvent, SupervisorRequest,
     },
 };
 
 const SUPERVISOR_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const PROCESS_CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const PROCESS_CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProcessError {
@@ -106,12 +106,29 @@ struct RecordState {
     stdin_limit: u64,
     terminal_recorded: bool,
     active_released: bool,
-    stdin_ack: u64,
-    stdin_result: (u64, bool),
-    signal_ack: u64,
-    signal_result: bool,
+    initial_stdin_accepted: Option<u64>,
+    next_request_id: u64,
+    pending_controls: BTreeMap<u64, (ControlKind, oneshot::Sender<ControlResult>)>,
     output_limit_crossed: bool,
     output_write_failed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlKind {
+    Stdin(StdinControlKind),
+    Signal,
+}
+
+enum ControlCommand {
+    Write(Vec<u8>, bool),
+    Close,
+    Signal(ControlSignal),
+}
+
+// Distinct from the public EIP result: only an exact supervisor ACK settles a slot.
+enum ControlResult {
+    Stdin { accepted: u64, open: bool },
+    Signal(bool),
 }
 
 struct StreamOutput {
@@ -390,9 +407,7 @@ impl ExecutionManager {
             match tokio::time::timeout(slice, &mut confirmation_rx).await {
                 Ok(Ok(Ok(()))) => return Ok(started),
                 Ok(Ok(Err(ProcessError::StartFailed))) => {
-                    return Err(
-                        self.release_or_preserve_start_failure(&started, ProcessError::StartFailed)
-                    );
+                    return Err(self.proven_unstarted_failure(&started));
                 }
                 Ok(Ok(Err(error))) => {
                     return Err(self.finish_interrupted_start(&started, error).await);
@@ -594,82 +609,48 @@ impl ExecutionManager {
         handle: &ProcessHandle,
         data: &EncodedBytes,
         close_after_write: bool,
+        deadline: Instant,
     ) -> Result<(u64, bool), ProcessError> {
         let record = self.record(handle)?;
         let bytes = decode_eip_bytes(data)?;
-        let _operation = record.stdin_operation.lock().await;
-        let previous_ack = {
-            let state = record.record_state();
-            if !state.stdin_open {
-                return Err(ProcessError::Conflict);
-            }
-            if state.stdin_bytes.saturating_add(bytes.len() as u64) > state.stdin_limit {
-                return Err(ProcessError::OutputLimit);
-            }
-            state.stdin_ack
-        };
+        match record
+            .send_control(ControlCommand::Write(bytes, close_after_write), deadline)
+            .await?
         {
-            let mut control = record.control.lock().await;
-            supervisor::write_request(
-                &mut *control,
-                &SupervisorRequest::WriteStdin {
-                    data: base64::engine::general_purpose::STANDARD.encode(&bytes),
-                    close_after_write,
-                },
-            )
-            .await
-            .map_err(|_| ProcessError::Internal)?;
+            ControlResult::Stdin { accepted, open } => Ok((accepted, open)),
+            ControlResult::Signal(_) => unreachable!("stdin ACK kind is checked"),
         }
-        self.await_stdin_ack(&record, previous_ack).await
     }
 
-    pub(crate) async fn close_stdin(&self, handle: &ProcessHandle) -> Result<bool, ProcessError> {
-        let record = self.record(handle)?;
-        let _operation = record.stdin_operation.lock().await;
-        let previous_ack = {
-            let state = record.record_state();
-            if !state.stdin_open {
-                return Ok(false);
-            }
-            state.stdin_ack
-        };
-        {
-            let mut control = record.control.lock().await;
-            supervisor::write_request(&mut *control, &SupervisorRequest::CloseStdin)
-                .await
-                .map_err(|_| ProcessError::Internal)?;
-        }
-        self.await_stdin_ack(&record, previous_ack).await?;
-        Ok(false)
+    pub(crate) async fn close_stdin(
+        &self,
+        handle: &ProcessHandle,
+        deadline: Instant,
+    ) -> Result<(), ProcessError> {
+        self.record(handle)?
+            .send_control(ControlCommand::Close, deadline)
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn signal(
         &self,
         handle: &ProcessHandle,
         signal: RequestedProcessSignal,
+        deadline: Instant,
     ) -> Result<(bool, ProcessInfo), ProcessError> {
         let record = self.record(handle)?;
-        let _operation = record.signal_operation.lock().await;
-        let previous_ack = {
-            let state = record.record_state();
-            if is_terminal_phase(state.status.phase) {
-                drop(state);
-                return Ok((false, record.info(&self.inner)?));
-            }
-            state.signal_ack
-        };
         let signal = match signal {
             RequestedProcessSignal::Interrupt => ControlSignal::Interrupt,
             RequestedProcessSignal::Terminate => ControlSignal::Terminate,
         };
+        match record
+            .send_control(ControlCommand::Signal(signal), deadline)
+            .await?
         {
-            let mut control = record.control.lock().await;
-            supervisor::write_request(&mut *control, &SupervisorRequest::Signal { signal })
-                .await
-                .map_err(|_| ProcessError::Internal)?;
+            ControlResult::Signal(accepted) => Ok((accepted, record.info(&self.inner)?)),
+            ControlResult::Stdin { .. } => unreachable!("signal ACK kind is checked"),
         }
-        let accepted = self.await_signal_ack(&record, previous_ack).await?;
-        Ok((accepted, record.info(&self.inner)?))
     }
 
     pub(crate) async fn kill(
@@ -679,27 +660,7 @@ impl ExecutionManager {
         deadline: Instant,
     ) -> Result<ProcessInfo, ProcessError> {
         let record = self.record(handle)?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero()
-            || !matches!(
-                tokio::time::timeout(remaining, async {
-                    if !record.cleanup_terminal() {
-                        let mut control = record.control.lock().await;
-                        supervisor::write_request(
-                            &mut *control,
-                            &SupervisorRequest::Kill { reason },
-                        )
-                        .await
-                        .map_err(|_| ProcessError::Internal)?;
-                    }
-                    Ok::<(), ProcessError>(())
-                })
-                .await,
-                Ok(Ok(()))
-            )
-        {
-            return Err(ProcessError::UnknownOutcome);
-        }
+        record.send_kill(reason, deadline).await?;
         let process = self
             .wait(handle, ProcessWaitCondition::TreeCleaned, deadline)
             .await
@@ -743,13 +704,10 @@ impl ExecutionManager {
         started: &StartedProcess,
         reason: StopReason,
     ) -> Result<(), ProcessError> {
-        if started.record.cleanup_terminal() {
-            return Ok(());
-        }
-        let mut control = started.record.control.lock().await;
-        supervisor::write_request(&mut *control, &SupervisorRequest::Kill { reason })
+        started
+            .record
+            .send_kill(reason, Instant::now() + PROCESS_CONTROL_TIMEOUT)
             .await
-            .map_err(|_| ProcessError::Internal)
     }
 
     pub(crate) async fn interrupt_started(
@@ -758,15 +716,7 @@ impl ExecutionManager {
         reason: StopReason,
         deadline: Instant,
     ) -> Result<ProcessInfo, ProcessError> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero()
-            || !matches!(
-                tokio::time::timeout(remaining, self.stop_started(started, reason)).await,
-                Ok(Ok(()))
-            )
-        {
-            return Err(ProcessError::UnknownOutcome);
-        }
+        started.record.send_kill(reason, deadline).await?;
         match self
             .wait_started(started, ProcessWaitCondition::TreeCleaned, deadline)
             .await
@@ -801,21 +751,14 @@ impl ExecutionManager {
             .interrupt_started(started, reason, Instant::now() + Duration::from_secs(3))
             .await
         {
-            Ok(_) => self.release_or_preserve_start_failure(started, reported_error),
+            Ok(_) => StartFailure::with_evidence(reported_error, started),
             Err(_) => StartFailure::with_evidence(ProcessError::UnknownOutcome, started),
         }
     }
 
-    fn release_or_preserve_start_failure(
-        &self,
-        started: &StartedProcess,
-        error: ProcessError,
-    ) -> StartFailure {
-        if self.prepare_started_release(started).is_some() {
-            StartFailure::without_evidence(error)
-        } else {
-            StartFailure::with_evidence(error, started)
-        }
+    fn proven_unstarted_failure(&self, started: &StartedProcess) -> StartFailure {
+        self.release_started(started);
+        StartFailure::without_evidence(ProcessError::StartFailed)
     }
 
     pub(crate) fn release_started(&self, started: &StartedProcess) {
@@ -839,15 +782,26 @@ impl ExecutionManager {
         })
     }
 
-    pub(crate) fn under_pressure(&self) -> bool {
+    pub(crate) fn has_active_slot(&self) -> bool {
         let state = self.state();
-        state.records.len().saturating_add(state.starts_in_progress) >= self.inner.max_records
-            || self.inner.capacity.under_pressure()
+        !state.draining
+            && state.active + state.residual_active + state.starts_in_progress
+                < self.inner.max_active
+            && self.inner.capacity.has_active_slot()
+    }
+
+    pub(crate) fn needs_local_record(&self) -> bool {
+        let state = self.state();
+        state.records.len() + state.starts_in_progress >= self.inner.max_records
     }
 
     /// Called with the Session history gate held exclusively. Native owners keep
     /// their record Arc, so only completed, unobserved groups can be reclaimed.
-    pub(crate) async fn collect(&self, ttl: Duration, pressure: bool) -> Vec<(String, String)> {
+    pub(crate) async fn collect(
+        &self,
+        ttl: Duration,
+        needed: impl Fn() -> bool,
+    ) -> Vec<(String, String)> {
         let candidates = {
             let state = self.state();
             let mut candidates: Vec<_> = state
@@ -863,8 +817,7 @@ impl ExecutionManager {
                         .max(record.stdout.output.last_access())
                         .max(record.stderr.output.last_access());
                     (is_terminal_phase(status.status.phase)
-                        && status.status.cleanup == CleanupOutcome::Complete
-                        && (pressure || access.elapsed() >= ttl))
+                        && status.status.cleanup == CleanupOutcome::Complete)
                         .then(|| (access, handle.clone()))
                 })
                 .collect();
@@ -872,7 +825,10 @@ impl ExecutionManager {
             candidates
         };
         let mut released = Vec::new();
-        for (_, handle) in candidates {
+        for (access, handle) in candidates {
+            if access.elapsed() < ttl && !needed() {
+                break;
+            }
             let record = {
                 let state = self.state();
                 let Some(record) = state.records.get(&handle) else {
@@ -919,34 +875,27 @@ impl ExecutionManager {
             state.draining = true;
             state.records.values().cloned().collect::<Vec<_>>()
         };
-        for record in &records {
-            if !record.cleanup_terminal() {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero()
-                    || tokio::time::timeout(remaining, async {
-                        let mut control = record.control.lock().await;
-                        supervisor::write_request(
-                            &mut *control,
-                            &SupervisorRequest::Kill { reason },
-                        )
-                        .await
-                    })
+        // One broken or congested control pipe must not prevent the other kills.
+        futures_util::future::join_all(
+            records
+                .iter()
+                .map(|record| record.send_kill(reason, deadline)),
+        )
+        .await;
+        for record in records {
+            loop {
+                let notified = record.changed.notified();
+                if record.cleanup_terminal() {
+                    break;
+                }
+                if tokio::time::timeout_at(deadline.into(), notified)
                     .await
                     .is_err()
                 {
-                    return false;
-                }
-            }
-        }
-        for record in records {
-            while !record.cleanup_terminal() {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero()
-                    || tokio::time::timeout(remaining, record.changed.notified())
-                        .await
-                        .is_err()
-                {
-                    return false;
+                    if !record.cleanup_terminal() {
+                        return false;
+                    }
+                    break;
                 }
             }
             if !record.fully_cleaned() {
@@ -955,55 +904,6 @@ impl ExecutionManager {
         }
         self.state().residual_active == 0
     }
-
-    async fn await_stdin_ack(
-        &self,
-        record: &Arc<ProcessRecord>,
-        previous: u64,
-    ) -> Result<(u64, bool), ProcessError> {
-        let deadline = Instant::now() + PROCESS_CONTROL_TIMEOUT;
-        loop {
-            let notified = record.changed.notified();
-            {
-                let state = record.record_state();
-                if state.stdin_ack != previous {
-                    return Ok(state.stdin_result);
-                }
-                if is_terminal_phase(state.status.phase) {
-                    return Err(ProcessError::UnknownOutcome);
-                }
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            tokio::time::timeout(remaining, notified)
-                .await
-                .map_err(|_| ProcessError::UnknownOutcome)?;
-        }
-    }
-
-    async fn await_signal_ack(
-        &self,
-        record: &Arc<ProcessRecord>,
-        previous: u64,
-    ) -> Result<bool, ProcessError> {
-        let deadline = Instant::now() + PROCESS_CONTROL_TIMEOUT;
-        loop {
-            let notified = record.changed.notified();
-            {
-                let state = record.record_state();
-                if state.signal_ack != previous {
-                    return Ok(state.signal_result);
-                }
-                if is_terminal_phase(state.status.phase) {
-                    return Err(ProcessError::UnknownOutcome);
-                }
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            tokio::time::timeout(remaining, notified)
-                .await
-                .map_err(|_| ProcessError::UnknownOutcome)?;
-        }
-    }
-
     fn record(&self, handle: &ProcessHandle) -> Result<Arc<ProcessRecord>, ProcessError> {
         let state = self.state();
         let record = state
@@ -1106,6 +1006,10 @@ impl Drop for StartReservation {
 }
 
 impl StartedProcess {
+    pub(crate) fn acknowledged_initial_stdin(&self) -> Option<u64> {
+        self.record.record_state().initial_stdin_accepted
+    }
+
     pub(crate) fn add_previews(&self, output: &mut ProcessOutput) {
         output.stdout.preview = self.record.stdout.output.preview();
         output.stderr.preview = self.record.stderr.output.preview();
@@ -1141,6 +1045,25 @@ impl Drop for StartedRecordRelease {
 }
 
 impl RecordState {
+    fn ack_control(&mut self, request_id: u64, kind: ControlKind, result: ControlResult) {
+        if self
+            .pending_controls
+            .get(&request_id)
+            .is_none_or(|(expected, _)| *expected != kind)
+        {
+            return;
+        }
+        let (_, tx) = self
+            .pending_controls
+            .remove(&request_id)
+            .expect("matching pending control");
+        if let ControlResult::Stdin { accepted, open } = result {
+            self.stdin_bytes = self.stdin_bytes.saturating_add(accepted);
+            self.stdin_open = open;
+        }
+        let _ = tx.send(result);
+    }
+
     fn starting(capacity: ResourcePermit, stdin_limit: u64) -> Self {
         Self {
             capacity,
@@ -1161,10 +1084,9 @@ impl RecordState {
             stdin_bytes: 0,
             terminal_recorded: false,
             active_released: false,
-            stdin_ack: 0,
-            stdin_result: (0, false),
-            signal_ack: 0,
-            signal_result: false,
+            initial_stdin_accepted: None,
+            next_request_id: 0,
+            pending_controls: BTreeMap::new(),
             output_limit_crossed: false,
             output_write_failed: false,
         }
@@ -1172,6 +1094,124 @@ impl RecordState {
 }
 
 impl ProcessRecord {
+    /// Called by the ledger's owned task. Deadlines can stop queued work or
+    /// release its waiter, but never drop a partial frame or its in-flight fence.
+    async fn send_control(
+        &self,
+        command: ControlCommand,
+        deadline: Instant,
+    ) -> Result<ControlResult, ProcessError> {
+        let (lock, kind) = match command {
+            ControlCommand::Write(..) => (
+                &self.stdin_operation,
+                ControlKind::Stdin(StdinControlKind::Write),
+            ),
+            ControlCommand::Close => (
+                &self.stdin_operation,
+                ControlKind::Stdin(StdinControlKind::Close),
+            ),
+            ControlCommand::Signal(_) => (&self.signal_operation, ControlKind::Signal),
+        };
+        let _operation = tokio::time::timeout_at(deadline.into(), lock.lock())
+            .await
+            .map_err(|_| ProcessError::PreDispatchTimeout)?;
+        let mut control = tokio::time::timeout_at(deadline.into(), self.control.lock())
+            .await
+            .map_err(|_| ProcessError::PreDispatchTimeout)?;
+        let (request, ack, id) = {
+            let mut state = self.record_state();
+            if Instant::now() >= deadline {
+                return Err(ProcessError::PreDispatchTimeout);
+            }
+            let id = state
+                .next_request_id
+                .checked_add(1)
+                .ok_or(ProcessError::Internal)?;
+            let request = match command {
+                ControlCommand::Write(bytes, close_after_write) => {
+                    if !state.stdin_open {
+                        return Err(ProcessError::Conflict);
+                    }
+                    if state.stdin_bytes.saturating_add(bytes.len() as u64) > state.stdin_limit {
+                        return Err(ProcessError::OutputLimit);
+                    }
+                    SupervisorRequest::WriteStdin {
+                        request_id: id,
+                        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                        close_after_write,
+                    }
+                }
+                ControlCommand::Close if !state.stdin_open => {
+                    return Ok(ControlResult::Stdin {
+                        accepted: 0,
+                        open: false,
+                    });
+                }
+                ControlCommand::Close => SupervisorRequest::CloseStdin { request_id: id },
+                ControlCommand::Signal(_) if is_terminal_phase(state.status.phase) => {
+                    return Ok(ControlResult::Signal(false));
+                }
+                ControlCommand::Signal(signal) => SupervisorRequest::Signal {
+                    request_id: id,
+                    signal,
+                },
+            };
+            let (tx, ack) = oneshot::channel();
+            state.next_request_id = id;
+            state.pending_controls.insert(id, (kind, tx));
+            (request, ack, id)
+        };
+        if supervisor::write_request(&mut *control, &request)
+            .await
+            .is_err()
+        {
+            self.record_state().pending_controls.remove(&id);
+            return Err(ProcessError::UnknownOutcome);
+        }
+        // Kill uses only the frame writer, not either of the ACK fences.
+        drop(control);
+        ack.await.map_err(|_| ProcessError::UnknownOutcome)
+    }
+
+    async fn send_kill(
+        self: &Arc<Self>,
+        reason: StopReason,
+        deadline: Instant,
+    ) -> Result<(), ProcessError> {
+        if self.cleanup_terminal() {
+            return Ok(());
+        }
+        let mut control =
+            tokio::time::timeout_at(deadline.into(), self.control.clone().lock_owned())
+                .await
+                .map_err(|_| ProcessError::PreDispatchTimeout)?;
+        if self.cleanup_terminal() {
+            return Ok(());
+        }
+        let (begin_frame, mut dispatched) = oneshot::channel();
+        let send = tokio::spawn(async move {
+            if Instant::now() >= deadline || begin_frame.send(()).is_err() {
+                return Err(ProcessError::PreDispatchTimeout);
+            }
+            supervisor::write_request(&mut *control, &SupervisorRequest::Kill { reason })
+                .await
+                .map_err(|_| ProcessError::UnknownOutcome)
+        });
+        match tokio::time::timeout_at(deadline.into(), send).await {
+            Ok(Ok(result)) => result,
+            _ => {
+                // Closing the gate prevents a late task from starting a frame.
+                // If it already committed to writing, it retains the writer.
+                dispatched.close();
+                if dispatched.try_recv().is_ok() {
+                    Err(ProcessError::UnknownOutcome)
+                } else {
+                    Err(ProcessError::PreDispatchTimeout)
+                }
+            }
+        }
+    }
+
     async fn wait_for(
         &self,
         condition: ProcessWaitCondition,
@@ -1282,8 +1322,7 @@ async fn run_event_pump(
                     OutputStream::Stderr => &record.stderr,
                 };
                 match output.append(&bytes).await {
-                    AppendOutcome::LimitCrossed => {
-                        mark_output_limit(&record);
+                    AppendOutcome::LimitCrossed if mark_output_limit(&record) => {
                         let control = Arc::clone(&record.control);
                         tokio::spawn(async move {
                             let mut control = control.lock().await;
@@ -1296,7 +1335,7 @@ async fn run_event_pump(
                             .await;
                         });
                     }
-                    AppendOutcome::Complete => {}
+                    AppendOutcome::Complete | AppendOutcome::LimitCrossed => {}
                     AppendOutcome::WriteFailed => {
                         mark_output_failure(&record);
                         let control = Arc::clone(&record.control);
@@ -1318,19 +1357,29 @@ async fn run_event_pump(
                 OutputStream::Stderr => record.stderr.complete().await,
             },
             SupervisorEvent::StdinResult {
+                request_id,
+                kind,
                 accepted_bytes,
                 open,
             } => {
-                let mut state = record.record_state();
-                state.stdin_open = open;
-                state.stdin_bytes = state.stdin_bytes.saturating_add(accepted_bytes);
-                state.stdin_result = (accepted_bytes, open);
-                state.stdin_ack = state.stdin_ack.wrapping_add(1);
+                record.record_state().ack_control(
+                    request_id,
+                    ControlKind::Stdin(kind),
+                    ControlResult::Stdin {
+                        accepted: accepted_bytes,
+                        open,
+                    },
+                );
             }
-            SupervisorEvent::SignalResult { accepted } => {
-                let mut state = record.record_state();
-                state.signal_result = accepted;
-                state.signal_ack = state.signal_ack.wrapping_add(1);
+            SupervisorEvent::SignalResult {
+                request_id,
+                accepted,
+            } => {
+                record.record_state().ack_control(
+                    request_id,
+                    ControlKind::Signal,
+                    ControlResult::Signal(accepted),
+                );
             }
             SupervisorEvent::Started {
                 stdin_open,
@@ -1343,7 +1392,8 @@ async fn run_event_pump(
                         state.status.phase = ProcessPhase::Running;
                         state.status.started_at = Some(chrono::Utc::now());
                         state.stdin_open = stdin_open;
-                        state.stdin_bytes = accepted_stdin_bytes;
+                        state.initial_stdin_accepted = accepted_stdin_bytes;
+                        state.stdin_bytes = accepted_stdin_bytes.unwrap_or_default();
                     }
                 }
                 if let Some(confirmation) = confirmation.take() {
@@ -1383,6 +1433,7 @@ async fn run_event_pump(
                 let mut state = record.record_state();
                 apply_terminal_status(&mut state, exit_code, signal, native_signaled, stop_reason);
                 state.stdin_open = false;
+                state.pending_controls.clear();
                 if !state.terminal_recorded {
                     state.terminal_recorded = true;
                 }
@@ -1423,6 +1474,7 @@ async fn run_event_pump(
         }
         record.changed.notify_waiters();
     }
+    record.record_state().pending_controls.clear();
     let mut supervisor_reaped = false;
     if !saw_cleaned {
         record.stdout.mark_incomplete();
@@ -1495,9 +1547,11 @@ fn release_active_and_mark_terminal(record: &ProcessRecord) {
     }
 }
 
-fn mark_output_limit(record: &ProcessRecord) {
+fn mark_output_limit(record: &ProcessRecord) -> bool {
     let mut state = record.record_state();
-    state.output_limit_crossed = true;
+    if std::mem::replace(&mut state.output_limit_crossed, true) {
+        return false;
+    }
     if is_terminal_phase(state.status.phase)
         && state.status.termination_reason != Some(TerminationReason::BackendLost)
     {
@@ -1506,6 +1560,7 @@ fn mark_output_limit(record: &ProcessRecord) {
         state.status.exit_code = None;
         state.status.signal = None;
     }
+    true
 }
 
 fn mark_output_failure(record: &ProcessRecord) {

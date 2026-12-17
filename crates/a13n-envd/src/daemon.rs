@@ -1,10 +1,11 @@
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     error::Error,
     fmt,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -29,9 +30,9 @@ use crate::{
     },
     filesystem::DeviceFilesystem,
     operation::{
-        ActiveResponseHandoff, BeginOutcome, LedgerError, OperationInterruption, OperationLease,
+        BeginOutcome, LedgerError, OperationDelivery, OperationInterruption, OperationLease,
         OperationLedger, OwnedOperationResult, PendingAdmissionWait, PendingOperationGuard,
-        ShortIdAllocator, scope_carrier_attempt,
+        ShortIdAllocator, scope_carrier_attempt, take_delivery_handoff,
     },
     process::{ExecutionManager, ProcessError, StartFailure},
     resource::{ResourceError, ResourceRegistry},
@@ -39,7 +40,11 @@ use crate::{
     transfer::{TransferError, TransferRegistry},
 };
 
-tokio::task_local! { static RESPONSE_BUDGET: u64; }
+tokio::task_local! {
+    static RESPONSE_BUDGET: u64;
+    static SCREEN_ROUTE_GENERATION: u64;
+    static DEFERRED_HISTORY: RefCell<Option<OwnedRwLockReadGuard<()>>>;
+}
 
 const MAX_STRING_REQUEST_ID_BYTES: usize = 128;
 mod accessibility;
@@ -101,7 +106,7 @@ pub(crate) struct CarrierResponse {
 
 pub(crate) enum ResponseHandoff {
     Local {
-        operation: Option<ActiveResponseHandoff>,
+        operation: Option<OperationDelivery>,
         _history: OwnedRwLockReadGuard<()>,
     },
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -135,6 +140,8 @@ impl CarrierResponse {
     }
 }
 
+type SessionRegistry = Mutex<BTreeMap<String, Arc<Session>>>;
+
 /// The Device owns aggregate capacity and a registry, never a current Session.
 pub(crate) struct Daemon {
     config: Config,
@@ -144,7 +151,8 @@ pub(crate) struct Daemon {
     retention_quota: RetentionQuota,
     capacity: DeviceCapacity,
     request_capacity: Arc<Semaphore>,
-    sessions: Mutex<BTreeMap<String, Arc<Session>>>,
+    sessions: Arc<SessionRegistry>,
+    opening_sessions: Arc<Semaphore>,
     ids: ShortIdAllocator,
     next_carrier: AtomicU64,
     connections: Arc<AtomicU64>,
@@ -201,6 +209,28 @@ impl Carrier {
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
     }
+}
+
+struct SessionFactory {
+    sessions: Weak<SessionRegistry>,
+    generation: u64,
+    capacity: DeviceCapacity,
+    ids: ShortIdAllocator,
+    retention_quota: RetentionQuota,
+    filesystem: Arc<DeviceFilesystem>,
+}
+
+#[derive(Clone, Copy)]
+enum HistoryResource {
+    ProcessRecord,
+    TransferRecord,
+    Spool,
+}
+
+struct SelectedSession {
+    session: Arc<Session>,
+    authority: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
+    screen_route_generation: Option<u64>,
 }
 
 struct DeviceRequest<'a> {
@@ -316,7 +346,8 @@ impl Daemon {
                         .map(|value| value.as_millis() as u64),
                 },
             },
-            sessions: Mutex::new(BTreeMap::new()),
+            sessions: Arc::new(Mutex::new(BTreeMap::new())),
+            opening_sessions: Arc::new(Semaphore::new(config.limits.max_sessions)),
             ids: ShortIdAllocator::for_generation(generation),
             next_carrier: AtomicU64::new(1),
             connections: Arc::new(AtomicU64::new(0)),
@@ -517,7 +548,7 @@ impl Daemon {
         &self,
         carrier: &Carrier,
         request: &JsonRpcRequest,
-    ) -> Result<(Arc<Session>, Option<tokio::sync::OwnedRwLockWriteGuard<()>>), EIPError> {
+    ) -> Result<SelectedSession, EIPError> {
         let session = self.lookup(request.eip_session.as_deref().ok_or_else(|| {
             protocol_error(ErrorType::InvalidRequest, "session selector is required")
         })?)?;
@@ -628,7 +659,19 @@ impl Daemon {
             state.owner = Some(carrier.id);
         }
         session.preflight(&request.method)?;
-        Ok((session, authority))
+        let screen_route_generation = (request.method == "computer.open_screen_stream")
+            .then(|| {
+                session
+                    .transfers
+                    .screen_route_generation()
+                    .map_err(map_transfer_error)
+            })
+            .transpose()?;
+        Ok(SelectedSession {
+            session,
+            authority,
+            screen_route_generation,
+        })
     }
 
     pub(crate) fn validate_data_session(
@@ -783,7 +826,7 @@ impl Daemon {
                 });
             } else {
                 session.transfers.expire().await;
-                session.collect_history(false).await;
+                session.collect_expired_history().await;
                 let filesystem = session.filesystem.clone();
                 let _ = tokio::task::spawn_blocking(move || filesystem.retry_cleanup()).await;
             }
@@ -836,12 +879,13 @@ impl Daemon {
     }
 
     pub(crate) async fn drain(&self, budget: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + budget;
         self.draining.store(true, Ordering::Release);
         let sessions: Vec<_> = self.sessions().values().cloned().collect();
         let mut closing = tokio::task::JoinSet::new();
         for session in sessions {
             closing.spawn(async move {
-                let clean = session.close(budget).await;
+                let clean = session.close_until(deadline, CloseCause::Closed).await;
                 (session.descriptor.session_id.clone(), clean)
             });
         }
@@ -948,32 +992,8 @@ impl Daemon {
                 "method not found",
             ));
         };
-        if matches!(
-            request.method.as_str(),
-            "session.open"
-                | "process.start"
-                | "shell.exec"
-                | "file.open_reader"
-                | "file.open_writer"
-                | "computer.open_screen_stream"
-        ) {
-            let pressure = self
-                .sessions()
-                .values()
-                .any(|session| session.under_pressure());
-            if pressure {
-                // Expired owners and expired history have priority over early eviction.
-                self.maintenance().await;
-                let sessions: Vec<_> = self.sessions().values().cloned().collect();
-                for session in &sessions {
-                    if !sessions.iter().any(|candidate| candidate.under_pressure()) {
-                        break;
-                    }
-                    session.collect_history(true).await;
-                }
-            }
-        }
         let mut _authority = None;
+        let mut screen_route_generation = None;
         let session = if method.device_scoped {
             if selector.is_some() || request.eip_owner_epoch.is_some() {
                 return error_response(protocol_error(
@@ -984,9 +1004,10 @@ impl Daemon {
             None
         } else {
             match self.select_session(carrier, request).await {
-                Ok((session, authority)) => {
-                    _authority = authority;
-                    Some(session)
+                Ok(selected) => {
+                    _authority = selected.authority;
+                    screen_route_generation = selected.screen_route_generation;
+                    Some(selected.session)
                 }
                 Err(error) => return error_response(error),
             }
@@ -1004,14 +1025,46 @@ impl Daemon {
                 Err(error) => error_response(error),
             };
         }
-        let history = match &session {
-            Some(session) => Some(session.history.clone().read_owned().await),
-            None => None,
+        // The resource-creating handlers check typed parameters and reclaim before
+        // taking the history read guard. Other methods can protect history immediately.
+        let deferred = matches!(
+            request.method.as_str(),
+            "process.start"
+                | "shell.exec"
+                | "file.open_reader"
+                | "file.open_writer"
+                | "computer.open_screen_stream"
+        );
+        let mut history = match &session {
+            Some(session) if !deferred => Some(session.history.clone().read_owned().await),
+            _ => None,
         };
         let params = serde_json::to_string(&request.params).expect("JSON params are serializable");
         let result = match &session {
             Some(session) => {
-                eip::dispatch_session(session.as_ref(), &request.method, &params).await
+                let dispatch = eip::dispatch_session(session.as_ref(), &request.method, &params);
+                let dispatch = async {
+                    match screen_route_generation {
+                        Some(generation) => {
+                            SCREEN_ROUTE_GENERATION.scope(generation, dispatch).await
+                        }
+                        None => dispatch.await,
+                    }
+                };
+                if deferred {
+                    let (result, guard) = DEFERRED_HISTORY
+                        .scope(RefCell::new(None), async {
+                            let result = dispatch.await;
+                            let guard =
+                                DEFERRED_HISTORY.with(|history| history.borrow_mut().take());
+                            (result, guard)
+                        })
+                        .await;
+                    history = guard;
+                    result
+                } else {
+                    dispatch.await
+                }
             }
             None => {
                 eip::dispatch_device(
@@ -1025,29 +1078,18 @@ impl Daemon {
                 .await
             }
         };
-        let handoff = if let Some(session) = &session {
-            if let Err(DispatchError::Method {
+        if let Some(session) = &session
+            && let Err(DispatchError::Method {
                 error,
                 method,
                 params,
             }) = &result
-            {
-                session
-                    .operations
-                    .finish_dispatched_failure(method, params, error.clone());
-            }
-            match &result {
-                Ok(success) => session
-                    .operations
-                    .active_response_handoff(success.method, &success.params),
-                Err(DispatchError::Method { method, params, .. }) => {
-                    session.operations.active_response_handoff(method, params)
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
+        {
+            session
+                .operations
+                .finish_dispatched_failure(method, params, error.clone());
+        }
+        let handoff = take_delivery_handoff();
         let payload = match result {
             Ok(success) => {
                 if request.method == "session.close"
@@ -1399,6 +1441,7 @@ impl EipDeviceHandler for DeviceRequest<'_> {
                 "working directory is unavailable",
             )
         })?;
+        let slot = self.daemon.reserve_session_slot(self.carrier).await?;
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if worker {
             return self
@@ -1411,6 +1454,7 @@ impl EipDeviceHandler for DeviceRequest<'_> {
                     lifecycle,
                     &params.required_methods,
                     vm,
+                    slot,
                 )
                 .await;
         }
@@ -1424,49 +1468,95 @@ impl EipDeviceHandler for DeviceRequest<'_> {
                 "required session method is unavailable",
             ));
         }
-        if self.daemon.sessions().len() >= self.daemon.config.limits.max_sessions {
-            self.daemon.maintenance().await;
-        }
-        let mut sessions = self.daemon.sessions();
-        if self.carrier.closed.load(Ordering::Acquire)
-            || self.daemon.draining.load(Ordering::Acquire)
-        {
-            return Err(protocol_error(
-                ErrorType::NotReady,
-                "carrier closed during session opening",
-            ));
-        }
-        if sessions.len() >= self.daemon.config.limits.max_sessions {
-            return Err(protocol_error(
-                ErrorType::Busy,
-                "session capacity is exhausted",
-            ));
-        }
-        let id = self.daemon.ids.next("session").map_err(map_ledger_error)?;
-        let session = Arc::new(
-            Session::new(
-                self.daemon,
-                &config,
-                self.carrier.id,
-                id.clone(),
-                cwd,
-                lifecycle,
-            )
-            .map_err(|_| {
-                protocol_error(ErrorType::InternalError, "session initialization failed")
-            })?,
-        );
+        let session = self
+            .daemon
+            .build_session(config, self.carrier.id, cwd, lifecycle)
+            .await?;
+        let id = session.descriptor.session_id.clone();
+        let session = Arc::new(session);
         session
             .transfers
             .attach(self.carrier.outbound.clone())
             .map_err(map_transfer_error)?;
         let descriptor = session.descriptor.clone();
+        let mut sessions = self.daemon.sessions();
+        self.daemon.check_open_carrier(self.carrier)?;
+        drop(slot);
         sessions.insert(id, session);
         Ok(eip::SessionOpenResult { descriptor })
     }
 }
 
 impl Daemon {
+    #[allow(clippy::result_large_err, reason = "generated EIP error contract")]
+    fn check_open_carrier(&self, carrier: &Carrier) -> Result<(), EIPError> {
+        if carrier.closed.load(Ordering::Acquire) || self.draining.load(Ordering::Acquire) {
+            Err(protocol_error(
+                ErrorType::NotReady,
+                "carrier closed during session opening",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn session_slots_full(&self, live: usize) -> bool {
+        let max = self.config.limits.max_sessions;
+        live >= self.opening_sessions.available_permits().min(max)
+    }
+
+    #[allow(clippy::result_large_err, reason = "generated EIP error contract")]
+    async fn reserve_session_slot(
+        &self,
+        carrier: &Carrier,
+    ) -> Result<OwnedSemaphorePermit, EIPError> {
+        if self.session_slots_full(self.sessions().len()) {
+            self.maintenance().await;
+        }
+        let sessions = self.sessions();
+        self.check_open_carrier(carrier)?;
+        if self.session_slots_full(sessions.len()) {
+            return Err(protocol_error(
+                ErrorType::Busy,
+                "session capacity is exhausted",
+            ));
+        }
+        self.opening_sessions
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| protocol_error(ErrorType::Busy, "session capacity is exhausted"))
+    }
+
+    fn session_factory(&self) -> SessionFactory {
+        SessionFactory {
+            sessions: Arc::downgrade(&self.sessions),
+            generation: self.descriptor.generation,
+            capacity: self.capacity.clone(),
+            ids: self.ids.clone(),
+            retention_quota: self.retention_quota.clone(),
+            filesystem: self.filesystem.clone(),
+        }
+    }
+
+    #[allow(clippy::result_large_err, reason = "generated EIP error contract")]
+    async fn build_session(
+        &self,
+        config: Config,
+        owner: u64,
+        cwd: String,
+        lifecycle: eip::SessionLifecyclePolicy,
+    ) -> Result<Session, EIPError> {
+        let id = self.ids.next("session").map_err(map_ledger_error)?;
+        let factory = self.session_factory();
+        tokio::task::spawn_blocking(move || {
+            Session::new(&factory, &config, owner, id, cwd, lifecycle)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| protocol_error(ErrorType::InternalError, "session initialization failed"))
+    }
+
     #[allow(
         clippy::result_large_err,
         reason = "the generated protocol error is the daemon's public error contract"
@@ -1486,6 +1576,12 @@ impl Daemon {
 pub(crate) struct Session {
     authority: Arc<RwLock<()>>,
     computer: Arc<crate::computer::Computer>,
+    #[cfg(all(
+        test,
+        feature = "desktop",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    test_screen_capture: AtomicBool,
     accessibility: Arc<crate::accessibility::Supervisor>,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     remote: Option<crate::execution::runtime::Runtime>,
@@ -1493,6 +1589,8 @@ pub(crate) struct Session {
     filesystem: Arc<DeviceFilesystem>,
     cleanup: tokio::sync::Mutex<()>,
     history: Arc<RwLock<()>>,
+    device_capacity: DeviceCapacity,
+    sessions: Weak<SessionRegistry>,
     request_capacity: Arc<Semaphore>,
     keepalive_capacity: Arc<Semaphore>,
     control_capacity: Arc<Semaphore>,
@@ -1599,7 +1697,7 @@ impl Drop for SessionWorkGuard<'_> {
 
 impl Session {
     fn new(
-        daemon: &Daemon,
+        factory: &SessionFactory,
         config: &Config,
         owner: u64,
         session_id: String,
@@ -1608,42 +1706,42 @@ impl Session {
     ) -> Result<Self, DaemonInitError> {
         let operations = OperationLedger::new(
             config.device_id.clone(),
-            daemon.descriptor.generation,
+            factory.generation,
             session_id.clone(),
             config.limits.max_operation_records as usize,
             Duration::from_millis(config.limits.operation_record_ttl_ms),
             Duration::from_millis(config.limits.max_operation_duration_ms),
-            daemon.capacity.operations.clone(),
+            factory.capacity.operations.clone(),
         );
         let retention =
-            RetentionStore::new(config, daemon.ids.clone(), daemon.retention_quota.clone())
+            RetentionStore::new(config, factory.ids.clone(), factory.retention_quota.clone())
                 .map_err(|_| DaemonInitError::new("retention initialization failed"))?;
         let execution = ExecutionManager::new(
             config,
-            daemon.descriptor.generation,
+            factory.generation,
             session_id.clone(),
             working_directory.clone(),
-            daemon.ids.clone(),
+            factory.ids.clone(),
             retention.clone(),
-            daemon.capacity.processes.clone(),
+            factory.capacity.processes.clone(),
         )
         .map_err(|_| DaemonInitError::new("execution initialization failed"))?;
         let transfers = TransferRegistry::new(
             config,
             session_id.clone(),
-            daemon.ids.clone(),
-            daemon.capacity.transfers.clone(),
+            factory.ids.clone(),
+            factory.capacity.transfers.clone(),
         )
         .map_err(|_| DaemonInitError::new("transfer initialization failed"))?;
         let descriptor = SessionDescriptor {
-            path_style: daemon.descriptor.path_style,
+            path_style: device_path::path_style(),
             system_info: crate::monitoring::system_info(config),
             boundary: crate::execution::boundary::descriptor(config)
                 .map_err(|_| DaemonInitError::new("Session boundary initialization failed"))?,
             owner_epoch: 1,
             egress: None,
             device_id: config.device_id.clone(),
-            generation: daemon.descriptor.generation,
+            generation: factory.generation,
             session_id,
             working_directory,
             available_methods: session_methods(config),
@@ -1664,16 +1762,24 @@ impl Session {
         let (closed, _) = watch::channel(false);
         Ok(Self {
             authority: Arc::new(RwLock::new(())),
-            computer: Arc::new(crate::computer::Computer::new(daemon.ids.clone())),
-            accessibility: Arc::new(crate::accessibility::Supervisor::new(daemon.ids.clone())),
+            computer: Arc::new(crate::computer::Computer::new(factory.ids.clone())),
+            #[cfg(all(
+                test,
+                feature = "desktop",
+                any(target_os = "linux", target_os = "macos", target_os = "windows")
+            ))]
+            test_screen_capture: AtomicBool::new(false),
+            accessibility: Arc::new(crate::accessibility::Supervisor::new(factory.ids.clone())),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             remote: None,
             closed,
             transfer_route_changed: watch::channel(()).0,
             descriptor,
-            filesystem: daemon.filesystem.for_session(),
+            filesystem: factory.filesystem.for_session(),
             cleanup: tokio::sync::Mutex::new(()),
             history: Arc::new(RwLock::new(())),
+            device_capacity: factory.capacity.clone(),
+            sessions: factory.sessions.clone(),
             request_capacity: Arc::new(Semaphore::new(
                 config.limits.max_concurrent_operations as usize,
             )),
@@ -1724,33 +1830,161 @@ impl Session {
         Ok(descriptor)
     }
 
-    fn under_pressure(&self) -> bool {
-        self.operations.under_pressure()
-            || self.transfers.under_pressure()
-            || self.retention.under_pressure()
-            || self
-                .execution
-                .as_ref()
-                .is_some_and(ExecutionManager::under_pressure)
-    }
-
-    async fn collect_history(&self, pressure: bool) {
-        let Ok(_history) = self.history.try_write() else {
+    async fn collect_expired_history(&self) {
+        let Ok(_exclusive) = self.history.try_write() else {
             return;
         };
         if self.session.state().lifecycle == SessionState::Closed {
             return;
         }
+        self.collect_process_history(self.history_ttl, || false)
+            .await;
+        self.collect_output_history(self.history_ttl, || false)
+            .await;
+        self.transfers.collect();
+        self.operations.collect();
+    }
+
+    fn sibling_sessions(&self) -> Vec<Arc<Session>> {
+        let Some(sessions) = self.sessions.upgrade() else {
+            return Vec::new();
+        };
+        sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|session| !std::ptr::eq(self, session.as_ref()))
+            .cloned()
+            .collect()
+    }
+
+    #[allow(clippy::result_large_err, reason = "generated EIP error contract")]
+    async fn prepare_start_history(
+        &self,
+        method: &str,
+        context: &eip::EIPCallContext,
+    ) -> Result<(), EIPError> {
+        self.operations
+            .validate_deadline(context)
+            .map_err(map_ledger_error)?;
+        // Replays and conflicts do not allocate any physical resource.
+        if !self.operations.contains(&context.operation_id) {
+            if !self.operations.can_admit_ordinary() {
+                return Err(map_ledger_error(LedgerError::Capacity));
+            }
+            use HistoryResource::{ProcessRecord, Spool, TransferRecord};
+            match method {
+                "process.start" | "shell.exec" => {
+                    let execution = self.execution_manager()?;
+                    if !execution.has_active_slot() {
+                        return Err(map_process_error(ProcessError::Busy));
+                    }
+                    self.reclaim_deficit(
+                        ProcessRecord,
+                        || execution.needs_local_record(),
+                        || !self.device_capacity.processes.has_record_slot(),
+                    )
+                    .await;
+                    if execution.needs_local_record()
+                        || !self.device_capacity.processes.has_record_slot()
+                    {
+                        return Err(map_process_error(ProcessError::Busy));
+                    }
+                    self.reclaim_deficit(
+                        Spool,
+                        || self.retention.pair_deficit().0,
+                        || self.retention.pair_deficit().1,
+                    )
+                    .await;
+                    let (local, device) = self.retention.pair_deficit();
+                    if local || device {
+                        return Err(map_process_error(ProcessError::Busy));
+                    }
+                }
+                "file.open_reader" | "file.open_writer" | "computer.open_screen_stream" => {
+                    self.transfers.expire().await;
+                    let screen_stream = method == "computer.open_screen_stream";
+                    if !self.transfers.has_active_slot(screen_stream) {
+                        return Err(map_transfer_error(TransferError::Busy));
+                    }
+                    self.reclaim_deficit(
+                        TransferRecord,
+                        || self.transfers.needs_local_record(),
+                        || !self.device_capacity.transfers.has_record_slot(),
+                    )
+                    .await;
+                    if self.transfers.needs_local_record()
+                        || !self.device_capacity.transfers.has_record_slot()
+                    {
+                        return Err(map_transfer_error(TransferError::Busy));
+                    }
+                }
+                _ => unreachable!("no physical history admission for {method}"),
+            }
+        }
+        let guard = self.history.clone().read_owned().await;
+        DEFERRED_HISTORY.with(|history| *history.borrow_mut() = Some(guard));
+        Ok(())
+    }
+
+    async fn reclaim_deficit(
+        &self,
+        resource: HistoryResource,
+        local_deficit: impl Fn() -> bool,
+        device_deficit: impl Fn() -> bool,
+    ) {
+        let needed = || local_deficit() || device_deficit();
+        if !needed() {
+            return;
+        }
+        self.reclaim_history(resource, needed).await;
+        // A sibling can contribute to Device capacity, never to this Session's quota.
+        if local_deficit() || !device_deficit() {
+            return;
+        }
+        for sibling in self.sibling_sessions() {
+            if !device_deficit() {
+                break;
+            }
+            sibling.reclaim_history(resource, &device_deficit).await;
+        }
+    }
+
+    async fn reclaim_history(&self, resource: HistoryResource, needed: impl Fn() -> bool) {
+        if !needed() || self.session.state().lifecycle == SessionState::Closed {
+            return;
+        }
+        let Ok(_exclusive) = self.history.try_write() else {
+            return;
+        };
+        match resource {
+            HistoryResource::ProcessRecord => {
+                self.collect_process_history(Duration::MAX, needed).await
+            }
+            HistoryResource::Spool => {
+                self.collect_output_history(Duration::MAX, &needed).await;
+                if needed() {
+                    self.collect_process_history(Duration::MAX, needed).await;
+                }
+            }
+            HistoryResource::TransferRecord => {
+                self.transfers.reclaim_record();
+            }
+        }
+    }
+
+    async fn collect_process_history(&self, ttl: Duration, needed: impl Fn() -> bool) {
         if let Some(execution) = &self.execution {
-            for (kind, selector) in execution.collect(self.history_ttl, pressure).await {
+            for (kind, selector) in execution.collect(ttl, needed).await {
                 self.operations.release_selector(&kind, &selector);
             }
         }
-        for selector in self.retention.collect(self.history_ttl, pressure).await {
+    }
+
+    async fn collect_output_history(&self, ttl: Duration, needed: impl Fn() -> bool) {
+        for selector in self.retention.collect(ttl, needed).await {
             self.operations.release_selector("output", &selector);
         }
-        self.transfers.collect(pressure);
-        self.operations.collect(pressure);
     }
 
     fn subscribe_closed(&self) -> watch::Receiver<bool> {
@@ -1762,9 +1996,14 @@ impl Session {
     }
 
     async fn close_with_cause(&self, budget: Duration, cause: CloseCause) -> bool {
+        self.close_until(tokio::time::Instant::now() + budget, cause)
+            .await
+    }
+
+    async fn close_until(&self, deadline: tokio::time::Instant, cause: CloseCause) -> bool {
         let cause = self.session.begin_drain(cause);
         self.operations.begin_drain();
-        let Ok(_cleanup) = tokio::time::timeout(budget, self.cleanup.lock()).await else {
+        let Ok(_cleanup) = tokio::time::timeout_at(deadline, self.cleanup.lock()).await else {
             return false;
         };
         self.closed.send_replace(true);
@@ -1772,14 +2011,17 @@ impl Session {
         self.transfers.begin_session_close();
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Some(remote) = &self.remote {
-            return tokio::time::timeout(budget, remote.close(cause))
+            return tokio::time::timeout_at(deadline, remote.close(cause))
                 .await
                 .unwrap_or(false);
         }
         // Fence and cancel first. Waiting for an active process before cancelling would deadlock close.
-        tokio::time::timeout(budget, async {
+        tokio::time::timeout_at(deadline, async {
             let execution_closed = match &self.execution {
-                Some(execution) => execution.drain(budget / 2, cause.stop_reason()).await,
+                Some(execution) => {
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    execution.drain(remaining / 2, cause.stop_reason()).await
+                }
                 None => true,
             };
             let transfers_closed = self.transfers.close_session().await;
@@ -1826,6 +2068,59 @@ impl Session {
                         "owned operation task ended without terminal evidence",
                     )
                 })),
+        }
+    }
+
+    #[allow(clippy::result_large_err, reason = "generated EIP error contract")]
+    async fn run_owned_control<T, F, Fut>(
+        &self,
+        method: &str,
+        operation_id: &str,
+        operation: OperationLease,
+        execute: F,
+    ) -> Result<T, EIPError>
+    where
+        T: Send + 'static,
+        F: FnOnce(ExecutionManager, Instant, OperationLease) -> Fut,
+        Fut: std::future::Future<Output = Result<T, EIPError>> + Send + 'static,
+    {
+        let execution = self.execution_manager()?.clone();
+        let deadline = if method == "process.kill" {
+            operation.deadline()
+        } else {
+            operation
+                .deadline()
+                .min(Instant::now() + crate::process::PROCESS_CONTROL_TIMEOUT)
+        };
+        if method == "process.kill" {
+            // Unlike stdin ACKs, kill's send and cleanup wait are both bounded.
+            // Let the owner distinguish a pre-dispatch timeout from unconfirmed cleanup.
+            let result = self.operations.spawn_owned(
+                operation_id.to_owned(),
+                execute(execution, deadline, operation),
+            );
+            return self.await_owned_operation(operation_id, result).await;
+        }
+        let receipt = operation
+            .receipt(method, ReceiptStage::Unknown, Some(ReceiptOutcome::Unknown))
+            .map_err(map_ledger_error)?;
+        let result = self.operations.spawn_owned(
+            operation_id.to_owned(),
+            execute(execution, deadline, operation),
+        );
+        // The response deadline only releases the carrier. A late supervisor ACK
+        // still belongs to the original owned operation and may strengthen its receipt.
+        match tokio::time::timeout_at(
+            deadline.into(),
+            self.await_owned_operation(operation_id, result),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(unknown_mutation_error(
+                &receipt,
+                "process control is still awaiting confirmation",
+            )),
         }
     }
 
@@ -1925,6 +2220,18 @@ impl Session {
         context: &eip::EIPCallContext,
         params: &P,
     ) -> Result<BeginOutcome, EIPError> {
+        let outcome = self.operations.begin(method, context, params);
+        if !matches!(outcome, Err(LedgerError::DeviceCapacity)) {
+            return outcome.map_err(map_ledger_error);
+        }
+        // The typed ledger has already ruled out replay, conflict and local exhaustion.
+        // No target ledger lock may be held while reclaiming siblings.
+        for sibling in self.sibling_sessions() {
+            if self.device_capacity.operations.available_permits() > 0 {
+                break;
+            }
+            sibling.operations.reclaim_ordinary();
+        }
         self.operations
             .begin(method, context, params)
             .map_err(map_ledger_error)
@@ -2696,7 +3003,8 @@ impl EipSessionHandler for Session {
         &self,
         params: eip::ComputerOpenScreenStreamParams,
     ) -> Result<eip::ComputerOpenScreenStreamResult, EIPError> {
-        self.open_screen_stream(params).await
+        let generation = SCREEN_ROUTE_GENERATION.with(|generation| *generation);
+        self.open_screen_stream(generation, params).await
     }
     async fn computer_close_screen_stream(
         &self,
@@ -2914,15 +3222,13 @@ impl EipSessionHandler for Session {
         &self,
         params: eip::FileReaderOpenParams,
     ) -> Result<eip::FileReaderOpenResult, EIPError> {
-        self.transfers.expire().await;
         let _work = self
             .session
             .admit_work()
             .ok_or_else(|| protocol_error(ErrorType::NotReady, "session is not initialized"))?;
-        let operation = self
-            .operations
-            .begin("file.open_reader", &params.context, &params)
-            .map_err(map_ledger_error)?;
+        self.prepare_start_history("file.open_reader", &params.context)
+            .await?;
+        let operation = self.begin_record("file.open_reader", &params.context, &params)?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -2961,15 +3267,13 @@ impl EipSessionHandler for Session {
         &self,
         params: eip::FileWriterOpenParams,
     ) -> Result<eip::FileWriterOpenResult, EIPError> {
-        self.transfers.expire().await;
         let _work = self
             .session
             .admit_work()
             .ok_or_else(|| protocol_error(ErrorType::NotReady, "session is not initialized"))?;
-        let operation = self
-            .operations
-            .begin("file.open_writer", &params.context, &params)
-            .map_err(map_ledger_error)?;
+        self.prepare_start_history("file.open_writer", &params.context)
+            .await?;
+        let operation = self.begin_record("file.open_writer", &params.context, &params)?;
         let operation = match operation {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -3715,6 +4019,8 @@ impl EipSessionHandler for Session {
         params: eip::ProcessStartParams,
     ) -> Result<eip::ProcessStartResult, EIPError> {
         self.ensure_ready()?;
+        self.prepare_start_history("process.start", &params.context)
+            .await?;
         let execution = self.execution_manager()?;
         let filesystem = self.filesystem.clone();
         let operation = self.begin_record("process.start", &params.context, &params)?;
@@ -3762,7 +4068,7 @@ impl EipSessionHandler for Session {
                     Err(StartFailure { error, started }) => {
                         let mapped = started.as_ref().map_or_else(
                             || map_process_error(error),
-                            |started| map_started_process_error(error, started, &execution),
+                            |started| map_initial_stdin_failure(error, started, &execution, true),
                         );
                         return Err(
                             if matches!(
@@ -3914,141 +4220,195 @@ impl EipSessionHandler for Session {
         &self,
         params: eip::ProcessWriteStdinParams,
     ) -> Result<eip::ProcessWriteStdinResult, EIPError> {
+        const METHOD: &str = "process.write_stdin";
         self.ensure_ready()?;
-        let operation = match self.admit_record("process.write_stdin", &params.context, &params)? {
+        let operation = match self.admit_record(METHOD, &params.context, &params)? {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let (accepted_bytes, stdin_open) = match self
-            .execution_manager()?
-            .write_stdin(&params.handle, &params.data, params.close_after_write)
-            .await
-        {
-            Ok(result) => result,
-            Err(error) => {
-                return Err(mutation_failure(
-                    operation,
-                    "process.write_stdin",
-                    map_process_error(error),
-                ));
-            }
-        };
-        let (operation, receipt) = mutation_receipt(operation, "process.write_stdin")?;
-        let result = eip::ProcessWriteStdinResult {
-            accepted_bytes,
-            stdin_open,
-            receipt: receipt.clone(),
-        };
-        operation
-            .finish(&result, Some(receipt))
-            .map_err(map_ledger_error)?;
-        Ok(result)
+        let operation_id = params.context.operation_id.clone();
+        self.run_owned_control(
+            METHOD,
+            &operation_id,
+            operation,
+            |execution, deadline, operation| async move {
+                let (accepted_bytes, stdin_open) = match execution
+                    .write_stdin(
+                        &params.handle,
+                        &params.data,
+                        params.close_after_write,
+                        deadline,
+                    )
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        let mapped = map_process_error(error);
+                        return Err(if error == ProcessError::PreDispatchTimeout {
+                            mutation_pre_dispatch_failure(operation, METHOD, mapped)
+                        } else {
+                            mutation_failure(operation, METHOD, mapped)
+                        });
+                    }
+                };
+                let (operation, receipt) =
+                    mutation_receipt_at(operation, METHOD, ReceiptStage::Completed)?;
+                let result = eip::ProcessWriteStdinResult {
+                    accepted_bytes,
+                    stdin_open,
+                    receipt: receipt.clone(),
+                };
+                operation
+                    .finish(&result, Some(receipt))
+                    .map_err(map_ledger_error)?;
+                Ok(result)
+            },
+        )
+        .await
     }
 
     async fn process_close_stdin(
         &self,
         params: eip::ProcessCloseStdinParams,
     ) -> Result<eip::ProcessCloseStdinResult, EIPError> {
+        const METHOD: &str = "process.close_stdin";
         self.ensure_ready()?;
-        let operation = match self.admit_record("process.close_stdin", &params.context, &params)? {
+        let operation = match self.admit_record(METHOD, &params.context, &params)? {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        if let Err(error) = self.execution_manager()?.close_stdin(&params.handle).await {
-            return Err(mutation_failure(
-                operation,
-                "process.close_stdin",
-                map_process_error(error),
-            ));
-        }
-        let (operation, receipt) = mutation_receipt(operation, "process.close_stdin")?;
-        let result = eip::ProcessCloseStdinResult {
-            stdin_open: false,
-            receipt: receipt.clone(),
-        };
-        operation
-            .finish(&result, Some(receipt))
-            .map_err(map_ledger_error)?;
-        Ok(result)
+        let operation_id = params.context.operation_id.clone();
+        self.run_owned_control(
+            METHOD,
+            &operation_id,
+            operation,
+            |execution, deadline, operation| async move {
+                let () = match execution.close_stdin(&params.handle, deadline).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        let mapped = map_process_error(error);
+                        return Err(if error == ProcessError::PreDispatchTimeout {
+                            mutation_pre_dispatch_failure(operation, METHOD, mapped)
+                        } else {
+                            mutation_failure(operation, METHOD, mapped)
+                        });
+                    }
+                };
+                let (operation, receipt) =
+                    mutation_receipt_at(operation, METHOD, ReceiptStage::Completed)?;
+                let result = eip::ProcessCloseStdinResult {
+                    stdin_open: false,
+                    receipt: receipt.clone(),
+                };
+                operation
+                    .finish(&result, Some(receipt))
+                    .map_err(map_ledger_error)?;
+                Ok(result)
+            },
+        )
+        .await
     }
 
     async fn process_signal(
         &self,
         params: eip::ProcessSignalParams,
     ) -> Result<eip::ProcessSignalResult, EIPError> {
+        const METHOD: &str = "process.signal";
         self.ensure_ready()?;
-        let operation = match self.admit_record("process.signal", &params.context, &params)? {
+        let operation = match self.admit_record(METHOD, &params.context, &params)? {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let (accepted, process) = match self
-            .execution_manager()?
-            .signal(&params.handle, params.signal)
-            .await
-        {
-            Ok(result) => result,
-            Err(error) => {
-                return Err(mutation_failure(
-                    operation,
-                    "process.signal",
-                    map_process_error(error),
-                ));
-            }
-        };
-        let (operation, receipt) =
-            mutation_receipt_at(operation, "process.signal", ReceiptStage::Dispatched)?;
-        let result = eip::ProcessSignalResult {
-            accepted,
-            process,
-            receipt: receipt.clone(),
-        };
-        operation
-            .finish(&result, Some(receipt))
-            .map_err(map_ledger_error)?;
-        Ok(result)
+        let operation_id = params.context.operation_id.clone();
+        self.run_owned_control(
+            METHOD,
+            &operation_id,
+            operation,
+            |execution, deadline, operation| async move {
+                let (accepted, process) = match execution
+                    .signal(&params.handle, params.signal, deadline)
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        let mapped = map_process_error(error);
+                        return Err(if error == ProcessError::PreDispatchTimeout {
+                            mutation_pre_dispatch_failure(operation, METHOD, mapped)
+                        } else {
+                            mutation_failure(operation, METHOD, mapped)
+                        });
+                    }
+                };
+                let (operation, receipt) =
+                    mutation_receipt_at(operation, METHOD, ReceiptStage::Dispatched)?;
+                let result = eip::ProcessSignalResult {
+                    accepted,
+                    process,
+                    receipt: receipt.clone(),
+                };
+                operation
+                    .finish(&result, Some(receipt))
+                    .map_err(map_ledger_error)?;
+                Ok(result)
+            },
+        )
+        .await
     }
 
     async fn process_kill(
         &self,
         params: eip::ProcessKillParams,
     ) -> Result<eip::ProcessKillResult, EIPError> {
+        const METHOD: &str = "process.kill";
         self.ensure_ready()?;
-        let operation = match self.admit_record("process.kill", &params.context, &params)? {
+        let operation = match self.admit_record(METHOD, &params.context, &params)? {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let deadline = effective_deadline(params.context.timeout_ms, self.max_operation_duration)?;
-        let execution = self.execution_manager()?;
-        let process = match execution
-            .kill(
-                &params.handle,
-                crate::supervisor::StopReason::Kill,
-                deadline,
-            )
-            .await
-        {
-            Ok(process) => process,
-            Err(error) => {
-                let mapped = match execution.inspect(&params.handle) {
-                    Ok(process) => map_process_error_with_evidence(error, &process),
-                    Err(_) => map_process_error(error),
+        let operation_id = params.context.operation_id.clone();
+        self.run_owned_control(
+            METHOD,
+            &operation_id,
+            operation,
+            |execution, deadline, operation| async move {
+                let process = match execution
+                    .kill(
+                        &params.handle,
+                        crate::supervisor::StopReason::Kill,
+                        deadline,
+                    )
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        let mapped = execution.inspect(&params.handle).map_or_else(
+                            |_| map_process_error(error),
+                            |process| map_process_error_with_evidence(error, &process),
+                        );
+                        return Err(if error == ProcessError::PreDispatchTimeout {
+                            mutation_pre_dispatch_failure(operation, METHOD, mapped)
+                        } else {
+                            mutation_failure(operation, METHOD, mapped)
+                        });
+                    }
                 };
-                return Err(mutation_failure(operation, "process.kill", mapped));
-            }
-        };
-        let (operation, receipt) = mutation_receipt(operation, "process.kill")?;
-        let result = eip::ProcessKillResult {
-            process,
-            receipt: receipt.clone(),
-        };
-        operation
-            .finish(&result, Some(receipt))
-            .map_err(map_ledger_error)?;
-        Ok(result)
+                let (operation, receipt) =
+                    mutation_receipt_at(operation, METHOD, ReceiptStage::Completed)?;
+                let result = eip::ProcessKillResult {
+                    process,
+                    receipt: receipt.clone(),
+                };
+                operation
+                    .finish(&result, Some(receipt))
+                    .map_err(map_ledger_error)?;
+                Ok(result)
+            },
+        )
+        .await
     }
 
     async fn process_release(
@@ -4091,6 +4451,8 @@ impl EipSessionHandler for Session {
         params: eip::ShellExecParams,
     ) -> Result<eip::ShellExecResult, EIPError> {
         self.ensure_ready()?;
+        self.prepare_start_history("shell.exec", &params.context)
+            .await?;
         let operation = match self.admit_record("shell.exec", &params.context, &params)? {
             BeginOutcome::Replay(value) => return self.decode_replay(value),
             BeginOutcome::ReplayFailure(error) => return Err(*error),
@@ -4136,7 +4498,7 @@ impl EipSessionHandler for Session {
                     Err(StartFailure { error, started }) => {
                         let mapped = started.as_ref().map_or_else(
                             || map_process_error(error),
-                            |started| map_started_process_error(error, started, &execution),
+                            |started| map_initial_stdin_failure(error, started, &execution, false),
                         );
                         return Err(
                             if matches!(
@@ -4306,19 +4668,24 @@ fn mutation_receipt_at(
     unknown_receipt.stage = ReceiptStage::Unknown;
     unknown_receipt.outcome = Some(ReceiptOutcome::Unknown);
     unknown_receipt.observed_at = chrono::Utc::now();
-    let mut failure = protocol_error(
-        ErrorType::UnknownOutcome,
+    let failure = unknown_mutation_error(
+        &unknown_receipt,
         "mutation completion evidence became unavailable before terminal recording",
     );
-    failure.data.retry_hint = RetryHint::ReconcileFirst;
-    failure.data.dispatch_stage = DispatchStage::Unknown;
-    failure.data.operation_id = Some(unknown_receipt.operation_id.clone());
-    failure.data.device_id = Some(unknown_receipt.device_id.clone());
-    failure.data.session_id = Some(unknown_receipt.session_id.clone());
-    failure.data.generation = Some(unknown_receipt.generation);
-    failure.data.receipt = Some(unknown_receipt.clone());
     operation.preserve_failure_on_drop(unknown_receipt, failure);
     Ok((operation, receipt))
+}
+
+pub(crate) fn unknown_mutation_error(receipt: &eip::OperationReceipt, message: &str) -> EIPError {
+    let mut failure = protocol_error(ErrorType::UnknownOutcome, message);
+    failure.data.retry_hint = RetryHint::ReconcileFirst;
+    failure.data.dispatch_stage = DispatchStage::Unknown;
+    failure.data.operation_id = Some(receipt.operation_id.clone());
+    failure.data.device_id = Some(receipt.device_id.clone());
+    failure.data.session_id = Some(receipt.session_id.clone());
+    failure.data.generation = Some(receipt.generation);
+    failure.data.receipt = Some(receipt.clone());
+    failure
 }
 
 #[allow(clippy::result_large_err)]
@@ -4537,6 +4904,31 @@ fn map_process_error(error: ProcessError) -> EIPError {
     mapped
 }
 
+fn map_initial_stdin_failure(
+    error: ProcessError,
+    started: &crate::process::StartedProcess,
+    execution: &ExecutionManager,
+    background: bool,
+) -> EIPError {
+    let mut mapped = match started.info(execution) {
+        Ok(process) => {
+            let release = (!background)
+                .then(|| execution.prepare_started_release(started))
+                .flatten();
+            match release {
+                Some(release) => {
+                    release.preserve_output();
+                    map_process_error_with_output_evidence(error, &process)
+                }
+                None => map_process_error_with_evidence(error, &process),
+            }
+        }
+        Err(_) => map_process_error(error),
+    };
+    mapped.data.accepted_stdin_bytes = started.acknowledged_initial_stdin();
+    mapped
+}
+
 fn map_started_process_error(
     error: ProcessError,
     started: &crate::process::StartedProcess,
@@ -4646,7 +5038,7 @@ fn map_ledger_error(error: LedgerError) -> EIPError {
             "matching operation completed without a replayable success result",
             RetryHint::ReconcileFirst,
         ),
-        LedgerError::Capacity => (
+        LedgerError::Capacity | LedgerError::DeviceCapacity => (
             ErrorType::Busy,
             "operation record capacity is currently exhausted",
             RetryHint::AfterCapacity,
@@ -4886,8 +5278,6 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use crate::eip::FileWriterOpenParams;
     use crate::{
         config::Config,
         eip::{
@@ -5163,6 +5553,86 @@ mod tests {
         assert_eq!(session["result"]["descriptor"]["device_id"], "env-test");
         assert!(session["result"]["descriptor"]["session_id"].is_string());
         assert!(device["result"]["descriptor"].get("session_id").is_none());
+    }
+
+    #[cfg(all(
+        feature = "desktop",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    #[tokio::test]
+    async fn screen_open_waiting_for_history_cannot_publish_into_a_new_owner_route() {
+        let mut config = Config::for_test("env-test");
+        config.computer_use = true;
+        let fixture = Fixture::new(&config, 7);
+        initialize(&fixture).await;
+        fixture.test_screen_capture.store(true, Ordering::Relaxed);
+        let gate = fixture.history.write().await;
+        let mut open: Value = serde_json::from_str(&fixture.scoped_payload(&request(
+            json!(12),
+            "computer.open_screen_stream",
+            json!({
+                "context":{"operation_id":"old-screen"}, "max_dimension":1024,
+                "min_interval_ms":100, "diff_skip":false,
+            }),
+        )))
+        .unwrap();
+        let payload = open.to_string();
+        let mut old_open = std::pin::pin!(
+            fixture
+                .device
+                .handle_payload_for_carrier(&fixture.carrier, &payload)
+        );
+        assert!(
+            futures_util::poll!(&mut old_open).is_pending(),
+            "old open waits at the history gate"
+        );
+
+        fixture.device.detach(&fixture.carrier).await;
+        let (sender, _outbound) = tokio::sync::mpsc::channel(16);
+        let new_carrier = fixture.device.carrier(sender);
+        fixture
+            .device
+            .handle_payload_for_carrier(
+                &new_carrier,
+                &request(json!(13), "initialize", initialize_params()),
+            )
+            .await;
+        let attach = json!({"jsonrpc":"2.0", "id":14, "method":"session.attach", "params":{},
+            "eip_session":fixture.descriptor.session_id, "eip_owner_epoch":2,
+        })
+        .to_string();
+        let mut attaching = std::pin::pin!(
+            fixture
+                .device
+                .handle_payload_for_carrier(&new_carrier, &attach)
+        );
+        assert!(futures_util::poll!(&mut attaching).is_pending());
+        assert_eq!(
+            fixture.session.state().owner_epoch,
+            2,
+            "takeover precedes history wait"
+        );
+        drop(gate);
+
+        let response: Value = serde_json::from_slice(&old_open.await.payload).unwrap();
+        assert_eq!(
+            response["error"]["data"]["error_type"], "not_ready",
+            "{response}"
+        );
+        let (payload, handoff) = attaching.await.into_parts();
+        handoff.unwrap().complete();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&payload).unwrap()["result"]["descriptor"]["owner_epoch"],
+            2
+        );
+        open["eip_owner_epoch"] = json!(2);
+        open["params"]["context"]["operation_id"] = json!("new-screen");
+        let response = fixture
+            .device
+            .handle_payload_for_carrier(&new_carrier, &open.to_string())
+            .await;
+        let response: Value = serde_json::from_slice(&response.payload).unwrap();
+        assert!(response["result"]["reader"].is_string(), "{response}");
     }
 
     #[tokio::test]
@@ -5548,23 +6018,12 @@ mod tests {
         config.default_working_directory = crate::device_path::from_native(&native).unwrap();
         let daemon = Arc::new(Fixture::new(&config, 71));
         let _ = initialize(&daemon).await;
-        EipSessionHandler::file_open_writer(
-            daemon.opened.get().unwrap().as_ref(),
-            FileWriterOpenParams {
-                context: EIPCallContext {
-                    operation_id: "open-before-close".to_owned(),
-                    timeout_ms: None,
-                },
-                path: EIPPath {
-                    path: crate::device_path::from_native(&native.join("candidate.bin")).unwrap(),
-                },
-                mode: FileWriteMode::Create,
-                executable: None,
-                transfer_timeout_ms: None,
-            },
-        )
-        .await
-        .expect("opens session-owned writer");
+        let opened = daemon.call("file.open_writer", json!({
+            "context": {"operation_id": "open-before-close"},
+            "path": {"path": crate::device_path::from_native(&native.join("candidate.bin")).unwrap()},
+            "mode": "create",
+        })).await;
+        assert!(opened["result"]["writer"].is_string(), "{opened}");
         let in_flight = daemon
             .session
             .admit_work()
@@ -5751,6 +6210,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cleanup_mutex_wait_consumes_the_same_session_close_budget() {
+        let fixture = Fixture::new(&Config::for_test("env-test"), 73);
+        initialize(&fixture).await;
+        let cleanup = fixture.cleanup.lock().await;
+        let _work = fixture.session.admit_work().unwrap();
+        tokio::time::pause();
+        let mut close = std::pin::pin!(fixture.close(Duration::from_millis(100)));
+        assert!(futures_util::poll!(&mut close).is_pending());
+        tokio::time::advance(Duration::from_millis(75)).await;
+        drop(cleanup);
+        assert!(futures_util::poll!(&mut close).is_pending());
+        tokio::time::advance(Duration::from_millis(26)).await;
+        assert_eq!(
+            futures_util::poll!(&mut close),
+            std::task::Poll::Ready(false)
+        );
+    }
+
+    #[tokio::test]
     async fn first_non_initialize_request_fails_before_any_session_exists() {
         let fixture = Fixture::new(&Config::for_test("env-test"), 8);
         let response = fixture.call("device.describe", json!({})).await;
@@ -5853,6 +6331,7 @@ mod tests {
         let mut config = Config::for_test("env-test");
         config.runtime =
             Some(crate::runtime::RuntimeState::prepare(&tree.child("runtime")).unwrap());
+        config.limits.max_sessions = 2;
         config.limits.max_output_preview_bytes = 4;
         config.limits.max_output_bytes_per_stream = 4;
         config.limits.max_spool_bytes = 16;
@@ -5881,7 +6360,7 @@ mod tests {
         empty.complete().await;
         kept.detach();
         empty.detach();
-        assert!(fixture.under_pressure());
+        assert!(fixture.retention.pair_deficit().1);
         abandoned.session.state().last_activity =
             super::Instant::now() - config.session_idle_timeout;
         let result = fixture
@@ -5956,43 +6435,61 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    async fn response_handoff_prevents_evidence_collection_until_delivery() {
+    async fn overlapping_response_handoffs_pin_mutation_and_replay_under_small_ledger_capacity() {
         let tree = TempTree::new();
-        let config = Config::for_test("env-test");
+        let mut config = Config::for_test("env-test");
+        config.limits.max_concurrent_operations = 1;
+        config.limits.max_operation_records = 2;
         let fixture = Fixture::new(&config, 8);
         initialize(&fixture).await;
-        let payload = request(
-            json!(3),
-            "file.write_text",
+        let write = |id: &str| {
             json!({
-                "context":{"operation_id":"held-response"},
-                "path":{"path":crate::device_path::from_native(&tree.child("held.txt")).unwrap()},
-                "mode":"create","text":"held"
-            }),
+                "context":{"operation_id":id},
+                "path":{"path":crate::device_path::from_native(&tree.child(id)).unwrap()},
+                "mode":"create","text":id,
+            })
+        };
+        assert!(
+            fixture
+                .call("file.write_text", write("reclaimable"))
+                .await
+                .get("result")
+                .is_some()
         );
-        let (bytes, handoff) = fixture
+        let payload = request(json!(3), "file.write_text", write("held"));
+        let (bytes, initial_handoff) = fixture
             .handle_payload_for_carrier(&payload)
             .await
             .into_parts();
         let response: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(response.get("result").is_some(), "{response}");
-        assert!(handoff.is_some());
-        fixture.collect_history(true).await;
         assert!(
             fixture
-                .operations
-                .receipt_by_operation("held-response")
+                .call("file.write_text", write("new"))
+                .await
+                .get("result")
                 .is_some()
         );
-        handoff.unwrap().complete();
-        fixture.collect_history(true).await;
         assert!(
             fixture
                 .operations
-                .receipt_by_operation("held-response")
+                .receipt_by_operation("reclaimable")
                 .is_none()
         );
-        assert_eq!(fs::read(tree.child("held.txt")).unwrap(), b"held");
+        assert!(fixture.operations.receipt_by_operation("held").is_some());
+        let (bytes, replay_handoff) = fixture
+            .handle_payload_for_carrier(&payload)
+            .await
+            .into_parts();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), response);
+        initial_handoff.unwrap().complete();
+        assert!(fixture.operations.reclaim_ordinary());
+        assert!(fixture.operations.receipt_by_operation("held").is_some());
+        assert!(!fixture.operations.reclaim_ordinary());
+        drop(replay_handoff.unwrap());
+        assert!(fixture.operations.reclaim_ordinary());
+        assert!(fixture.operations.receipt_by_operation("held").is_none());
+        assert_eq!(fs::read(tree.child("held")).unwrap(), b"held");
     }
 
     #[tokio::test]
@@ -6492,7 +6989,12 @@ mod tests {
                     "arguments": ["-c", "exit 0"]}}
             }))
             .unwrap();
-            let mut waiter = Box::pin(daemon.process_start(params.clone()));
+            let payload = request(
+                json!(3),
+                "process.start",
+                serde_json::to_value(&params).unwrap(),
+            );
+            let mut waiter = Box::pin(daemon.handle_payload_for_carrier(&payload));
             // Poll exactly once on the current-thread runtime: ownership must
             // transfer before the response waiter's first suspension.
             std::future::poll_fn(|cx| {
