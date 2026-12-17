@@ -577,6 +577,19 @@ impl RetentionStore {
         let _ = self.release_reference(output.reference()).await;
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) async fn hold_io_for_test(
+        &self,
+        reference: &OutputReference,
+        locked: tokio::sync::oneshot::Sender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let object = self.objects().get(&reference.0).unwrap().clone();
+        let _io = object.io.lock().await;
+        locked.send(()).unwrap();
+        let _ = release.await;
+    }
+
     #[cfg(test)]
     pub(crate) fn quota(&self) -> (u64, usize) {
         self.inner.quota.usage()

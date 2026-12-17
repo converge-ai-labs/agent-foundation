@@ -385,7 +385,8 @@ impl OperationLedger {
         context: &EIPCallContext,
         params: &P,
     ) -> Result<BeginOutcome, LedgerError> {
-        self.begin_session_operation(method, context, params, true)
+        let deadline = self.deadline_for(context.timeout_ms, Instant::now())?;
+        self.begin_session_operation(method, context, params, deadline, true)
     }
 
     pub(crate) fn begin_session_operation<P: Serialize>(
@@ -393,9 +394,10 @@ impl OperationLedger {
         method: &str,
         context: &EIPCallContext,
         params: &P,
+        deadline: Instant,
         allow_device_eviction: bool,
     ) -> Result<BeginOutcome, LedgerError> {
-        self.begin_with_drain_snapshot(method, context, params, allow_device_eviction)
+        self.begin_with_drain_snapshot(method, context, params, deadline, allow_device_eviction)
             .map(|(outcome, _)| outcome)
     }
 
@@ -439,8 +441,9 @@ impl OperationLedger {
         &self,
         context: &EIPCallContext,
         params: &P,
+        deadline: Instant,
     ) -> Result<(BeginOutcome, bool), LedgerError> {
-        self.begin_with_drain_snapshot("environment.readiness", context, params, false)
+        self.begin_with_drain_snapshot("environment.readiness", context, params, deadline, false)
     }
 
     fn begin_with_drain_snapshot<P: Serialize>(
@@ -448,6 +451,7 @@ impl OperationLedger {
         method: &str,
         context: &EIPCallContext,
         params: &P,
+        deadline: Instant,
         allow_device_eviction: bool,
     ) -> Result<(BeginOutcome, bool), LedgerError> {
         let replay_class = replay_class(method)?;
@@ -457,13 +461,12 @@ impl OperationLedger {
             .ok_or(LedgerError::Encoding)?
             .admission;
         let request_digest = canonical_request_digest(method, params)?;
-        let now = Instant::now();
-        let deadline = operation_deadline(context.timeout_ms, now, self.inner.max_duration)?;
         let mut state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
         state.prune(now, self.inner.terminal_ttl);
         let operation_id = &context.operation_id;
         let carrier_attempt = CARRIER_ATTEMPT.try_with(|attempt| *attempt).ok();
@@ -502,6 +505,11 @@ impl OperationLedger {
                 self.inner.pending_changed.notify_waiters();
             }
             return outcome.map(|outcome| (outcome, ready));
+        }
+        // Replaying retained evidence needs no new native dispatch or admission.
+        // In particular, hashing a large retry must not hide its settled result.
+        if Instant::now() >= deadline {
+            return Err(LedgerError::DeadlineExpired);
         }
         use AdmissionClass::{Control, Keepalive, Ordinary, Reconcile};
         let ordinary = self.inner.ordinary_record_capacity;
@@ -545,6 +553,9 @@ impl OperationLedger {
                 }
             }
         };
+        if Instant::now() >= deadline {
+            return Err(LedgerError::DeadlineExpired);
+        }
         state.next_attempt = state
             .next_attempt
             .checked_add(1)
@@ -741,8 +752,12 @@ impl OperationLedger {
             .prune(Instant::now(), self.inner.terminal_ttl);
     }
 
-    pub(crate) fn deadline_for(&self, context: &EIPCallContext) -> Result<Instant, LedgerError> {
-        operation_deadline(context.timeout_ms, Instant::now(), self.inner.max_duration)
+    pub(crate) fn deadline_for(
+        &self,
+        timeout_ms: Option<u64>,
+        started_at: Instant,
+    ) -> Result<Instant, LedgerError> {
+        operation_deadline(timeout_ms, started_at, self.inner.max_duration)
     }
 
     pub(crate) fn contains(&self, id: &str) -> bool {
@@ -1397,7 +1412,7 @@ fn operation_deadline(
     if requested.is_zero() {
         return Err(LedgerError::DeadlineExpired);
     }
-    Ok(hard.min(now + requested))
+    Ok(now + max_duration.min(requested))
 }
 
 pub(crate) fn canonical_request_digest<P: Serialize>(
@@ -2204,6 +2219,51 @@ mod tests {
             Err(LedgerError::TerminalFailure)
         ));
         assert_eq!(ledger.record_stats().1, 4095);
+    }
+
+    #[test]
+    fn admission_retry_keeps_the_original_absolute_deadline() {
+        let capacity = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let reserved = capacity.clone().try_acquire_owned().unwrap();
+        let ledger = OperationLedger::new(
+            "env".into(),
+            7,
+            "session-test".into(),
+            4,
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(60),
+            capacity,
+        );
+        let context = EIPCallContext {
+            operation_id: "retry".into(),
+            timeout_ms: Some(5000),
+        };
+        let params = serde_json::json!({"context": context});
+        let started = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        let deadline = ledger.deadline_for(context.timeout_ms, started).unwrap();
+        assert!(matches!(
+            ledger.begin_session_operation("file.write_text", &context, &params, deadline, false),
+            Err(LedgerError::DeviceCapacity)
+        ));
+        drop(reserved);
+        assert!(matches!(
+            ledger.begin_session_operation("file.write_text", &context, &params, started, true),
+            Err(LedgerError::DeadlineExpired)
+        ));
+        assert!(!ledger.contains(&context.operation_id));
+        let BeginOutcome::New(lease) = ledger
+            .begin_session_operation("file.write_text", &context, &params, deadline, true)
+            .unwrap()
+        else {
+            panic!("capacity is now available");
+        };
+        assert_eq!(lease.deadline(), deadline);
+        let evidence = serde_json::json!({"saved": true});
+        lease.finish(&evidence, None).unwrap();
+        assert!(matches!(
+            ledger.begin_session_operation("file.write_text", &context, &params, started, true),
+            Ok(BeginOutcome::Replay(value)) if value == evidence
+        ));
     }
 
     #[test]

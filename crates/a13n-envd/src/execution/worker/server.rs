@@ -517,7 +517,7 @@ mod tests {
             .await
             .unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let wait = json!({
+        let mut wait = json!({
             "context":{"operation_id":"waiting", "timeout_ms":10000},
             "target":{"protocol":"tcp", "address":"loopback", "port":listener.local_addr().unwrap().port()},
             "desired_status":"not_listening"
@@ -559,13 +559,13 @@ mod tests {
             "{:?}",
             attached.payload
         );
-        // The aborted ticket no longer owns the ID. The private pipe still
-        // trusts outer admission (the request helper uses epoch 1).
+        // Reuse the abandoned ID with the already-listening socket, so the retry
+        // cannot depend on timing a refused connection. Its helper still uses epoch 1.
+        wait["desired_status"] = json!("listening");
         writer
             .write_all(&request(6, "port.wait", wait))
             .await
             .unwrap();
-        drop(listener);
         let completed = received(&mut reader).await;
         assert_eq!(completed.ticket, 6);
         assert!(

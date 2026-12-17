@@ -43,6 +43,7 @@ use crate::{
 
 tokio::task_local! {
     static RESPONSE_BUDGET: u64;
+    static REQUEST_DEADLINE: Instant;
     static SCREEN_ROUTE_GENERATION: u64;
     static DEFERRED_HISTORY: RefCell<Option<OwnedRwLockReadGuard<()>>>;
 }
@@ -822,7 +823,9 @@ impl Daemon {
                 });
             } else {
                 session.transfers.expire().await;
-                session.collect_expired_history().await;
+                session
+                    .collect_expired_history_until(Instant::now() + SESSION_CLEANUP_BUDGET)
+                    .await;
                 let filesystem = session.filesystem.clone();
                 let _ = tokio::task::spawn_blocking(move || filesystem.retry_cleanup()).await;
             }
@@ -1031,13 +1034,26 @@ impl Daemon {
                 | "file.open_writer"
                 | "computer.open_screen_stream"
         );
-        let mut history = match &session {
-            Some(session) if !deferred => Some(session.history.clone().read_owned().await),
-            _ => None,
-        };
+        let mut history = None;
         let params = serde_json::to_string(&request.params).expect("JSON params are serializable");
         let result = match &session {
             Some(session) => {
+                let timeout_ms = request
+                    .params
+                    .get("context")
+                    .and_then(|context| context.get("timeout_ms"))
+                    .and_then(serde_json::Value::as_u64);
+                // Capture the Session admission budget before either history gate.
+                let deadline = match session.operations.deadline_for(timeout_ms, Instant::now()) {
+                    Ok(deadline) => deadline,
+                    Err(error) => return error_response(map_ledger_error(error)),
+                };
+                if !deferred {
+                    match session.read_history_until(deadline).await {
+                        Ok(guard) => history = Some(guard),
+                        Err(error) => return error_response(error),
+                    }
+                }
                 let dispatch = eip::dispatch_session(session.as_ref(), &request.method, &params);
                 let dispatch = async {
                     match screen_route_generation {
@@ -1047,6 +1063,7 @@ impl Daemon {
                         None => dispatch.await,
                     }
                 };
+                let dispatch = REQUEST_DEADLINE.scope(deadline, dispatch);
                 if deferred {
                     let (result, guard) = DEFERRED_HISTORY
                         .scope(RefCell::new(None), async {
@@ -1841,6 +1858,13 @@ impl Session {
         Ok(descriptor)
     }
 
+    async fn collect_expired_history_until(&self, deadline: Instant) {
+        self.collect_history_until(deadline, |session| async move {
+            session.collect_expired_history().await;
+        })
+        .await;
+    }
+
     async fn collect_expired_history(&self) {
         let Ok(_exclusive) = self.history.try_write() else {
             return;
@@ -1909,16 +1933,74 @@ impl Session {
         })
         .await;
         if needed() {
-            let collect = async {
-                self.collect_expired_history().await;
-                for sibling in healthy {
-                    if !needed() {
-                        break;
-                    }
-                    sibling.collect_expired_history().await;
+            self.collect_expired_history_until(cleanup_deadline).await;
+            for sibling in healthy {
+                if !needed() || Instant::now() >= cleanup_deadline {
+                    break;
                 }
-            };
-            let _ = tokio::time::timeout_at(cleanup_deadline.into(), collect).await;
+                sibling
+                    .collect_expired_history_until(cleanup_deadline)
+                    .await;
+            }
+        }
+    }
+
+    async fn collect_history_until<F, Fut>(&self, deadline: Instant, collect: F)
+    where
+        F: FnOnce(Arc<Self>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let Some(registry) = self.sessions.upgrade() else {
+            return;
+        };
+        let session = registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&self.descriptor.session_id)
+            .cloned();
+        let Some(session) = session else {
+            return;
+        };
+        // Only bound the request's wait. A collector keeps the exclusive history
+        // guard until every started unlink has settled its quota and ledger pins.
+        let task = tokio::spawn(async move {
+            if Instant::now() < deadline {
+                collect(session).await;
+            }
+        });
+        let _ = tokio::time::timeout_at(deadline.into(), task).await;
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn request_deadline(&self, context: &eip::EIPCallContext) -> Result<Instant, EIPError> {
+        REQUEST_DEADLINE
+            .try_with(|deadline| *deadline)
+            .or_else(|_| {
+                self.operations
+                    .deadline_for(context.timeout_ms, Instant::now())
+                    .map_err(map_ledger_error)
+            })
+    }
+
+    #[allow(clippy::result_large_err, reason = "generated EIP error contract")]
+    async fn read_history_until(
+        &self,
+        deadline: Instant,
+    ) -> Result<OwnedRwLockReadGuard<()>, EIPError> {
+        Self::check_deadline(deadline)?;
+        let guard = tokio::time::timeout_at(deadline.into(), self.history.clone().read_owned())
+            .await
+            .map_err(|_| map_ledger_error(LedgerError::DeadlineExpired))?;
+        Self::check_deadline(deadline)?;
+        Ok(guard)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn check_deadline(deadline: Instant) -> Result<(), EIPError> {
+        if Instant::now() >= deadline {
+            Err(map_ledger_error(LedgerError::DeadlineExpired))
+        } else {
+            Ok(())
         }
     }
 
@@ -1928,10 +2010,7 @@ impl Session {
         method: &str,
         context: &eip::EIPCallContext,
     ) -> Result<(), EIPError> {
-        let deadline = self
-            .operations
-            .deadline_for(context)
-            .map_err(map_ledger_error)?;
+        let deadline = self.request_deadline(context)?;
         // Replays and conflicts do not allocate any physical resource.
         if !self.operations.contains(&context.operation_id) {
             use HistoryResource::{ProcessRecord, Spool, TransferRecord};
@@ -1942,6 +2021,7 @@ impl Session {
                         !self.device_capacity.processes.has_active_slot()
                     })
                     .await;
+                    Self::check_deadline(deadline)?;
                     if !execution.has_active_slot() {
                         return Err(map_process_error(ProcessError::Busy));
                     }
@@ -1954,37 +2034,36 @@ impl Session {
                                 || self.device_capacity.operations.available_permits() == 0
                         })
                         .await;
-                        if !self.operations.can_admit_ordinary()
-                            && let Ok(_exclusive) = self.history.try_write()
-                        {
-                            self.collect_process_history(
-                                Duration::MAX,
-                                || !self.operations.can_admit_ordinary(),
-                                |group| self.operations.ordinary_unpinned_by(group),
-                            )
+                        Self::check_deadline(deadline)?;
+                        if !self.operations.can_admit_ordinary() {
+                            self.collect_history_until(deadline, move |session| async move {
+                                if let Ok(_exclusive) = session.history.try_write() {
+                                    session
+                                        .collect_process_history(
+                                            Duration::MAX,
+                                            || {
+                                                Instant::now() < deadline
+                                                    && !session.operations.can_admit_ordinary()
+                                            },
+                                            |group| session.operations.ordinary_unpinned_by(group),
+                                        )
+                                        .await;
+                                }
+                            })
                             .await;
                         }
+                        Self::check_deadline(deadline)?;
                         self.check_ordinary_capacity()?;
                     }
-                    self.reclaim_deficit(
-                        ProcessRecord,
-                        deadline,
-                        || execution.needs_local_record(),
-                        || !self.device_capacity.processes.has_record_slot(),
-                    )
-                    .await;
+                    self.reclaim_deficit(ProcessRecord, deadline).await;
+                    Self::check_deadline(deadline)?;
                     if execution.needs_local_record()
                         || !self.device_capacity.processes.has_record_slot()
                     {
                         return Err(map_process_error(ProcessError::Busy));
                     }
-                    self.reclaim_deficit(
-                        Spool,
-                        deadline,
-                        || self.retention.pair_deficit().0,
-                        || self.retention.pair_deficit().1,
-                    )
-                    .await;
+                    self.reclaim_deficit(Spool, deadline).await;
+                    Self::check_deadline(deadline)?;
                     let (local, device) = self.retention.pair_deficit();
                     if local || device {
                         return Err(map_process_error(ProcessError::Busy));
@@ -1997,17 +2076,13 @@ impl Session {
                         !self.device_capacity.transfers.has_active_slot()
                     })
                     .await;
+                    Self::check_deadline(deadline)?;
                     let screen_stream = method == "computer.open_screen_stream";
                     if !self.transfers.has_active_slot(screen_stream) {
                         return Err(map_transfer_error(TransferError::Busy));
                     }
-                    self.reclaim_deficit(
-                        TransferRecord,
-                        deadline,
-                        || self.transfers.needs_local_record(),
-                        || !self.device_capacity.transfers.has_record_slot(),
-                    )
-                    .await;
+                    self.reclaim_deficit(TransferRecord, deadline).await;
+                    Self::check_deadline(deadline)?;
                     if self.transfers.needs_local_record()
                         || !self.device_capacity.transfers.has_record_slot()
                     {
@@ -2017,7 +2092,7 @@ impl Session {
                 _ => unreachable!("no physical history admission for {method}"),
             }
         }
-        let guard = self.history.clone().read_owned().await;
+        let guard = self.read_history_until(deadline).await?;
         DEFERRED_HISTORY.with(|history| *history.borrow_mut() = Some(guard));
         Ok(())
     }
@@ -2031,29 +2106,56 @@ impl Session {
         }
     }
 
-    async fn reclaim_deficit(
-        &self,
-        resource: HistoryResource,
-        deadline: Instant,
-        local_deficit: impl Fn() -> bool,
-        device_deficit: impl Fn() -> bool,
-    ) {
-        self.reclaim_expired_device_history(deadline, &device_deficit)
+    fn history_deficit(&self, resource: HistoryResource) -> (bool, bool) {
+        match resource {
+            HistoryResource::ProcessRecord => (
+                self.execution
+                    .as_ref()
+                    .is_some_and(ExecutionManager::needs_local_record),
+                !self.device_capacity.processes.has_record_slot(),
+            ),
+            HistoryResource::TransferRecord => (
+                self.transfers.needs_local_record(),
+                !self.device_capacity.transfers.has_record_slot(),
+            ),
+            HistoryResource::Spool => self.retention.pair_deficit(),
+        }
+    }
+
+    async fn reclaim_deficit(&self, resource: HistoryResource, deadline: Instant) {
+        self.reclaim_expired_device_history(deadline, &|| self.history_deficit(resource).1)
             .await;
-        let needed = || local_deficit() || device_deficit();
-        if !needed() || Instant::now() >= deadline {
+        let (local, device) = self.history_deficit(resource);
+        if !(local || device) || Instant::now() >= deadline {
             return;
         }
-        self.reclaim_history(resource, needed).await;
+        self.collect_history_until(deadline, move |session| async move {
+            session
+                .reclaim_history(resource, || {
+                    let (local, device) = session.history_deficit(resource);
+                    Instant::now() < deadline && (local || device)
+                })
+                .await;
+        })
+        .await;
         // A sibling can contribute to Device capacity, never to this Session's quota.
-        if local_deficit() || !device_deficit() {
+        let (local, device) = self.history_deficit(resource);
+        if local || !device {
             return;
         }
         for sibling in self.sibling_sessions() {
-            if !device_deficit() || Instant::now() >= deadline {
+            if !self.history_deficit(resource).1 || Instant::now() >= deadline {
                 break;
             }
-            sibling.reclaim_history(resource, &device_deficit).await;
+            sibling
+                .collect_history_until(deadline, move |session| async move {
+                    session
+                        .reclaim_history(resource, || {
+                            Instant::now() < deadline && session.history_deficit(resource).1
+                        })
+                        .await;
+                })
+                .await;
         }
     }
 
@@ -2325,10 +2427,7 @@ impl Session {
         context: &eip::EIPCallContext,
         params: &P,
     ) -> Result<BeginOutcome, EIPError> {
-        let deadline = self
-            .operations
-            .deadline_for(context)
-            .map_err(map_ledger_error)?;
+        let deadline = self.request_deadline(context)?;
         let attempt = |allow_device_eviction| {
             let session = self.session.state();
             if session.lifecycle != SessionState::Ready {
@@ -2341,6 +2440,7 @@ impl Session {
                 method,
                 context,
                 params,
+                deadline,
                 allow_device_eviction,
             ))
         };
@@ -3244,7 +3344,11 @@ impl EipSessionHandler for Session {
             }
             let (operation, ready) = self
                 .operations
-                .begin_readiness(&params.context, &params)
+                .begin_readiness(
+                    &params.context,
+                    &params,
+                    self.request_deadline(&params.context)?,
+                )
                 .map_err(map_ledger_error)?;
             session.lifecycle = if ready {
                 SessionState::Ready
@@ -6697,6 +6801,103 @@ mod tests {
             .await;
         assert_eq!(output["result"]["data"]["data"], "b2s", "{output}");
         assert!(fixture.device.drain(Duration::from_secs(1)).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timed_out_process_admission_leaves_reclamation_owned_until_both_outputs_settle() {
+        for expired_history in [true, false] {
+            let tree = TempTree::new();
+            let mut config = Config::for_test("env-test");
+            config.runtime =
+                Some(crate::runtime::RuntimeState::prepare(&tree.child("runtime")).unwrap());
+            config.command = Some(
+                serde_json::from_value(json!({
+                    "full_control": false, "base_environment": {},
+                    "trusted_executable_roots": ["/bin", "/usr/bin"], "shell_profiles": [],
+                    "max_arguments": 16, "max_argument_bytes": 4096,
+                    "max_environment_entries": 16, "max_environment_bytes": 4096
+                }))
+                .unwrap(),
+            );
+            config.limits.max_spool_objects = 2;
+            if expired_history {
+                config.limits.max_device_spool_objects = 2;
+                config.limits.operation_record_ttl_ms = 1;
+            }
+            let fixture = Fixture::new(&config, 8);
+            initialize(&fixture).await;
+            let execution = fixture.execution.as_ref().unwrap();
+            let started = execution.test_completed_start(0, b"kept").await;
+            let process = started.info(execution).unwrap();
+            drop(started);
+            let previous = EIPCallContext {
+                operation_id: "old-process".into(),
+                timeout_ms: None,
+            };
+            let crate::operation::BeginOutcome::New(operation) = fixture
+                .begin_record("process.start", &previous, &json!({"context": previous}))
+                .await
+                .unwrap()
+            else {
+                panic!("expected a new ledger record");
+            };
+            operation
+                .finish(&json!({"process": process}), None)
+                .unwrap();
+            assert_eq!(fixture.retention.quota(), (4, 2));
+            if expired_history {
+                let expired_at = super::Instant::now() + fixture.history_ttl;
+                tokio::time::sleep_until(expired_at.into()).await;
+            }
+
+            let (locked, hold) = tokio::sync::oneshot::channel();
+            let (release, unlock) = tokio::sync::oneshot::channel();
+            let retention = fixture.retention.clone();
+            let stderr = process.output.stderr.reference.clone();
+            let blocking =
+                tokio::spawn(
+                    async move { retention.hold_io_for_test(&stderr, locked, unlock).await },
+                );
+            hold.await.unwrap();
+            let launch = fixture.call("process.start", json!({
+                "context": {"operation_id": "expired-start", "timeout_ms": 500},
+                "request": {"command": {"kind": "argv", "executable_spec": {"kind": "name", "name": "sh"}, "arguments": ["-c", "exit 0"]}},
+            }));
+            tokio::pin!(launch);
+            // stdout is already deleted, so dropping the collector now would
+            // leave a half-deleted group visible and its stderr quota charged.
+            tokio::select! {
+                response = &mut launch => panic!("request completed before reclamation started: {response}"),
+                () = async { while fixture.retention.quota() != (0, 1) { tokio::task::yield_now().await; } } => {}
+            }
+            let response = tokio::time::timeout(Duration::from_secs(2), &mut launch)
+                .await
+                .unwrap();
+            assert_eq!(
+                response["error"]["data"]["error_type"], "timeout",
+                "{response}"
+            );
+            assert!(!fixture.operations.contains("expired-start"));
+            assert!(
+                fixture.history.try_read().is_err(),
+                "half-deleted history must stay hidden"
+            );
+            release.send(()).unwrap();
+            blocking.await.unwrap();
+            let _history = tokio::time::timeout(Duration::from_secs(2), fixture.history.read())
+                .await
+                .unwrap();
+            assert!(execution.inspect(&process.handle).is_err());
+            assert_eq!(fixture.retention.quota(), (0, 0));
+            fixture.operations.collect();
+            if !expired_history {
+                assert!(
+                    fixture.operations.reclaim_ordinary(),
+                    "old process must no longer pin its record"
+                );
+            }
+        }
     }
 
     #[tokio::test]
