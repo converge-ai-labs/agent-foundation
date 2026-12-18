@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import sqlite3
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager, closing, nullcontext
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import asynccontextmanager, closing, nullcontext, suppress
+from contextvars import Context, copy_context
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock as ThreadLock
+from time import monotonic
 from typing import TYPE_CHECKING, Protocol, cast
 
 from a13n_harness.providers.environment.direct_local.protected_files import LocalFileProtection, protect_local_files
+from a13n_logging import get_logger
 from alembic.util.exc import CommandError
 from anyio import CancelScope, Lock, Semaphore, fail_after, to_thread
 from anyio.lowlevel import checkpoint_if_cancelled
-from sqlalchemy import URL, event, text
+from sqlalchemy import URL, Engine, create_engine, event, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from a13n_harness_ui.errors import StoreConflictError, StoreError, StoreIntegrityError
@@ -32,6 +39,8 @@ if TYPE_CHECKING:
 # outside driver I/O, which must remain shielded through connection return.
 _POOL_SIZE = 5
 _MAX_OVERFLOW = 10
+_WRITE_BATCH_LIMIT = 32
+logger = get_logger(__name__)
 
 # Keep the lifecycle gate after incomplete disposal, just like native file
 # protection. A timed-out or checked-out SQLite handle can outlive the App.
@@ -48,11 +57,139 @@ class _Connection(Protocol):
     def cursor(self) -> _Cursor: ...
 
 
+@dataclass(frozen=True, slots=True)
+class _Write[T]:
+    apply: Callable[[Session], T]
+    result: Future[T]
+    queued_at: float
+    context: Context
+
+
+class _SQLiteWriter:
+    """Run complete transactions on one thread; durable results cross back once."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="harness-ui-sqlite-writer")
+        self._admission = ThreadLock()
+        self._pending: list[_Write[object]] | None = None
+        self._queued_batches = 0
+        self._closing = False
+
+    def submit[T](self, apply: Callable[[Session], T], *, group: bool) -> Future[T]:
+        result = self._submit(apply, group=group, advisory=False)
+        assert result is not None
+        return result
+
+    def try_submit(self, apply: Callable[[Session], None]) -> Future[None] | None:
+        return self._submit(apply, group=False, advisory=True)
+
+    def _submit[T](self, apply: Callable[[Session], T], *, group: bool, advisory: bool) -> Future[T] | None:
+        result: Future[T] = Future()
+        item = cast("_Write[object]", _Write(apply, result, monotonic(), copy_context()))
+        with self._admission:
+            if self._closing:
+                raise RuntimeError("SQLite writer is closed.")
+            if advisory and self._queued_batches:
+                return None
+            if group and self._pending is not None:
+                self._pending.append(item)
+                if len(self._pending) >= _WRITE_BATCH_LIMIT:
+                    self._pending = None
+            else:
+                batch = [item]
+                self._pending = batch if group else None
+                self._queued_batches += 1
+                self._executor.submit(self._run_batch, batch, advisory=advisory)
+        return result
+
+    def _run_batch(self, batch: list[_Write[object]], *, advisory: bool) -> None:
+        try:
+            self._execute(batch, advisory=advisory)
+        finally:
+            with self._admission:
+                self._queued_batches -= 1
+
+    def _execute(self, batch: list[_Write[object]], *, advisory: bool) -> None:
+        with self._admission:
+            if self._pending is batch:
+                self._pending = None
+        admitted = [item for item in batch if item.result.set_running_or_notify_cancel()]
+        if not admitted:
+            return
+        started = monotonic()
+        acquired = started
+        results: list[tuple[object, Exception | None]] = []
+        try:
+            with self._engine.connect() as connection:
+                driver = cast(sqlite3.Connection, connection.connection.driver_connection)
+                if advisory:
+                    (timeout,) = connection.exec_driver_sql("PRAGMA busy_timeout").one()
+                    connection.exec_driver_sql("PRAGMA busy_timeout=25")
+                    # Reset SQLAlchemy's autobegin before the Session takes ownership.
+                    connection.rollback()
+                try:
+                    with Session(connection, expire_on_commit=False, autoflush=False) as session:
+                        session.execute(text("BEGIN IMMEDIATE"))
+                        acquired = monotonic()
+                        if len(admitted) == 1:
+                            item = admitted[0]
+                            results.append((item.context.run(item.apply, session), None))
+                        else:
+                            for item in admitted:
+                                try:
+                                    with session.begin_nested():
+                                        value = item.context.run(item.apply, session)
+                                except Exception as exc:
+                                    # SQLite may abort the entire transaction, not just its savepoint.
+                                    if not driver.in_transaction:
+                                        raise
+                                    results.append((None, exc))
+                                else:
+                                    if not driver.in_transaction:
+                                        raise RuntimeError("SQLite ended a grouped write before commit.")
+                                    results.append((value, None))
+                        session.commit()
+                finally:
+                    if advisory:
+                        connection.exec_driver_sql(f"PRAGMA busy_timeout={int(timeout)}")
+        except BaseException as exc:
+            for item in admitted:
+                item.result.set_exception(exc)
+        else:
+            for item, (value, failure) in zip(admitted, results, strict=True):
+                if failure is None:
+                    item.result.set_result(value)
+                else:
+                    item.result.set_exception(failure)
+        elapsed = monotonic() - acquired
+        queue_wait = started - admitted[0].queued_at
+        busy_wait = acquired - started
+        if max(queue_wait, busy_wait, elapsed) >= 0.5:
+            logger.warning(
+                "SQLite write completed slowly",
+                extra={
+                    "queue_wait_seconds": queue_wait,
+                    "begin_wait_seconds": busy_wait,
+                    "hold_seconds": elapsed,
+                    "batch_size": len(admitted),
+                },
+            )
+
+    def close(self) -> None:
+        with self._admission:
+            self._closing = True
+            dispose = self._executor.submit(self._engine.dispose)
+        self._executor.shutdown(wait=True)
+        dispose.result()
+
+
 class DatabaseSessions(async_sessionmaker[AsyncSession]):
     """One engine's sessions and process-local connection/writer admission."""
 
-    def __init__(self, engine: AsyncEngine) -> None:
+    def __init__(self, engine: AsyncEngine, writer: _SQLiteWriter) -> None:
         super().__init__(engine, expire_on_commit=False, autoflush=False)
+        self._writer = writer
         capacity = _POOL_SIZE + _MAX_OVERFLOW
         if capacity < 1:
             raise ValueError("Database pool capacity must be at least 1.")
@@ -70,6 +207,11 @@ class Database:
     engine: AsyncEngine
     sessions: DatabaseSessions
 
+    @property
+    def writer_engine(self) -> Engine:
+        """Synchronous writer engine for storage diagnostics."""
+        return self.sessions._writer._engine
+
 
 @asynccontextmanager
 async def open_database(path: Path, settings: StorageSettings) -> AsyncGenerator[Database]:
@@ -81,6 +223,7 @@ async def open_database(path: Path, settings: StorageSettings) -> AsyncGenerator
     protection = _protect_database_files(path)
     gate: sqlite3.Connection | None = None
     engine: AsyncEngine | None = None
+    writer: _SQLiteWriter | None = None
     try:
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -98,10 +241,10 @@ async def open_database(path: Path, settings: StorageSettings) -> AsyncGenerator
                 code="database_migration_failed",
             ) from exc
         engine = _create_engine(path, settings)
-        database = Database(
-            engine=engine,
-            sessions=DatabaseSessions(engine),
-        )
+        sync_engine = create_engine(URL.create("sqlite", database=str(path)), pool_size=1, max_overflow=0)
+        _configure_engine(sync_engine, settings)
+        writer = _SQLiteWriter(sync_engine)
+        database = Database(engine=engine, sessions=DatabaseSessions(engine, writer))
         try:
             await check_database(database)
         except (DatabaseSchemaError, OSError, SQLAlchemyError, TimeoutError) as exc:
@@ -111,26 +254,34 @@ async def open_database(path: Path, settings: StorageSettings) -> AsyncGenerator
             ) from exc
         yield database
     finally:
-        released = engine is None
-        try:
-            if engine is not None:
-                # dispose() closes idle connections only, and resets the pool's
-                # counters. Inspect outstanding checkouts before disposal. Retain
-                # protection for this process if handles may have escaped cleanup.
-                checked_out = cast(AsyncAdaptedQueuePool, engine.pool).checkedout()
-                # A cleanup deadline can cancel the await, but not aiosqlite's
-                # queued work. Keep the loop alive through its last close/stop
-                # acknowledgement, like the admitted session's connection return.
-                with CancelScope(shield=True):
+
+        async def dispose() -> None:
+            released = engine is None
+            try:
+                if engine is not None:
+                    # dispose() resets the pool's counters but cannot close checked-out handles.
+                    checked_out = cast(AsyncAdaptedQueuePool, engine.pool).checkedout()
+                    if writer is not None:
+                        await to_thread.run_sync(writer.close)
                     await engine.dispose()
                     released = checked_out == 0
-        finally:
-            if released:
-                if gate is not None:
-                    gate.close()
-                protection.close()
-            elif gate is not None:
-                _retained_lifecycle_gates.append(gate)
+            finally:
+                if released:
+                    if gate is not None:
+                        gate.close()
+                    protection.close()
+                elif gate is not None:
+                    _retained_lifecycle_gates.append(gate)
+
+        # Keep the event loop and file protection alive until both drivers close,
+        # including when the owning asyncio Task is cancelled during shutdown.
+        with CancelScope(shield=True):
+            closing_task = asyncio.create_task(dispose())
+            try:
+                await asyncio.shield(closing_task)
+            except asyncio.CancelledError:
+                await _settle(closing_task)
+                raise
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +400,43 @@ async def transaction(factory: DatabaseSessions) -> AsyncGenerator[AsyncSession]
                 await session.commit()
 
 
+async def write_transaction[T](factory: DatabaseSessions, apply: Callable[[Session], T], *, group: bool = False) -> T:
+    """Run database-only work; cancel queued work, never interrupt an active transaction."""
+    await checkpoint_if_cancelled()
+    return await _await_write(factory._writer.submit(apply, group=group))
+
+
+async def _await_write[T](result: Future[T]) -> T:
+    wrapped = asyncio.wrap_future(result)
+    try:
+        return await asyncio.shield(wrapped)
+    except asyncio.CancelledError:
+        if not result.cancel():
+            # The writer accepted this work: hold the caller's lifecycle fences
+            # until the transaction has committed or rolled back.
+            with suppress(Exception):
+                await _settle(wrapped)
+        raise
+
+
+async def _settle[T](future: asyncio.Future[T]) -> T:
+    with CancelScope(shield=True):
+        while not future.done():
+            try:
+                return await asyncio.shield(future)
+            except asyncio.CancelledError:
+                continue
+    return future.result()
+
+
+async def try_write_transaction(factory: DatabaseSessions, apply: Callable[[Session], None]) -> None:
+    """Attempt an advisory write only when the writer is idle, with a 25 ms busy timeout."""
+    await checkpoint_if_cancelled()
+    result = factory._writer.try_submit(apply)
+    if result is not None:
+        await _await_write(result)
+
+
 def is_sqlite_busy(error: OperationalError) -> bool:
     """Recognize SQLite contention, including extended BUSY and LOCKED codes."""
     return isinstance(error.orig, sqlite3.OperationalError) and _sqlite_busy(error.orig)
@@ -313,9 +501,14 @@ def _run_protected(path: Path, operation: Callable[[], None]) -> None:
 def _create_engine(path: Path, settings: StorageSettings) -> AsyncEngine:
     url = URL.create("sqlite+aiosqlite", database=str(path.absolute()))
     engine = create_async_engine(url, pool_size=_POOL_SIZE, max_overflow=_MAX_OVERFLOW)
+    _configure_engine(engine.sync_engine, settings)
+    return engine
+
+
+def _configure_engine(engine: Engine, settings: StorageSettings) -> None:
     busy_timeout_ms = int(settings.busy_timeout_seconds * 1000)
 
-    @event.listens_for(engine.sync_engine, "connect")
+    @event.listens_for(engine, "connect")
     def configure_connection(dbapi_connection: object, _connection_record: object) -> None:
         cursor = cast(_Connection, dbapi_connection).cursor()
         try:
@@ -325,8 +518,6 @@ def _create_engine(path: Path, settings: StorageSettings) -> AsyncEngine:
             cursor.execute("PRAGMA synchronous=NORMAL")
         finally:
             cursor.close()
-
-    return engine
 
 
 __all__ = [
@@ -338,4 +529,5 @@ __all__ = [
     "open_database",
     "short_session",
     "transaction",
+    "write_transaction",
 ]

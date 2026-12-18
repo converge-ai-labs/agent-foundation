@@ -156,7 +156,7 @@ async def test_clear_fences_late_completion(tmp_path: Path) -> None:
         await owner.bind(request).submit(input)
         await started.wait()
         async with transaction(database.sessions) as session:
-            await settle_compaction(session, input.basis.thread_id, clear=True)
+            await session.run_sync(settle_compaction, input.basis.thread_id, clear=True)
         finish.set()
         await asyncio.gather(*owner._tasks.values())
         assert await repository.get(input.basis.thread_id) is None
@@ -314,7 +314,7 @@ async def test_native_marker_prepares_settlement_without_consuming_result(tmp_pa
         assert settlement.disposition == ("applied" if outcome == "ready" else "skipped")
         assert await repository.get(state.thread_id) == ready
         async with transaction(database.sessions) as session:
-            await settle_compaction(session, state.thread_id, settlement=settlement)
+            await session.run_sync(settle_compaction, state.thread_id, settlement=settlement)
         async with short_session(database.sessions) as session:
             row = await session.get(CompactionRecord, input.basis.operation_id)
             assert row is not None and row.settled_at is not None

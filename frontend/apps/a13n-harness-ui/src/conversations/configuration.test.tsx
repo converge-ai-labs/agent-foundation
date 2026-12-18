@@ -97,7 +97,14 @@ function renderWithTransport(
   });
   return render(
     <QueryClientProvider client={client}>
-      <TransportContext value={{ client: methods } as unknown as Transport}>
+      <TransportContext
+        value={
+          {
+            client: methods,
+            signal: new AbortController().signal,
+          } as unknown as Transport
+        }
+      >
         <MemoryRouter>{node}</MemoryRouter>
       </TransportContext>
     </QueryClientProvider>,

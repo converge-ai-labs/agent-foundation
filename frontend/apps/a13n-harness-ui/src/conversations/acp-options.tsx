@@ -27,6 +27,31 @@ export function acpOptionsKey(
   return ["thread", threadId, "acp-options", agentId, cwd] as const;
 }
 
+export function useAcpCommands(
+  threadId: string,
+  enabled: boolean,
+  agentId?: string,
+  cwd?: string,
+) {
+  const { client } = useTransport();
+  return useQuery({
+    // Session selection scope; command revisions arrive over the summary WS.
+    queryKey: ["thread", threadId, "acp-commands", agentId, cwd],
+    enabled,
+    retry: false,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: ({ signal }) =>
+      result(
+        client.GET("/api/threads/{thread_id}/acp-commands", {
+          params: { path: { thread_id: threadId } },
+          signal,
+        }),
+      ),
+  });
+}
+
 export function useAcpOptions(
   threadId: string,
   enabled: boolean,

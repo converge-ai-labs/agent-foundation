@@ -5,7 +5,7 @@ import json
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.connector_models import (
     ConnectorConfiguration,
@@ -18,7 +18,7 @@ from a13n_harness_ui.connector_models import (
 from a13n_harness_ui.connectors.models import SetupOffer
 from a13n_harness_ui.errors import HarnessUiError
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import BotInboxRecord, ConnectorConfigurationRecord, ConnectorSetupOfferRecord, ConnectorStateRecord
 
 _RULES = TypeAdapter(tuple[ConnectorRule, ...])
@@ -50,11 +50,9 @@ def _conflict() -> HarnessUiError:
     return HarnessUiError("Connector changed; reload before saving or submitting input.", code="connector_conflict")
 
 
-async def enqueue_inputs(
-    session: AsyncSession, connector_id: str, inputs: tuple[ConnectorInput, ...]
-) -> tuple[str, ...]:
+def enqueue_inputs(session: Session, connector_id: str, inputs: tuple[ConnectorInput, ...]) -> tuple[str, ...]:
     """Retain plugin-decided inputs. Any rejection aborts the caller's transaction."""
-    row = await session.get(ConnectorConfigurationRecord, connector_id)
+    row = session.get(ConnectorConfigurationRecord, connector_id)
     if row is None or row.deleted:
         raise HarnessUiError("Connector does not exist.", code="connector_missing")
     if not inputs:
@@ -64,7 +62,7 @@ async def enqueue_inputs(
     if len(inputs) > 32:
         raise HarnessUiError("At most 32 inputs can be retained per commit.", code="connector_input_too_large")
     retained: list[str] = []
-    pending = await session.scalar(
+    pending = session.scalar(
         select(func.count()).select_from(BotInboxRecord).where(BotInboxRecord.connector_id == connector_id)
     )
     for item in inputs:
@@ -75,7 +73,7 @@ async def enqueue_inputs(
             raise HarnessUiError(
                 "Connector envelope exceeds the automatic batch limit.", code="connector_input_too_large"
             )
-        previous = await session.scalar(
+        previous = session.scalar(
             select(BotInboxRecord).where(
                 BotInboxRecord.connector_id == connector_id,
                 BotInboxRecord.source_event_id == item.source_event_id,
@@ -99,7 +97,7 @@ async def enqueue_inputs(
                 created_at=item.created_at,
             )
         )
-        await session.flush()
+        session.flush()
         retained.append(item.input_id)
         pending = (pending or 0) + 1
     return tuple(retained)
@@ -125,8 +123,9 @@ class ConnectorRepository:
                 "and contain at most 32 characters.",
                 code="connector_group_invalid",
             ) from exc
-        async with transaction(self._sessions) as session:
-            row = await session.get(ConnectorConfigurationRecord, configuration.connector_id)
+
+        def persist(session: Session) -> ConnectorConfiguration:
+            row = session.get(ConnectorConfigurationRecord, configuration.connector_id)
             if row is not None and row.deleted:
                 raise HarnessUiError(
                     "Deleted Connector IDs cannot be reused; create a new connection.",
@@ -142,7 +141,7 @@ class ConnectorRepository:
                 and row.credential_version != configuration.credential_version
             ):
                 raise _conflict()
-            duplicate = await session.scalar(
+            duplicate = session.scalar(
                 select(ConnectorConfigurationRecord.connector_id).where(
                     ConnectorConfigurationRecord.group_name == group_name,
                     ConnectorConfigurationRecord.connector_id != configuration.connector_id,
@@ -179,8 +178,10 @@ class ConnectorRepository:
                 if credentials is not None:
                     row.credentials = _json(credentials)
                     row.credential_version += 1
-            await session.flush()
+            session.flush()
             return _configuration(row)
+
+        return await write_transaction(self._sessions, persist)
 
     async def configuration(self, connector_id: str) -> ConnectorConfiguration:
         """Private runtime read. Never serialize settings/credentials into a public projection."""
@@ -202,13 +203,15 @@ class ConnectorRepository:
             )
 
     async def save_credentials(self, connector_id: str, *, expected_version: int, credentials: dict[str, str]) -> int:
-        async with transaction(self._sessions) as session:
-            row = await session.get(ConnectorConfigurationRecord, connector_id)
+        def persist(session: Session) -> int:
+            row = session.get(ConnectorConfigurationRecord, connector_id)
             if row is None or row.deleted or row.credential_version != expected_version:
                 raise _conflict()
             row.credentials = _json(credentials)
             row.credential_version += 1
             return row.credential_version
+
+        return await write_transaction(self._sessions, persist)
 
     async def state(self, connector_id: str, key: str) -> ConnectorState | None:
         async with short_session(self._sessions) as session:
@@ -235,12 +238,13 @@ class ConnectorRepository:
             raise HarnessUiError(
                 "Connector state exceeds the document or commit limit.", code="connector_state_too_large"
             )
-        async with transaction(self._sessions) as session:
-            configuration = await session.get(ConnectorConfigurationRecord, connector_id)
+
+        def persist(session: Session) -> tuple[str, ...]:
+            configuration = session.get(ConnectorConfigurationRecord, connector_id)
             if configuration is None or configuration.version != configuration_version or not configuration.enabled:
                 raise _conflict()
             for change, value in zip(state_changes, values, strict=True):
-                row = await session.get(ConnectorStateRecord, (connector_id, change.key))
+                row = session.get(ConnectorStateRecord, (connector_id, change.key))
                 if (row.version if row is not None and not row.deleted else None) != change.expected_version:
                     raise _conflict()
                 if row is None:
@@ -257,15 +261,19 @@ class ConnectorRepository:
                         row.version + 1,
                         change.delete,
                     )
-            return await enqueue_inputs(session, connector_id, bot_inputs)
+            return enqueue_inputs(session, connector_id, bot_inputs)
+
+        return await write_transaction(self._sessions, persist)
 
     async def retain(self, connector_id: str, inputs: tuple[ConnectorInput, ...]) -> tuple[str, ...]:
-        async with transaction(self._sessions) as session:
-            return await enqueue_inputs(session, connector_id, inputs)
+        def persist(session: Session) -> tuple[str, ...]:
+            return enqueue_inputs(session, connector_id, inputs)
+
+        return await write_transaction(self._sessions, persist)
 
     async def offer(self, offer: SetupOffer) -> tuple[SetupOffer, bool]:
-        async with transaction(self._sessions) as session:
-            created = await session.scalar(
+        def persist(session: Session) -> tuple[SetupOffer, bool]:
+            created = session.scalar(
                 insert(ConnectorSetupOfferRecord)
                 .values(
                     offer_id=offer.offer_id,
@@ -276,9 +284,11 @@ class ConnectorRepository:
                 .on_conflict_do_nothing()
                 .returning(ConnectorSetupOfferRecord.offer_id)
             )
-            row = await session.get(ConnectorSetupOfferRecord, offer.offer_id)
+            row = session.get(ConnectorSetupOfferRecord, offer.offer_id)
             assert row is not None
             return SetupOffer.model_validate_json(row.payload), created is not None
+
+        return await write_transaction(self._sessions, persist)
 
     async def offers(self, thread_id: str) -> tuple[SetupOffer, ...]:
         async with short_session(self._sessions) as session:
@@ -292,8 +302,8 @@ class ConnectorRepository:
             )
 
     async def delete(self, connector_id: str, *, expected_version: int) -> None:
-        async with transaction(self._sessions) as session:
-            row = await session.get(ConnectorConfigurationRecord, connector_id)
+        def persist(session: Session) -> None:
+            row = session.get(ConnectorConfigurationRecord, connector_id)
             if row is None or row.deleted or row.version != expected_version:
                 raise _conflict()
             # Retire identity permanently: old captures must never resolve a new
@@ -302,5 +312,7 @@ class ConnectorRepository:
             row.name, row.settings, row.credentials, row.rules, row.selected_events = "", "{}", "{}", "[]", "[]"
             row.version += 1
             row.credential_version += 1
-            await session.execute(delete(ConnectorStateRecord).where(ConnectorStateRecord.connector_id == connector_id))
-            await session.execute(delete(BotInboxRecord).where(BotInboxRecord.connector_id == connector_id))
+            session.execute(delete(ConnectorStateRecord).where(ConnectorStateRecord.connector_id == connector_id))
+            session.execute(delete(BotInboxRecord).where(BotInboxRecord.connector_id == connector_id))
+
+        await write_transaction(self._sessions, persist)

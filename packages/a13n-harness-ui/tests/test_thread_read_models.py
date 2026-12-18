@@ -85,15 +85,16 @@ async def test_activity_detail_and_status_never_decode_continuations(tmp_path, m
         assert stored.read_model.latest_activity.text == "A retained answer."
         read = app._store.objects.read_model
 
-        async def guarded(ref, model):
+        async def guarded(ref, model, **kwargs):
             assert ref.object_kind is not ObjectKind.continuation
-            return await read(ref, model)
+            return await read(ref, model, **kwargs)
 
         monkeypatch.setattr(app._store.objects, "read_model", guarded)
         detail = await app.get_thread(thread.thread_id)
         assert "run" in detail.available_actions
         page = await app.thread_activity(project_id=None, limit=5)
         assert page.rows[0].thread.thread_id == thread.thread_id
+        await app.skill_catalog(thread_id=thread.thread_id)
         await app.status()
         # A missing/stale projection is not evidence that a suspended decision is absent.
         async with transaction(app._store.database.sessions) as session:
@@ -109,22 +110,26 @@ async def test_activity_detail_and_status_never_decode_continuations(tmp_path, m
         assert "run" in (await app.get_thread(thread.thread_id)).available_actions
 
 
-async def test_verified_configuration_cache_returns_detached_values(tmp_path, monkeypatch):
+async def test_verified_configuration_cache_returns_read_only_generation(tmp_path, monkeypatch):
     configuration = _write_configuration(tmp_path)
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=configuration) as app:
         source = await app._configurations.current()
         expected = set(source.agents)
-        source.agents.clear()
+        with pytest.raises(TypeError, match="read-only"):
+            source.agents.clear()
+        detached = source.model_copy(deep=True)
+        detached.agents.clear()
+        assert set(source.agents) == expected
         reads = []
         original = app._store.objects.read_model
 
-        async def counted(ref, model):
+        async def counted(ref, model, **kwargs):
             reads.append(ref)
-            return await original(ref, model)
+            return await original(ref, model, **kwargs)
 
         monkeypatch.setattr(app._store.objects, "read_model", counted)
-        assert set((await app._configurations.current()).agents) == expected
+        assert await app._configurations.current() is source
         assert not reads
 
 

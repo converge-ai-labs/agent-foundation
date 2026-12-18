@@ -30,13 +30,13 @@ from pydantic import BaseModel, JsonValue
 from pydantic_ai.messages import ModelMessage, ModelRequest
 from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.background_input import completion_input_ids
 from a13n_harness_ui.errors import ObjectIntegrityError, ThreadError
 
 from .checkpoint_lock import checkpoint_lock
-from .database import DatabaseSessions, is_sqlite_busy, short_session, transaction
+from .database import DatabaseSessions, is_sqlite_busy, short_session, write_transaction
 from .models import DeletedThreadRecord, ThreadRecord, ToolExecutionHeadRecord
 from .objects import ImmutableObjectStore, ObjectKind, ObjectRef
 from .ownership import OwnershipLocks
@@ -123,10 +123,10 @@ def completion_ids(messages: Sequence[ModelMessage]) -> tuple[str, ...]:
     )
 
 
-async def consume_completions(session: AsyncSession, thread_id: str, execution_ids: Sequence[str]) -> None:
+def consume_completions(session: Session, thread_id: str, execution_ids: Sequence[str]) -> None:
     """Join the checkpoint transaction that incorporates completion input."""
     if execution_ids:
-        rows = await session.execute(
+        rows = session.execute(
             select(ToolExecutionHeadRecord, _EXTERNAL_KIND.is_not(None)).where(
                 ToolExecutionHeadRecord.thread_id == thread_id,
                 ToolExecutionHeadRecord.execution_id.in_(execution_ids),
@@ -141,9 +141,9 @@ async def consume_completions(session: AsyncSession, thread_id: str, execution_i
             consumed(row, at)
 
 
-async def supersede_external(session: AsyncSession, thread_id: str) -> None:
+def supersede_external(session: Session, thread_id: str) -> None:
     """Invalidate requests and undelivered responses in the context-selection transaction."""
-    rows = await session.scalars(
+    rows = session.scalars(
         select(ToolExecutionHeadRecord).where(
             ToolExecutionHeadRecord.thread_id == thread_id,
             _EXTERNAL_KIND.is_not(None),
@@ -229,13 +229,14 @@ class ToolExecutionRepository:
         if record.created_at + MAX_RESULT_RETENTION <= datetime.now(UTC):
             raise ToolExecutionAdmissionRejected("This external tool request is too old to admit.")
         reference = await self._publish(execution)
-        async with transaction(self.sessions) as session:
-            if await session.get(ToolExecutionHeadRecord, record.execution_id) is not None:
+
+        def persist(session: Session) -> bool:
+            if session.get(ToolExecutionHeadRecord, record.execution_id) is not None:
                 return False
-            thread = await session.get(ThreadRecord, record.thread_id)
+            thread = session.get(ThreadRecord, record.thread_id)
             if thread is None or thread.archived:
                 raise ToolExecutionAdmissionRejected("This Thread cannot accept external tool requests.")
-            count = await session.scalar(
+            count = session.scalar(
                 select(func.count())
                 .select_from(ToolExecutionHeadRecord)
                 .where(
@@ -262,6 +263,8 @@ class ToolExecutionRepository:
                 )
             )
             return True
+
+        return await write_transaction(self.sessions, persist)
 
     async def settle_external(
         self,
@@ -301,11 +304,14 @@ class ToolExecutionRepository:
                     and dump_json_bytes(execution.result, sort_keys=True) != dump_json_bytes(value, sort_keys=True)
                 ):
                     raise ThreadError(conflict, code="external_execution_conflict")
-                async with transaction(self.sessions) as session:
-                    await self._require_external_thread(session, thread_id, status)
-                    row = await session.get(ToolExecutionHeadRecord, execution_id)
+
+                def check_existing(session: Session) -> None:
+                    self._require_external_thread(session, thread_id, status)
+                    row = session.get(ToolExecutionHeadRecord, execution_id)
                     if row is None or row.completion_state == "superseded":
                         raise ThreadError(conflict, code="external_execution_conflict")
+
+                await write_transaction(self.sessions, check_existing)
                 return execution
             if not external.awaiting_response or execution.record.status != "running":
                 raise ThreadError(conflict, code="external_execution_conflict")
@@ -326,9 +332,10 @@ class ToolExecutionRepository:
                 external=external.model_copy(update={"awaiting_response": False}),
             )
             reference = await self._publish(settled)
-            async with transaction(self.sessions) as session:
-                await self._require_external_thread(session, thread_id, status)
-                row = await session.get(ToolExecutionHeadRecord, execution_id)
+
+            def persist(session: Session) -> None:
+                self._require_external_thread(session, thread_id, status)
+                row = session.get(ToolExecutionHeadRecord, execution_id)
                 if row is None or row.thread_id != thread_id or row.terminal:
                     raise ThreadError(conflict, code="external_execution_conflict")
                 row.record_json = record.model_dump_json()
@@ -336,11 +343,13 @@ class ToolExecutionRepository:
                 row.terminal = True
                 row.completion_state = "consumed" if status == "cancelled" else "pending"
                 row.expires_at = now + MAX_RESULT_RETENTION
+
+            await write_transaction(self.sessions, persist)
             return settled
 
     @staticmethod
-    async def _require_external_thread(session: AsyncSession, thread_id: str, status: str) -> None:
-        thread = await session.get(ThreadRecord, thread_id)
+    def _require_external_thread(session: Session, thread_id: str, status: str) -> None:
+        thread = session.get(ThreadRecord, thread_id)
         if thread is None:
             raise ThreadError("Thread not found.", code="thread_missing")
         if thread.archived and status != "cancelled":
@@ -353,8 +362,8 @@ class ToolExecutionRepository:
         await self._change_offer(thread_id, execution_ids, "uncertain", "pending")
 
     async def _change_offer(self, thread_id: str, execution_ids: Sequence[str], previous: str, next_state: str) -> None:
-        async with transaction(self.sessions) as session:
-            await session.execute(
+        def persist(session: Session) -> None:
+            session.execute(
                 update(ToolExecutionHeadRecord)
                 .where(
                     ToolExecutionHeadRecord.thread_id == thread_id,
@@ -363,6 +372,8 @@ class ToolExecutionRepository:
                 )
                 .values(completion_state=next_state)
             )
+
+        await write_transaction(self.sessions, persist)
 
     async def _save(self, execution: StoredToolExecution) -> bool:
         record = execution.record
@@ -380,10 +391,11 @@ class ToolExecutionRepository:
             if row is not None and row.terminal:
                 terminal_fast_path = True
         if terminal_fast_path:
-            async with transaction(self.sessions) as session:
-                if await session.get(DeletedThreadRecord, record.thread_id) is not None:
+
+            def persist_terminal(session: Session) -> bool:
+                if session.get(DeletedThreadRecord, record.thread_id) is not None:
                     raise ValueError("Execution belongs to a deleted Thread")
-                row = await session.get(ToolExecutionHeadRecord, record.execution_id)
+                row = session.get(ToolExecutionHeadRecord, record.execution_id)
                 if row is not None:
                     if row.thread_id != record.thread_id:
                         raise ValueError("Execution belongs to another Thread")
@@ -392,11 +404,17 @@ class ToolExecutionRepository:
                         row.delivery_acknowledged |= record.delivery_acknowledged
                         notify(row)
                         return True
+                return False
+
+            if await write_transaction(self.sessions, persist_terminal):
+                return True
         reference = await self._publish(execution)
-        async with transaction(self.sessions) as session:
-            if await session.get(DeletedThreadRecord, record.thread_id) is not None:
+
+        def persist(session: Session) -> bool:
+            record = execution.record
+            if session.get(DeletedThreadRecord, record.thread_id) is not None:
                 raise ValueError("Execution belongs to a deleted Thread")
-            row = await session.get(ToolExecutionHeadRecord, record.execution_id)
+            row = session.get(ToolExecutionHeadRecord, record.execution_id)
             if row is None:
                 composition = _COMPOSITION.get()
                 row = ToolExecutionHeadRecord(
@@ -432,7 +450,9 @@ class ToolExecutionRepository:
                 row.foreground_released |= record.foreground_released
                 row.delivery_acknowledged |= record.delivery_acknowledged
             notify(row)
-        return record.terminal
+            return record.terminal
+
+        return await write_transaction(self.sessions, persist)
 
     async def get(self, thread_id: str, execution_id: str) -> StoredToolExecution | None:
         async with checkpoint_lock(self._root, execution_id):
@@ -480,14 +500,17 @@ class ToolExecutionRepository:
             for execution_id, reference in candidates:
                 if await self._collect(execution_id, reference, expires_by=now):
                     removed.add(reference)
-            async with transaction(self.sessions) as session:
+
+            def persist(session: Session) -> None:
                 expired_heads = (
                     select(head.execution_id)
                     .where(head.expires_at <= now - MAX_RESULT_RETENTION, head.payload_digest.is_(None))
                     .order_by(head.expires_at, head.execution_id)
                     .limit(limit)
                 )
-                await session.execute(delete(head).where(head.execution_id.in_(expired_heads)))
+                session.execute(delete(head).where(head.execution_id.in_(expired_heads)))
+
+            await write_transaction(self.sessions, persist)
             if self._prune_scan is None:
                 self._prune_scan = self.objects.reference_entries(ObjectKind.tool_execution)
             scan = self._prune_scan
@@ -537,8 +560,9 @@ class ToolExecutionRepository:
                     if row is not None and row.payload_digest == reference.logical_digest:
                         return False
             else:
-                async with transaction(self.sessions) as session:
-                    row = await session.get(ToolExecutionHeadRecord, execution_id)
+
+                def release_payload(session: Session) -> bool:
+                    row = session.get(ToolExecutionHeadRecord, execution_id)
                     if row is not None and row.payload_digest == reference.logical_digest:
                         if row.expires_at is None or row.expires_at > expires_by:
                             return False
@@ -546,6 +570,10 @@ class ToolExecutionRepository:
                         row.composition_json = None
                         if row.completion_state in {"waiting", "pending"}:
                             row.completion_state = "expired"
+                    return True
+
+                if not await write_transaction(self.sessions, release_payload):
+                    return False
             # The released reference commits before deletion. A later sweep can repair unlink failure.
             try:
                 await self.objects.remove(reference)
@@ -614,24 +642,30 @@ class ToolExecutionRepository:
             return tuple(observation(row) for row in rows)
 
     async def release_foreground(self, thread_id: str, execution_id: str) -> None:
-        async with transaction(self.sessions) as session:
-            row = await session.get(ToolExecutionHeadRecord, execution_id)
+        def persist(session: Session) -> None:
+            row = session.get(ToolExecutionHeadRecord, execution_id)
             if row is not None and row.thread_id == thread_id:
                 row.foreground_released = True
                 notify(row)
 
+        await write_transaction(self.sessions, persist)
+
     async def request_cancellation(self, thread_id: str, execution_id: str) -> None:
-        async with transaction(self.sessions) as session:
-            row = await session.get(ToolExecutionHeadRecord, execution_id)
+        def persist(session: Session) -> None:
+            row = session.get(ToolExecutionHeadRecord, execution_id)
             if row is not None and row.thread_id == thread_id and not row.terminal:
                 row.record_json = observation(row).model_copy(update={"cancel_requested": True}).model_dump_json()
 
+        await write_transaction(self.sessions, persist)
+
     async def acknowledge_delivery(self, thread_id: str, execution_id: str) -> None:
-        async with transaction(self.sessions) as session:
-            row = await session.get(ToolExecutionHeadRecord, execution_id)
+        def persist(session: Session) -> None:
+            row = session.get(ToolExecutionHeadRecord, execution_id)
             if row is not None and row.thread_id == thread_id and observation(row).result_available:
                 row.delivery_acknowledged = True
                 consumed(row, datetime.now(UTC))
+
+        await write_transaction(self.sessions, persist)
 
     async def pending(
         self,

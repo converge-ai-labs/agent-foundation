@@ -1,11 +1,12 @@
 """Locally owned safe-boundary handoffs, with a single atomic startup claim."""
 
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.errors import RunCoordinationError
 from a13n_harness_ui.restart_models import RestartBatch
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import PlannedRestartRecord
 
 
@@ -21,24 +22,29 @@ class RestartRepository:
     async def publish(self, batch: RestartBatch) -> None:
         payload = batch.model_dump_json()
         stmt = insert(PlannedRestartRecord).values(singleton_id=1, payload=payload)
-        async with transaction(self._sessions) as session:
-            await session.execute(
+
+        def persist(session: Session) -> None:
+            session.execute(
                 stmt.on_conflict_do_update(
                     index_elements=[PlannedRestartRecord.singleton_id],
                     set_={"payload": stmt.excluded.payload},
                 )
             )
 
+        await write_transaction(self._sessions, persist)
+
     async def replace(self, expected: RestartBatch, replacement: RestartBatch) -> None:
-        async with transaction(self._sessions) as session:
-            record = await session.get(PlannedRestartRecord, 1)
+        def persist(session: Session) -> None:
+            record = session.get(PlannedRestartRecord, 1)
             if record is None or RestartBatch.model_validate_json(record.payload) != expected:
                 raise RunCoordinationError("The update handoff changed.", code="restart_conflict")
             record.payload = replacement.model_dump_json()
 
+        await write_transaction(self._sessions, persist)
+
     async def claim(self) -> RestartBatch | None:
-        async with transaction(self._sessions) as session:
-            record = await session.get(PlannedRestartRecord, 1)
+        def persist(session: Session) -> RestartBatch | None:
+            record = session.get(PlannedRestartRecord, 1)
             if record is None:
                 return None
             batch = RestartBatch.model_validate_json(record.payload)
@@ -47,3 +53,5 @@ class RestartRepository:
             claimed = batch.model_copy(update={"state": "consumed", "error": "Startup recovery did not finish."})
             record.payload = claimed.model_dump_json()
             return claimed
+
+        return await write_transaction(self._sessions, persist)

@@ -9,10 +9,11 @@ from typing import Literal
 
 from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.errors import StoreConflictError, StoreError
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import ThreadRecord, WebuiDraftRecord, WebuiNewDraftRecord
 
 DRAFT_RETENTION = timedelta(days=30)
@@ -143,8 +144,9 @@ class DraftRepository:
 
     async def save(self, value: StoredDraft) -> None:
         try:
-            async with transaction(self._sessions) as session:
-                row = await session.get(WebuiDraftRecord, value.thread_id)
+
+            def persist(session: Session) -> None:
+                row = session.get(WebuiDraftRecord, value.thread_id)
                 if row is None:
                     row = WebuiDraftRecord(thread_id=value.thread_id)
                     session.add(row)
@@ -153,6 +155,8 @@ class DraftRepository:
                 row.options_update = value.options_update
                 row.unsent_since = value.unsent_since
                 row.updated_at = value.updated_at
+
+            await write_transaction(self._sessions, persist)
         except SQLAlchemyError as exc:
             raise StoreError(
                 "Couldn't save the shared draft. Your unacknowledged edits remain in this browser.",
@@ -170,7 +174,7 @@ class DraftRepository:
             return tuple((thread_id, draft_id, since) for thread_id, draft_id, since in rows)
 
     async def prune(self, *, active: tuple[str, ...], limit: int = 100) -> tuple[str, ...]:
-        async with transaction(self._sessions) as session:
+        def persist(session: Session) -> tuple[str, ...]:
             candidates = (
                 select(WebuiDraftRecord.thread_id)
                 .where(WebuiDraftRecord.updated_at < datetime.now(UTC) - DRAFT_RETENTION)
@@ -178,10 +182,12 @@ class DraftRepository:
                 .order_by(WebuiDraftRecord.updated_at, WebuiDraftRecord.thread_id)
                 .limit(limit)
             )
-            removed = tuple((await session.scalars(candidates)).all())
+            removed = tuple((session.scalars(candidates)).all())
             if removed:
-                await session.execute(delete(WebuiDraftRecord).where(WebuiDraftRecord.thread_id.in_(removed)))
+                session.execute(delete(WebuiDraftRecord).where(WebuiDraftRecord.thread_id.in_(removed)))
             return removed
+
+        return await write_transaction(self._sessions, persist)
 
 
 class NewDraftRepository:
@@ -196,8 +202,9 @@ class NewDraftRepository:
     async def create(self, value: StoredNewDraft) -> tuple[StoredNewDraft, bool]:
         """Insert a pre-Thread draft idempotently by draft_id."""
         try:
-            async with transaction(self._sessions) as session:
-                existing = await session.get(WebuiNewDraftRecord, value.draft_id)
+
+            def persist(session: Session) -> tuple[StoredNewDraft, bool]:
+                existing = session.get(WebuiNewDraftRecord, value.draft_id)
                 if existing is not None:
                     return _stored_new_draft(existing), False
                 row = WebuiNewDraftRecord(
@@ -219,8 +226,10 @@ class NewDraftRepository:
                     updated_at=value.updated_at,
                 )
                 session.add(row)
-                await session.flush()
+                session.flush()
                 return _stored_new_draft(row), True
+
+            return await write_transaction(self._sessions, persist)
         except SQLAlchemyError as exc:
             raise StoreError(
                 "Couldn't save the draft. Your unacknowledged edits remain in this browser.",
@@ -287,8 +296,9 @@ class NewDraftRepository:
         updated_at: datetime,
     ) -> None:
         try:
-            async with transaction(self._sessions) as session:
-                row = await session.get(WebuiNewDraftRecord, draft_id)
+
+            def persist(session: Session) -> None:
+                row = session.get(WebuiNewDraftRecord, draft_id)
                 if row is None or row.discarded_at is not None:
                     raise StoreError("Draft not found.", code="draft_missing")
                 if row.converted_thread_id is not None:
@@ -299,6 +309,8 @@ class NewDraftRepository:
                 row.attachment_count = attachment_count
                 row.unsent_since = unsent_since
                 row.updated_at = updated_at
+
+            await write_transaction(self._sessions, persist)
         except (StoreError, StoreConflictError):
             raise
         except SQLAlchemyError as exc:
@@ -319,8 +331,9 @@ class NewDraftRepository:
         updated_at: datetime,
     ) -> StoredNewDraft:
         try:
-            async with transaction(self._sessions) as session:
-                row = await session.get(WebuiNewDraftRecord, draft_id)
+
+            def persist(session: Session) -> StoredNewDraft:
+                row = session.get(WebuiNewDraftRecord, draft_id)
                 if row is None or row.discarded_at is not None:
                     raise StoreError("Draft not found.", code="draft_missing")
                 if row.converted_thread_id is not None:
@@ -344,16 +357,18 @@ class NewDraftRepository:
                     row.acp_options_json = acp_options_json
                 row.config_version += 1
                 row.updated_at = updated_at
-                await session.flush()
+                session.flush()
                 return _stored_new_draft(row)
+
+            return await write_transaction(self._sessions, persist)
         except (StoreError, StoreConflictError):
             raise
         except SQLAlchemyError as exc:
             raise StoreError("Couldn't save draft settings.", code="draft_save_failed") from exc
 
     async def delete_unconverted(self, draft_id: str) -> Literal["deleted", "missing", "promoted"]:
-        async with transaction(self._sessions) as session:
-            row = await session.get(WebuiNewDraftRecord, draft_id)
+        def persist(session: Session) -> Literal["deleted", "missing", "promoted"]:
+            row = session.get(WebuiNewDraftRecord, draft_id)
             if row is None or row.discarded_at is not None:
                 return "missing"
             if row.converted_thread_id is not None:
@@ -361,9 +376,11 @@ class NewDraftRepository:
             _discard(row, datetime.now(UTC))
             return "deleted"
 
+        return await write_transaction(self._sessions, persist)
+
     async def delete_if_empty(self, draft_id: str) -> bool:
-        async with transaction(self._sessions) as session:
-            row = await session.get(WebuiNewDraftRecord, draft_id)
+        def persist(session: Session) -> bool:
+            row = session.get(WebuiNewDraftRecord, draft_id)
             if (
                 row is None
                 or row.discarded_at is not None
@@ -373,6 +390,8 @@ class NewDraftRepository:
                 return False
             _discard(row, datetime.now(UTC))
             return True
+
+        return await write_transaction(self._sessions, persist)
 
     async def active_ids(self) -> tuple[str, ...]:
         cutoff = datetime.now(UTC) - DRAFT_RETENTION
@@ -391,7 +410,7 @@ class NewDraftRepository:
             )
 
     async def prune(self, *, active: tuple[str, ...], limit: int = 100) -> tuple[str, ...]:
-        async with transaction(self._sessions) as session:
+        def persist(session: Session) -> tuple[str, ...]:
             now = datetime.now(UTC)
             candidates = (
                 select(WebuiNewDraftRecord)
@@ -401,7 +420,9 @@ class NewDraftRepository:
                 .order_by(WebuiNewDraftRecord.updated_at, WebuiNewDraftRecord.draft_id)
                 .limit(limit)
             )
-            rows = (await session.scalars(candidates)).all()
+            rows = (session.scalars(candidates)).all()
             for row in rows:
                 _discard(row, now)
             return tuple(row.draft_id for row in rows)
+
+        return await write_transaction(self._sessions, persist)

@@ -27,7 +27,9 @@ function harness(client: object) {
   return function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queries}>
-        <TransportContext value={{ client } as Transport}>
+        <TransportContext
+          value={{ client, signal: new AbortController().signal } as Transport}
+        >
           <MemoryRouter>{children}</MemoryRouter>
         </TransportContext>
       </QueryClientProvider>

@@ -5,10 +5,11 @@ from __future__ import annotations
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.mcp_oauth.models import OAuthAccount, OAuthBinding, OAuthBundle, OAuthError
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import McpOAuthRecord
 
 
@@ -17,8 +18,8 @@ class McpOAuthRepository:
         self._sessions = sessions
 
     async def bind(self, owner: str, configuration_digest: str, *, replace_configuration: bool = False) -> OAuthBinding:
-        async with transaction(self._sessions) as session:
-            record = await session.scalar(select(McpOAuthRecord).where(McpOAuthRecord.owner == owner))
+        def persist(session: Session) -> OAuthBinding:
+            record = session.scalar(select(McpOAuthRecord).where(McpOAuthRecord.owner == owner))
             if record is None:
                 record = McpOAuthRecord(
                     binding_id=f"mcpa_{uuid4().hex}",
@@ -39,6 +40,8 @@ class McpOAuthRepository:
                 _retire(record)
             return OAuthBinding(binding_id=record.binding_id, generation=record.generation)
 
+        return await write_transaction(self._sessions, persist)
+
     async def get(self, binding: OAuthBinding) -> OAuthAccount:
         async with short_session(self._sessions) as session:
             record = await session.get(McpOAuthRecord, binding.binding_id)
@@ -55,16 +58,19 @@ class McpOAuthRepository:
 
     async def replace(self, binding: OAuthBinding) -> OAuthBinding:
         """Explicit reconnect retires the old account before waiting for consent."""
-        async with transaction(self._sessions) as session:
-            record = await session.get(McpOAuthRecord, binding.binding_id)
+
+        def persist(session: Session) -> OAuthBinding:
+            record = session.get(McpOAuthRecord, binding.binding_id)
             _require_generation(record, binding)
             assert record is not None
             _retire(record)
             return OAuthBinding(binding_id=record.binding_id, generation=record.generation)
 
+        return await write_transaction(self._sessions, persist)
+
     async def save(self, binding: OAuthBinding, bundle: OAuthBundle, *, expected_version: int) -> None:
-        async with transaction(self._sessions) as session:
-            record = await session.get(McpOAuthRecord, binding.binding_id)
+        def persist(session: Session) -> None:
+            record = session.get(McpOAuthRecord, binding.binding_id)
             _require_generation(record, binding)
             assert record is not None
             _require_version(record, expected_version)
@@ -72,10 +78,13 @@ class McpOAuthRepository:
             record.credential_version += 1
             record.refresh_pending = False
 
+        await write_transaction(self._sessions, persist)
+
     async def begin_refresh(self, binding: OAuthBinding, *, expected_version: int) -> None:
         """Commit uncertainty BEFORE sending a possibly one-use refresh credential."""
-        async with transaction(self._sessions) as session:
-            record = await session.get(McpOAuthRecord, binding.binding_id)
+
+        def persist(session: Session) -> None:
+            record = session.get(McpOAuthRecord, binding.binding_id)
             _require_generation(record, binding)
             assert record is not None
             _require_version(record, expected_version)
@@ -85,21 +94,28 @@ class McpOAuthRepository:
                 )
             record.refresh_pending = True
 
+        await write_transaction(self._sessions, persist)
+
     async def remove(self, owner: str) -> None:
-        async with transaction(self._sessions) as session:
-            record = await session.scalar(select(McpOAuthRecord).where(McpOAuthRecord.owner == owner))
+        def persist(session: Session) -> None:
+            record = session.scalar(select(McpOAuthRecord).where(McpOAuthRecord.owner == owner))
             if record is not None:
                 _retire(record)
                 record.configuration_digest = ""
 
+        await write_transaction(self._sessions, persist)
+
     async def reconcile(self, prefix: str, owners: set[str]) -> None:
         """Remove accounts only after the owning configuration generation was accepted."""
-        async with transaction(self._sessions) as session:
-            records = (await session.scalars(select(McpOAuthRecord))).all()
+
+        def persist(session: Session) -> None:
+            records = (session.scalars(select(McpOAuthRecord))).all()
             for record in records:
                 if record.owner.startswith(prefix) and record.owner not in owners:
                     _retire(record)
                     record.configuration_digest = ""
+
+        await write_transaction(self._sessions, persist)
 
 
 def _retire(record: McpOAuthRecord) -> None:

@@ -583,3 +583,18 @@ async def test_revocation_uses_each_retained_gitlab_binding_after_config_changes
         rows = await app._thread_links.read_activity_urls((old, new))
         assert rows[old][0].artifact.title is None and rows[old][0].artifact.status is None
         assert rows[new][0].artifact.title == "New private title" and rows[new][0].artifact.status == "open"
+
+
+async def test_cached_url_reads_do_not_wait_for_a_refresh_save(tmp_path):
+    from anyio import fail_after
+
+    async with shared_server(tmp_path) as (_, app, _):
+        thread = await app.create_thread()
+        url = "https://example.com/roadmap"
+        await app._store.threads.link(thread.thread_id, "url", url, None)
+        links = app._thread_links
+        async with links._url_status_writes:
+            with fail_after(2):
+                rows = await links.read_activity_urls((thread.thread_id,))
+                cached = await app.thread_links(thread.thread_id, refresh="background")
+            assert rows[thread.thread_id][0].url == cached.urls[0].url == url

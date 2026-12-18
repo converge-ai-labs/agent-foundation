@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import zstandard
 from a13n_harness_ui.settings import StorageSettings
-from a13n_harness_ui.storage.database import open_database, short_session, transaction
+from a13n_harness_ui.storage.database import open_database, short_session, transaction, write_transaction
 from a13n_harness_ui.storage.inspection import InspectionData, InspectionRepository, InspectionTurn
 from a13n_harness_ui.storage.models import ThreadInspectionRecord, ThreadRecord, TranscriptEntryRecord
 from anyio import create_task_group
@@ -43,8 +43,7 @@ async def select_source(database, source_id):
 
 
 async def changes(database):
-    async with short_session(database.sessions) as session:
-        return await session.scalar(text("SELECT total_changes()"))
+    return await write_transaction(database.sessions, lambda session: session.scalar(text("SELECT total_changes()")))
 
 
 async def test_compressed_tool_lookup_and_lru_keep_the_recently_read_inspection(database):
@@ -156,12 +155,12 @@ async def test_inspection_partial_replacement_rolls_back_header_and_rows(databas
             if batches == 2:
                 raise RuntimeError("injected write failure")
 
-    event.listen(database.engine.sync_engine, "before_cursor_execute", fail_second_batch)
+    event.listen(database.writer_engine, "before_cursor_execute", fail_second_batch)
     try:
         with pytest.raises(RuntimeError, match="injected write failure"):
             await repository.publish(_THREAD, _NEXT, InspectionData("{}", ("new",) * 101, ()))
     finally:
-        event.remove(database.engine.sync_engine, "before_cursor_execute", fail_second_batch)
+        event.remove(database.writer_engine, "before_cursor_execute", fail_second_batch)
     assert await repository.header(_THREAD, _NEXT) is None
     assert await repository.entries(_THREAD, _INITIAL, (0,)) == first.entries
     assert await repository.turns(_THREAD, _INITIAL) == ("old",)
@@ -176,8 +175,8 @@ async def test_independent_publishers_recheck_index_under_the_writer_lock(databa
             if statement.startswith("INSERT INTO transcript_entry"):
                 statements.append(statement)
 
-        event.listen(database.engine.sync_engine, "before_cursor_execute", observe)
-        event.listen(other.engine.sync_engine, "before_cursor_execute", observe)
+        event.listen(database.writer_engine, "before_cursor_execute", observe)
+        event.listen(other.writer_engine, "before_cursor_execute", observe)
         first, second = InspectionRepository(database.sessions), InspectionRepository(other.sessions)
         data = InspectionData("{}", ("entry",) * 101, ())
         async with create_task_group() as tasks:
@@ -199,12 +198,12 @@ async def test_long_prefix_is_not_submitted_to_the_writer_again(database):
         if statement.startswith("INSERT INTO transcript_entry"):
             submitted.extend(parameters if executemany else [parameters])
 
-    event.listen(database.engine.sync_engine, "before_cursor_execute", observe)
+    event.listen(database.writer_engine, "before_cursor_execute", observe)
     try:
         latest = InspectionData("{}", (*first.entries, "appended"), ())
         assert await repository.publish(_THREAD, _NEXT, latest)
     finally:
-        event.remove(database.engine.sync_engine, "before_cursor_execute", observe)
+        event.remove(database.writer_engine, "before_cursor_execute", observe)
     assert len(submitted) == 1
     assert await repository.entries(_THREAD, _NEXT, (0, 1999, 2000)) == ("message-0", "message-1999", "appended")
 

@@ -121,7 +121,20 @@ it("does not prompt or subscribe merely on restore, and reuses a tracked browser
   await enablePush(transport, false);
   expect(fetchMock).not.toHaveBeenCalled();
   await enablePush(transport);
-  await enablePush(transport, false);
+  fetchMock.mockClear();
+  const otherTab = createTransport("test-key", vi.fn());
+  try {
+    await Promise.all([
+      enablePush(transport, false),
+      enablePush(transport, false),
+      enablePush(otherTab, false),
+    ]);
+  } finally {
+    otherTab.close();
+  }
+  expect(
+    fetchMock.mock.calls.some(([request]) => request.method === "PUT"),
+  ).toBe(false);
   expect(subscribe).toHaveBeenCalledOnce();
   expect(requestPermission).not.toHaveBeenCalled();
 });
@@ -139,6 +152,7 @@ it("invalidates a newly created subscription after a lost save response", async 
 
 it("keeps a tracked subscription through a transient refresh failure", async () => {
   await enablePush(transport);
+  saveLanguage("zh-CN");
   fetchMock.mockImplementation(async (request: Request) => {
     if (request.method === "PUT") return new Response(null, { status: 503 });
     return Response.json({ public_key: key });
@@ -316,5 +330,44 @@ it("refreshes scope and display language without replacing the device endpoint",
     expect(requestPermission).not.toHaveBeenCalled();
   } finally {
     await i18n.changeLanguage("en");
+  }
+});
+
+it("shares a twelve-minute heartbeat across tabs and recovers a removed subscription", async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  await enablePush(transport);
+  const peer = createTransport("test-key", vi.fn());
+  const pulse = (client = transport) =>
+    reportPushActivity(client, new AbortController().signal);
+  let missing = false;
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(async (request: Request) => {
+    if (request.method === "POST")
+      return new Response(null, {
+        status: missing && request.url.includes("subscription-one") ? 404 : 204,
+      });
+    if (request.method === "PUT")
+      return Response.json({ subscription_id: "subscription-two" });
+    return Response.json({ public_key: key });
+  });
+  try {
+    await Promise.all([pulse(), pulse(peer)]);
+    expect(fetchMock.mock.calls.map(([request]) => request.method)).toEqual([
+      "POST",
+    ]);
+    clock.mockReturnValue(now + 60_000);
+    await pulse(peer);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(now + 12 * 60_000);
+    missing = true;
+    await pulse(peer);
+    expect(pushSubscriptionId()).toBe("subscription-two");
+    expect(
+      fetchMock.mock.calls.filter(([request]) => request.method === "PUT"),
+    ).toHaveLength(1);
+  } finally {
+    peer.close();
   }
 });

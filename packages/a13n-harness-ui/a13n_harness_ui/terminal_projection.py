@@ -197,6 +197,7 @@ class TerminalProjectionService:
             unavailable = tuple(sorted(set(recency) - source.projects.keys()))
         active_ids = await self._root_runs.active_thread_ids() if include_active or include_pending else ()
         waiting_ids: tuple[str, ...] = ()
+        waiting_roots: set[str] | None = None
         if include_pending and pinned is not True:
             waiting_roots = set(await self._store.threads.waiting_root_ids())
             waiting_owners = await self._store.threads.unarchived_worker_owners(waiting_roots.difference(active_ids))
@@ -227,6 +228,7 @@ class TerminalProjectionService:
             sort="pinned" if pinned is True else "touched",
             active_thread_ids=partition_active_ids,
             waiting_ids=waiting_ids,
+            cache_activity=True,
         )
 
         async def partition(
@@ -296,7 +298,9 @@ class TerminalProjectionService:
                 limit=limit,
                 count="unpartitioned",
             )
-        rows = await self._activity_rows((*active_threads, *pending_threads, *starred_threads, *page.threads), source)
+        rows = await self._activity_rows(
+            (*active_threads, *pending_threads, *starred_threads, *page.threads), source, waiting_roots=waiting_roots
+        )
         pending_offset = len(active_threads)
         starred_offset = pending_offset + len(pending_threads)
         recent_offset = starred_offset + len(starred_threads)
@@ -312,16 +316,20 @@ class TerminalProjectionService:
 
     async def lookup_thread_activity(self, thread_ids: tuple[str, ...]) -> tuple[ThreadActivityView, ...]:
         source = await self._required_configuration()
-        records = await self._threads.lookup_thread_records(thread_ids, include_hidden=False)
+        records = await self._threads.lookup_thread_records(thread_ids, include_hidden=False, cache_activity=True)
         return await self._activity_rows(records, source)
 
     async def _activity_rows(
-        self, records: tuple[Thread, ...], source: LoadedHarnessUiConfiguration
+        self,
+        records: tuple[Thread, ...],
+        source: LoadedHarnessUiConfiguration,
+        *,
+        waiting_roots: set[str] | None = None,
     ) -> tuple[ThreadActivityView, ...]:
         if not records:
             return ()
         thread_ids = tuple(item.thread_id for item in records)
-        threads = await self._threads.summarize_records(records)
+        threads = await self._threads.summarize_records(records, generation=source)
         latest = await self._root_runs.latest_summaries(thread_ids)
         counts, running = await self._store.child_executions.status_counts_for_roots(thread_ids)
         active_child_ids = await self._children.active_execution_ids()
@@ -330,7 +338,9 @@ class TerminalProjectionService:
         if any(thread.role == "coordinator" and (thread.unarchived_worker_count or 0) > 0 for thread in threads):
             active_ids = set(await self._root_runs.active_thread_ids())
             active_worker_counts = await self._store.threads.unarchived_worker_counts(active_ids)
-            waiting_ids = set(await self._store.threads.waiting_root_ids()).difference(active_ids)
+            if waiting_roots is None:
+                waiting_roots = set(await self._store.threads.waiting_root_ids())
+            waiting_ids = waiting_roots.difference(active_ids)
             waiting_worker_owners = await self._store.threads.unarchived_worker_owners(waiting_ids)
 
         url_links = await self._thread_links.read_activity_urls(thread_ids)
@@ -762,8 +772,12 @@ class TerminalProjectionService:
             coordinator_thread_id=owner,
         )
         captured = None
-        if thread is not None and thread.continuation is not None:
-            continuation = await self._store.read_continuation(thread.thread_id, thread.continuation)
+        if (
+            thread is not None
+            and thread.continuation is not None
+            and (thread.read_model is None or thread.read_model.deferred_requests is not None)
+        ):
+            continuation = await self._store.read_continuation_metadata(thread.thread_id, thread.continuation)
             if continuation.deferred_requests is not None:
                 captured = await self._store.objects.read_model(continuation.run_composition, ResolvedRunComposition)
         patched = frozenset() if mutation is None else frozenset(mutation.patch.model_fields_set)

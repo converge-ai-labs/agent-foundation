@@ -68,6 +68,7 @@ import {
   acpOptionsKey,
   acpRunBlock,
   acpThinkingOption,
+  useAcpCommands,
   useAcpOptionChange,
   useAcpOptions,
 } from "./acp-options";
@@ -95,7 +96,7 @@ import {
   useOperation,
   useThread,
 } from "./queries";
-import { refreshThread, scheduleRefresh } from "./refresh";
+import { refreshSubmission, refreshThread } from "./refresh";
 import { refreshActivity } from "./activity-updates";
 import { applyThreadMutation } from "./thread-updates";
 import {
@@ -733,8 +734,13 @@ function ConversationContent({
   const unknownSubmission =
     draft.submission.kind === "unknown" ? draft.submission : undefined;
   useEffect(() => {
-    if (canSubmit && unknownSubmission?.sourceId) reconcile();
-  }, [canSubmit, unknownSubmission, recoveryEpoch, reconcile]);
+    if (canSubmit && unknownSubmission?.sourceId)
+      refreshSubmission(queries, {
+        kind: "unknown",
+        threadId,
+        receipt: unknownSubmission.receipt,
+      });
+  }, [canSubmit, unknownSubmission, recoveryEpoch, queries, threadId]);
   const reconcileSavedInputs = useCallback(
     (savedEntries: Schema<"TranscriptEntry">[]) => {
       const saved = new Set(
@@ -1310,57 +1316,12 @@ function ConversationContent({
     queries,
     savedExternalModelId,
   ]);
-  const acpCommandsEnabled =
-    !!acpAgent && !guest && !readOnly && !thread?.archived;
-  const acpCommands = useQuery({
-    queryKey: [
-      "thread",
-      threadId,
-      "acp-commands",
-      acpAgent,
-      detail.data?.continuation_id,
-    ],
-    enabled: acpCommandsEnabled,
-    retry: false,
-    refetchInterval: acpActive ? 30_000 : false,
-    queryFn: ({ signal }) =>
-      result(
-        transport.client.GET("/api/threads/{thread_id}/acp-commands", {
-          params: { path: { thread_id: threadId } },
-          signal,
-        }),
-      ),
-  });
-  const lastAcpOptions = useRef({
-    scope: acpOptionsScope,
-    updatedAt: acpOptions.dataUpdatedAt,
-  });
-  useEffect(() => {
-    const previous = lastAcpOptions.current;
-    lastAcpOptions.current = {
-      scope: acpOptionsScope,
-      updatedAt: acpOptions.dataUpdatedAt,
-    };
-    if (
-      acpCommandsEnabled &&
-      previous.scope === acpOptionsScope &&
-      acpOptions.dataUpdatedAt > previous.updatedAt
-    )
-      scheduleRefresh(queries, (query) => {
-        const [kind, id, section] = query.queryKey;
-        return (
-          kind === "thread" &&
-          id === threadId &&
-          (section === "acp-commands" || section === "context-usage")
-        );
-      });
-  }, [
-    acpOptions.dataUpdatedAt,
-    acpOptionsScope,
-    acpCommandsEnabled,
-    queries,
+  const acpCommands = useAcpCommands(
     threadId,
-  ]);
+    !!acpAgent && !guest && !readOnly && !thread?.archived,
+    acpAgent,
+    acpCwd,
+  );
   const sources = useSources(!!acpAgent);
   const acpSource =
     acpAgent &&

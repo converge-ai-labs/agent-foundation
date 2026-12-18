@@ -293,7 +293,8 @@ async def test_warm_side_prefers_pinned_account_but_falls_back_when_unavailable(
         receipt = await app.submit_thread(thread_id=root, prompt="Parent question")
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         executor = app._root_executor
-        warm = executor._side_prefixes[root]
+        warm = executor._side_prefix(root)
+        assert warm is not None
         account = MainAccountSelection(
             model_id=warm.snapshot.model_id,
             group_id="subscription-group",
@@ -313,6 +314,23 @@ async def test_warm_side_prefers_pinned_account_but_falls_back_when_unavailable(
             },
             *([{"thread_id": root, "notify_selection": False}] if quota_exhausted else []),
         ]
+        if not quota_exhausted:
+            from a13n_harness_ui import root_execution
+
+            now = 1.0
+            size = root_execution._prefix_size(warm.snapshot)
+            monkeypatch.setattr(root_execution, "monotonic", lambda: now)
+            monkeypatch.setattr(root_execution, "_SIDE_PREFIX_BYTES", 2 * size)
+            executor.forget_side_prefix(root)
+            executor._remember_side_prefix("one", warm)
+            executor._remember_side_prefix("two", warm)
+            assert executor._side_prefix("one") is warm
+            executor._remember_side_prefix("three", warm)
+            assert executor._side_prefix("two") is None
+            assert executor._side_prefix("one") is executor._side_prefix("three") is warm
+            now += root_execution._SIDE_PREFIX_TTL
+            executor.prune_side_prefixes()
+            assert executor._side_prefix("one") is None and executor._side_prefix_bytes == 0
 
 
 @pytest.mark.anyio

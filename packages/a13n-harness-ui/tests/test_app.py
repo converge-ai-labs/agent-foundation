@@ -2100,29 +2100,17 @@ async def test_checkpoint_cancellation_after_commit_preserves_terminal_head_and_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_count: int
 ) -> None:
     import asyncio
-    from contextvars import ContextVar
 
     from a13n_harness_ui.root_checkpoint import RootCheckpointCapability, ThreadCheckpointEvent
     from pydantic_ai import RunContext
-    from sqlalchemy.ext.asyncio import AsyncSession
 
-    selecting = ContextVar("selecting_continuation", default=False)
     committed = asyncio.Event()
     release = asyncio.Event()
     model_calls = 0
     request_task = None
     markers = []
-    commit = AsyncSession.commit
     emit = RunContext.emit
     wrap_model_request = RootCheckpointCapability.wrap_model_request
-
-    async def delayed_commit(self):
-        await commit(self)
-        if selecting.get() and not committed.is_set():
-            # The durable head has changed, but select_continuation has not
-            # returned to advance the operation's expected reference yet.
-            committed.set()
-            await release.wait()
 
     async def record_emit(self, event):
         result = await emit(self, event)
@@ -2143,7 +2131,6 @@ async def test_checkpoint_cancellation_after_commit_preserves_terminal_head_and_
     async def resolve(self, context, model_id):
         return FunctionModel(stream_function=model)
 
-    monkeypatch.setattr(AsyncSession, "commit", delayed_commit)
     monkeypatch.setattr(RunContext, "emit", record_emit)
     monkeypatch.setattr(RootCheckpointCapability, "wrap_model_request", record_request_task)
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
@@ -2156,11 +2143,12 @@ async def test_checkpoint_cancellation_after_commit_preserves_terminal_head_and_
             if selections:
                 assert markers == [selections[0][1].logical_digest]
             selections.append((kwargs["expected"], kwargs["replacement"]))
-            token = selecting.set(True)
-            try:
-                return await select_continuation(**kwargs)
-            finally:
-                selecting.reset(token)
+            result = await select_continuation(**kwargs)
+            if not committed.is_set():
+                # The head is durable, but the operation has not advanced its fence.
+                committed.set()
+                await release.wait()
+            return result
 
         monkeypatch.setattr(app._store.threads, "select_continuation", record_selection)
         thread = await app.create_thread()

@@ -35,6 +35,8 @@ import {
   disablePush,
   enablePush,
   reportPushActivity,
+  isPushStorageEvent,
+  pushActivityInterval,
   pushSubscriptionId,
   supportsPush,
   testPush,
@@ -228,14 +230,17 @@ function NotificationState({ children }: { children: ReactNode }) {
         readPreference(ENABLED, String(current.current.enabled)) !== "false",
       );
     };
+    const refreshStorage = (event: StorageEvent) => {
+      if (isPushStorageEvent(event)) refresh();
+    };
     window.addEventListener("focus", refresh);
-    window.addEventListener("storage", refresh);
+    window.addEventListener("storage", refreshStorage);
     window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       alive.current = false;
       window.removeEventListener("focus", refresh);
-      window.removeEventListener("storage", refresh);
+      window.removeEventListener("storage", refreshStorage);
       window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
@@ -297,7 +302,7 @@ function NotificationState({ children }: { children: ReactNode }) {
       pending = controller;
       void reportPushActivity(transport, controller.signal)
         .catch(() => {
-          // Best effort: retry on the next visible pulse, never recreate a row.
+          // Best effort: transient failures retry on the next visible pulse.
         })
         .finally(() => {
           if (pending === controller) pending = undefined;
@@ -312,7 +317,7 @@ function NotificationState({ children }: { children: ReactNode }) {
     const update = () => {
       if (!canConnect()) return stop();
       pulse();
-      timer ??= window.setInterval(pulse, 60000);
+      timer ??= window.setInterval(pulse, pushActivityInterval);
     };
     const unsubscribe = pageLifecycle.subscribe(update);
     update();

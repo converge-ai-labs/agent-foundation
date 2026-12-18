@@ -374,8 +374,8 @@ async def test_historical_backfill_is_atomic_resumable_and_not_repeated(tmp_path
         original = usage_index.index_facts
         visited = []
 
-        async def interrupt(session, sequence, root, facts):
-            await original(session, sequence, root, facts)
+        def interrupt(session, sequence, root, facts):
+            original(session, sequence, root, facts)
             visited.append(sequence)
             if len(visited) == 2:
                 raise RuntimeError("interrupted before commit")

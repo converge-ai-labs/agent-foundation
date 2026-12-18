@@ -148,7 +148,9 @@ class LinkStatus:
 
     async def observations(self, urls: Iterable[str]) -> list[LinkObservation | None]:
         async with httpx2.AsyncClient(timeout=5, follow_redirects=False) as client:
-            return await asyncio.gather(*(self._observe(client, url) for url in urls))
+            async with asyncio.TaskGroup() as group:
+                probes = [group.create_task(self._observe(client, url)) for url in urls]
+            return [probe.result() for probe in probes]
 
     async def statuses(self, urls: Iterable[str]) -> list[LinkArtifactView | None]:
         targets = tuple(urls)

@@ -197,3 +197,40 @@ async def test_external_context_is_a_private_durable_head_independent_of_checkpo
         await store.threads.replace_external_context(created.thread_id, ExternalContext())
     async with open_local_store(settings) as store:
         assert await store.threads.external_context(created.thread_id) == ExternalContext()
+
+
+async def test_activity_cache_reuses_decoded_rows_and_observes_other_apps(tmp_path: Path, monkeypatch) -> None:
+    from a13n_harness_ui.storage import repositories
+
+    settings = StorageSettings(data_root=tmp_path)
+    async with open_local_store(settings) as store, open_local_store(settings) as other:
+        created = await store.threads.create(
+            thread_id="thread-one", configuration=_configuration(), initial_state=_initial()
+        )
+        decode = repositories._thread_value
+        decoded = 0
+
+        def count_decodes(*args, **kwargs):
+            nonlocal decoded
+            decoded += 1
+            return decode(*args, **kwargs)
+
+        monkeypatch.setattr(repositories, "_thread_value", count_decodes)
+
+        async def observe():
+            rows, _ = await store.threads.list(thread_ids=(created.thread_id,), limit=1, cache_activity=True)
+            return rows[0]
+
+        assert await observe() == created
+        assert await observe() == created
+        assert decoded == 1
+        touched = created.touched_at + timedelta(seconds=1)
+        await other.threads.touch(created.thread_id, touched_at=touched)
+        assert (await observe()).touched_at == touched
+        assert decoded == 2
+        await other.threads.update_metadata(
+            thread_id=created.thread_id, expected_version=1, title="Changed", archived=False
+        )
+        before_read = decoded
+        assert (await observe()).title == "Changed"
+        assert decoded == before_read + 1

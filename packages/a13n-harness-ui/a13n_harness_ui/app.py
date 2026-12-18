@@ -245,6 +245,7 @@ from a13n_harness_ui.input_prediction import (
     thread_reference,
     thread_supports_prediction,
 )
+from a13n_harness_ui.latency import submit_phase
 from a13n_harness_ui.live import (
     HarnessUiLiveHub,
     HarnessUiSummaryHub,
@@ -4401,9 +4402,11 @@ class HarnessUiApp:
                 if before_admit is not None:
                     before_admit()
 
+            with submit_phase("prepare"):
+                prepared_prompt = await prepare_prompt() if mode == "normal" else None
             receipt = await self._root_runs.submit_prompt(
                 thread_id=thread_id,
-                prompt=await prepare_prompt() if mode == "normal" else None,
+                prompt=prepared_prompt,
                 mutation=mutation,
                 model_overrides=model_overrides,
                 environment=environment,
@@ -4420,7 +4423,8 @@ class HarnessUiApp:
                 on_admitted=on_admitted,
             )
             self._tool_executions.retry(thread_id, refresh=True)
-            await self._clear_submitted_draft(thread_id, draft_clear)
+            with submit_phase("draft_clear"):
+                await self._clear_submitted_draft(thread_id, draft_clear)
             return receipt
 
     async def respond_thread(

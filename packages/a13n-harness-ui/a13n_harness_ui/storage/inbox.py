@@ -7,11 +7,12 @@ from typing import Literal
 
 from sqlalchemy import ColumnElement, CursorResult, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.inbox_models import InboxGroup, InboxItem, InboxKind, InboxUnreadCounts
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import InboxItemRecord, ThreadConfigurationRecord, ThreadRecord
 
 _ROW = (InboxItemRecord, ThreadRecord.title, ThreadRecord.archived, ThreadConfigurationRecord.project_id)
@@ -63,8 +64,9 @@ class InboxRepository:
         sender_app_id: str | None = None,
     ) -> tuple[InboxItem, bool]:
         """Insert once per tool call; a replayed call returns the original item."""
-        async with transaction(self._sessions) as session:
-            inserted = await session.scalar(
+
+        def persist(session: Session) -> tuple[InboxItem, bool]:
+            inserted = session.scalar(
                 insert(InboxItemRecord)
                 .values(
                     item_id=item_id,
@@ -81,7 +83,7 @@ class InboxRepository:
             )
             created = inserted is not None
             row = (
-                await session.execute(
+                session.execute(
                     _joined().where(InboxItemRecord.item_id == inserted)
                     if inserted is not None
                     else _joined().where(
@@ -90,6 +92,8 @@ class InboxRepository:
                 )
             ).one()
             return _item(row), created
+
+        return await write_transaction(self._sessions, persist)
 
     async def get(self, item_id: str) -> InboxItem:
         async with short_session(self._sessions) as session:
@@ -151,8 +155,8 @@ class InboxRepository:
         return await self._mark_thread_read(thread_id, InboxItemRecord.created_at <= through)
 
     async def _mark_thread_read(self, thread_id: str, matches: ColumnElement[bool]) -> bool:
-        async with transaction(self._sessions) as session:
-            changed = await session.execute(
+        def persist(session: Session) -> bool:
+            changed = session.execute(
                 update(InboxItemRecord)
                 .where(InboxItemRecord.thread_id == thread_id, _UNREAD, matches)
                 .values(read_at=datetime.now(UTC))
@@ -160,22 +164,29 @@ class InboxRepository:
             assert isinstance(changed, CursorResult)
             return changed.rowcount > 0
 
+        return await write_transaction(self._sessions, persist)
+
     async def mark_group_read(self, group: InboxGroup) -> None:
-        async with transaction(self._sessions) as session:
-            await session.execute(
+        def persist(session: Session) -> None:
+            session.execute(
                 update(InboxItemRecord)
                 .where(_UNREAD, _NEEDS_YOU if group == "needs_you" else ~_NEEDS_YOU)
                 .values(read_at=datetime.now(UTC))
             )
 
+        await write_transaction(self._sessions, persist)
+
     async def mark_group_done(self, group: InboxGroup) -> None:
         now = datetime.now(UTC)
-        async with transaction(self._sessions) as session:
-            await session.execute(
+
+        def persist(session: Session) -> None:
+            session.execute(
                 update(InboxItemRecord)
                 .where(InboxItemRecord.done_at.is_(None), _NEEDS_YOU if group == "needs_you" else ~_NEEDS_YOU)
                 .values(done_at=now, read_at=func.coalesce(InboxItemRecord.read_at, now))
             )
+
+        await write_transaction(self._sessions, persist)
 
     async def update(self, item_id: str, *, read: bool | None = None, done: bool | None = None) -> InboxItem:
         now = datetime.now(UTC)
@@ -189,8 +200,9 @@ class InboxRepository:
             if done and read is None:
                 values["read_at"] = first_read
         if values:
-            async with transaction(self._sessions) as session:
-                await session.execute(
-                    update(InboxItemRecord).where(InboxItemRecord.item_id == item_id).values(**values)
-                )
+
+            def persist(session: Session) -> None:
+                session.execute(update(InboxItemRecord).where(InboxItemRecord.item_id == item_id).values(**values))
+
+            await write_transaction(self._sessions, persist)
         return await self.get(item_id)

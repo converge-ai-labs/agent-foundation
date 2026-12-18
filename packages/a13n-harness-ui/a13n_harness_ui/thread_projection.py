@@ -246,6 +246,7 @@ class ThreadProjectionService:
         cursor: str | None = None,
         limit: int = 20,
         count: Literal["filtered", "unpartitioned", "none"] = "filtered",
+        cache_activity: bool = False,
     ) -> _ThreadRecordPage:
         normalized_query = _normalize_query(query)
         if coordinator_thread_id is not None and independent_only:
@@ -319,6 +320,7 @@ class ThreadProjectionService:
             before=before,
             limit=limit + 1,
             count=count,
+            cache_activity=cache_activity,
         )
         visible = stored[:limit]
         next_cursor = None
@@ -359,7 +361,12 @@ class ThreadProjectionService:
         return _ThreadRecordPage(threads=visible, total=total, next_cursor=next_cursor)
 
     async def lookup_thread_records(
-        self, thread_ids: tuple[str, ...], *, memory: bool = False, include_hidden: bool = True
+        self,
+        thread_ids: tuple[str, ...],
+        *,
+        memory: bool = False,
+        include_hidden: bool = True,
+        cache_activity: bool = False,
     ) -> tuple[Thread, ...]:
         """Bounded root lookup, including archived and off-page conversations; no history hydration."""
         if not 1 <= len(thread_ids) <= 100 or any(not item or len(item) > 80 for item in thread_ids):
@@ -371,6 +378,7 @@ class ThreadProjectionService:
             include_hidden=include_hidden,
             limit=100,
             count="none",
+            cache_activity=cache_activity,
         )
         return stored
 
@@ -378,7 +386,9 @@ class ThreadProjectionService:
         stored = await self.lookup_thread_records(thread_ids, memory=memory)
         return ThreadPage(threads=await self.summarize_records(stored), total=len(stored))
 
-    async def summarize_records(self, records: Sequence[Thread]) -> tuple[ThreadSummary, ...]:
+    async def summarize_records(
+        self, records: Sequence[Thread], *, generation: LoadedHarnessUiConfiguration | None = None
+    ) -> tuple[ThreadSummary, ...]:
         if not records:
             return ()
         thread_ids = tuple(item.thread_id for item in records)
@@ -386,7 +396,7 @@ class ThreadProjectionService:
         observations = [await self._observe_execution(item, activities.get(item.thread_id)) for item in records]
         owners, coordinators, worker_counts = await self._store.threads.roles(thread_ids)
         source = (
-            await self._configurations.current()
+            (generation if generation is not None else await self._configurations.current())
             if any(item.configuration.working_directory_mode != "custom" for item, _ in observations)
             else None
         )

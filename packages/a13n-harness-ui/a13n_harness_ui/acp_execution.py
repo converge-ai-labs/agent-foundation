@@ -105,6 +105,7 @@ from a13n_harness_ui.conversation import excerpt_text, input_excerpt
 from a13n_harness_ui.environment_paths import BUILTIN_SKILLS_SOURCE_ID, acp_skill_host_path
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.goal import GoalCapability
+from a13n_harness_ui.latency import report_dispatch
 from a13n_harness_ui.mcp_runtime.inputs import Inputs
 from a13n_harness_ui.restart import GracefulRestart
 from a13n_harness_ui.schedules.capability import ScheduleCapability
@@ -1793,6 +1794,7 @@ class AcpTurn(AbstractHarnessPlugin):
                                 group.start_soon(self.on_ready)
                         attempt.model = acp_current_model_id(runtime)
                         attempt.started_at = datetime.now(UTC)
+                        report_dispatch(context.thread_id, "acp")
                         return await runtime.prompt(blocks, binding=binding, context=hidden, epilogue=epilogue)
                     finally:
                         offered = (

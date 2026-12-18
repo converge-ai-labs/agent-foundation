@@ -6,18 +6,18 @@ from typing import Any
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.bot_models import BOT_THREAD_ID, BotNote, is_bot_note_target
 from a13n_harness_ui.errors import ThreadError
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import BotNoteRecord, ThreadConfigurationRecord, ThreadRecord
 
 
-async def _target(session: AsyncSession, thread_id: str) -> None:
-    thread = await session.get(ThreadRecord, thread_id)
-    configuration = await session.get(ThreadConfigurationRecord, thread_id)
+def _target(session: Session, thread_id: str) -> None:
+    thread = session.get(ThreadRecord, thread_id)
+    configuration = session.get(ThreadConfigurationRecord, thread_id)
     if (
         thread is None
         or thread.parent_thread_id is not None
@@ -54,26 +54,27 @@ class BotNoteRepository:
     async def read(self, *, caller: str, thread_id: str) -> BotNote:
         _authorize(caller, thread_id)
         async with short_session(self._sessions) as session:
-            await _target(session, thread_id)
+            await session.run_sync(_target, thread_id)
             return _note(await session.get(BotNoteRecord, thread_id), thread_id)
 
     async def write(self, *, caller: str, thread_id: str, content: str) -> BotNote:
         _authorize(caller, thread_id)
         if len(content.encode("utf-8")) > 16 * 1024:
             raise ThreadError("Bot Notes are limited to 16 KiB UTF-8.", code="bot_note_too_large")
-        async with transaction(self._sessions) as session:
-            await _target(session, thread_id)
-            row = await session.get(BotNoteRecord, thread_id)
+
+        def persist(session: Session) -> tuple[BotNote, bool]:
+            _target(session, thread_id)
+            row = session.get(BotNoteRecord, thread_id)
             if not content.strip():
                 if row is None:
-                    return BotNote(thread_id=thread_id)
-                await session.execute(delete(BotNoteRecord).where(BotNoteRecord.thread_id == thread_id))
+                    return BotNote(thread_id=thread_id), False
+                session.execute(delete(BotNoteRecord).where(BotNoteRecord.thread_id == thread_id))
                 result = BotNote(thread_id=thread_id)
             else:
                 if row is not None and row.content == content:
-                    return _note(row, thread_id)
+                    return _note(row, thread_id), False
                 now = datetime.now(UTC)
-                await session.execute(
+                session.execute(
                     insert(BotNoteRecord)
                     .values(thread_id=thread_id, content=content, updated_at=now, last_writer_thread_id=caller)
                     .on_conflict_do_update(
@@ -82,7 +83,10 @@ class BotNoteRepository:
                     )
                 )
                 result = BotNote(thread_id=thread_id, content=content, updated_at=now, last_writer_thread_id=caller)
-        if self.on_change is not None:
+            return result, True
+
+        result, changed = await write_transaction(self._sessions, persist)
+        if changed and self.on_change is not None:
             await self.on_change(thread_id)
         return result
 
