@@ -19,6 +19,7 @@ from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.question_receipts import question_receipts_from_metadata
 from a13n_harness_ui.share_models import ShareCreate
 from a13n_harness_ui.sharing import GuestToolEvents, guest_transcript
+from a13n_harness_ui.storage import open_local_store, tool_executions
 from a13n_harness_ui.storage.database import short_session, transaction
 from a13n_harness_ui.storage.models import ThreadRecord, ToolExecutionHeadRecord
 from a13n_harness_ui.storage.tool_executions import MAX_OPEN_EXTERNAL
@@ -198,6 +199,44 @@ async def test_response_http_authority_concurrent_cas_and_archive(tmp_path):
             ).status_code == 409
             assert (await app._store.tool_executions.get(thread_id, second.execution_id)).external.awaiting_response
             assert await app.active_root_operation(thread_id) is None
+
+
+async def test_exact_concurrent_external_response_observes_other_apps_committed_result(tmp_path, monkeypatch):
+    config = _write_configuration(tmp_path)
+    async with (
+        open_harness_ui_app(settings(tmp_path), configuration_path=config, instrumentation=None) as app,
+        open_local_store(settings(tmp_path).storage) as other,
+    ):
+        thread_id = (await app.create_thread()).thread_id
+        record = await admit(app, thread_id)
+        first, second = app._store.tool_executions, other.tool_executions
+        published, resume = Event(), Event()
+        publish = first._publish
+
+        @asynccontextmanager
+        async def independent_processes(*_):
+            yield  # The two repositories share SQLite but not a local checkpoint lock.
+
+        async def paused(execution):
+            reference = await publish(execution)
+            published.set()
+            await resume.wait()
+            return reference
+
+        monkeypatch.setattr(tool_executions, "checkpoint_lock", independent_processes)
+        monkeypatch.setattr(first, "_publish", paused)
+
+        async def settle(repository):
+            return await repository.settle_external(thread_id, record.execution_id, **ANSWER)
+
+        pending = asyncio.create_task(settle(first))
+        try:
+            with fail_after(5):
+                await published.wait()
+                winner = await settle(second)
+        finally:
+            resume.set()
+        assert await pending == winner
 
 
 async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, monkeypatch):

@@ -1,5 +1,5 @@
+import os
 from datetime import UTC, datetime, timedelta
-from importlib import import_module
 
 import pytest
 from a13n_harness.tool_execution import StoredToolExecution, ToolExecutionRecord
@@ -9,7 +9,7 @@ from a13n_harness_ui.storage.database import short_session, transaction
 from a13n_harness_ui.storage.models import ThreadRecord, ToolExecutionHeadRecord
 from a13n_harness_ui.storage.objects import ObjectKind
 from a13n_harness_ui.storage.runtime import open_local_store
-from anyio import Event, create_task_group, fail_after
+from anyio import Event, create_task_group, fail_after, wait_all_tasks_blocked
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -115,20 +115,38 @@ async def test_pruning_collects_superseded_and_unselected_publications_without_s
         repo = store.tool_executions
         running = execution(terminal=False)
         await repo.save(running)
+        (superseded,) = await store.objects.references(ObjectKind.tool_execution)
         publish = store.objects.publish_model
 
+        published = []
+        terminal = execution()
+
         async def interrupted(**kwargs):
-            await publish(**kwargs)
+            published.append((await publish(**kwargs)).ref)
             raise RuntimeError("crash before head selection")
 
         monkeypatch.setattr(store.objects, "publish_model", interrupted)
         with pytest.raises(RuntimeError, match="crash"):
-            await repo.save(execution())
+            await repo.save(terminal)
         monkeypatch.setattr(store.objects, "publish_model", publish)
+        assert await repo.prune() == 0  # The old head does not make a fresh publication collectible.
+        (unselected,) = published
+        orphan = store.objects._path_for(unselected)
+        os.utime(orphan, (1, 1))
+        remove = store.objects.remove
+
+        async def retry_before_unlink(reference, **kwargs):
+            if reference == unselected:
+                # A different App can publish after the collector's SQLite recheck.
+                assert await repo._save(terminal)
+            return await remove(reference, **kwargs)
+
+        monkeypatch.setattr(store.objects, "remove", retry_before_unlink)
         assert await repo.prune() == 1
-        assert (await repo.get("thread-a", "exec-a")).record.status == "running"
-        await repo.save(execution())
+        assert not orphan.exists()
+        assert (await repo.get("thread-a", "exec-a")).result == "same result"
         await repo.save(execution("exec-b", "thread-b"))
+        os.utime(store.objects._path_for(superseded), (1, 1))
         assert await repo.prune() == 1
         async with transaction(store.database.sessions) as session:
             row = await session.get(ToolExecutionHeadRecord, "exec-a")
@@ -175,14 +193,7 @@ async def test_collection_waits_for_in_flight_result_read_across_stores(tmp_path
     settings = StorageSettings(data_root=tmp_path)
     async with open_local_store(settings) as reader, open_local_store(settings) as collector:
         await reader.tool_executions.save(execution())
-        started, release, collected, blocked, retry = (Event() for _ in range(5))
-        lock_module = import_module("a13n_harness_ui.storage.checkpoint_lock")
-
-        async def blocked_retry(delay):
-            blocked.set()
-            await retry.wait()
-
-        monkeypatch.setattr(lock_module, "sleep", blocked_retry)
+        started, release, collected = (Event() for _ in range(3))
         read = reader.objects.read_model
         results = []
 
@@ -208,12 +219,31 @@ async def test_collection_waits_for_in_flight_result_read_across_stores(tmp_path
                     row = await session.get(ToolExecutionHeadRecord, "exec-a")
                     row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
                 group.start_soon(prune)
-                await blocked.wait()
+                await wait_all_tasks_blocked()
                 assert not collected.is_set()
                 release.set()
-                retry.set()
         assert results[0].result == "same result"
         assert not (await collector.tool_executions.get("thread-a", "exec-a")).record.result_available
+
+
+async def test_payload_read_observes_expiry_committed_by_another_app(tmp_path, monkeypatch):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        repo = store.tool_executions
+        await repo.save(execution())
+        read = store.objects.read_model
+
+        async def expired(reference, model):
+            # Commit and unlink between the reader's selected-row query and file open.
+            async with transaction(store.database.sessions) as session:
+                row = await session.get(ToolExecutionHeadRecord, "exec-a")
+                row.payload_digest = None
+                row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            assert await store.objects.remove(reference)
+            return await read(reference, model)
+
+        monkeypatch.setattr(store.objects, "read_model", expired)
+        observed = await repo.get("thread-a", "exec-a")
+        assert observed is not None and not observed.record.result_available and observed.result is None
 
 
 @pytest.mark.parametrize("checkpointed", [False, True])
@@ -288,6 +318,8 @@ async def test_deletion_blocks_retained_work_and_collects_only_deleted_family(tm
         async with short_session(app._store.database.sessions) as session:
             assert await session.get(ThreadRecord, child.thread_id) is None
         app._tool_executions.forget(child.thread_id)
+        for reference in await app._store.objects.references(ObjectKind.tool_execution):
+            os.utime(app._store.objects._path_for(reference), (1, 1))
         assert await repo.prune() == 2
         assert (await repo.get("unrelated-thread", "exec-b")).result == "same result"
 

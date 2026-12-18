@@ -809,6 +809,11 @@ class HarnessUiSubagentOperator(SubagentOperator):
         async with self._lock:
             return frozenset(self._active)
 
+    async def active_thread_ids(self) -> frozenset[str]:
+        """Return the child Threads using local scratch in active executions."""
+        async with self._lock:
+            return frozenset(entry.stream.thread_id for entry in self._active.values())
+
     async def cancel_for_roots(
         self, root_thread_ids: frozenset[str], family_thread_ids: frozenset[str] = frozenset()
     ) -> tuple[Event, ...]:

@@ -302,15 +302,35 @@ class ImmutableObjectStore:
                 "Immutable object projection is malformed or incompatible.", code="object_payload_incompatible"
             ) from exc
 
-    async def remove(self, reference: ObjectRef) -> None:
-        """Remove an object whose owner has released it; callers coordinate reference use."""
+    async def older_than(self, reference: ObjectRef, cutoff: float) -> bool:
+        def old_enough() -> bool:
+            try:
+                return self._path_for(reference).stat().st_mtime < cutoff
+            except FileNotFoundError:
+                return False
 
-        def remove() -> None:
-            if _unlink_with_retry(self._path_for(reference)):
-                with self._count_lock:
-                    self._count_delta -= 1
+        return await to_thread.run_sync(old_enough)
 
-        await to_thread.run_sync(remove)
+    async def remove(self, reference: ObjectRef, *, mtime_before: float | None = None) -> bool:
+        """Remove a released object, optionally checking orphan age immediately before unlink."""
+
+        def remove() -> bool:
+            path = self._path_for(reference)
+            if mtime_before is None:
+                if not _unlink_with_retry(path):
+                    return False
+            else:
+                try:
+                    if path.stat().st_mtime >= mtime_before:
+                        return False
+                    path.unlink()
+                except FileNotFoundError:
+                    return False
+            with self._count_lock:
+                self._count_delta -= 1
+            return True
+
+        return await to_thread.run_sync(remove)
 
     async def references(self, kind: ObjectKind | None = None) -> tuple[ObjectRef, ...]:
         """List object files currently present in the local store."""
@@ -565,6 +585,9 @@ class ImmutableObjectStore:
                     details={"logical_digest": reference.logical_digest},
                 ) from None
             return published
+        if reference.object_kind is ObjectKind.tool_execution:
+            # Measure orphan grace from publication, not from writing the staging file.
+            os.utime(target, None)
         if os.name != "nt":
             target.chmod(0o600)
         with self._count_lock:

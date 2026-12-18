@@ -183,7 +183,6 @@ async def test_native_reads_preserve_sqlite_locks_across_external_connection_clo
                     assert (await fresh.execute(text("SELECT payload FROM planned_restart"))).scalar_one() == "after"
     finally:
         files.close()
-        await thread_files.close()
 
 
 @pytest.mark.parametrize("filename", ["metadata.json", "content"])
@@ -191,20 +190,17 @@ async def test_stored_attachment_reads_reject_protected_aliases(
     tmp_path: Path, protected_path: Path, filename: str
 ) -> None:
     files = ThreadFiles(tmp_path)
-    try:
-        attachment = await files.stage("source", AttachmentUpload("notes.txt", b"stored content"))
-        target = (
-            files.directory("source")
-            / "tmp/uploads"
-            / attachment.attachment_id
-            / (attachment.storage_name if filename == "content" else filename)
-        )
-        target.unlink()
-        target.hardlink_to(protected_path)
-        with pytest.raises(PermissionError):
-            await files.read("source", attachment.attachment_id)
-    finally:
-        await files.close()
+    attachment = await files.stage("source", AttachmentUpload("notes.txt", b"stored content"))
+    target = (
+        files.directory("source")
+        / "tmp/uploads"
+        / attachment.attachment_id
+        / (attachment.storage_name if filename == "content" else filename)
+    )
+    target.unlink()
+    target.hardlink_to(protected_path)
+    with pytest.raises(PermissionError):
+        await files.read("source", attachment.attachment_id)
 
 
 @pytest.mark.parametrize("alias_kind", ["direct", "symlink", "hardlink", "case"])

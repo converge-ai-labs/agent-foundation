@@ -17,11 +17,11 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
-from anyio import CancelScope, Lock, to_thread
-from filelock import FileLock, Timeout
+from anyio import CancelScope, WouldBlock, to_thread
 from pydantic import BaseModel, ConfigDict, Field
 
 from a13n_harness_ui.file_context import CapturedSource
+from a13n_harness_ui.local_lock import local_lock
 
 logger = logging.getLogger(__name__)
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
@@ -267,51 +267,31 @@ def _write_file(directory: tuple[Path, int | None], name: str, data: bytes) -> N
 
 
 class ThreadFiles:
-    """Protect touched Threads until App close, including across local processes.
-
-    Hard OS locks protect file use only, not execution ownership. A short gate
-    makes registration and pruning atomic. Each App has its own held token, so
-    concurrent Apps can use the same Thread without serializing Runs.
-    """
+    """Serialize local file operations and expire idle scratch by modification time."""
 
     def __init__(
         self,
         root: Path,
         *,
         namespace: str = "threads",
-        locks_namespace: str = "thread-file-locks",
         retention_seconds: float = 3 * 86400,
     ) -> None:
         self.root = root / namespace
-        self._locks = root / locks_namespace
         self._retention = retention_seconds
-        self._held: dict[str, FileLock] = {}
-        self._mutex = Lock()
 
     def directory(self, thread_id: str) -> Path:
         if not _SAFE_ID.fullmatch(thread_id):
             raise ValueError("Invalid Thread identifier.")
         return self.root / thread_id
 
-    def _gate(self, thread_id: str, *, timeout: float = 5) -> FileLock:
-        self.directory(thread_id)
-        directory = self._locks / thread_id
-        directory.mkdir(parents=True, exist_ok=True)
-        return FileLock(directory / "gate.lock", timeout=timeout, thread_local=False)
-
     def _touch(self, thread_id: str) -> Path:
         directory = self.directory(thread_id)
-        with self._gate(thread_id):
-            with _directory(directory, ("tmp",), create=True) as (scratch, descriptor):
-                os.utime(descriptor if descriptor is not None else scratch, None)
-            if thread_id not in self._held:
-                token = FileLock(self._locks / thread_id / f"use-{uuid4().hex}.lock", thread_local=False)
-                token.acquire()
-                self._held[thread_id] = token
+        with _directory(directory, ("tmp",), create=True) as (scratch, descriptor):
+            os.utime(descriptor if descriptor is not None else scratch, None)
         return directory
 
     async def touch(self, thread_id: str) -> Path:
-        async with self._mutex:
+        async with local_lock(self.root, thread_id):
             return await to_thread.run_sync(self._touch, thread_id)
 
     @asynccontextmanager
@@ -323,26 +303,31 @@ class ThreadFiles:
         Keep scratch protected from pruning. Preserve symlinks as links rather
         than following them into project directories or other external files.
         """
-        source = await self.touch(source_id)
-        destination = self.directory(destination_id)
-        await to_thread.run_sync(lambda: destination.mkdir())
-        try:
-            if attachments is None:
-                await to_thread.run_sync(
-                    lambda: shutil.copytree(
-                        source, destination, symlinks=True, dirs_exist_ok=True, copy_function=_copy_file
+        if source_id == destination_id:
+            raise ValueError("Fork source and destination must be different Threads.")
+        first, second = sorted((source_id, destination_id))
+        async with local_lock(self.root, first), local_lock(self.root, second):
+            source = await to_thread.run_sync(self._touch, source_id)
+            destination = self.directory(destination_id)
+            await to_thread.run_sync(lambda: destination.mkdir())
+            try:
+                if attachments is None:
+                    await to_thread.run_sync(
+                        lambda: shutil.copytree(
+                            source, destination, symlinks=True, dirs_exist_ok=True, copy_function=_copy_file
+                        )
                     )
-                )
-            else:
-                for attachment_id in attachments:
-                    attachment, data = await self.read(source_id, attachment_id)
-                    await to_thread.run_sync(self._stage, destination, attachment, data)
-                    await self.retain(destination_id, attachment_id)
-            yield
-        except BaseException:
-            with CancelScope(shield=True):
-                await to_thread.run_sync(lambda: shutil.rmtree(destination))
-            raise
+                else:
+                    for attachment_id in attachments:
+                        attachment, data = await to_thread.run_sync(self._read, source_id, attachment_id)
+                        await to_thread.run_sync(self._stage, destination, attachment, data)
+                        await to_thread.run_sync(self._retain, destination_id, attachment_id)
+                await to_thread.run_sync(self._touch, destination_id)
+                yield
+            except BaseException:
+                with CancelScope(shield=True):
+                    await to_thread.run_sync(lambda: shutil.rmtree(destination))
+                raise
 
     async def copy_attachments_from(
         self,
@@ -355,46 +340,46 @@ class ThreadFiles:
         distinct = tuple(dict.fromkeys(attachment_ids))
         if not distinct:
             return
-        directory = await self.touch(destination_id)
         for attachment_id in distinct:
             attachment, data = await source.read(source_id, attachment_id)
-            await to_thread.run_sync(self._copy_staged_attachment, destination_id, directory, attachment, data)
+            async with local_lock(self.root, destination_id):
+                directory = await to_thread.run_sync(self._touch, destination_id)
+                await to_thread.run_sync(self._copy_staged_attachment, destination_id, directory, attachment, data)
 
     def _copy_staged_attachment(
         self, destination_id: str, directory: Path, attachment: ThreadAttachment, data: bytes
     ) -> None:
-        with self._gate(destination_id):
+        try:
+            with self._open_attachment(destination_id, attachment.attachment_id):
+                return
+        except ValueError:
+            pass
+        staging = f"copy-{uuid4().hex}"
+        with _directory(directory, ("tmp", "uploads"), create=True) as (parent, descriptor):
             try:
-                with self._open_attachment(destination_id, attachment.attachment_id):
-                    return
-            except ValueError:
-                pass
-            staging = f"copy-{uuid4().hex}"
-            with _directory(directory, ("tmp", "uploads"), create=True) as (parent, descriptor):
+                self._stage(directory, attachment, data, staging_name=staging)
+                name = attachment.attachment_id
+                target = parent / name
                 try:
-                    self._stage(directory, attachment, data, staging_name=staging)
-                    name = attachment.attachment_id
-                    target = parent / name
-                    try:
-                        existing = os.lstat(name, dir_fd=descriptor) if descriptor is not None else os.lstat(target)
-                    except FileNotFoundError:
-                        existing = None
-                    if existing is not None:
-                        if stat.S_ISLNK(existing.st_mode):
-                            raise ValueError("Refusing to follow symbolic links in thread storage.")
-                        if stat.S_ISDIR(existing.st_mode):
-                            shutil.rmtree(target)
-                        elif descriptor is not None:
-                            os.unlink(name, dir_fd=descriptor)
-                        else:
-                            os.unlink(target)
-                    if descriptor is None:
-                        os.replace(parent / staging, target)
+                    existing = os.lstat(name, dir_fd=descriptor) if descriptor is not None else os.lstat(target)
+                except FileNotFoundError:
+                    existing = None
+                if existing is not None:
+                    if stat.S_ISLNK(existing.st_mode):
+                        raise ValueError("Refusing to follow symbolic links in thread storage.")
+                    if stat.S_ISDIR(existing.st_mode):
+                        shutil.rmtree(target)
+                    elif descriptor is not None:
+                        os.unlink(name, dir_fd=descriptor)
                     else:
-                        os.replace(staging, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
-                finally:
-                    if (parent / staging).exists():
-                        shutil.rmtree(parent / staging)
+                        os.unlink(target)
+                if descriptor is None:
+                    os.replace(parent / staging, target)
+                else:
+                    os.replace(staging, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+            finally:
+                if (parent / staging).exists():
+                    shutil.rmtree(parent / staging)
 
     async def stage(self, thread_id: str, upload: AttachmentUpload) -> ThreadAttachment:
         if len(upload.data) > MAX_ATTACHMENT_BYTES:
@@ -419,8 +404,9 @@ class ThreadFiles:
             storage_name=_storage_name(name, media_type),
             source=upload.source,
         )
-        directory = await self.touch(thread_id)
-        await to_thread.run_sync(self._stage, directory, attachment, upload.data)
+        async with local_lock(self.root, thread_id):
+            directory = await to_thread.run_sync(self._touch, thread_id)
+            await to_thread.run_sync(self._stage, directory, attachment, upload.data)
         return attachment
 
     @staticmethod
@@ -438,10 +424,15 @@ class ThreadFiles:
             _write_file(target, "metadata.json", metadata.encode("utf-8"))
 
     @contextmanager
-    def _open_attachment(self, thread_id: str, attachment_id: str) -> Iterator[tuple[ThreadAttachment, BinaryIO]]:
+    def _open_attachment(
+        self, thread_id: str, attachment_id: str, *, retained_only: bool = False
+    ) -> Iterator[tuple[ThreadAttachment, BinaryIO]]:
         if not _SAFE_ID.fullmatch(attachment_id):
             raise ValueError("Invalid attachment identifier.")
-        for parent in (("attachments",), ("tmp", "uploads")):
+        retained = ("attachments",)
+        # A different App can move the staged directory after the first check.
+        parents = (retained,) if retained_only else (retained, ("tmp", "uploads"), retained)
+        for parent in parents:
             try:
                 with _directory(self.directory(thread_id), (*parent, attachment_id)) as directory:
                     metadata = json.loads(_read_file(directory, "metadata.json", 65536))
@@ -475,136 +466,131 @@ class ThreadFiles:
         """Validate live selections without rereading payload bytes on each edit."""
         if not attachment_ids:
             return
-        await self.touch(thread_id)
-        await to_thread.run_sync(self._validate_attachments, thread_id, attachment_ids)
+        async with local_lock(self.root, thread_id):
+            await to_thread.run_sync(self._touch, thread_id)
+            await to_thread.run_sync(self._validate_attachments, thread_id, attachment_ids)
 
     def _validate_attachments(self, thread_id: str, attachment_ids: tuple[str, ...]) -> None:
-        with self._gate(thread_id):
-            sizes: dict[str, int] = {}
-            for identity in dict.fromkeys(attachment_ids):
-                with self._open_attachment(thread_id, identity) as (attachment, _):
-                    sizes[identity] = attachment.size
-            # Repeated references still count toward the admitted input limit.
-            if sum(sizes[identity] for identity in attachment_ids) > MAX_INPUT_BYTES:
-                raise ValueError("An input supports up to 20 MiB of attachments.")
-
-    def _read_locked(self, thread_id: str, attachment_id: str) -> tuple[ThreadAttachment, bytes]:
-        with self._gate(thread_id):
-            return self._read(thread_id, attachment_id)
+        sizes: dict[str, int] = {}
+        for identity in dict.fromkeys(attachment_ids):
+            with self._open_attachment(thread_id, identity) as (attachment, _):
+                sizes[identity] = attachment.size
+        # Repeated references still count toward the admitted input limit.
+        if sum(sizes[identity] for identity in attachment_ids) > MAX_INPUT_BYTES:
+            raise ValueError("An input supports up to 20 MiB of attachments.")
 
     async def read(self, thread_id: str, attachment_id: str) -> tuple[ThreadAttachment, bytes]:
-        await self.touch(thread_id)
-        return await to_thread.run_sync(self._read_locked, thread_id, attachment_id)
+        async with local_lock(self.root, thread_id):
+            await to_thread.run_sync(self._touch, thread_id)
+            return await to_thread.run_sync(self._read, thread_id, attachment_id)
 
     async def retain(self, thread_id: str, attachment_id: str) -> tuple[ThreadAttachment, bytes]:
-        await self.touch(thread_id)
-        return await to_thread.run_sync(self._retain, thread_id, attachment_id)
+        async with local_lock(self.root, thread_id):
+            await to_thread.run_sync(self._touch, thread_id)
+            return await to_thread.run_sync(self._retain, thread_id, attachment_id)
 
     def _retain(self, thread_id: str, attachment_id: str) -> tuple[ThreadAttachment, bytes]:
-        with self._gate(thread_id):
-            result = self._read(thread_id, attachment_id)
-            root = self.directory(thread_id)
-            with _directory(root, ("attachments",), create=True) as (destination, destination_fd):
-                if destination_fd is None:
-                    present = (destination / attachment_id).exists()
-                else:
-                    try:
-                        os.stat(attachment_id, dir_fd=destination_fd, follow_symlinks=False)
-                        present = True
-                    except FileNotFoundError:
-                        present = False
-                if not present:
+        result = self._read(thread_id, attachment_id)
+        root = self.directory(thread_id)
+        with _directory(root, ("attachments",), create=True) as (destination, destination_fd):
+            if destination_fd is None:
+                present = (destination / attachment_id).exists()
+            else:
+                try:
+                    os.stat(attachment_id, dir_fd=destination_fd, follow_symlinks=False)
+                    present = True
+                except FileNotFoundError:
+                    present = False
+            if not present:
+                try:
                     with _directory(root, ("tmp", "uploads")) as (source, source_fd):
                         if source_fd is None:
                             (source / attachment_id).rename(destination / attachment_id)
                         else:
                             os.rename(attachment_id, attachment_id, src_dir_fd=source_fd, dst_dir_fd=destination_fd)
-            return result
+                except (FileNotFoundError, FileExistsError):
+                    # A competing retain is already complete if its destination validates.
+                    with self._open_attachment(thread_id, attachment_id, retained_only=True):
+                        pass
+        return result
 
     async def prune(self, *, retained: frozenset[str] = frozenset()) -> tuple[str, ...]:
-        """Best effort; the per-Thread gate and tokens protect current inputs."""
-        return await to_thread.run_sync(self._prune, retained)
-
-    def _prune(self, retained: frozenset[str]) -> tuple[str, ...]:
-        removed: list[str] = []
-        if not self.root.exists():
-            return ()
+        """Collect idle scratch without waiting for active file operations."""
         try:
-            directories = tuple(self.root.iterdir())
+            directories = await to_thread.run_sync(self._directories)
         except OSError:
             logger.warning("Could not list Thread scratch directories", exc_info=True)
             return ()
-        for directory in directories:
-            scratch = directory / "tmp"
-            if directory.name in retained or not _SAFE_ID.fullmatch(directory.name) or directory.is_symlink():
+        removed: list[str] = []
+        cutoff = time.time() - self._retention
+        for thread_id in directories:
+            if thread_id in retained or not _SAFE_ID.fullmatch(thread_id):
+                continue
+            lock = local_lock(self.root, thread_id)
+            try:
+                lock.acquire_nowait()
+            except WouldBlock:
                 continue
             try:
-                with self._gate(directory.name, timeout=0):
-                    if scratch.is_symlink() or not scratch.is_dir():
-                        continue
-                    if time.time() - scratch.stat().st_mtime < self._retention:
-                        continue
-                    busy = False
-                    for path in (self._locks / directory.name).glob("use-*.lock"):
-                        token = FileLock(path, timeout=0, thread_local=False)
-                        try:
-                            with token:
-                                pass
-                        except Timeout:
-                            busy = True
-                            break
-                        path.unlink(missing_ok=True)
-                    if not busy:
-                        shutil.rmtree(scratch)
-                        removed.append(directory.name)
-            except Timeout:
+                if await to_thread.run_sync(self._prune_scratch, thread_id, cutoff):
+                    removed.append(thread_id)
+            except (FileNotFoundError, ValueError):
                 continue
             except OSError:
-                logger.warning("Could not prune Thread scratch: %s", directory.name, exc_info=True)
+                logger.warning("Could not prune Thread scratch: %s", thread_id, exc_info=True)
+            finally:
+                lock.release()
         return tuple(removed)
+
+    def _directories(self) -> tuple[str, ...]:
+        try:
+            with _directory(self.root, ()) as (root, descriptor):
+                return tuple(os.listdir(descriptor if descriptor is not None else root))
+        except (FileNotFoundError, ValueError):
+            return ()
+
+    def _prune_scratch(self, thread_id: str, cutoff: float) -> bool:
+        directory = self.directory(thread_id)
+        with _directory(self.root, (thread_id,)) as (_, parent_fd):
+            with _directory(directory, ("tmp",)) as (scratch, descriptor):
+                if not _idle_scratch(scratch, descriptor, cutoff):
+                    return False
+            if parent_fd is None:
+                shutil.rmtree(scratch)
+            else:
+                shutil.rmtree("tmp", dir_fd=parent_fd)
+            return True
 
     async def remove(self, thread_id: str) -> None:
         """Best-effort cleanup after the durable Thread identity has been deleted."""
-        async with self._mutex:
+        async with local_lock(self.root, thread_id):
             await to_thread.run_sync(self._remove, thread_id)
 
     def _remove(self, thread_id: str) -> None:
         directory = self.directory(thread_id)
         try:
-            with self._gate(thread_id):
-                if (token := self._held.pop(thread_id, None)) is not None:
-                    token.release()
-                    Path(token.lock_file).unlink(missing_ok=True)
-                for path in (self._locks / thread_id).glob("use-*.lock"):
-                    token = FileLock(path, timeout=0, thread_local=False)
-                    with token:
-                        pass
-                    path.unlink(missing_ok=True)
-                if directory.is_symlink():
-                    directory.unlink()
-                elif directory.exists():
-                    shutil.rmtree(directory)
-        except (OSError, Timeout):
+            if directory.is_symlink():
+                directory.unlink()
+            elif directory.exists():
+                shutil.rmtree(directory)
+        except OSError:
             logger.warning("Could not remove deleted Thread files: %s", thread_id, exc_info=True)
 
-    async def close(self) -> None:
-        with CancelScope(shield=True):
-            async with self._mutex:
-                await to_thread.run_sync(self._close)
 
-    def _close(self) -> None:
-        for thread_id, token in self._held.items():
+def _idle_scratch(scratch: Path, descriptor: int | None, cutoff: float) -> bool:
+    if (os.fstat(descriptor) if descriptor is not None else scratch.stat()).st_mtime >= cutoff:
+        return False
+
+    def fail(exc: OSError) -> None:
+        raise exc
+
+    # Tools using the mount directly can update nested files without touching tmp/.
+    for root, directories, files in scratch.walk(on_error=fail):
+        directories[:] = [name for name in directories if not (root / name).is_junction()]
+        for name in (*directories, *files):
             try:
-                with self._gate(thread_id):
-                    try:
-                        with _directory(self.directory(thread_id), ("tmp",)) as (scratch, descriptor):
-                            os.utime(descriptor if descriptor is not None else scratch, None)
-                    except (FileNotFoundError, ValueError):
-                        pass
-                    token.release()
-                    Path(token.lock_file).unlink(missing_ok=True)
-            except (OSError, Timeout):
-                logger.warning("Could not update Thread file usage: %s", thread_id, exc_info=True)
-            finally:
-                token.release()
-        self._held.clear()
+                if (root / name).lstat().st_mtime >= cutoff:
+                    return False
+            except FileNotFoundError:
+                continue
+    return (os.fstat(descriptor) if descriptor is not None else scratch.stat()).st_mtime < cutoff

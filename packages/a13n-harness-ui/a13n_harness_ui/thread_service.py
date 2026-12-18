@@ -31,7 +31,7 @@ from a13n_harness_ui.display_history import (
 from a13n_harness_ui.display_projection import display_turns
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, validate_environment_selection
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID, built_in_environment_profile
-from a13n_harness_ui.errors import CompositionError, StoreConflictError, ThreadError
+from a13n_harness_ui.errors import CompositionError, ObjectIntegrityError, StoreConflictError, ThreadError
 from a13n_harness_ui.goal import saved_goal, with_goal
 from a13n_harness_ui.model_controls import ModelControlSelection, validate_model_controls
 from a13n_harness_ui.schedules.models import OccurrenceView
@@ -408,6 +408,19 @@ class ThreadService:
             else ref.logical_digest
         )
 
+    async def _read_branch_continuation(
+        self, thread_id: str, reference: ObjectRef, *, include_display: bool = False
+    ) -> Continuation:
+        try:
+            return await read_continuation(self._store.objects, reference, include_display=include_display)
+        except ObjectIntegrityError:
+            current = await self._store.threads.get(thread_id)
+            if current is None or current.continuation != reference:
+                raise ThreadError(
+                    "Conversation history changed. Reopen the message.", code="thread_branch_stale"
+                ) from None
+            raise
+
     async def _branch_boundaries(self, source: Thread, ref: ObjectRef, continuing: bool, *, editing: bool = False):
         terminal_run_id = (
             source.last_execution.run_id
@@ -417,7 +430,9 @@ class ThreadService:
             else None
         )
         saved = (
-            await read_continuation(self._store.objects, ref, include_display=editing or terminal_run_id is not None)
+            await self._read_branch_continuation(
+                source.thread_id, ref, include_display=editing or terminal_run_id is not None
+            )
             if ref.object_kind is ObjectKind.continuation
             else await self._store.objects.read_model(ref, StoredThreadInitialState)
         )
@@ -616,7 +631,7 @@ class ThreadService:
             if selected == target.saved_ref:
                 stored = target.saved
             elif thread.continuation is not None:
-                stored = await read_continuation(self._store.objects, thread.continuation)
+                stored = await self._read_branch_continuation(thread_id, thread.continuation)
             else:
                 stored = await self._store.objects.read_model(thread.initial_state, StoredThreadInitialState)
             if stored.harness_state.thread_id != thread_id:
@@ -724,7 +739,7 @@ class ThreadService:
                 initial_state = state
             else:
                 stored = (
-                    await read_continuation(self._store.objects, ref, include_display=True)
+                    await self._read_branch_continuation(thread_id, ref, include_display=True)
                     if ref.object_kind is ObjectKind.continuation
                     else baseline
                 )
