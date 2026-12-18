@@ -60,6 +60,7 @@ pub(crate) struct ExecutionManager {
 
 struct ExecutionInner {
     state: Mutex<ManagerState>,
+    start_finished: Notify,
     retention: RetentionStore,
     command: CommandConfig,
     device_id: String,
@@ -203,6 +204,7 @@ impl ExecutionManager {
                     starts_in_progress: 0,
                     draining: false,
                 }),
+                start_finished: Notify::new(),
                 retention,
                 command,
                 device_id: config.device_id.clone(),
@@ -350,28 +352,17 @@ impl ExecutionManager {
             manager: Arc::downgrade(&self.inner),
         });
 
-        let admission = {
-            let mut state = self.state();
-            if state.draining || state.records.len() >= self.inner.max_records {
-                Err(ProcessError::Busy)
-            } else {
-                state.active = state.active.checked_add(1).ok_or(ProcessError::Internal)?;
-                state.records.insert(handle.0.clone(), Arc::clone(&record));
-                Ok(())
+        let mut start_writer = match self.admit_start(&record, &dispatch_guard).await {
+            Ok(writer) => writer,
+            Err(error) => {
+                self.inner
+                    .retention
+                    .abort_pair([&record.stdout.output, &record.stderr.output])
+                    .await;
+                return Err(error.into());
             }
         };
-        if let Err(error) = admission {
-            self.inner
-                .retention
-                .abort_pair([&record.stdout.output, &record.stderr.output])
-                .await;
-            return Err(error.into());
-        }
         reservation.commit();
-        if let Err(error) = dispatch_guard() {
-            self.rollback_pre_dispatch_start(&handle).await;
-            return Err(error.into());
-        }
 
         let started = StartedProcess {
             record: Arc::clone(&record),
@@ -384,10 +375,10 @@ impl ExecutionManager {
             confirmation_tx,
         ));
 
-        if supervisor::write_request(&mut *control.lock().await, &SupervisorRequest::Start)
-            .await
-            .is_err()
-        {
+        let submitted =
+            supervisor::write_request(&mut *start_writer, &SupervisorRequest::Start).await;
+        drop(start_writer);
+        if submitted.is_err() {
             let _ = self.stop_started(&started, StopReason::Shutdown).await;
             return Err(StartFailure::with_evidence(
                 ProcessError::UnknownOutcome,
@@ -426,19 +417,57 @@ impl ExecutionManager {
         }
     }
 
-    #[cfg(all(test, unix))]
+    async fn admit_start<'a>(
+        &self,
+        record: &'a Arc<ProcessRecord>,
+        dispatch_guard: &impl Fn() -> Result<(), ProcessError>,
+    ) -> Result<tokio::sync::MutexGuard<'a, ChildStdin>, ProcessError> {
+        // Once the record is visible, drain may send Kill. Keep the writer from
+        // admission through Start so it can never send the first frame.
+        let writer = record.control.lock().await;
+        let mut state = self.state();
+        if state.draining || state.records.len() >= self.inner.max_records {
+            return Err(ProcessError::Busy);
+        }
+        dispatch_guard()?;
+        state.active += 1;
+        state
+            .records
+            .insert(record.handle.0.clone(), record.clone());
+        Ok(writer)
+    }
+
+    #[cfg(all(test, any(unix, windows)))]
     pub(crate) async fn test_completed_start(
         &self,
         accepted: u64,
         output: &[u8],
     ) -> StartedProcess {
+        self.test_retained_process("proc-test-acknowledged", accepted, output, true)
+            .await
+    }
+
+    #[cfg(all(test, any(unix, windows)))]
+    pub(crate) async fn test_retained_process(
+        &self,
+        handle: &str,
+        accepted: u64,
+        output: &[u8],
+        completed: bool,
+    ) -> StartedProcess {
         let (stdout, stderr) = self.inner.retention.create_live_pair().await.unwrap();
         stdout.append(output).await;
-        stdout.complete().await;
-        stderr.complete().await;
+        if completed {
+            stdout.complete().await;
+            stderr.complete().await;
+        }
         // Supply a control pipe without executing the internal supervisor in the test binary.
-        let mut child = tokio::process::Command::new("sh")
-            .args(["-c", "exit 0"])
+        #[cfg(unix)]
+        let (shell, args) = ("sh", ["-c", "exit 0"]);
+        #[cfg(windows)]
+        let (shell, args) = ("cmd.exe", ["/c", "exit 0"]);
+        let mut child = tokio::process::Command::new(shell)
+            .args(args)
             .stdin(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
@@ -446,10 +475,17 @@ impl ExecutionManager {
         let control = child.stdin.take().unwrap();
         child.wait().await.unwrap();
         let mut state = RecordState::starting(self.inner.capacity.reserve().unwrap(), accepted);
-        state.status.phase = ProcessPhase::Exited;
-        state.status.cleanup = CleanupOutcome::Complete;
+        state.status.phase = if completed {
+            ProcessPhase::Exited
+        } else {
+            ProcessPhase::Running
+        };
+        if completed {
+            state.status.cleanup = CleanupOutcome::Complete;
+            state.capacity.active.take();
+        }
         state.initial_stdin_accepted = Some(accepted);
-        let handle = ProcessHandle("proc-test-acknowledged".to_owned());
+        let handle = ProcessHandle(handle.to_owned());
         let record = Arc::new(ProcessRecord {
             handle: handle.clone(),
             exposed: true,
@@ -633,7 +669,11 @@ impl ExecutionManager {
         record.info(&self.inner)
     }
 
-    pub(crate) async fn wait(
+    pub(crate) fn pin(&self, handle: &ProcessHandle) -> Result<StartedProcess, ProcessError> {
+        self.record(handle).map(|record| StartedProcess { record })
+    }
+
+    async fn wait(
         &self,
         handle: &ProcessHandle,
         condition: ProcessWaitCondition,
@@ -872,31 +912,31 @@ impl ExecutionManager {
                 break;
             }
             let record = {
-                let state = self.state();
+                let mut state = self.state();
                 let Some(record) = state.records.get(&handle) else {
                     continue;
                 };
                 if Arc::strong_count(record) != 1 || !eligible(record.history_selectors()) {
                     continue;
                 }
-                record.clone()
+                state
+                    .records
+                    .remove(&handle)
+                    .expect("selected process exists")
             };
-            record.detach_output();
-            let mut complete = true;
-            for output in [&record.stdout.output, &record.stderr.output] {
-                match self
+            let outputs = [&record.stdout.output, &record.stderr.output];
+            // Hide the whole group under the history gate before unlinking either
+            // stream. The retention store still owns any failed native unlink.
+            for output in outputs {
+                output.hide();
+            }
+            release_pins(record.history_selectors());
+            for output in outputs {
+                let _ = self
                     .inner
                     .retention
-                    .release_reference(output.reference())
-                    .await
-                {
-                    Ok(_) | Err(RetentionError::InvalidSelector) => {}
-                    Err(_) => complete = false,
-                }
-            }
-            if complete {
-                self.state().records.remove(&handle);
-                release_pins(record.history_selectors());
+                    .reclaim_reference(output.reference())
+                    .await;
             }
         }
     }
@@ -935,7 +975,21 @@ impl ExecutionManager {
                 return false;
             }
         }
-        self.state().residual_active == 0
+        loop {
+            let finished = self.inner.start_finished.notified();
+            {
+                let state = self.state();
+                if state.starts_in_progress == 0 {
+                    return state.residual_active == 0;
+                }
+            }
+            if tokio::time::timeout_at(deadline.into(), finished)
+                .await
+                .is_err()
+            {
+                return false;
+            }
+        }
     }
     fn record(&self, handle: &ProcessHandle) -> Result<Arc<ProcessRecord>, ProcessError> {
         let state = self.state();
@@ -972,20 +1026,6 @@ impl ExecutionManager {
             capacity: Some(capacity),
             active: true,
         })
-    }
-
-    async fn rollback_pre_dispatch_start(&self, handle: &ProcessHandle) {
-        let record = {
-            let mut state = self.state();
-            state.active = state.active.saturating_sub(1);
-            state.records.remove(&handle.0)
-        };
-        if let Some(record) = record {
-            self.inner
-                .retention
-                .abort_pair([&record.stdout.output, &record.stderr.output])
-                .await;
-        }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ManagerState> {
@@ -1027,6 +1067,8 @@ impl StartReservation {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             state.starts_in_progress = state.starts_in_progress.saturating_sub(1);
+            drop(state);
+            self.manager.start_finished.notify_waiters();
             self.active = false;
         }
     }
@@ -1377,8 +1419,7 @@ async fn run_event_pump(
                         });
                     }
                     AppendOutcome::Complete | AppendOutcome::LimitCrossed => {}
-                    AppendOutcome::WriteFailed => {
-                        mark_output_failure(&record);
+                    AppendOutcome::WriteFailed if mark_output_failure(&record) => {
                         let control = Arc::clone(&record.control);
                         tokio::spawn(async move {
                             let mut control = control.lock().await;
@@ -1391,12 +1432,17 @@ async fn run_event_pump(
                             .await;
                         });
                     }
+                    AppendOutcome::WriteFailed => {}
                 }
+                continue;
             }
-            SupervisorEvent::StreamClosed { stream } => match stream {
-                OutputStream::Stdout => record.stdout.complete().await,
-                OutputStream::Stderr => record.stderr.complete().await,
-            },
+            SupervisorEvent::StreamClosed { stream } => {
+                match stream {
+                    OutputStream::Stdout => record.stdout.complete().await,
+                    OutputStream::Stderr => record.stderr.complete().await,
+                }
+                continue;
+            }
             SupervisorEvent::StdinResult {
                 request_id,
                 kind,
@@ -1604,13 +1650,20 @@ fn mark_output_limit(record: &ProcessRecord) -> bool {
     true
 }
 
-fn mark_output_failure(record: &ProcessRecord) {
+fn mark_output_failure(record: &ProcessRecord) -> bool {
     let mut state = record.record_state();
-    state.output_write_failed = true;
-    state.status.phase = ProcessPhase::Failed;
-    state.status.termination_reason = Some(TerminationReason::BackendLost);
-    state.status.exit_code = None;
-    state.status.signal = None;
+    if std::mem::replace(&mut state.output_write_failed, true) {
+        return false;
+    }
+    if is_terminal_phase(state.status.phase) {
+        // The child already exited, but the tail of its output was still draining.
+        state.status.phase = ProcessPhase::Failed;
+        state.status.termination_reason = Some(TerminationReason::BackendLost);
+        state.status.exit_code = None;
+        state.status.signal = None;
+        return false;
+    }
+    true
 }
 
 fn apply_terminal_status(
@@ -1921,6 +1974,90 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn drain_cannot_send_kill_before_start_reaches_the_prepared_supervisor() {
+        use super::*;
+        use tokio::io::AsyncBufReadExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = Config::for_test("start-drain");
+        config.runtime = Some(crate::runtime::RuntimeState::prepare(directory.path()).unwrap());
+        config.command = Some(
+            serde_json::from_value(serde_json::json!({
+                "full_control": false, "base_environment": {}, "trusted_executable_roots": [],
+                "shell_profiles": [], "max_arguments": 16, "max_argument_bytes": 4096,
+                "max_environment_entries": 16, "max_environment_bytes": 4096,
+            }))
+            .unwrap(),
+        );
+        let ids = ShortIdAllocator::for_generation(1);
+        let capacity = crate::capacity::DeviceCapacity::new(&config.limits).processes;
+        let quota = crate::retention::RetentionQuota::new(&config).unwrap();
+        let retention = RetentionStore::new(&config, ids.clone(), quota).unwrap();
+        let manager = ExecutionManager::new(
+            &config,
+            1,
+            "session-start-drain".into(),
+            config.default_working_directory.clone(),
+            ids,
+            retention.clone(),
+            capacity.clone(),
+        )
+        .unwrap()
+        .unwrap();
+        let (stdout, stderr) = retention.create_live_pair().await.unwrap();
+        // A real subprocess pipe relays the frames so the assertion also checks
+        // the wire order, not just which side obtained a mutex.
+        let mut relay = tokio::process::Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let record = Arc::new(ProcessRecord {
+            handle: ProcessHandle("proc-start-drain".into()),
+            exposed: true,
+            state: Mutex::new(RecordState::starting(capacity.reserve().unwrap(), 0)),
+            stdout: StreamOutput::new(stdout),
+            stderr: StreamOutput::new(stderr),
+            control: Arc::new(AsyncMutex::new(relay.stdin.take().unwrap())),
+            stdin_operation: AsyncMutex::new(()),
+            signal_operation: AsyncMutex::new(()),
+            changed: Notify::new(),
+            manager: Arc::downgrade(&manager.inner),
+        });
+        let mut writer = manager.admit_start(&record, &|| Ok(())).await.unwrap();
+        assert!(manager.pin(&record.handle).is_ok());
+        let budget = Duration::from_secs(5);
+        let mut draining = std::pin::pin!(manager.drain(budget, StopReason::Shutdown));
+        // Drain has now captured the published record and attempted its first kill.
+        assert!(futures_util::poll!(&mut draining).is_pending());
+        assert!(manager.state().draining);
+        supervisor::write_request(&mut *writer, &SupervisorRequest::Start)
+            .await
+            .unwrap();
+        drop(writer);
+        assert!(futures_util::poll!(&mut draining).is_pending());
+        let mut frames = BufReader::new(relay.stdout.take().unwrap()).lines();
+        for kind in ["start", "kill"] {
+            let frame = tokio::time::timeout(budget, frames.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let actual: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(actual["type"], kind, "{frame}");
+        }
+        {
+            let mut state = record.record_state();
+            apply_terminal_status(&mut state, Some(0), None, false, Some(StopReason::Shutdown));
+            state.status.cleanup = CleanupOutcome::Complete;
+        }
+        record.changed.notify_waiters();
+        assert!(draining.await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn wait_takes_one_snapshot_after_status_satisfies_condition() {
         use super::*;
         use std::{future::Future, task::Poll};
@@ -1963,6 +2100,7 @@ mod tests {
         let handle = ProcessHandle("proc-wait".into());
         let mut state = RecordState::starting(capacity.reserve().unwrap(), 4096);
         state.status.phase = ProcessPhase::Running;
+        state.stdin_open = true;
         let record = Arc::new(ProcessRecord {
             handle: handle.clone(),
             exposed: true,
@@ -2001,13 +2139,31 @@ mod tests {
             Poll::Ready(())
         })
         .await;
+        assert!(
+            mark_output_failure(&record),
+            "first failure requests termination"
+        );
+        assert!(
+            !mark_output_failure(&record),
+            "subsequent chunks do not request another kill"
+        );
         {
             let mut state = record.record_state();
-            state.status.phase = ProcessPhase::Exited;
+            assert_eq!(state.status.phase, ProcessPhase::Running);
+            assert!(state.status.ended_at.is_none());
+            assert!(state.stdin_open);
+            apply_terminal_status(&mut state, Some(0), None, false, Some(StopReason::Shutdown));
+            state.stdin_open = false;
             state.status.cleanup = CleanupOutcome::Complete;
         }
         record.changed.notify_waiters();
-        assert_eq!(waiting.await.unwrap().status.phase, ProcessPhase::Exited);
+        let terminal = waiting.await.unwrap();
+        assert_eq!(terminal.status.phase, ProcessPhase::Failed);
+        assert_eq!(
+            terminal.status.termination_reason,
+            Some(TerminationReason::BackendLost)
+        );
+        assert!(terminal.status.ended_at.is_some());
         assert_eq!(record.record_state().snapshots, 1);
         child.wait().await.unwrap();
     }

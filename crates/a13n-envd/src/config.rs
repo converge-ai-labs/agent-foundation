@@ -376,9 +376,10 @@ impl Config {
         let device_id = match file.device_id {
             Some(identity) => identity,
             None => {
-                let state_dir = file
-                    .installation_state_directory
-                    .unwrap_or_else(|| runtime_dir.with_extension("state"));
+                let state_dir = installation_state_path(
+                    &runtime_dir,
+                    file.installation_state_directory.as_deref(),
+                )?;
                 crate::runtime::installation_identity(&state_dir).map_err(ConfigError::new)?
             }
         };
@@ -940,6 +941,63 @@ fn full_control_commands() -> Result<CommandConfig, ConfigError> {
     })
 }
 
+fn installation_state_path(runtime: &Path, state: Option<&Path>) -> Result<PathBuf, ConfigError> {
+    let runtime = canonical_prospective_path(runtime)?;
+    let candidate = if let Some(state) = state {
+        state.to_owned()
+    } else {
+        let mut name = runtime
+            .file_name()
+            .ok_or_else(|| ConfigError::new("runtime directory must have a sibling"))?
+            .to_os_string();
+        name.push(".state");
+        let sibling = runtime.with_file_name(name);
+        let legacy = runtime.with_extension("state");
+        if !sibling.join("device-id").exists()
+            && legacy != runtime
+            && legacy.join("device-id").exists()
+        {
+            legacy
+        } else {
+            sibling
+        }
+    };
+    let state = canonical_prospective_path(&candidate)?;
+    if runtime.starts_with(&state) || state.starts_with(&runtime) {
+        return Err(ConfigError::new(
+            "runtime and installation state directories must not overlap",
+        ));
+    }
+    Ok(state)
+}
+
+// Resolve existing parents (including symlink aliases) without creating a
+// directory inside a runtime root we are about to reject.
+fn canonical_prospective_path(path: &Path) -> Result<PathBuf, ConfigError> {
+    if !path.is_absolute() {
+        return Err(ConfigError::new(
+            "runtime and installation state directories must be absolute",
+        ));
+    }
+    match fs::canonicalize(path) {
+        Ok(path) => Ok(path),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && fs::symlink_metadata(path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            let parent = path
+                .parent()
+                .zip(path.file_name())
+                .ok_or_else(|| ConfigError::new("cannot resolve directory parent"))?;
+            Ok(canonical_prospective_path(parent.0)?.join(parent.1))
+        }
+        Err(error) => Err(ConfigError::new(format!(
+            "cannot resolve runtime or installation state directory: {error}"
+        ))),
+    }
+}
+
 fn canonical_directory(path: &Path, label: &str) -> Result<PathBuf, ConfigError> {
     if !path.is_absolute() {
         return Err(ConfigError::new(format!("{label} must be absolute")));
@@ -1390,6 +1448,30 @@ impl Error for ConfigError {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn installation_state_is_disjoint_and_keeps_the_legacy_identity() {
+        use super::installation_state_path;
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let runtime = root.join("envd.state");
+        let state = installation_state_path(&runtime, None).unwrap();
+        assert_eq!(state, root.join("envd.state.state"));
+        assert!(installation_state_path(&runtime, Some(&runtime)).is_err());
+        assert!(installation_state_path(&runtime, Some(&runtime.join("nested"))).is_err());
+        assert!(installation_state_path(&runtime, Some(&root)).is_err());
+        assert!(!runtime.exists());
+
+        let former_runtime = root.join("envd.runtime");
+        let old_state = former_runtime.with_extension("state");
+        let identity = crate::runtime::installation_identity(&old_state).unwrap();
+        let resolved = installation_state_path(&former_runtime, None).unwrap();
+        assert_eq!(resolved, old_state);
+        assert_eq!(
+            crate::runtime::installation_identity(&resolved).unwrap(),
+            identity
+        );
+    }
+
     #[test]
     fn default_working_directory_checks_raw_path_before_canonicalizing() {
         use super::resolve_default_working_directory;

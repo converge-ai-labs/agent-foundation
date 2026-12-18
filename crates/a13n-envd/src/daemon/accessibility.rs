@@ -72,8 +72,8 @@ impl Session {
             let max_bytes = payload["limits"]["max_result_bytes"]
                 .as_u64()
                 .map(|value| value as usize);
-            let mut value = supervisor
-                .call(method, payload, deadline, || {
+            let (mut value, epoch) = supervisor
+                .call_with_epoch(method, payload, deadline, || {
                     ledger.interruption(&worker_id)
                 })
                 .await
@@ -109,8 +109,12 @@ impl Session {
                     "invalid native accessibility result",
                 )
             })?;
-            operation.finish(&result, None).map_err(map_ledger_error)?;
-            Ok(result)
+            supervisor
+                .commit_read(&epoch, deadline, || {
+                    operation.finish(&result, None).map_err(map_ledger_error)?;
+                    Ok(result)
+                })
+                .await
         });
         drop(work);
         self.await_owned_operation(&id, owned).await

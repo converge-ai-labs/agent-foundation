@@ -201,8 +201,8 @@ where
     drop(inbound_data);
     maintenance.abort();
     let _ = maintenance.await;
-    let clean = daemon.drain(Duration::from_secs(10)).await;
     requests.abort_all();
+    let clean = daemon.drain(Duration::from_secs(10)).await;
     while requests.join_next().await.is_some() {}
     drop(control_tx);
     drop(data_tx);

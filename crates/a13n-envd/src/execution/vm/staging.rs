@@ -34,18 +34,47 @@ pub(super) fn register(
             .collect::<String>()
     );
     root.create_dir(&name)?;
-    let stage = root.open(&name)?.into_std();
-    // Shared workspace state, writable by the independently selected guest UID.
-    stage.set_permissions(fs::Permissions::from_mode(0o777))?;
-    stage.sync_all()?;
-    root.open(".")?.sync_all()?;
-    let record = Record {
-        root: mount.source.clone(),
-        root_identity: GrantSource::from_metadata(&mount.directory.metadata()?),
-        name: name.clone(),
-        identity: GrantSource::from_metadata(&stage.metadata()?),
-    };
-    super::persist_record(journal, &format!("staging-{index}.json"), &record)?;
+    let identity = GrantSource::from_metadata(&root.open_dir(&name)?.into_std_file().metadata()?);
+    let published = (|| {
+        use cap_std::fs::OpenOptionsExt;
+        let stage = root
+            .open_with(
+                &name,
+                cap_std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW),
+            )?
+            .into_std();
+        identity.check(&stage)?;
+        // Shared workspace state, writable by the independently selected guest UID.
+        stage.set_permissions(fs::Permissions::from_mode(0o777))?;
+        stage.sync_all()?;
+        root.open(".")?.sync_all()?;
+        let record = Record {
+            root: mount.source.clone(),
+            root_identity: GrantSource::from_metadata(&mount.directory.metadata()?),
+            name: name.clone(),
+            identity: identity.clone(),
+        };
+        super::publish_record(journal, &format!("staging-{index}.json"), &record)
+    })();
+    if let Err(error) = published {
+        // No guest has used this directory. Unlink only an empty directory
+        // still at the exact name and identity we just created.
+        if let Ok(named) = root.open_dir(&name)
+            && root
+                .symlink_metadata(&name)
+                .is_ok_and(|metadata| !metadata.is_symlink())
+            && identity.check(&named.into_std_file()).is_ok()
+            && root.remove_dir(&name).is_ok()
+        {
+            let _ = root.open(".").and_then(|directory| directory.sync_all());
+        }
+        return Err(error);
+    }
+    // After publication even a failed durability sync leaves a named recovery
+    // record. The cleanup owner, not this rollback, reclaims it.
+    super::sync_record_directory(journal)?;
     Ok(StagingDirectory {
         root: mount.target.clone().into(),
         directory: Path::new(&mount.target).join(name),
@@ -121,6 +150,31 @@ mod tests {
         };
         let mapping = register(&mount, journal, 0).unwrap();
         root.join(mapping.directory.file_name().unwrap())
+    }
+
+    #[test]
+    fn register_rolls_back_only_the_unpublished_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = tempfile::tempdir().unwrap();
+        let mount = Mount {
+            source: root.path().into(),
+            target: "/workspace".into(),
+            read_only: false,
+            directory: fs::File::open(root.path()).unwrap(),
+        };
+        let keep = root.path().join(".eip-stage-vm-unrelated");
+        fs::create_dir(&keep).unwrap();
+        fs::write(journal.path().join("staging-0.json"), b"existing").unwrap();
+        assert_eq!(
+            register(&mount, journal.path(), 0).err().unwrap().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert!(keep.is_dir());
+        assert_eq!(
+            fs::read(journal.path().join("staging-0.json")).unwrap(),
+            b"existing"
+        );
     }
 
     #[test]

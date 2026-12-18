@@ -204,8 +204,13 @@ pub(crate) async fn serve(
     let connector = build_tls_connector(websocket)?;
     let (shutdown_sender, shutdown) = watch::channel(false);
     let supervised = config.supervised;
+    let shutdown_deadline = Arc::new(std::sync::OnceLock::new());
+    let signal_deadline = shutdown_deadline.clone();
+    let signal_daemon = daemon.clone();
     let signal_task = tokio::spawn(async move {
         let _ = crate::shutdown::wait(supervised).await;
+        let _ = signal_deadline.set(tokio::time::Instant::now() + SESSION_DRAIN_TIMEOUT);
+        signal_daemon.stop_admission();
         shutdown_sender.send_replace(true);
     });
 
@@ -279,7 +284,11 @@ pub(crate) async fn serve(
     let _ = signal_task.await;
     maintenance_task.abort();
     let _ = maintenance_task.await;
-    if !daemon.drain(SESSION_DRAIN_TIMEOUT).await {
+    let deadline = shutdown_deadline
+        .get()
+        .copied()
+        .unwrap_or_else(|| tokio::time::Instant::now() + SESSION_DRAIN_TIMEOUT);
+    if !daemon.drain_until(deadline).await {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "reverse WebSocket generation drain exceeded its deadline",
@@ -715,32 +724,33 @@ async fn cleanup_connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Un
 ) {
     carrier.close();
     drop(inbound_data_tx);
-    let deadline = tokio::time::Instant::now() + SESSION_DRAIN_TIMEOUT;
-    if tokio::time::timeout_at(deadline, &mut *inbound_data_task)
-        .await
-        .is_err()
-    {
+    if *shutdown.borrow() {
         inbound_data_task.abort();
-        let _ = inbound_data_task.await;
-    }
-    if tokio::time::timeout_at(deadline, async {
-        while requests.join_next().await.is_some() {}
-    })
-    .await
-    .is_err()
-    {
         requests.abort_all();
-        while requests.join_next().await.is_some() {}
+        return;
     }
-    // On generation shutdown the daemon drain closes the route and native work
-    // together. Avoid running a separate (reconnect-only) detach budget first.
-    if !*shutdown.borrow() {
-        tokio::select! {
-            () = daemon.detach(carrier) => {}
-            _ = shutdown.changed() => {}
+    let deadline = tokio::time::Instant::now() + SESSION_DRAIN_TIMEOUT;
+    // Shutdown interrupts any stage of reconnect-only cleanup. Leave the
+    // generation's deadline for draining the daemon's actual Session owners.
+    tokio::select! {
+        biased;
+        _ = shutdown.changed() => {
+            inbound_data_task.abort();
+            requests.abort_all();
         }
+        () = async {
+            if tokio::time::timeout_at(deadline, &mut *inbound_data_task).await.is_err() {
+                inbound_data_task.abort();
+            }
+            if tokio::time::timeout_at(deadline, async {
+                while requests.join_next().await.is_some() {}
+            }).await.is_err() {
+                requests.abort_all();
+            }
+            daemon.detach(carrier).await;
+            let _ = tokio::time::timeout_at(deadline, socket.close(None)).await;
+        } => {}
     }
-    let _ = tokio::time::timeout_at(deadline, socket.close(None)).await;
 }
 
 async fn send_control<S: Sink<Message, Error = WebSocketError> + Unpin>(
@@ -1284,7 +1294,8 @@ mod tests {
         let history = Arc::new(tokio::sync::RwLock::new(()));
         let handoff = ResponseHandoff::Local {
             operation: None,
-            _history: history.clone().read_owned().await,
+            _history: Some(history.clone().read_owned().await),
+            _process: None,
         };
         gate.block();
         writer.start(Outbound::Control(ControlResponse {

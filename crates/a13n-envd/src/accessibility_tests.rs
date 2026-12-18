@@ -234,7 +234,10 @@ while True:
     if not request['method'].startswith('computer.a11y_'):
         emit({'kind': 'dispatch'})
     if 'marker' in params:
-        pathlib.Path(params['marker']).write_text(str(os.getpid()))
+        marker = pathlib.Path(params['marker'])
+        temporary = marker.with_suffix('.tmp')
+        temporary.write_text(str(os.getpid()))
+        temporary.replace(marker)
     if behavior == 'hang':
         time.sleep(60)
     if behavior == 'loss_after_marker':
@@ -528,6 +531,35 @@ while True:
             assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
             assert!(supervisor.worker.lock().await.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn projected_page_cannot_publish_after_its_helper_retires() {
+        let supervisor = supervisor();
+        let deadline = Instant::now() + HELPER_STARTUP_BUDGET;
+        let (_, epoch) = supervisor
+            .execute_with_epoch(
+                request("computer.a11y_inspect", json!({})),
+                deadline,
+                || None,
+                |epoch| fixture(epoch, "ready"),
+            )
+            .await
+            .unwrap();
+        assert!(
+            supervisor
+                .commit_read(&epoch, deadline, || Ok(23))
+                .await
+                .is_ok()
+        );
+        assert!(supervisor.close().await);
+        let error = supervisor
+            .commit_read::<()>(&epoch, Instant::now() + HELPER_STARTUP_BUDGET, || {
+                panic!("a retired epoch must not publish a page")
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.data.error_type, ErrorType::ProviderUnavailable);
     }
 
     #[tokio::test]

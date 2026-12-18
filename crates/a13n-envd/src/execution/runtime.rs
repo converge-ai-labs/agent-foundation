@@ -29,7 +29,7 @@ pub(crate) struct Runtime {
     dead: watch::Receiver<Option<bool>>,
 }
 
-// Own the process across every bootstrap error and cancelled spawn_blocking future.
+// Own the process across every bootstrap error and cancelled startup waiter.
 #[cfg(target_os = "linux")]
 struct ChildGuard {
     child: Child,
@@ -159,8 +159,8 @@ impl Runtime {
                 .clean
                 .store(true, std::sync::atomic::Ordering::Release);
             physically_clean.store(true, std::sync::atomic::Ordering::Release);
-            drop(reservation);
             drop(state);
+            drop(reservation);
             dead_sender.send_replace(Some(true));
         });
         let client = tokio::time::timeout_at(deadline, receive_ready)
@@ -321,23 +321,27 @@ impl Runtime {
         // Linux PDEATHSIG follows the spawning thread, not merely its process.
         // Keep that thread alive for the complete child lifetime.
         let opening_slot = reservation.opening_slot.clone();
-        let child = tokio::task::spawn_blocking(move || {
-            let _opening_slot = opening_slot;
-            match bootstrap(plan, config, runtime.as_ref()) {
-                Ok((mut child, socket, network, death)) => {
-                    if booted.send(Ok((socket, network, death))).is_ok() {
-                        let _ = stopped_child.recv();
+        let (reaped, child) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("a13n-envd-worker-parent".into())
+            .spawn(move || {
+                let _opening_slot = opening_slot;
+                let state = match bootstrap(plan, config, runtime.as_ref()) {
+                    Ok((mut child, socket, network, death)) => {
+                        if booted.send(Ok((socket, network, death))).is_ok() {
+                            let _ = stopped_child.recv();
+                        }
+                        let state = child.state.take();
+                        drop(child);
+                        Ok(state)
                     }
-                    let state = child.state.take();
-                    drop(child);
-                    Ok(state)
-                }
-                Err(error) => {
-                    let _ = booted.send(Err(error));
-                    Err(io::Error::other("worker bootstrap failed"))
-                }
-            }
-        });
+                    Err(error) => {
+                        let _ = booted.send(Err(error));
+                        Err(io::Error::other("worker bootstrap failed"))
+                    }
+                };
+                let _ = reaped.send(state);
+            })?;
         let (socket, network, death) = boot.await.map_err(io::Error::other)??;
         socket.set_nonblocking(true)?;
         // SAFETY: AsyncFd owns this pidfd; its descriptor stays open and unchanged.

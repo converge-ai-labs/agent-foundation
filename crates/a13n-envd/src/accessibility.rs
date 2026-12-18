@@ -120,6 +120,7 @@ pub(crate) struct NativeMutation {
 }
 
 struct Worker {
+    epoch: String,
     child: Child,
     input: ChildStdin,
     output: ChildStdout,
@@ -169,6 +170,18 @@ impl Supervisor {
         deadline: Instant,
         interrupted: impl Fn() -> Option<OperationInterruption>,
     ) -> Result<Value, Failure> {
+        self.call_with_epoch(method, params, deadline, interrupted)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    pub(crate) async fn call_with_epoch(
+        &self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        interrupted: impl Fn() -> Option<OperationInterruption>,
+    ) -> Result<(Value, String), Failure> {
         if !supports(method) {
             return Err(Failure {
                 error: error(
@@ -178,7 +191,7 @@ impl Supervisor {
                 uncertain: false,
             });
         }
-        self.execute(
+        self.execute_with_epoch(
             Request {
                 method: method.to_owned(),
                 params,
@@ -190,16 +203,57 @@ impl Supervisor {
         .await
     }
 
+    pub(crate) async fn commit_read<T>(
+        &self,
+        epoch: &str,
+        deadline: Instant,
+        commit: impl FnOnce() -> Result<T, EIPError>,
+    ) -> Result<T, EIPError> {
+        let mut slot = tokio::time::timeout_at(deadline, self.worker.lock())
+            .await
+            .map_err(|_| {
+                error(
+                    ErrorType::Timeout,
+                    "accessibility page waited for its helper",
+                )
+            })?;
+        if let Some(worker) = slot.as_mut()
+            && worker.epoch == epoch
+            && !self.pending.is_closed()
+            && matches!(worker.child.try_wait(), Ok(None))
+        {
+            // Hold the retirement lock through result publication.
+            return commit();
+        }
+        Err(error(
+            ErrorType::ProviderUnavailable,
+            "accessibility helper retired before page publication; reacquire references",
+        ))
+    }
+
+    #[cfg(test)]
+    async fn execute(
+        &self,
+        request: Request,
+        deadline: Instant,
+        interrupted: impl Fn() -> Option<OperationInterruption>,
+        command: impl FnOnce(&str) -> io::Result<Command>,
+    ) -> Result<Value, Failure> {
+        self.execute_with_epoch(request, deadline, interrupted, command)
+            .await
+            .map(|(value, _)| value)
+    }
+
     // Callers run this future in Session-owned work and join it during close.
     // Dropping a transport waiter must not drop an in-flight private exchange:
     // the single worker stream is reused only after its terminal frame is read.
-    async fn execute(
+    async fn execute_with_epoch(
         &self,
         mut request: Request,
         deadline: Instant,
         interrupted: impl Fn() -> Option<OperationInterruption>,
         command: impl FnOnce(&str) -> io::Result<Command>,
-    ) -> Result<Value, Failure> {
+    ) -> Result<(Value, String), Failure> {
         let mutation = !request.method.starts_with("computer.a11y_");
         // Encoding and size failures are provably before any delivery.
         encode_frame(&request).map_err(|_| Failure {
@@ -285,7 +339,7 @@ impl Supervisor {
                     .map_err(|_| io::Error::other("accessibility epoch allocation failed"))?;
                 // Retain the child before waiting for readiness, so timeout
                 // and cancellation also kill and reap a blocked initialization.
-                *slot = Some(Worker::spawn(command(&epoch)?)?);
+                *slot = Some(Worker::spawn(command(&epoch)?, epoch.clone())?);
                 spawned = true;
                 if let Err(error) = slot
                     .as_mut()
@@ -369,7 +423,13 @@ impl Supervisor {
             result = execution => result,
         };
         match result {
-            Ok(Ok(value)) => Ok(value),
+            Ok(Ok(value)) => Ok((
+                value,
+                slot.as_ref()
+                    .expect("helper completed the request")
+                    .epoch
+                    .clone(),
+            )),
             Ok(Err(failure)) if !failure.uncertain && !(retire && (sent || spawned)) => {
                 Err(failure)
             }
@@ -408,7 +468,7 @@ fn native_command(epoch: &str) -> io::Result<Command> {
 }
 
 impl Worker {
-    fn spawn(mut command: Command) -> io::Result<Self> {
+    fn spawn(mut command: Command, epoch: String) -> io::Result<Self> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -424,6 +484,7 @@ impl Worker {
             .take()
             .ok_or_else(|| io::Error::other("missing helper output"))?;
         Ok(Self {
+            epoch,
             child,
             input,
             output,

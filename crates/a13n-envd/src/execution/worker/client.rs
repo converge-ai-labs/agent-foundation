@@ -1,5 +1,5 @@
 //! Bounded private RPC relay. Public response delivery acknowledges the worker's ledger.
-use super::wire::{Command, ENVELOPE_BYTES, Reply};
+use super::wire::{Budget, Command, ENVELOPE_BYTES, Reply};
 use crate::{
     config::DaemonLimits,
     eip::DataFrame,
@@ -160,23 +160,35 @@ impl Client {
         self.route.send_replace(Some(route));
     }
 
+    #[cfg(test)]
     pub async fn request(
         &self,
         payload: serde_json::Value,
         environment: std::collections::BTreeMap<String, String>,
+    ) -> io::Result<Response> {
+        self.request_with_budget(payload, environment, None).await
+    }
+
+    pub async fn request_with_budget(
+        &self,
+        payload: serde_json::Value,
+        environment: std::collections::BTreeMap<String, String>,
+        deadline: Option<std::time::Instant>,
     ) -> io::Result<Response> {
         // Credential-bearing control never crosses the isolation boundary.
         if payload.get("method").and_then(serde_json::Value::as_str) == Some("egress.update") {
             return Err(io::Error::other("egress control belongs to the broker"));
         }
         let ticket = self.ticket()?;
-        self.call(
+        self.call_until(
             ticket,
             Command::Request {
                 ticket,
                 payload,
                 environment,
+                budget: None,
             },
+            deadline,
         )
         .await
     }
@@ -231,6 +243,15 @@ impl Client {
     }
 
     async fn call(&self, ticket: u64, command: Command) -> io::Result<Response> {
+        self.call_until(ticket, command, None).await
+    }
+
+    async fn call_until(
+        &self,
+        ticket: u64,
+        mut command: Command,
+        deadline: Option<std::time::Instant>,
+    ) -> io::Result<Response> {
         let (sender, receiver) = oneshot::channel();
         let mut closed = self.shared.closed.subscribe();
         {
@@ -250,7 +271,11 @@ impl Client {
         };
         tokio::select! {
             result = async {
-                self.shared.controls.send(encode(&command)).await.map_err(|_| broken())?;
+                let slot = self.shared.controls.reserve().await.map_err(|_| broken())?;
+                if let Command::Request { budget, .. } = &mut command {
+                    *budget = deadline.map(Budget::until);
+                }
+                slot.send(encode(&command));
                 receiver.await.map_err(|_| broken())
             } => result,
             _ = closed.changed() => Err(broken()),

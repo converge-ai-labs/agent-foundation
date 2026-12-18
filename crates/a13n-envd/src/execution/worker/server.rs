@@ -97,7 +97,8 @@ where
                     }
                     Some(InboundFrame::Control(bytes)) => {
                         match serde_json::from_slice::<Command>(&bytes).map_err(io::Error::other)? {
-                            Command::Request {ticket, payload, environment} => {
+                            Command::Request {ticket, payload, environment, budget} => {
+                                let deadline = budget.map(super::wire::Budget::deadline);
                                 if deliveries.contains_key(&ticket) { return Err(io::Error::other("duplicate worker ticket")); }
                                 let abandonable = matches!(payload.get("method").and_then(serde_json::Value::as_str), Some("process.wait" | "port.wait"));
                                 let payload = serde_json::to_string(&payload).map_err(io::Error::other)?;
@@ -121,7 +122,14 @@ where
                                 let carrier = carrier.clone();
                                 requests.spawn(async move {
                                     let (_permit, _pending) = (permit, pending);
-                                    let request = super::ENVIRONMENT.scope(environment, daemon.handle_payload_for_carrier(&carrier, &payload));
+                                    let request = super::ENVIRONMENT.scope(environment, async {
+                                        let request = daemon.handle_payload_for_carrier(&carrier, &payload);
+                                        if let Some(deadline) = deadline {
+                                            crate::daemon::REQUEST_DEADLINE.scope(deadline, request).await
+                                        } else {
+                                            request.await
+                                        }
+                                    });
                                     let response = match abandoned {
                                         Some(abandoned) => tokio::select! {
                                             biased;
@@ -297,6 +305,7 @@ mod tests {
         frame(Command::Request {
             ticket,
             environment: Default::default(),
+            budget: None,
             payload: json!({"jsonrpc":"2.0", "id":ticket, "eip_session":"session-framing-1", "eip_owner_epoch":1, "method":method, "params":params}),
         })
     }
@@ -547,6 +556,7 @@ mod tests {
             .write_all(&frame(Command::Request {
                 ticket: 5,
                 environment: Default::default(),
+                budget: None,
                 payload: json!({"jsonrpc":"2.0", "id":5, "eip_session":"session-framing-1",
                 "eip_owner_epoch":2, "method":"session.attach", "params":{}}),
             }))

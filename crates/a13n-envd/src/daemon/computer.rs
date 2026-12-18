@@ -9,6 +9,21 @@ use crate::{
     resource::map_path_error,
 };
 
+fn check_computer_interruption(
+    interruption: Option<OperationInterruption>,
+) -> Result<(), EIPError> {
+    match interruption {
+        None => Ok(()),
+        Some(interruption) => Err(protocol_error(
+            match interruption {
+                OperationInterruption::Cancelled => ErrorType::Cancelled,
+                OperationInterruption::TimedOut => ErrorType::Timeout,
+            },
+            "computer operation interrupted",
+        )),
+    }
+}
+
 impl Session {
     pub(super) async fn read_computer_clipboard(
         &self,
@@ -131,27 +146,43 @@ impl Session {
         };
         let computer = self.computer.clone();
         let id = params.context.operation_id.clone();
+        let worker_id = id.clone();
+        let ledger = self.operations.clone();
+        let deadline = operation.deadline();
         let owned = self.operations.spawn_owned(id.clone(), async move {
-            let result = tokio::task::spawn_blocking(move || computer.describe())
-                .await
-                .map_err(|_| {
-                    protocol_error(
-                        ErrorType::InternalError,
-                        "computer description worker failed",
-                    )
-                })??;
+            let result = tokio::task::spawn_blocking(move || {
+                check_computer_interruption(ledger.interruption(&worker_id))?;
+                let result = computer.describe()?;
+                check_computer_interruption(ledger.interruption(&worker_id))?;
+                Ok::<_, EIPError>(result)
+            })
+            .await
+            .map_err(|_| {
+                protocol_error(
+                    ErrorType::InternalError,
+                    "computer description worker failed",
+                )
+            })??;
             operation.finish(&result, None).map_err(map_ledger_error)?;
             Ok(result)
         });
         drop(work);
-        self.await_owned_operation(&id, owned).await
+        let result =
+            tokio::time::timeout_at(deadline.into(), self.await_owned_operation(&id, owned))
+                .await
+                .map_err(|_| map_ledger_error(LedgerError::DeadlineExpired))?;
+        Self::check_deadline(deadline)?;
+        result
     }
 
     pub(super) async fn observe_computer(
         &self,
+        route_generation: u64,
         params: eip::ComputerObserveParams,
     ) -> Result<eip::ComputerObserveResult, EIPError> {
         self.ensure_ready()?;
+        self.prepare_start_history("computer.observe", &params.context)
+            .await?;
         let (work, admitted) = self
             .admit_owned_record("computer.observe", &params.context, &params)
             .await?;
@@ -165,37 +196,34 @@ impl Session {
         let operation_id = id.clone();
         let ledger = self.operations.clone();
         let transfers = self.transfers.clone();
+        let reservation = transfers
+            .reserve_record_for(Some(route_generation))
+            .map_err(map_transfer_error)?;
         let filesystem = self.filesystem.clone();
         // Session-owned work retains operation capacity and joins native capture
         // after a transport waiter disappears; no screenshot is replayed as input.
         let owned = self.operations.spawn_owned(id.clone(), async move {
             // Reserve the bounded encoded image before native capture. On
             // publication the reader shrinks this to the retained byte length.
-            transfers.expire().await;
+            check_computer_interruption(ledger.interruption(&operation_id))?;
             let staging = filesystem
                 .reserve_staging(crate::computer::MAX_IMAGE_BYTES as u64)
                 .map_err(|error| map_resource_error(map_path_error(error)))?;
-            let (observation, bytes, staging) = tokio::task::spawn_blocking(move || {
-                let (observation, bytes) = computer.observe(&params)?;
-                Ok::<_, EIPError>((observation, bytes, staging))
+            let capture = computer.clone();
+            let (basis, bytes, staging) = tokio::task::spawn_blocking(move || {
+                let (basis, bytes) = capture.observe(&params)?;
+                Ok::<_, EIPError>((basis, bytes, staging))
             })
             .await
             .map_err(|_| {
                 protocol_error(ErrorType::InternalError, "screen capture worker failed")
             })??;
-            if let Some(interruption) = ledger.interruption(&operation_id) {
-                return Err(protocol_error(
-                    match interruption {
-                        OperationInterruption::Cancelled => ErrorType::Cancelled,
-                        OperationInterruption::TimedOut => ErrorType::Timeout,
-                    },
-                    "screen capture interrupted",
-                ));
-            }
+            check_computer_interruption(ledger.interruption(&operation_id))?;
             let size_bytes = bytes.len() as u64;
-            let (reader, expires_at) = transfers
-                .open_image_reader(bytes, staging)
-                .await
+            let (reader, expires_at, observation) = transfers
+                .publish_image_reader(reservation, bytes, staging, || {
+                    computer.publish_observation(basis)
+                })
                 .map_err(map_transfer_error)?;
             let result = eip::ComputerObserveResult {
                 observation,
@@ -219,7 +247,7 @@ impl Session {
             .await?;
         if self
             .transfers
-            .screen_route_generation()
+            .route_generation()
             .map_err(map_transfer_error)?
             != route_generation
         {
@@ -316,9 +344,12 @@ impl Session {
 
     pub(super) async fn zoom_computer(
         &self,
+        route_generation: u64,
         params: eip::ComputerZoomParams,
     ) -> Result<eip::ComputerZoomResult, EIPError> {
         self.ensure_ready()?;
+        self.prepare_start_history("computer.zoom", &params.context)
+            .await?;
         let (work, admitted) = self
             .admit_owned_record("computer.zoom", &params.context, &params)
             .await?;
@@ -332,9 +363,12 @@ impl Session {
         let operation_id = id.clone();
         let ledger = self.operations.clone();
         let transfers = self.transfers.clone();
+        let reservation = transfers
+            .reserve_record_for(Some(route_generation))
+            .map_err(map_transfer_error)?;
         let filesystem = self.filesystem.clone();
         let owned = self.operations.spawn_owned(id.clone(), async move {
-            transfers.expire().await;
+            check_computer_interruption(ledger.interruption(&operation_id))?;
             let staging = filesystem
                 .reserve_staging(crate::computer::MAX_IMAGE_BYTES as u64)
                 .map_err(|error| map_resource_error(map_path_error(error)))?;
@@ -346,19 +380,10 @@ impl Session {
             .map_err(|_| {
                 protocol_error(ErrorType::InternalError, "screen capture worker failed")
             })??;
-            if let Some(interruption) = ledger.interruption(&operation_id) {
-                return Err(protocol_error(
-                    match interruption {
-                        OperationInterruption::Cancelled => ErrorType::Cancelled,
-                        OperationInterruption::TimedOut => ErrorType::Timeout,
-                    },
-                    "screen capture interrupted",
-                ));
-            }
+            check_computer_interruption(ledger.interruption(&operation_id))?;
             let size_bytes = bytes.len() as u64;
-            let (reader, expires_at) = transfers
-                .open_image_reader(bytes, staging)
-                .await
+            let (reader, expires_at, ()) = transfers
+                .publish_image_reader(reservation, bytes, staging, || ())
                 .map_err(map_transfer_error)?;
             let result = eip::ComputerZoomResult {
                 image,
