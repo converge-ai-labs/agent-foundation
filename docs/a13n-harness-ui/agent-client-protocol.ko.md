@@ -1,0 +1,116 @@
+---
+title: Harness UI에 ACP 클라이언트 연결하기
+description: Zed나 JetBrains에서 Harness UI를 ACP v1 에이전트로 사용하거나, 다른 프로그램에서 stdio를 통해 대화형 승인 없이 실행합니다.
+---
+
+`a13n-harness-ui acp`는 macOS, Linux, Windows에서 `stdin`과 `stdout`을 통해 [Agent Client Protocol(ACP)](https://agentclientprotocol.com/) v1을 제공합니다. 로컬 Harness UI 설정을 사용하며 스레드는 SQLite에 영속적으로 저장합니다. 진단 메시지는 `stderr`로 보냅니다.
+
+## 편집기 연결
+
+macOS 또는 Linux에서는 `command -v a13n-harness-ui`, Windows PowerShell에서는 `(Get-Command a13n-harness-ui).Source`로 실행 파일의 절대 경로를 찾습니다. 편집기의 `PATH`가 달라도 절대 경로를 사용하면 실행 파일을 찾을 수 있습니다.
+
+Zed에서는 설정에 사용자 지정 에이전트를 추가합니다.
+
+```json
+{
+  "agent_servers": {
+    "Harness UI": {
+      "type": "custom",
+      "command": "/absolute/path/to/a13n-harness-ui",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+JetBrains AI Assistant에서 `~/.jetbrains/acp.json`으로 클라이언트를 구성하는 경우에는 사용자 지정 ACP 에이전트를 추가합니다.
+
+```json
+{
+  "agent_servers": {
+    "Harness UI": {
+      "command": "/absolute/path/to/a13n-harness-ui",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+클라이언트에서 **Harness UI**를 선택합니다. 클라이언트가 **Set up Harness UI**를 제공하면 이 항목을 선택해 터미널에서 모델을 연결하고 에이전트를 설정한 뒤 세션을 다시 시도합니다. 직접 `a13n-harness-ui acp --setup`을 실행하거나 [Harness UI 설정 가이드](setup.md)를 따를 수도 있습니다. 설정 후 짧은 프롬프트를 보냅니다. 대화형 모드에서 Harness UI는 도구 실행 승인 요청을 편집기에 전달합니다. **Allow once** 또는 **Reject once**로 이번 호출만 결정하며 저장된 권한 규칙은 유지합니다.
+
+다른 설정 트리를 선택하려면 전역 플래그를 `acp` 앞에 전달합니다.
+
+```json
+"args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
+```
+
+`acp`와 `acp --setup` 모두 전역 `--config`, `--data-root`, `--no-update-check` 플래그를 받습니다. 편집기와 초기 설정에는 동일한 설정 및 데이터 경로를 사용합니다. ACP는 프로토콜을 통해 스레드를 선택하고 설정된 에이전트와 실행 환경의 기본값을 사용하므로 `--resume`, `--agent`, `--environment-mode`, `--environment-profile`을 지정하면 시작 시 거부합니다.
+
+## 다른 프로그램에서 실행
+
+`stdin`과 `stdout`을 파이프에 연결해 `a13n-harness-ui acp --unattended`를 시작하고, 그 파이프에 ACP v1 클라이언트를 연결합니다. 진단은 `stderr`에서 읽습니다.
+
+1. `initialize`를 호출합니다.
+2. `session/new`에 워크스페이스의 절대 `cwd`를 전달하거나, `session/resume`에 기존 세션 ID와 저장된 첫 번째 로컬 루트를 전달합니다. 재개에 실패하면 새 세션을 만들지 않고 오류를 반환합니다.
+3. `session/prompt`를 보내고 응답을 기다리는 동안 실시간 `session/update` 알림을 처리합니다. 활성 턴을 중지하려면 `session/cancel`을 사용합니다. 스트리밍 텍스트를 최종 답변으로 사용하기 전에는 프롬프트의 종료 결과를 기다립니다.
+
+무인 모드에서는 외부 입력이 필요하거나 유효 권한이 `ask` 또는 `deny`인 도구를 숨깁니다. 설정한 MCP 도구와 그 밖의 비대화형 도구에는 일반 권한이 적용됩니다. 허용된 경우 셸을 사용할 수 있지만 검토 과정에서 사람의 승인이 필요한 명령은 해당 도구 호출에서 실패합니다. 스레드에 보류 중인 결정이 저장되어 있으면 대화형 인터페이스(TUI 또는 WebUI)에서 해결하기 전에는 실행을 수락하지 않습니다. 화면 없이 프롬프트를 한 번 실행하려면 항상 무인 모드로 동작하는 [`a13n-harness-ui run`](command-reference.md#run)을 사용합니다.
+
+## a13n 프로필 사용
+
+표준 ACP 클라이언트는 도구 진행 상황, 로컬 워크스페이스에 대응하는 파일 diff, 세션 제목, 사용 가능한 명령, 관측한 사용량을 표시할 수 있습니다. ACP 알림, 컨텍스트 압축, 서브에이전트를 지원하는 클라이언트는 `initialize`에서 해당 기능을 요청할 수 있습니다.
+
+### 현재 세션 확인
+
+대화형 ACP 세션에서 `/status`, `/context`, `/usage`, `/tools`, `/work`, `/subagents`, `/executions`, `/config`를 입력합니다. 모델을 호출하거나 대화 기록에 메시지를 추가하지 않고 현재 스레드를 읽습니다. `/usage root`는 집계를 루트 에이전트로 제한하고 `/usage subagents`는 하위 실행의 사용량을 표시합니다. 무인 세션에서는 슬래시 명령을 명시적으로 활성화해야 합니다.
+
+코드로 검사하려면 수락된 `sessionId`로 `_a13n/inspect`를 호출합니다. 예를 들어 `sections: ["context", "usage", "inventory"]`로 현재 컨텍스트 점유량, 관측한 스레드 누적 사용량, 인벤토리를 가져옵니다. 같은 요청에서 `transcript`, `savedOutput`, `childOutput`도 읽을 수 있습니다. 서버가 반환하는 커서와 저장 출력 대상을 사용합니다. 프롬프트가 실행 중일 때도 스레드를 검사할 수 있습니다.
+
+### 구조화된 업데이트 협상
+
+`initialize` 응답은 `dev.a13n.harness-ui`(`version: 2`)와 지원 기능을 알립니다. 표준 ACP의 `protocolVersion: 1`은 그대로 유지됩니다. 프로필을 지원하는 클라이언트는 `initialize`에 다음 `clientCapabilities`를 보낼 수 있습니다.
+
+```json
+{
+  "_meta": {
+    "dev.a13n.harness-ui": {
+      "version": 2,
+      "events": true,
+      "contextBreakdown": true,
+      "slashCommands": true
+    }
+  }
+}
+```
+
+요청에서 `version`은 선택 사항이며 지정할 경우 `2`여야 합니다. `events`는 `_a13n/event`, 상세 사용량 보고, 출처 인용 패치를 활성화합니다. 인용 패치는 주석을 달 대상 텍스트의 네이티브 `messageId`를 담은 빈 `agent_message_chunk`입니다. `contextBreakdown`은 선택 사항인 문자 수 분류를 추가합니다. `slashCommands`는 무인 세션의 로컬 명령을 활성화합니다. 이 옵션이 없어도 표준 ACP 업데이트와 `_a13n/inspect` 읽기를 사용할 수 있습니다.
+
+`usage_update`로 현재 컨텍스트 창과 확인된 USD 누적 비용을 표시합니다. 프롬프트 결과의 `usage`는 현재 턴을 측정합니다. 프로필 메타데이터의 스레드 집계는 루트 및 하위 실행의 사용량을 구분하고 비용을 알 수 없는 모델을 표시합니다. 사용량 보고 청크는 변경분을 설명하므로 전체 집계를 표시할 때는 보고된 스레드 총계를 사용합니다.
+
+입력을 식별하면서 실행 방향을 조정하려면 프롬프트 `_meta`의 프로필 네임스페이스에 새 `turnId`와 블록별 `inputIds`를 지정합니다. `_a13n/input_accepted`는 입력이 기본 요청에 반영됐음을 확인합니다. `_a13n/steer`에 `sessionId`, `turnId`, `inputId`, `text`를 전달해 열린 턴을 지정합니다. 연결이 끊겼거나 `delivery: "unknown"`을 받으면 방향 조정 입력을 다시 보내지 않습니다. 성공 시 최종 메시지를 확인할 수 있으면 프롬프트 결과의 프로필 메타데이터에 `finalMessage`로 확정된 답변을 표시합니다.
+
+### 세션 범위의 stdio MCP 서버 전달
+
+`session/new` 또는 `session/resume`의 `mcpServers`에 stdio MCP 항목을 전달합니다. 연결 범위의 항목이므로 재연결한 뒤 다시 보내야 합니다. `--unattended` 모드에서는 같은 요청의 `_meta["dev.a13n.harness-ui"]` 아래에 사람의 개입 없이 시작하도록 신뢰하는 클라이언트 제공 stdio 명령을 나열합니다. 이 선언은 서버 시작만 허용합니다. 각 도구 호출은 설정된 권한을 따르며 MCP 서버는 elicitation을 통해 사용자 입력을 요청할 수 없습니다.
+
+```json
+{
+  "cwd": "/absolute/path/to/workspace",
+  "mcpServers": [
+    { "name": "repo-tools", "command": "/absolute/path/to/mcp-server", "args": [], "env": [] }
+  ],
+  "_meta": {
+    "dev.a13n.harness-ui": {
+      "version": 2,
+      "unattendedSafeMcpServers": ["repo-tools"]
+    }
+  }
+}
+```
+
+무인 모드에서 선언하지 않은 항목은 시작하지 않으며 `_meta["dev.a13n.harness-ui"].omittedMcpServers`(`[{"name": "...", "reason": "unattended_safety_not_declared"}]`)에 표시됩니다.
+
+프로젝트, 스레드, 수신함은 별도의 [WebUI 관리 MCP 엔드포인트](http-api.md#manage-projects-threads-and-inbox-over-mcp)로 관리합니다.
+
+> [!WARNING]
+> ACP 프로세스는 Harness UI에 설정된 실행 환경에서 동작합니다. 편집기의 샌드박스 규칙은 적용되지 않습니다. stdio MCP 명령은 ACP 호스트에서 직접 실행되므로 신뢰하는 명령만 전달합니다.
