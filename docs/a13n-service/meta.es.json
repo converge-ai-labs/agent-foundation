@@ -1,0 +1,23 @@
+{
+  "title": "Service",
+  "description": "Plataforma de agentes autohospedada y multiinquilino",
+  "root": true,
+  "icon": "service",
+  "pages": [
+    "index",
+    "---Inicio rápido---",
+    "get-started",
+    "use-platform",
+    "---Configuración de agentes---",
+    "skills",
+    "environments",
+    "computer-use",
+    "memory",
+    "---Integración de aplicaciones---",
+    "connect-application",
+    "---Despliegue y operación---",
+    "mcp",
+    "---Arquitectura y referencia---",
+    "architecture"
+  ]
+}
