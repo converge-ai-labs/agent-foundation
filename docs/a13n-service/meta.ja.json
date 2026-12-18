@@ -1,0 +1,23 @@
+{
+  "title": "Service",
+  "description": "セルフホスト型のマルチテナントエージェントプラットフォーム",
+  "root": true,
+  "icon": "service",
+  "pages": [
+    "index",
+    "---はじめに---",
+    "get-started",
+    "use-platform",
+    "---エージェントの作成と設定---",
+    "skills",
+    "environments",
+    "computer-use",
+    "memory",
+    "---アプリケーション連携---",
+    "connect-application",
+    "---デプロイと運用---",
+    "mcp",
+    "---アーキテクチャとリファレンス---",
+    "architecture"
+  ]
+}

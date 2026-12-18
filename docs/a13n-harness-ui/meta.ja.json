@@ -1,0 +1,17 @@
+{
+  "title": "Harness UI",
+  "description": "ターミナルとブラウザーで使える対話型ワークベンチ",
+  "root": true,
+  "icon": "harness-ui",
+  "pages": [
+    "index",
+    "---はじめに---",
+    "setup",
+    "---ワークベンチの設定---",
+    "agents-and-subagents",
+    "---スキル・プラグイン・ツールによる拡張---",
+    "mcp",
+    "---運用と組み込み---",
+    "architecture"
+  ]
+}
