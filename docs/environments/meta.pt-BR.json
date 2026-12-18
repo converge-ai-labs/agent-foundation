@@ -1,0 +1,13 @@
+{
+  "title": "Ambientes",
+  "description": "Arquivos, comandos e sandboxes portáveis",
+  "root": true,
+  "icon": "environments",
+  "pages": [
+    "index",
+    "---Início rápido---",
+    "getting-started",
+    "---Daemon Envd---",
+    "...../a13n-envd"
+  ]
+}

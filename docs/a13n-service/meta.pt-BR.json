@@ -1,0 +1,23 @@
+{
+  "title": "Service",
+  "description": "Plataforma de agentes multi-tenant e auto-hospedada",
+  "root": true,
+  "icon": "service",
+  "pages": [
+    "index",
+    "---Primeiros passos---",
+    "get-started",
+    "use-platform",
+    "---Agentes e recursos---",
+    "skills",
+    "environments",
+    "computer-use",
+    "memory",
+    "---Integração de aplicações---",
+    "connect-application",
+    "---Implantação e operação---",
+    "mcp",
+    "---Arquitetura e referência---",
+    "architecture"
+  ]
+}

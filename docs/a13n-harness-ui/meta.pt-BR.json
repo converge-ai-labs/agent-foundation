@@ -1,0 +1,17 @@
+{
+  "title": "Harness UI",
+  "description": "Bancada interativa no terminal e no navegador",
+  "root": true,
+  "icon": "harness-ui",
+  "pages": [
+    "index",
+    "---Primeiros passos---",
+    "setup",
+    "---Personalização---",
+    "agents-and-subagents",
+    "---Skills, plugins e ferramentas---",
+    "mcp",
+    "---Operação e integração---",
+    "architecture"
+  ]
+}
