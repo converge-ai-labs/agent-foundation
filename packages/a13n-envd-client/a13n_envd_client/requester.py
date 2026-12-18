@@ -73,7 +73,7 @@ from a13n_envd_client.transport import (
 )
 
 _MAX_JSONRPC_ID = 2**63 - 1
-_TRANSFER_TEARDOWN_TIMEOUT = 5.0
+TRANSFER_TEARDOWN_TIMEOUT = 5.0
 _SEND_TIMEOUT = 30.0
 
 type _TransferOpenResult = FileReaderOpenResult | FileWriterOpenResult | ComputerObserveResult | ComputerZoomResult
@@ -678,7 +678,7 @@ class RequestCoordinator(EIPRequester):
         # HTTP transport does not detach native Session owners.
         if self._terminal_error is None:
             try:
-                async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
+                async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
                     while any(pending.session_acquisition for pending in self._pending.values()):
                         self._pending_changed.clear()
                         await self._pending_changed.wait()
@@ -781,7 +781,7 @@ class SessionRequester(EIPRequester):
                 ),
             )
         with suppress(EIPClientError, TimeoutError):
-            async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
+            async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
                 context = EIPCallContext(operation_id=f"eip-{secrets.token_hex(16)}")
                 if isinstance(opened, FileWriterOpenResult):
                     await self.request(FILE_ABORT_WRITER, FileWriterAbortParams(context=context, writer=opened.writer))
@@ -850,7 +850,7 @@ class SessionRequester(EIPRequester):
 
     async def _teardown_failed(self) -> None:
         try:
-            async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
+            async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
                 if self._attaching_device is not None:
                     await self.request(SESSION_DETACH, SessionDetachParams())
                 else:
@@ -928,12 +928,12 @@ class SessionRequester(EIPRequester):
     async def _retire(self, handle: str, reset: DataFrame | None) -> None:
         try:
             if reset is not None:
-                async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
+                async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
                     await self._device._transport.send(reset)
                 if isinstance(self._device._transport, HttpTransferLifecycle):
                     self.complete_retired_transfer(handle)
                     return
-            await asyncio.sleep(_TRANSFER_TEARDOWN_TIMEOUT)
+            await asyncio.sleep(TRANSFER_TEARDOWN_TIMEOUT)
             self.fail(EIPProtocolError("Session transfer RESET acknowledgement timed out"))
         except (EIPClientError, TimeoutError) as error:
             self.fail(error)
@@ -969,7 +969,7 @@ class SessionRequester(EIPRequester):
         if self._finished:
             return
         try:
-            async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
+            async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
                 await self._device._transport.send(frame)
         except (EIPClientError, TimeoutError) as error:
             self.fail(error)

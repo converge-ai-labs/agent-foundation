@@ -8,6 +8,7 @@ from collections.abc import Coroutine
 from types import TracebackType
 from typing import Any, Self
 
+from a13n_envd_client import requester as request_lifecycle
 from a13n_envd_client._transfer_window import TransferWindow
 from a13n_envd_client.eip.v1 import (
     EIP_DATA_FRAME_HEADER_BYTES,
@@ -565,12 +566,13 @@ class EIPFileWriter:
         result: FileWriterAbortResult | None = None
         if self._opened is not None:
             try:
-                result = await self._client.file_abort_writer(
-                    FileWriterAbortParams(
-                        context=_new_context(),
-                        writer=self._opened.writer,
+                async with asyncio.timeout(request_lifecycle.TRANSFER_TEARDOWN_TIMEOUT):
+                    result = await self._client.file_abort_writer(
+                        FileWriterAbortParams(
+                            context=_new_context(),
+                            writer=self._opened.writer,
+                        )
                     )
-                )
             except BaseException as error:
                 if first_error is None:
                     first_error = error

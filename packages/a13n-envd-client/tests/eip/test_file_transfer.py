@@ -1013,7 +1013,12 @@ def test_reader_cancel_during_acquisition_retires_late_handle(method: str) -> No
 
 
 @pytest.mark.parametrize("writing", [False, True])
-def test_transfer_open_cancellation_does_not_wait_for_a_missing_reply(writing):
+@pytest.mark.parametrize("claimed", [False, True])
+def test_transfer_open_cancellation_does_not_wait_for_a_missing_reply(writing, claimed, monkeypatch):
+    from a13n_envd_client import requester
+
+    monkeypatch.setattr(requester, "TRANSFER_TEARDOWN_TIMEOUT", 0.1)
+
     async def scenario():
         transport = FakeTypedTransport()
         coordinator = RequestCoordinator(transport, request_timeout=None)
@@ -1037,14 +1042,40 @@ def test_transfer_open_cancellation_does_not_wait_for_a_missing_reply(writing):
         transfer = session.open_writer(path, mode=FileWriteMode.CREATE) if writing else session.open_reader(path)
         entry = asyncio.create_task(transfer.__aenter__())
         try:
-            await asyncio.wait_for(next_control(transport, "file.open_writer" if writing else "file.open_reader"), 1)
+            opened = await asyncio.wait_for(
+                next_control(transport, "file.open_writer" if writing else "file.open_reader"), 1
+            )
+            if claimed:
+                handle = "claimed-transfer"
+                result = (
+                    FileWriterOpenResult(
+                        writer=FileWriterHandle(handle),
+                        max_transfer_bytes=1024,
+                        expires_at="2026-08-21T01:00:00Z",
+                    )
+                    if writing
+                    else FileReaderOpenResult(
+                        reader=FileReaderHandle(handle), info=info(path, 0), expires_at="2026-08-21T01:00:00Z"
+                    )
+                )
+                await respond(transport, opened, result)
+                attach = await asyncio.wait_for(transport.outbound.get(), 1)
+                assert isinstance(attach, DataFrame) and attach.kind is DataFrameKind.ATTACH
             entry.cancel()
+            if claimed:
+                reset = await asyncio.wait_for(transport.outbound.get(), 1)
+                assert isinstance(reset, DataFrame) and reset.kind is DataFrameKind.RESET
+                await transport.inbound.put(reset)
+                if writing:
+                    # The body is retired, but the control acknowledgement never arrives.
+                    await asyncio.wait_for(next_control(transport, "file.abort_writer"), 1)
             done, _ = await asyncio.wait({entry}, timeout=1)
             assert entry in done
             with pytest.raises(asyncio.CancelledError):
                 await entry
             assert not session._requester._transfers
-            assert not transport.closed
+            assert not session._requester._retired
+            assert transport.outbound.empty() and not transport.closed
         finally:
             # Resolve the coordinator first so the fixture cleans up even if entry is stuck.
             await coordinator.close()

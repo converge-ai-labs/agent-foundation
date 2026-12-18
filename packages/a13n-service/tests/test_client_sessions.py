@@ -137,7 +137,7 @@ async def test_concurrent_opens_wait_for_previous_native_owner_retirement(
         from a13n_service.runs.environments.clients.sessions import Transfer
 
         channel = SimpleNamespace(handle="old-reader", peer_reset_received=False)
-        previous.transfers[channel.handle] = Transfer(channel, "read", frozenset(), original.caller)
+        previous.transfers[channel.handle] = Transfer(channel, "read", frozenset(), original.caller, float("inf"))
         native.requester.retire_transfer = Mock()
 
         async def wait_reset(channel):
@@ -243,7 +243,7 @@ async def test_transfer_attachment_rejects_wrong_selection_before_creating_strea
     call = call.model_copy(update={"params": {"session_id": "session", "handle": "handle", "direction": "read"}})
     native = SimpleNamespace(session_id="session")
     scope = Scope(call, SimpleNamespace(), native, None)
-    transfer = Transfer(SimpleNamespace(), "read", frozenset(), call.caller)
+    transfer = Transfer(SimpleNamespace(), "read", frozenset(), call.caller, float("inf"))
     scope.transfers["handle"] = transfer
     sessions.scopes[call.scope_id] = scope
     authorize = AsyncMock(return_value=scope)
@@ -265,22 +265,26 @@ async def test_transfer_attachment_rejects_wrong_selection_before_creating_strea
 
 
 async def test_cancelled_attachment_does_not_leave_streams_or_start_relay(monkeypatch):
+    from a13n_service.infra.tasks import Tasks
     from a13n_service.runs.environments.clients import sessions as module
     from a13n_service.runs.environments.clients.sessions import Transfer
 
     runtime = SimpleNamespace(
         client_routing=SimpleNamespace(redis=None),
         settings=SimpleNamespace(client_environments=SimpleNamespace(transfer_seconds=2)),
+        tasks=Tasks(),
     )
     sessions = Sessions(runtime)
     call = request("transfer.attach").model_copy(
         update={"params": {"session_id": "session", "handle": "handle", "direction": "read"}}
     )
     native = SimpleNamespace(
-        session_id="session", descriptor=SimpleNamespace(limits=SimpleNamespace(max_transfer_frame_bytes=100))
+        session_id="session",
+        descriptor=SimpleNamespace(limits=SimpleNamespace(max_transfer_frame_bytes=100)),
+        requester=SimpleNamespace(transfer_is_retired=Mock(return_value=False)),
     )
     scope = Scope(call, SimpleNamespace(), native, None)
-    transfer = Transfer(SimpleNamespace(), "read", frozenset(), call.caller)
+    transfer = Transfer(SimpleNamespace(), "read", frozenset(), call.caller, float("inf"))
     scope.transfers["handle"] = transfer
     sessions.scopes[call.scope_id] = scope
     monkeypatch.setattr(sessions, "authorize", AsyncMock(return_value=scope))
@@ -292,12 +296,16 @@ async def test_cancelled_attachment_does_not_leave_streams_or_start_relay(monkey
 
     stream = SimpleNamespace(create=create, close=AsyncMock())
     monkeypatch.setattr(module, "StreamPair", lambda *args, **kwargs: stream)
+    release = AsyncMock()
+    monkeypatch.setattr(module.streaming, "release", release)
     attached = asyncio.create_task(sessions.attach_transfer(call))
     await asyncio.wait_for(creating.wait(), 2)
     attached.cancel()
     with pytest.raises(asyncio.CancelledError):
         await attached
     stream.close.assert_awaited_once()
+    await asyncio.gather(*runtime.tasks.pending)
+    release.assert_awaited_once_with(scope, transfer)
     assert transfer.attached and transfer.task is None
 
 
@@ -328,7 +336,7 @@ async def test_renewal_batches_transfers_and_keeps_independent_valid_owners(monk
     scope.remember(call.caller)
     retained = call.caller.model_copy(update={"execution_id": "retained"})
     scope.remember(retained)
-    transfer = Transfer(SimpleNamespace(), "read", frozenset({"environment.file.read_bytes"}), retained)
+    transfer = Transfer(SimpleNamespace(), "read", frozenset({"environment.file.read_bytes"}), retained, float("inf"))
     transfer.task = SimpleNamespace(done=lambda: False)
     scope.transfers["handle"] = transfer
     sessions.scopes[call.scope_id] = scope
@@ -387,7 +395,7 @@ async def test_retiring_scope_releases_its_transfers_without_closing_shared_sess
     scope = Scope(call, SimpleNamespace(), native, None)
     sibling = Scope(call.model_copy(update={"scope_id": "f" * 32}), scope.connection, native, None)
     channel = SimpleNamespace(handle="transfer", peer_reset_received=False)
-    transfer = Transfer(channel, "read", frozenset(), call.caller, attached=attached, finished=finished)
+    transfer = Transfer(channel, "read", frozenset(), call.caller, float("inf"), attached=attached, finished=finished)
     entered = asyncio.Event()
 
     async def pending_transfer():
@@ -463,7 +471,7 @@ async def test_unconfirmed_transfer_retirement_closes_carrier_before_detach(monk
     native, sibling = native_sessions
     channel = native.requester.register_transfer("reader", direction="read")
     scope = Scope(call, connection, native, None)
-    scope.transfers[channel.handle] = Transfer(channel, "read", frozenset(), call.caller)
+    scope.transfers[channel.handle] = Transfer(channel, "read", frozenset(), call.caller, float("inf"))
     monkeypatch.setattr(native.requester, "wait_transfer_retired", AsyncMock(side_effect=failure))
     try:
         with pytest.raises(failure):
@@ -514,7 +522,7 @@ async def test_reset_without_attachment_releases_the_fenced_control_handle(monke
     worker = WorkerStreams(None, call.environment_id, call.epoch, attach, release, 100, AsyncMock())
     for handle in ("first", "second", "third"):
         channel = SimpleNamespace(handle=handle, peer_reset_received=False)
-        scope.transfers[handle] = Transfer(channel, "read", frozenset(), call.caller)
+        scope.transfers[handle] = Transfer(channel, "read", frozenset(), call.caller, float("inf"))
         worker.register("session", handle, "read")
         await worker.send(
             DataFrame(
@@ -572,8 +580,10 @@ async def test_cancelled_unattached_transfer_can_release_through_worker_calls(
     sessions.scopes[original.scope_id] = scope
     lost_handle = SimpleNamespace(handle="cancelled", peer_reset_received=False)
     safe_handle = SimpleNamespace(handle="healthy", peer_reset_received=False)
-    safe_transfer = Transfer(safe_handle, "read", frozenset(), other)
-    scope.transfers.update(cancelled=Transfer(lost_handle, "read", frozenset(), caller), healthy=safe_transfer)
+    safe_transfer = Transfer(safe_handle, "read", frozenset(), other, float("inf"))
+    scope.transfers.update(
+        cancelled=Transfer(lost_handle, "read", frozenset(), caller, float("inf")), healthy=safe_transfer
+    )
     monkeypatch.setattr(sessions, "connection", AsyncMock(return_value=connection))
     dispatched = []
 
@@ -653,7 +663,7 @@ async def test_cancelled_attached_relays_remove_only_their_own_registrations():
 
         carrier = SimpleNamespace(receive=receive, close=AsyncMock(), deadline=asyncio.get_running_loop().time() + 5)
         channel = SimpleNamespace(handle=handle, peer_reset_received=False, receive=receive)
-        transfer = Transfer(channel, "read", frozenset(), call.caller, attached=True)
+        transfer = Transfer(channel, "read", frozenset(), call.caller, float("inf"), attached=True)
         scope.transfers[handle] = transfer
         transfer.task = asyncio.create_task(streaming.relay(None, scope, transfer, carrier))
         await asyncio.wait_for(reading.wait(), 2)

@@ -52,6 +52,10 @@ class LocalDaemon:
     def has_exited(self) -> bool:
         return self._process is None or self._process.returncode is not None
 
+    async def wait_for_exit(self) -> None:
+        if self._process is not None:
+            await self._process.wait()
+
     async def launch(
         self,
         executable: Path,

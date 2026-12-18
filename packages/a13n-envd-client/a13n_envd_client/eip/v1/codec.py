@@ -18,17 +18,20 @@ def encode_model(value: BaseModel) -> bytes:
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
-def _decode_json(payload: bytes | str, *, defer_nested_duplicates: bool) -> tuple[object, str | None]:
-    duplicate: tuple[dict[str, object], str] | None = None
+def _decode_json(payload: bytes | str, *, defer_payload_duplicates: bool) -> tuple[object, str | None]:
+    duplicate: str | None = None
+    header_duplicate: tuple[dict[str, object], str] | None = None
 
     def read_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        nonlocal duplicate
+        nonlocal duplicate, header_duplicate
         value: dict[str, object] = {}
         for key, item in pairs:
             if key in value:
-                if not defer_nested_duplicates:
+                if not defer_payload_duplicates:
                     raise ValueError(f"duplicate JSON field: {key}")
-                duplicate = (value, key)
+                duplicate = key
+                if key in {"jsonrpc", "id", "method", "eip_session"}:
+                    header_duplicate = (value, key)
             else:
                 value[key] = item
         return value
@@ -40,23 +43,20 @@ def _decode_json(payload: bytes | str, *, defer_nested_duplicates: bool) -> tupl
         object_pairs_hook=read_object,
         parse_constant=lambda value: (_ for _ in ()).throw(ValueError(f"invalid JSON number: {value}")),
     )
-    if duplicate is None:
-        return data, None
-    # The JSON hook reads children before parents, so a duplicate in the
-    # envelope itself always takes precedence over duplicates in its payload.
-    owner, key = duplicate
-    if owner is data:
-        raise ValueError(f"duplicate JSON field: {key}")
-    return data, key
+    # The JSON hook reads children first. Only a duplicate routing field
+    # belonging to the envelope makes correlation ambiguous.
+    if header_duplicate is not None and header_duplicate[0] is data:
+        raise ValueError(f"duplicate JSON field: {header_duplicate[1]}")
+    return data, duplicate
 
 
 def decode_json(payload: bytes | str) -> object:
-    return _decode_json(payload, defer_nested_duplicates=False)[0]
+    return _decode_json(payload, defer_payload_duplicates=False)[0]
 
 
 def decode_response_json(payload: bytes | str) -> tuple[object, str | None]:
-    # Preserve the header and flag nested duplicates for scoped rejection.
-    return _decode_json(payload, defer_nested_duplicates=True)
+    # Preserve the unique header and flag payload duplicates for scoped rejection.
+    return _decode_json(payload, defer_payload_duplicates=True)
 
 
 def decode_model[T](payload: bytes | str, model_type: type[T]) -> T:

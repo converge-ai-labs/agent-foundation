@@ -118,6 +118,13 @@ class LocalEnvdProviderRuntime:
             self._close_task = asyncio.create_task(self._shutdown(), name="local-envd-runtime-close")
         await asyncio.shield(self._close_task)
 
+    async def wait_for_exit(self) -> None:
+        """Observe daemon exit after shutdown, even if the termination attempt failed."""
+        if self._close_task is None or not self._close_task.done():
+            raise RuntimeError("Local Envd shutdown has not finished")
+        if self._owner is not None:
+            await self._owner.wait_for_exit()
+
     async def _shutdown(self) -> None:
         async with self._lock:
             if self._owner is not None:

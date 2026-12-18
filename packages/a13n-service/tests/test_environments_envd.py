@@ -1223,6 +1223,7 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
         check_interrupted_upload,
         check_long_client_command,
         check_lost_start_reply,
+        check_lost_transfer_open_reply,
         check_retained_client_process,
         check_screen_stream,
         check_stale_client_request,
@@ -1303,6 +1304,7 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
                             "default_working_directory": str(workspace),
                             "full_control": True,
                             "idle_timeout_ms": 1000 if reconnect == "expired" else 30000,
+                            "limits": {"max_concurrent_file_transfers": 1},
                         }
                     ),
                 },
@@ -1574,6 +1576,7 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
                 if reconnect == "resume":
                     await check_transfer_cancellation_and_timeout(files, workspace, service, monkeypatch)
                     await check_cancelled_transfer_open(logical, workspace, service, monkeypatch)
+                    await check_lost_transfer_open_reply(logical, workspace, service, monkeypatch)
                 await check_long_client_command(execution, workspace)
                 await check_lost_start_reply(execution, workspace, worker, monkeypatch)
                 await check_stale_client_request(service, worker, workspace)

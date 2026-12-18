@@ -508,14 +508,25 @@ def test_decoder_rejects_duplicate_and_unknown_authority_fields() -> None:
         )
 
 
-def test_response_json_defers_only_nested_duplicate_fields() -> None:
-    data, duplicate = decode_response_json('{"id":"one","result":{"label":"a","label":"b"}}')
+@pytest.mark.parametrize(
+    ("fields", "duplicate"),
+    [
+        ('"result":{"label":"a","label":"b"}', "label"),
+        ('"result":{},"result":{}', "result"),
+        ('"error":{},"error":{}', "error"),
+    ],
+)
+def test_response_json_defers_duplicate_payload_fields(fields, duplicate) -> None:
+    data, found = decode_response_json('{"id":"one",' + fields + "}")
     assert isinstance(data, dict)
     assert data["id"] == "one"
-    assert duplicate == "label"
+    assert found == duplicate
 
-    with pytest.raises(ValueError, match="duplicate JSON field: id"):
-        decode_response_json('{"id":"one","id":"two","result":{"label":"a","label":"b"}}')
+
+@pytest.mark.parametrize("key", ["jsonrpc", "id", "method", "eip_session"])
+def test_response_json_rejects_duplicate_header_even_with_later_payload_duplicate(key) -> None:
+    with pytest.raises(ValueError, match=f"duplicate JSON field: {key}"):
+        decode_response_json(f'{{"{key}":"one","{key}":"two","result":{{}},"result":{{}}}}')
 
 
 def test_eip_profile_rejects_out_of_range_numbers_and_non_utc_timestamps() -> None:

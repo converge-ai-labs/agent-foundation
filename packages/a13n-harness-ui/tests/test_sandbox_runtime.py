@@ -20,6 +20,7 @@ from a13n_harness_ui.environment_runtime import _PreparedMount
 from a13n_harness_ui.errors import EnvironmentLifecycleError
 from a13n_harness_ui.extensions.environment_adapters import LocalEnvdProfileConfiguration
 from a13n_harness_ui.sandbox import create_sandbox_runtime, validate_sandbox_runtime
+from anyio import fail_after
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -326,7 +327,7 @@ async def test_root_runs_share_captured_sandbox_across_directory_views(binary, t
     assert secret.read_text() == "Host-only fixture"
 
 
-@pytest.mark.parametrize("replacement", ["app", "restart", "reinstall"])
+@pytest.mark.parametrize("replacement", ["app", "restart", "reinstall", "cancelled_stop", "late_exit"])
 async def test_idle_sandbox_recovers_after_local_owner_replacement(binary, tmp_path, monkeypatch, replacement):
     from a13n_harness.environment.errors import EnvironmentProviderError
     from a13n_harness_ui.app import open_harness_ui_app
@@ -396,7 +397,42 @@ async def test_idle_sandbox_recovers_after_local_owner_replacement(binary, tmp_p
         await execution.close()
         original = await first._store.envd_sessions.get(thread.thread_id, "local")
         assert original is not None and original.session is not None
-        if replacement != "app":
+        if replacement in {"cancelled_stop", "late_exit"}:
+            manager = first._root_runs._executor._environments._reconstructor.envd
+            device_id = original.session.descriptor.device_id
+            runtime = next(runtime for runtime in manager._runtimes.values() if runtime.device_id == device_id)
+            shutdown_started, finish_shutdown = asyncio.Event(), asyncio.Event()
+            original_shutdown = runtime._shutdown
+
+            async def blocked_shutdown():
+                if replacement == "late_exit":
+                    raise TimeoutError("Injected termination timeout")
+                shutdown_started.set()
+                await finish_shutdown.wait()
+                await original_shutdown()
+
+            with monkeypatch.context() as patch, fail_after(10):
+                patch.setattr(runtime, "_shutdown", blocked_shutdown)
+                stop = asyncio.create_task(manager.stop())
+                try:
+                    if replacement == "late_exit":
+                        with pytest.raises(TimeoutError, match="Injected termination timeout"):
+                            await stop
+                    else:
+                        await shutdown_started.wait()
+                        stop.cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await stop
+                    with pytest.raises(EnvironmentLifecycleError, match="This App is still stopping"):
+                        await manager.retirement_device(device_id)
+                    shutdown = manager._pending_shutdowns[device_id]
+                finally:
+                    finish_shutdown.set()
+                    if replacement == "late_exit":
+                        await original_shutdown()
+                await shutdown
+            await verify_recovery(first, original, composition)
+        elif replacement != "app":
             manager = first._root_runs._executor._environments._reconstructor.envd
             result = await manager.start(
                 "environment-envd", root, restart=replacement == "restart", reinstall=replacement == "reinstall"

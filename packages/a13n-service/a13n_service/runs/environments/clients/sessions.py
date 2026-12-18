@@ -116,9 +116,16 @@ class Transfer:
     direction: TransferDirection
     actions: frozenset[EnvironmentAction]
     caller: ScopeCaller
+    claim_until: float
     attached: bool = False
     finished: bool = False
+    claim_task: asyncio.Task[None] | None = field(default=None, repr=False)
     task: asyncio.Task[None] | None = field(default=None, repr=False)
+
+    def cancel_claim(self) -> None:
+        if self.claim_task is not None:
+            self.claim_task.cancel()
+            self.claim_task = None
 
 
 @dataclass(slots=True)
@@ -557,13 +564,19 @@ class Sessions:
         scope, body, transfer = self._select_transfer(request)
         assert transfer is not None
         await self.authorize(request, transfer.actions)
-        if transfer.attached or scope.transfers.get(body.handle) is not transfer:
+        if (
+            transfer.attached
+            or scope.transfers.get(body.handle) is not transfer
+            or asyncio.get_running_loop().time() >= transfer.claim_until
+            or scope.session.requester.transfer_is_retired(transfer.channel)
+        ):
             raise EnvironmentError(
                 "Transfer already attached or ended",
                 code="environment_conflict",
                 details={"dispatch_stage": "pre_dispatch"},
             )
         transfer.attached = True
+        transfer.cancel_claim()
         attached = streaming.Attached(
             transfer_id=uuid4().hex, seconds=self.runtime.settings.client_environments.transfer_seconds
         )
@@ -585,7 +598,10 @@ class Sessions:
                 streaming.relay(self.runtime, scope, transfer, stream), name="client-binary-transfer"
             )
         except BaseException:
-            await stream.close()
+            try:
+                await stream.close()
+            finally:
+                self.runtime.tasks.start(streaming.release(scope, transfer), name="client-binary-attach-cleanup")
             raise
         return attached.model_dump(mode="json")
 
@@ -623,7 +639,23 @@ class Sessions:
         caller: ScopeCaller,
     ) -> None:
         channel = scope.session.requester.register_transfer(handle, direction=direction, inbound_frames=9)
-        scope.transfers[handle] = Transfer(channel, direction, actions, caller)
+        claim_until = asyncio.get_running_loop().time() + self.runtime.settings.client_environments.request_seconds
+        transfer = Transfer(channel, direction, actions, caller, claim_until)
+        scope.transfers[handle] = transfer
+        transfer.claim_task = self.runtime.tasks.start(
+            self._expire_unclaimed_transfer(scope, transfer), name="client-binary-claim"
+        )
+
+    @staticmethod
+    async def _expire_unclaimed_transfer(scope: Scope, transfer: Transfer) -> None:
+        loop = asyncio.get_running_loop()
+        while (remaining := transfer.claim_until - loop.time()) > 0:
+            await asyncio.sleep(remaining)
+        transfer.claim_task = None
+        if not transfer.attached:
+            # Attach tests the same absolute deadline before claiming. Once it
+            # expires only release may act on the original registration.
+            await streaming.release(scope, transfer)
 
     async def retire(self, identity: str, scope: Scope) -> None:
         async with self._acquisition(scope.request, scope.binding):

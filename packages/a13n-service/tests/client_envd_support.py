@@ -376,6 +376,56 @@ async def check_cancelled_transfer_open(logical, workspace, service, monkeypatch
         assert path.read_bytes() == b"offered file"
 
 
+async def check_lost_transfer_open_reply(logical, workspace, service, monkeypatch):
+    from a13n_envd_client import EIPMethodError
+    from a13n_envd_client.eip.v1 import EIPPath, ErrorType, FileWriteMode
+    from a13n_service.runs.environments.clients.routing import Response, Result, reply_channel
+    from anyio import fail_after
+    from redis.exceptions import RedisError
+
+    (scope,) = service.runtime.client_sessions.scopes.values()
+    assert scope.session.descriptor.limits.max_concurrent_file_transfers == 1
+    path = EIPPath(path=str(workspace / "lost-open.txt"))
+    target = workspace / "lost-open.txt"
+    settings = service.runtime.settings
+    redis = service.runtime.client_routing.redis
+    publish = redis.publish
+    dropped = asyncio.Queue()
+
+    async def lose_open_result(channel, payload):
+        if channel == reply_channel(scope.request.environment_id):
+            response = Response.model_validate_json(payload)
+            if isinstance(response.outcome, Result) and "writer" in response.outcome.value and dropped.empty():
+                handle = response.outcome.value["writer"]
+                transfer = scope.transfers[handle]
+                assert not transfer.attached and transfer.claim_task is not None
+                dropped.put_nowait((handle, transfer.claim_task))
+                raise RedisError("Injected loss of the open reply")
+        return await publish(channel, payload)
+
+    with monkeypatch.context() as changes, fail_after(12):
+        changes.setitem(
+            settings.__dict__,
+            "client_environments",
+            settings.client_environments.model_copy(update={"request_seconds": 5.1}),
+        )
+        changes.setattr(redis, "publish", lose_open_result)
+        with pytest.raises(EIPMethodError) as error:
+            async with logical.open_writer(path, mode=FileWriteMode.CREATE):
+                pytest.fail("Worker must not see the dropped open result")
+        assert error.value.error.data.error_type is ErrorType.UNKNOWN_OUTCOME
+        handle, expiry = dropped.get_nowait()
+        await expiry
+        assert handle not in scope.transfers
+        assert not target.exists()
+
+    async with logical.open_writer(path, mode=FileWriteMode.CREATE) as writer:
+        await writer.write(b"reused the native slot")
+        await writer.commit()
+    assert target.read_bytes() == b"reused the native slot"
+    assert (await logical.readiness()).ready
+
+
 async def check_transfer_cancellation_and_timeout(files, workspace, service, monkeypatch):
     from a13n_harness.environment.models import EnvironmentError
 

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import sys
-from collections.abc import Iterable
+from collections.abc import Coroutine, Iterable
 from contextlib import AsyncExitStack
 from functools import partial
 from inspect import signature
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from a13n_envd_client import EIPDeviceConnection
 from a13n_envd_client.eip.v1 import DisabledSandbox
@@ -81,6 +82,7 @@ class EnvdRuntimeManager:
         self._device_owners = None if runtime_parent is None else OwnershipLocks(runtime_parent / "local-envd-owners")
         self._protected_roots = protected_roots
         self._runtimes: dict[str, LocalEnvdProviderRuntime] = {}
+        self._pending_shutdowns: dict[str, asyncio.Task[None]] = {}
         self._monitored_builtins: set[str] = set()
         self.readiness_revision = 0
         self._lock = Lock()
@@ -222,6 +224,9 @@ class EnvdRuntimeManager:
     async def retirement_device(self, device_id: str) -> EIPDeviceConnection | None:
         """Find this App's exact owner, or establish that its stdio ownership ended."""
         async with self._lock:
+            pending = self._pending_shutdowns.get(device_id)
+            if pending is not None and not pending.done():
+                raise EnvironmentLifecycleError("This App is still stopping the local Envd", code="envd_not_ready")
             for runtime in self._runtimes.values():
                 if runtime.device_id == device_id:
                     device = runtime.running_device()
@@ -238,12 +243,40 @@ class EnvdRuntimeManager:
             await probe.release(device_id)
             return None
 
+    def _track_shutdown(self, device_id: str, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        task = asyncio.create_task(work, name="envd-owner-shutdown")
+        self._pending_shutdowns[device_id] = task
+
+        def finished(completed: asyncio.Task[None]) -> None:
+            if self._pending_shutdowns.get(device_id) is completed:
+                del self._pending_shutdowns[device_id]
+            if not completed.cancelled():
+                # The caller may have been cancelled while this task finished.
+                completed.exception()
+
+        task.add_done_callback(finished)
+        return task
+
     async def _close_runtime(self, runtime: LocalEnvdProviderRuntime) -> None:
+        task = self._pending_shutdowns.get(runtime.device_id)
+        if task is None:
+            task = self._track_shutdown(runtime.device_id, self._shutdown_runtime(runtime))
+        await asyncio.shield(task)
+
+    async def _shutdown_runtime(self, runtime: LocalEnvdProviderRuntime) -> None:
         try:
             await runtime.close()
         finally:
-            if self._device_owners is not None and runtime.shutdown_confirmed:
-                await self._device_owners.release(runtime.device_id)
+            if self._device_owners is not None:
+                if runtime.shutdown_confirmed:
+                    await self._device_owners.release(runtime.device_id)
+                else:
+                    self._track_shutdown(runtime.device_id, self._release_after_exit(runtime))
+
+    async def _release_after_exit(self, runtime: LocalEnvdProviderRuntime) -> None:
+        assert self._device_owners is not None
+        await runtime.wait_for_exit()
+        await self._device_owners.release(runtime.device_id)
 
     async def session_profile(
         self, profile: ResolvedEnvironmentProfile, roots: tuple[Path, ...], *, thread_files_root: Path
@@ -320,11 +353,11 @@ class EnvdRuntimeManager:
                     if (await runtime.acquire_device()).is_closed:
                         async with self._lock:
                             with CancelScope(shield=True):
-                                await self._close_runtime(runtime)
                                 for key, owner in tuple(self._runtimes.items()):
                                     if owner is runtime:
                                         del self._runtimes[key]
                                         self._monitored_builtins.discard(key)
+                                await self._close_runtime(runtime)
                         runtime = await self.runtime(profile=profile)
                     desktop = await probe_local_envd_runtime(
                         runtime, probe_root, computer_use=profile_id == "environment-desktop"
