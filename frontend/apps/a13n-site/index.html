@@ -1,75 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{locale}}">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>a13n | Open-source managed AI agents</title>
-    <meta
-      name="description"
-      content="Build, run, and manage AI agents at scale on your own infrastructure. Open source, with a built-in harness, durable execution, and a management console."
-    />
-    <meta name="theme-color" content="#fbfbfd" />
-    <link rel="canonical" href="https://a13n.dev/" />
-    <link
-      rel="alternate"
-      type="application/rss+xml"
-      title="a13n blog"
-      href="https://a13n.dev/blog/rss.xml"
-    />
-    <!-- the site name search results show, and where the project lives -->
-    <script type="application/ld+json">
-      {
-        "@context": "https://schema.org",
-        "@graph": [
-          {
-            "@type": "WebSite",
-            "name": "a13n",
-            "alternateName": "Agent Foundation",
-            "url": "https://a13n.dev/"
-          },
-          {
-            "@type": "SoftwareSourceCode",
-            "name": "a13n",
-            "alternateName": "Agent Foundation",
-            "url": "https://a13n.dev/",
-            "codeRepository": "https://github.com/converge-ai-labs/agent-foundation",
-            "sameAs": [
-              "https://pypi.org/project/a13n-harness/",
-              "https://pypi.org/project/a13n-service/"
-            ]
-          }
-        ]
-      }
-    </script>
-    <meta name="application-name" content="a13n" />
-    <meta property="og:site_name" content="a13n" />
-    <meta property="og:locale" content="en_US" />
-    <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://a13n.dev/" />
-    <meta property="og:title" content="a13n | Open-source managed AI agents" />
-    <meta
-      property="og:description"
-      content="Build, run, and manage AI agents at scale on your own infrastructure. Open source, with a built-in harness, durable execution, and a management console."
-    />
-    <meta property="og:image" content="https://a13n.dev/social-preview.png" />
-    <meta property="og:image:type" content="image/png" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta
-      property="og:image:alt"
-      content="a13n: Open-source managed AI agents"
-    />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="a13n | Open-source managed AI agents" />
-    <meta
-      name="twitter:description"
-      content="Build, run, and manage AI agents at scale on your own infrastructure. Open source, with a built-in harness, durable execution, and a management console."
-    />
-    <meta name="twitter:image" content="https://a13n.dev/social-preview.png" />
-    <meta
-      name="twitter:image:alt"
-      content="a13n: Open-source managed AI agents"
-    />
+    {{head}}
     <link
       rel="icon"
       type="image/svg+xml"
@@ -94,42 +28,39 @@
   </head>
   <body>
     <header class="nav" id="nav">
-      <a class="brand" href="#top" aria-label="a13n home">
+      <a class="brand" href="#top" aria-label="{{brand}}">
         <span data-mark="20"></span>
         <span class="brand-word">a13n</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
-        <a href="/docs/">Docs</a>
-        <a href="/blog/">Blog</a>
+      <nav class="nav-links" aria-label="{{primary}}">
+        <a href="{{docsPath}}">{{docs}}</a>
+        <a href="{{blogPath}}">{{blog}}</a>
         <a
           href="https://github.com/converge-ai-labs/agent-foundation"
           data-stars
           >GitHub</a
         >
+        {{languageSwitch}}
       </nav>
     </header>
 
     <main>
       <section class="hero" id="top">
-        <h1
+        <h1 class="vh">{{headline}}</h1>
+        <button
           class="name"
           id="name"
-          tabindex="0"
-          role="button"
+          type="button"
           aria-expanded="false"
-          aria-label="a13n, short for agent foundation"
+          aria-label="{{disclosure}}"
         >
-          <span class="vh">a13n</span>
           <span class="glyphs" id="glyphs" aria-hidden="true"></span>
-        </h1>
+        </button>
         <div class="pitch wrap">
-          <p class="slogan">
-            Build, run, and manage AI agents at scale on your own
-            infrastructure.
-          </p>
+          <p class="slogan">{{slogan}}</p>
           <div class="links">
-            <a class="link link-ink" href="/docs/"
-              >Read the docs<span class="arr" aria-hidden="true">→</span></a
+            <a class="link link-ink" href="{{docsPath}}"
+              >{{readDocs}}<span class="arr" aria-hidden="true">→</span></a
             >
             <a
               class="link"
@@ -146,36 +77,33 @@
           <div class="layer build" id="build">
             <div class="wrap">
               <h2 class="statement" data-words>
-                Build an agent in minutes.
-                <span class="dim"
-                  >Instructions, model, skills, connections, and a sandbox. Swap
-                  any part at any time.</span
-                >
+                {{buildTitle}}
+                <span class="dim">{{buildCopy}}</span>
               </h2>
               <dl class="agent" id="agent" data-reveal>
                 <div class="agent-row agent-name">
-                  <dt>Agent</dt>
-                  <dd class="slot" data-field="name"></dd>
+                  <dt>{{fieldAgent}}</dt>
+                  <dd lang="en" class="slot" data-field="name"></dd>
                 </div>
                 <div class="agent-row">
-                  <dt>Instructions</dt>
-                  <dd class="slot" data-field="instructions"></dd>
+                  <dt>{{fieldInstructions}}</dt>
+                  <dd lang="en" class="slot" data-field="instructions"></dd>
                 </div>
                 <div class="agent-row">
-                  <dt>Model</dt>
-                  <dd class="slot" data-field="model"></dd>
+                  <dt>{{fieldModel}}</dt>
+                  <dd lang="en" class="slot" data-field="model"></dd>
                 </div>
                 <div class="agent-row">
-                  <dt>Skills</dt>
-                  <dd class="slot" data-field="skills"></dd>
+                  <dt>{{fieldSkills}}</dt>
+                  <dd lang="en" class="slot" data-field="skills"></dd>
                 </div>
                 <div class="agent-row">
-                  <dt>Connections</dt>
-                  <dd class="slot" data-field="connections"></dd>
+                  <dt>{{fieldConnections}}</dt>
+                  <dd lang="en" class="slot" data-field="connections"></dd>
                 </div>
                 <div class="agent-row">
-                  <dt>Sandbox</dt>
-                  <dd class="slot" data-field="sandbox"></dd>
+                  <dt>{{fieldSandbox}}</dt>
+                  <dd lang="en" class="slot" data-field="sandbox"></dd>
                 </div>
               </dl>
             </div>
@@ -184,11 +112,8 @@
           <div class="layer call" id="call">
             <div class="wrap">
               <h2 class="statement" id="call-title" data-words data-scroll>
-                Call it from anywhere.
-                <span class="dim"
-                  >Deploy Service on your own cloud, then start your agents from
-                  an SDK or plain HTTP.</span
-                >
+                {{callTitle}}
+                <span class="dim">{{callCopy}}</span>
               </h2>
               <figure class="calls" id="calls">
                 <canvas
@@ -198,7 +123,7 @@
                 ></canvas>
                 <div class="caller">
                   <!-- one button per call in CALLS, in the same order -->
-                  <div class="langs" id="langs" aria-label="SDKs and HTTP">
+                  <div class="langs" id="langs" aria-label="{{sdk}}">
                     <button type="button">
                       <img
                         src="https://svgl.app/library/python.svg"
@@ -231,7 +156,7 @@
                       /><span aria-hidden="true">HTTP</span>
                     </button>
                   </div>
-                  <pre class="code" id="code"></pre>
+                  <pre lang="en" class="code" id="code"></pre>
                 </div>
                 <figcaption class="board">
                   <span class="board-head">
@@ -240,18 +165,20 @@
                     ></span>
                     <span class="board-title"><b>a13n</b> Service</span>
                   </span>
-                  <ol class="threads" id="threads" aria-label="Threads"></ol>
+                  <ol
+                    class="threads"
+                    id="threads"
+                    aria-label="{{threads}}"
+                  ></ol>
                 </figcaption>
               </figure>
               <div class="sub deploys-sub">
                 <div class="sub-head">
-                  <h3>Deploy</h3>
+                  <h3>{{deploy}}</h3>
                   <p>
-                    <span class="deploy-say"
-                      >One machine, or a fleet of workers.</span
-                    >
-                    <a class="link" href="/docs/a13n-service/"
-                      >Service docs<span class="arr" aria-hidden="true"
+                    <span class="deploy-say">{{deployCopy}}</span>
+                    <a class="link" href="{{servicePath}}"
+                      >{{deployLink}}<span class="arr" aria-hidden="true"
                         >→</span
                       ></a
                     >
@@ -297,33 +224,26 @@
           <div class="layer run" id="run">
             <div class="wrap">
               <h2 class="statement" id="run-title" data-words data-scroll>
-                Run it at cloud scale.
-                <span class="dim"
-                  >As many sessions as you need, on your own cloud. Each one
-                  checkpoints as it works and outlives any worker.</span
-                >
+                {{runTitle}}
+                <span class="dim">{{runCopy}}</span>
               </h2>
               <figure class="fleet" id="fleet">
                 <div class="fleet-stats" aria-hidden="true">
-                  <div>
-                    <b id="st-running">0</b><span>sessions running</span>
-                  </div>
-                  <div><b id="st-workers">0</b><span>workers online</span></div>
-                  <div>
-                    <b id="st-done">0</b><span>sessions completed</span>
-                  </div>
-                  <div><b>0</b><span>sessions lost</span></div>
+                  <div><b id="st-running">0</b><span>{{running}}</span></div>
+                  <div><b id="st-workers">0</b><span>{{online}}</span></div>
+                  <div><b id="st-done">0</b><span>{{completed}}</span></div>
+                  <div><b>0</b><span>{{lost}}</span></div>
                 </div>
                 <canvas
                   id="fleet-canvas"
                   role="img"
-                  aria-label="A wall of agent sessions across many workers. When a worker goes offline, its sessions move to other workers and continue."
+                  aria-label="{{fleetAlt}}"
                 ></canvas>
                 <figcaption class="fleet-foot">
                   <span class="fleet-key">
-                    <span><i class="key-run"></i>Running</span>
-                    <span><i class="key-wait"></i>Waiting for input</span>
-                    <span><i class="key-move"></i>Moved to another worker</span>
+                    <span><i class="key-run"></i>{{fleetRunning}}</span>
+                    <span><i class="key-wait"></i>{{fleetWaiting}}</span>
+                    <span><i class="key-move"></i>{{fleetMoved}}</span>
                   </span>
                   <span
                     class="fleet-say"
@@ -344,11 +264,8 @@
       <section class="sec" id="providers">
         <div class="wrap">
           <h2 class="statement" data-words>
-            Bring your own stack.
-            <span class="dim"
-              >Pick the model, sandbox, web data, and connections for each
-              agent, with your own keys.</span
-            >
+            {{stackTitle}}
+            <span class="dim">{{stackCopy}}</span>
           </h2>
           <div class="stack" id="stack"></div>
         </div>
@@ -358,19 +275,13 @@
       <section class="sec end" id="end">
         <div class="pitch wrap" data-reveal>
           <p class="slogan" aria-hidden="true">
-            <span
-              >Build, run, and manage AI agents at scale on your own
-              infrastructure.</span
-            >
-            <span class="dim">Start with the docs, or read the source.</span>
+            <span>{{slogan}}</span>
+            <span class="dim">{{close}}</span>
           </p>
-          <h2 class="vh">
-            Build, run, and manage AI agents at scale on your own
-            infrastructure. Start with the docs, or read the source.
-          </h2>
+          <h2 class="vh">{{slogan}} {{close}}</h2>
           <div class="links">
-            <a class="link link-ink" href="/docs/"
-              >Read the docs<span class="arr" aria-hidden="true">→</span></a
+            <a class="link link-ink" href="{{docsPath}}"
+              >{{readDocs}}<span class="arr" aria-hidden="true">→</span></a
             >
             <a
               class="link"
@@ -383,11 +294,12 @@
     </main>
 
     <footer class="foot">
+      {{resources}}
       <div class="wrap foot-row">
         <img src="/src/assets/converge-ai-lockup.svg" alt="Converge AI" />
-        <nav aria-label="Footer">
-          <a href="/docs/">Docs</a>
-          <a href="/blog/">Blog</a>
+        <nav aria-label="{{footer}}">
+          <a href="{{docsPath}}">{{docs}}</a>
+          <a href="{{blogPath}}">{{blog}}</a>
           <a href="https://github.com/converge-ai-labs/agent-foundation"
             >GitHub</a
           >

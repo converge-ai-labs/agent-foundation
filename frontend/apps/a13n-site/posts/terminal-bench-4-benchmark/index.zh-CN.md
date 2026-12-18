@@ -1,6 +1,6 @@
 ---
-title: a13n Harness 的 Terminal-Bench 4.0 评测
-description: 用 GPT-6.1 Sol 完成 62 项任务的评测，比较实测通过率，以及按已公布的 Codex 缓存命中率估算的推理成本。
+title: Terminal-Bench 4.0 上的 a13n Harness 基准评测
+description: a13n Harness 搭载 GPT-6.1 Sol 运行了 62 项 Terminal-Bench 4.0 任务。本文比较实测通过率，以及在相同缓存假设下估算的推理成本。
 date: '2026-11-03'
 authors: [a13n team]
 report:
@@ -12,7 +12,7 @@ report:
     avatar: https://avatars.githubusercontent.com/u/43375501?u=fc30be3ffc549b9c2ceb82590c9e2782eeaeaeef&v=4&s=80
 ---
 
-我们用 a13n Harness 和推理强度设为最高的 GPT-6.1 Sol，运行了 Terminal-Bench 4.0 的 62 项任务。a13n **通过 36 项（58.06%）**；从 Codex 0.159.0 公布的结果中筛出同一组任务重新计算，**通过率为 58.77%**。两者的实测差距约为 **0.7 个百分点**。
+我们用 [a13n Harness](/docs/zh-CN/a13n-harness/) 和推理强度设为最高的 GPT-6.1 Sol，运行了 Terminal-Bench 4.0 的 62 项任务。a13n **通过 36 项（58.06%）**；从 Codex 0.159.0 公布的结果中筛出同一组任务重新计算，**通过率为 58.77%**。两者的实测差距约为 **0.7 个百分点**。
 
 在官方用量记录完整的 61 项任务中，a13n 的推理成本估算为 **$98.73**，Codex 每轮为 **$97.70**。**a13n 的金额以 Codex 逐任务缓存命中率为假设**，用于在统一缓存假设下比较用量。a13n 的实际缓存表现和账单金额需要另行测量。[评测报告](https://github.com/converge-ai-labs/agent-foundation/discussions/1015)
 

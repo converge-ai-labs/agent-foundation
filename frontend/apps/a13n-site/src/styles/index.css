@@ -11,3 +11,14 @@
 @import "./stack.css";
 @import "./end.css";
 @import "./foot.css";
+
+:is(:lang(zh-CN), :lang(ja), :lang(ko)) :is(.statement, .slogan) {
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  line-break: strict;
+}
+
+:lang(ko) :is(.statement, .slogan) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}

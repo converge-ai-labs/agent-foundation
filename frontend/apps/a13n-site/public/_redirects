@@ -39,8 +39,7 @@
 # Paths are case-sensitive, so the lowercase spelling of the Chinese locale goes to the same page.
 /docs/zh-cn /docs/zh-CN/ 301
 /docs/zh-cn/* /docs/zh-CN/:splat 301
-/blog/zh-cn /blog/zh-CN/ 301
-/blog/zh-cn/* /blog/zh-CN/:splat 301
+# @locale-redirects
 
 # Service API operations renamed since publication keep their old reference URLs.
 # Each pair is the same HTTP method and path in the OpenAPI document.
@@ -242,7 +241,6 @@
 /a13n-service /docs/a13n-service/ 301
 /a13n-stream-protocol /docs/a13n-stream-protocol/ 301
 /environments /docs/environments/ 301
-/zh-CN /docs/zh-CN/ 301
 /a13n-envd/* /docs/a13n-envd/:splat 301
 /a13n-harness/* /docs/a13n-harness/:splat 301
 /a13n-harness-ui/* /docs/a13n-harness-ui/:splat 301
@@ -251,4 +249,5 @@
 /a13n-stream-protocol/* /docs/a13n-stream-protocol/:splat 301
 /environments/* /docs/environments/:splat 301
 /overview/* /docs/overview/:splat 301
-/zh-CN/* /docs/zh-CN/:splat 301
+/zh-CN/:section /docs/zh-CN/:section 301
+/zh-CN/:section/* /docs/zh-CN/:section/:splat 301

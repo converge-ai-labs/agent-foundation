@@ -35,3 +35,60 @@
     align-items: flex-start;
   }
 }
+
+.resources {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: clamp(28px, 6vw, 88px);
+  padding-block: clamp(44px, 7vw, 88px);
+}
+.resources h2 {
+  font: 500 clamp(24px, 4vw, 44px)/1.1 var(--display);
+  letter-spacing: -0.035em;
+  margin: 0;
+}
+.resource-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: clamp(18px, 4vw, 54px);
+}
+.resources h3 {
+  margin: 0 0 13px;
+  color: var(--muted);
+  font: 550 13px/1.4 var(--text);
+}
+.resources ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.resources li + li {
+  border-top: 1px solid var(--rule);
+}
+.resources a {
+  display: block;
+  padding-block: 9px;
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.resources a:hover {
+  text-decoration: underline;
+}
+.resource-language {
+  margin-inline-start: 3px;
+  color: var(--muted);
+  font: 400 11px var(--mono);
+}
+@media (max-width: 730px) {
+  .resources {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 390px) {
+  .resource-grid {
+    grid-template-columns: 1fr;
+  }
+}

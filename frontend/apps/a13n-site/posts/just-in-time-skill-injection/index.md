@@ -1,6 +1,6 @@
 ---
-title: Just-in-time skill injection
-description: a13n keeps large skill catalogs out of the prompt and delivers the matching runbook before a tool call executes. At 1,000 skills, inline delivery cut total tokens by 88–90% in our workflow tests.
+title: Agent Skills and just-in-time skill injection
+description: a13n loads Agent Skills on demand and delivers the matching runbook before a tool call executes. At 1,000 skills, inline delivery cut total tokens by 88–90% in our workflow tests.
 date: '2026-12-11'
 authors:
   - name: Zhongsheng Ji

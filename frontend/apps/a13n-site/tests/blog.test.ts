@@ -3,8 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { render } from "../blog/markdown";
+import { blogPath, postPath, rssPath } from "../blog/identity";
+import { rssFeed } from "../blog/rss";
+import { locales, localeInfo } from "../src/locales";
 import { indexPage, postPage } from "../blog/pages";
-import { loadPosts } from "../blog/posts";
+import { blogIndexLocales, loadPosts } from "../blog/posts";
 
 const FRONT = {
   title: "Sessions that outlive their workers",
@@ -386,7 +389,7 @@ test("load a translation beside its English edition, with shared artwork and sec
     title: "运行进程",
     locale: "zh-CN",
     minutes: 2,
-    hasTranslation: true,
+    availableLocales: ["en", "zh-CN"],
   });
   expect(chinese.files).toEqual(english.files);
   expect(chinese.files).not.toContain("index.zh-CN.md");
@@ -409,4 +412,52 @@ test("load a translation beside its English edition, with shared artwork and sec
   expect(onlyEnglish).not.toContain("hreflang");
   expect(onlyEnglish).not.toContain('property="og:locale:alternate"');
   expect(indexPage(posts["zh-CN"], "zh-CN")).not.toContain("untranslated");
+});
+
+test("a first translation activates its edition without advertising empty blog routes", async () => {
+  const translation = [
+    "---\ntitle: Localized article\ndescription: Localized description\ndate: '2026-12-01'\nauthors: [team]\n---\n",
+    "## Localized heading\n",
+  ].join("\n");
+  const dir = await blogDir({
+    active: {
+      body: "## English heading",
+      files: { "index.ja.md": translation, "index.pt-BR.md": translation },
+    },
+    other: {},
+  });
+  const posts = await loadPosts(dir);
+  const active = blogIndexLocales(posts);
+  expect(active).toEqual(["en", "ja", "pt-BR"]);
+  for (const locale of locales) {
+    if (!active.includes(locale)) {
+      expect(posts[locale]).toEqual([]);
+      continue;
+    }
+    const localized = posts[locale].find(({ slug }) => slug === "active")!;
+    expect(localized.availableLocales).toEqual(active);
+    expect(localized.headings[0].id).toBe("english-heading");
+    const index = indexPage(posts[locale], locale, active);
+    const article = postPage(localized, posts[locale]);
+    const feed = rssFeed(posts[locale], locale);
+    for (const edition of active) {
+      const lang = localeInfo[edition].hreflang;
+      expect(index).toContain(
+        `hreflang="${lang}" href="https://a13n.dev${blogPath(edition)}"`,
+      );
+      expect(article).toContain(
+        `hreflang="${lang}" href="https://a13n.dev${postPath({ slug: "active", locale: edition })}"`,
+      );
+    }
+    expect(index.match(/<link rel="alternate" hreflang=/g)).toHaveLength(
+      active.length + 1,
+    );
+    expect(article.match(/<link rel="alternate" hreflang=/g)).toHaveLength(
+      active.length + 1,
+    );
+    expect(feed).toContain(`href="https://a13n.dev${rssPath(locale)}"`);
+    expect(feed).toContain(
+      `<link>https://a13n.dev${postPath(localized)}</link>`,
+    );
+  }
 });

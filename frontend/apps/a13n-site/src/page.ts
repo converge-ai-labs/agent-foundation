@@ -1,6 +1,7 @@
 import { brandIcon } from "./brands";
 import { STACK } from "./content";
 import { $, $$, cssVar, fontsReady } from "./dom";
+import { landingUi } from "./landing-ui";
 import { Build } from "./scene/build";
 import { Call } from "./scene/call";
 import { Run } from "./scene/run";
@@ -10,9 +11,10 @@ const COPIED_FOR = 1600; // ms
 
 /** The providers, a row of brand icons per kind; names show on hover. */
 function renderStack() {
+  const { copy } = landingUi();
   $("#stack").innerHTML = STACK.map(
-    ({ title, brands, more }) =>
-      `<div class="row" data-in><h3>${title}</h3><ul class="logos">` +
+    ({ brands, more }, index) =>
+      `<div class="row" data-in><h3>${copy.stack[index]}</h3><ul class="logos">` +
       brands
         .map(
           (name, i) =>
@@ -20,7 +22,7 @@ function renderStack() {
         )
         .join("") +
       (more
-        ? `<li class="more" style="--i:${brands.length}">${more}</li>`
+        ? `<li class="more" style="--i:${brands.length}">${copy.stack[4]}</li>`
         : "") +
       `</ul></div>`,
   ).join("");
@@ -34,20 +36,46 @@ function mountBrandIcons() {
 
 /** Statements rise word by word; their gray continuation keeps its color. */
 function splitWords() {
+  const { locale } = landingUi();
+  // Chinese and Japanese text does not use spaces between words. Keep adjacent
+  // punctuation with its word so an animation span cannot orphan it on a line.
+  const segmenter =
+    locale === "zh-CN" || locale === "ja"
+      ? new Intl.Segmenter(locale, { granularity: "word" })
+      : undefined;
   for (const el of $$("[data-words]")) {
+    if (segmenter)
+      el.setAttribute(
+        "aria-label",
+        el.textContent!.trim().replace(/\s+/g, " "),
+      );
     let i = 0;
-    const wrap = (text: string, dim: boolean) =>
-      text
-        .split(/(\s+)/)
-        .map((w) =>
-          w.trim()
-            ? `<span class="w${dim ? " dim" : ""}" style="--i:${i++}">${w}</span>`
-            : w,
-        )
-        .join("");
-    el.innerHTML = [...el.childNodes]
-      .map((n) => wrap(n.textContent ?? "", n.nodeType !== Node.TEXT_NODE))
-      .join("");
+    for (const node of [...el.childNodes]) {
+      const text = node.textContent ?? "";
+      const segments = segmenter
+        ? [...segmenter.segment(text)].reduce<string[]>((parts, part) => {
+            if (
+              parts.length &&
+              /^(?:\p{Pe}|[、。！？：；])/u.test(part.segment)
+            )
+              parts[parts.length - 1] += part.segment;
+            else parts.push(part.segment);
+            return parts;
+          }, [])
+        : text.split(/(\s+)/);
+      const fragment = document.createDocumentFragment();
+      for (const word of segments) {
+        if (!word.trim()) fragment.append(word);
+        else {
+          const span = document.createElement("span");
+          span.className = node.nodeType === Node.TEXT_NODE ? "w" : "w dim";
+          span.style.setProperty("--i", String(i++));
+          span.textContent = word;
+          fragment.append(span);
+        }
+      }
+      node.replaceWith(fragment);
+    }
   }
 }
 
@@ -77,21 +105,22 @@ function observeReveals() {
 }
 
 function bindCopyButtons() {
+  const { copy } = landingUi();
   for (const button of $$<HTMLButtonElement>(".copy")) {
     const say = $(".copy-say", button);
     let timer = 0;
-    say.textContent = "Copy";
+    say.textContent = copy.copy;
     button.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(button.dataset.copy ?? "");
       } catch {
         return;
       }
-      say.textContent = "Copied";
+      say.textContent = copy.copied;
       button.classList.add("done");
       clearTimeout(timer);
       timer = window.setTimeout(() => {
-        say.textContent = "Copy";
+        say.textContent = copy.copy;
         button.classList.remove("done");
       }, COPIED_FOR);
     });

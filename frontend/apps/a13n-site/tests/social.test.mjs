@@ -1,16 +1,24 @@
 import { readFile } from "node:fs/promises";
 import { crc32, inflateSync } from "node:zlib";
 import { JSDOM } from "jsdom";
-import { expect, test } from "vitest";
+import { beforeAll, expect, test } from "vitest";
+import { blogPath, ORIGIN, rssPath } from "../blog/identity.ts";
 import { blogOg, homeOg, postOg, wrapCjk } from "../blog/og.ts";
 import { indexPage, postPage } from "../blog/pages.ts";
-import { loadPosts } from "../blog/posts.ts";
+import { blogIndexLocales, loadPosts } from "../blog/posts.ts";
+import { landingPage } from "../landing/page.ts";
+import { homePath, localeInfo, locales } from "../src/locales.ts";
 import { rssFeed } from "../blog/rss.ts";
+
+let published;
+beforeAll(async () => {
+  published = await loadPosts();
+}, 30_000);
 
 const post = {
   slug: "an-article",
   locale: "en",
-  hasTranslation: false,
+  availableLocales: ["en"],
   title: 'A post with <angles>, "quotes" & an apostrophe\'',
   description: 'Why "a < b" & escaped text matter.',
   date: "2026-12-11",
@@ -174,20 +182,69 @@ test("blog index cards point to the index PNG and list posts and breadcrumbs in 
   ]);
 });
 
-test("landing page advertises the feed and the shared project card", async () => {
-  const html = await readFile(
+test("each landing page has localized metadata and reciprocal routes that work without scripts", async () => {
+  const template = await readFile(
     new URL("../index.html", import.meta.url),
     "utf8",
   );
-  const { meta, feed } = metadata(html);
-  expect(feed?.href).toBe("https://a13n.dev/blog/rss.xml");
-  expect(meta("og:locale")).toEqual(["en_US"]);
-  expect(meta("twitter:title", "name")).toEqual(meta("og:title"));
-  expect(meta("twitter:description", "name")).toEqual(meta("og:description"));
-  expect(meta("twitter:image:alt", "name")).toEqual([
-    "a13n: Open-source managed AI agents",
-  ]);
-  expect(meta("og:image:alt")).toEqual(meta("twitter:image:alt", "name"));
+  const urls = new Set(
+    locales.map((locale) => `https://a13n.dev${homePath(locale)}`),
+  );
+  const titles = new Set();
+  for (const locale of locales) {
+    const { meta, feed, document } = metadata(
+      landingPage(template, locale, published),
+    );
+    expect(document.documentElement.lang).toBe(locale);
+    expect(document.querySelector('link[rel="canonical"]').href).toBe(
+      `https://a13n.dev${homePath(locale)}`,
+    );
+    expect(document.querySelector("h1").textContent).toBe(document.title);
+    expect(document.querySelector("h1").hasAttribute("role")).toBe(false);
+    titles.add(document.title);
+    expect(feed.href).toBe(
+      `${ORIGIN}${rssPath(published[locale].length ? locale : "en")}`,
+    );
+    expect(meta("og:locale")).toEqual([localeInfo[locale].og]);
+    expect(meta("og:locale:alternate")).toEqual(
+      locales
+        .filter((other) => other !== locale)
+        .map((other) => localeInfo[other].og),
+    );
+    expect(meta("twitter:title", "name")).toEqual(meta("og:title"));
+    expect(meta("twitter:description", "name")).toEqual(meta("og:description"));
+    expect(meta("twitter:image:alt", "name")).toEqual(meta("og:image:alt"));
+    const alternates = [...document.querySelectorAll("head link[hreflang]")];
+    expect(new Set(alternates.map((link) => link.href))).toEqual(urls);
+    expect(alternates.find((link) => link.hreflang === "x-default").href).toBe(
+      "https://a13n.dev/",
+    );
+    expect(alternates.map((link) => link.hreflang)).toEqual([
+      ...locales.map((locale) => localeInfo[locale].hreflang),
+      "x-default",
+    ]);
+    expect(
+      [...document.querySelectorAll(".locale-switch a")].map((link) =>
+        link.getAttribute("href"),
+      ),
+    ).toEqual(locales.filter((other) => other !== locale).map(homePath));
+    expect(
+      document.querySelector('.locale-switch [aria-current="page"]').lang,
+    ).toBe(locale);
+    const data = JSON.parse(
+      document.querySelector('script[type="application/ld+json"]').textContent,
+    )["@graph"];
+    expect(
+      data.map((item) => [item["@type"], item.inLanguage, item.url]),
+    ).toEqual(
+      ["WebSite", "SoftwareSourceCode"].map((type) => [
+        type,
+        locale,
+        `https://a13n.dev${homePath(locale)}`,
+      ]),
+    );
+  }
+  expect(titles.size).toBe(locales.length);
 });
 
 test("RSS is well-formed XML with a self-link, escaped fields, and newest-first posts", () => {
@@ -250,7 +307,7 @@ function expectPng(bytes) {
 }
 
 test("blog index, regular and benchmark cover cards, and a long no-cover title rasterize to distinct 1200×630 PNGs", async () => {
-  const { en: posts } = await loadPosts();
+  const { en: posts } = published;
   const regular = posts.find(
     (post) => post.slug === "starting-inference-before-the-sandbox-wakes",
   );
@@ -277,7 +334,7 @@ test("blog index, regular and benchmark cover cards, and a long no-cover title r
   expect(
     Buffer.from(await postOg(regular)).equals(Buffer.from(images[1])),
   ).toBe(true);
-});
+}, 30_000);
 
 test("the checked-in project card is the current renderer output", async () => {
   const image = await homeOg();
@@ -289,14 +346,27 @@ test("the checked-in project card is the current renderer output", async () => {
 });
 
 test("Chinese index and posts publish reciprocal alternates, locale-specific metadata and links", async () => {
-  const posts = await loadPosts();
+  const posts = published;
+  const active = blogIndexLocales(posts);
   const slug = "frontierharness-eval-kimi-k3";
   const chinese = posts["zh-CN"].find((post) => post.slug === slug);
   const english = posts.en.find((post) => post.slug === slug);
-  for (const [page, locale, suffix, kind] of [
-    [indexPage(posts["zh-CN"], "zh-CN"), "zh-CN", "", "Blog"],
-    [postPage(chinese, posts["zh-CN"]), "zh-CN", `${slug}/`, "BlogPosting"],
-    [postPage(english, posts.en), "en", `${slug}/`, "BlogPosting"],
+  for (const [page, locale, suffix, kind, editions] of [
+    [indexPage(posts["zh-CN"], "zh-CN", active), "zh-CN", "", "Blog", active],
+    [
+      postPage(chinese, posts["zh-CN"]),
+      "zh-CN",
+      `${slug}/`,
+      "BlogPosting",
+      chinese.availableLocales,
+    ],
+    [
+      postPage(english, posts.en),
+      "en",
+      `${slug}/`,
+      "BlogPosting",
+      english.availableLocales,
+    ],
   ]) {
     const zh = locale === "zh-CN";
     const base = `https://a13n.dev/blog/${zh ? "zh-CN/" : ""}`;
@@ -312,12 +382,20 @@ test("Chinese index and posts publish reciprocal alternates, locale-specific met
         ),
       ),
     ).toEqual({
-      en: `https://a13n.dev/blog/${suffix}`,
-      "zh-Hans": `https://a13n.dev/blog/zh-CN/${suffix}`,
+      ...Object.fromEntries(
+        editions.map((edition) => [
+          localeInfo[edition].hreflang,
+          `${ORIGIN}${blogPath(edition)}${suffix}`,
+        ]),
+      ),
       "x-default": `https://a13n.dev/blog/${suffix}`,
     });
     expect(meta("og:locale")).toEqual([zh ? "zh_CN" : "en_US"]);
-    expect(meta("og:locale:alternate")).toEqual([zh ? "en_US" : "zh_CN"]);
+    expect(meta("og:locale:alternate")).toEqual(
+      editions
+        .filter((other) => other !== locale)
+        .map((other) => localeInfo[other].og),
+    );
     expect(meta("og:image")).toEqual([`${base}${suffix}og.png`]);
     expect(feed.href).toBe(`${base}rss.xml`);
     const [data, crumbs] = JSON.parse(
@@ -347,7 +425,9 @@ test("Chinese index and posts publish reciprocal alternates, locale-specific met
       expect(links).toContain(zh ? "/blog/zh-CN/" : "/blog/");
     }
     if (zh && kind === "BlogPosting") {
-      expect(document.querySelector("summary").textContent).toBe("本页内容");
+      expect(document.querySelector(".toc-mobile summary").textContent).toBe(
+        "本页内容",
+      );
       expect(document.querySelector(".strip").textContent).toContain(
         `${chinese.minutes} 分钟阅读`,
       );
@@ -359,7 +439,7 @@ test("Chinese index and posts publish reciprocal alternates, locale-specific met
 });
 
 test("Chinese RSS publishes Chinese items, links and language", async () => {
-  const posts = (await loadPosts())["zh-CN"];
+  const posts = published["zh-CN"];
   const xml = rssFeed(posts, "zh-CN");
   const { document } = new JSDOM(xml, { contentType: "application/xml" })
     .window;
@@ -415,7 +495,7 @@ test.each([
 );
 
 test("Chinese index and mixed-language article have distinct 1200×630 social cards", async () => {
-  const posts = (await loadPosts())["zh-CN"];
+  const posts = published["zh-CN"];
   const post = posts.find((post) => post.slug === "terminal-bench-4-benchmark");
   expect(post.title).toMatch(/Terminal-Bench 4\.0.*\p{Script=Han}/u);
   const [index, article] = await Promise.all([blogOg("zh-CN"), postOg(post)]);
@@ -423,3 +503,36 @@ test("Chinese index and mixed-language article have distinct 1200×630 social ca
   expectPng(article);
   expect(Buffer.from(index).equals(Buffer.from(article))).toBe(false);
 }, 15_000);
+
+test.each([
+  ["en", "Build and run self-hosted agents", "A different English headline"],
+  ["zh-CN", "自托管智能执行工具", "持续运行执行环境"],
+  ["ja", "ひらがな、カタカナと漢字", "サンドボックスの実行環境"],
+  ["ko", "샌드박스와 실행 환경", "셀프 호스팅으로 운영합니다"],
+  ["es", "Cómo ejecutar agentes de IA", "Ejecución y configuración"],
+  [
+    "pt-BR",
+    "Execução e observação de agentes",
+    "Implantação em máquinas próprias",
+  ],
+  [
+    "de",
+    "Ausführung für selbst gehostete KI-Agenten",
+    "Großzügige Größe für Überschriften",
+  ],
+  [
+    "fr",
+    "Exécuter des agents sur son infrastructure",
+    "Cœur d’exécution auto-hébergé",
+  ],
+])(
+  "rasterizes distinct %s headlines with the same card metadata",
+  async (locale, first, second) => {
+    const images = await Promise.all(
+      [first, second].map((title) => postOg({ ...post, locale, title })),
+    );
+    for (const image of images) expectPng(image);
+    expect(Buffer.from(images[0]).equals(Buffer.from(images[1]))).toBe(false);
+  },
+  15_000,
+);

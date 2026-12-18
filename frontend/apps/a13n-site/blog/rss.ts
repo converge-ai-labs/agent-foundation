@@ -18,7 +18,7 @@ export function rssFeed(posts: Post[], locale: Locale = "en") {
     <title>${esc(m.name)}</title>
     <link>${ORIGIN}${blogPath(locale)}</link>
     <description>${esc(m.description)}</description>
-    <language>${m.rssLanguage}</language>
+    <language>${locale === "en" ? "en-US" : locale}</language>
     <atom:link href="${ORIGIN}${rssPath(locale)}" rel="self" type="application/rss+xml" />${posts
       .map((post) => {
         const url = esc(`${ORIGIN}${postPath(post)}`);

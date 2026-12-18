@@ -10,9 +10,11 @@ authors:
 
 A sandbox belongs on the critical path of the operations that need it. Compute-heavy jobs with I/O-sensitive workspaces can use sandbox-local NVMe to avoid the network latency of an NFS mount. That choice ties workspace access to sandbox readiness: preloading startup context through the live filesystem puts the whole wake on the first model request’s critical path, from 0.5 s to 5 s in the illustrative scenarios below.
 
-a13n Service can start inference from the last authorized workspace observations while sandbox preparation runs in parallel. The first tool that needs the sandbox waits only for the remaining preparation. When a Run can finish with text alone, on-demand mode can leave the sandbox stopped.
+[a13n Service](/docs/a13n-service/) can start inference from the last authorized workspace observations while sandbox preparation runs in parallel. The first tool that needs the sandbox waits only for the remaining preparation. When a Run can finish with text alone, on-demand mode can leave the sandbox stopped.
 
 ## Prepare the sandbox when the Run needs it
+
+The [execution environments guide](/docs/environments/) covers environment preparation and reuse. For the command path that follows preparation, see [how an execution environment runs a command](/blog/how-an-execution-environment-runs-a-command/).
 
 Service freezes the Environment mounts for the Run and validates those selections before constructing Harness sources. The effective `lazy_environment` setting determines when Service prepares the instances. Harness opens an execution through its source when it needs live access.
 

@@ -1,31 +1,49 @@
+import { matchingLocale } from "./locales.ts";
+
 const preferenceKey = "a13n:blog-locale";
 
 export function mountBlogLocale(browser: Window) {
   const switcher =
-    browser.document.querySelector<HTMLAnchorElement>("[data-blog-locale]");
+    browser.document.querySelector<HTMLDetailsElement>(".locale-switch");
   if (!switcher) return;
-  const alternate = switcher.getAttribute("href")!;
+  const links = Array.from(
+    switcher.querySelectorAll<HTMLAnchorElement>("[data-blog-locale]"),
+  );
   const { location, navigator } = browser;
-  const destination = () => alternate + location.search + location.hash;
-  const keepPosition = () => (switcher.href = destination());
-  keepPosition();
-  browser.addEventListener("hashchange", keepPosition);
-  switcher.addEventListener("click", () => {
-    keepPosition();
-    try {
-      browser.localStorage.setItem(preferenceKey, switcher.dataset.blogLocale!);
-    } catch {
-      // Storage can be disabled; the link still navigates normally.
-    }
-  });
 
-  if (switcher.dataset.blogLocale !== "zh-CN" || navigator.webdriver) return;
-  const preferred = navigator.languages?.[0] || navigator.language;
-  if (!/^zh\b/i.test(preferred)) return;
-  try {
-    if (browser.localStorage.getItem(preferenceKey) !== null) return;
-  } catch {
-    return;
+  for (const link of links) {
+    const alternate = link.getAttribute("href")!;
+    const keepPosition = () =>
+      (link.href = alternate + location.search + location.hash);
+    keepPosition();
+    browser.addEventListener("hashchange", keepPosition);
+    link.addEventListener("click", () => {
+      keepPosition();
+      try {
+        browser.localStorage.setItem(preferenceKey, link.dataset.blogLocale!);
+      } catch {
+        // Storage can be disabled; the link still navigates normally.
+      }
+    });
   }
-  location.replace(destination());
+
+  if (browser.document.documentElement.lang !== "en" || navigator.webdriver)
+    return;
+  const preferred = navigator.languages?.[0] || navigator.language;
+  const edition =
+    matchingLocale(preferred) ??
+    matchingLocale(preferred.split("-")[0]) ??
+    (/^zh\b/i.test(preferred)
+      ? "zh-CN"
+      : /^pt\b/i.test(preferred)
+        ? "pt-BR"
+        : undefined);
+  const link = links.find((link) => link.dataset.blogLocale === edition);
+  if (!link) return;
+  try {
+    if (browser.localStorage.getItem(preferenceKey) === null)
+      location.replace(link.href);
+  } catch {
+    // With storage disabled, leave the current edition open.
+  }
 }

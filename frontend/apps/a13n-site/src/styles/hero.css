@@ -15,8 +15,7 @@
   position: relative;
   flex: none;
   margin: 0;
-  outline: none;
-  cursor: default;
+  cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
 .glyphs {

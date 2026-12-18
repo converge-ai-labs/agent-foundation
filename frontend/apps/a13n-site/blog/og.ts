@@ -1,6 +1,8 @@
+import { landingCopy } from "../landing/copy.ts";
 import { readFile } from "node:fs/promises";
 import { initWasm, Resvg, type ResvgRenderOptions } from "@resvg/resvg-wasm";
 import {
+  blogPath,
   day,
   esc,
   messages,
@@ -21,21 +23,31 @@ const RULE = "#dddee6";
 const DISPLAY = "Space Grotesk Light";
 const MONO = "JetBrains Mono";
 const TEXT = "Inter";
-const CJK = "Noto Sans SC Thin";
-const EAST_ASIAN = /[\p{Script=Han}\u3000-\u303f\uff01-\uff60]/u;
+const cjkFonts = {
+  "zh-CN": {
+    family: "Noto Sans SC Thin",
+    css: "@fontsource/noto-sans-sc/500.css",
+  },
+  ja: { family: "Noto Sans JP Thin", css: "@fontsource/noto-sans-jp/500.css" },
+  ko: { family: "Noto Sans KR Thin", css: "@fontsource/noto-sans-kr/500.css" },
+};
+const LATIN_EXT = "@fontsource/inter/400.css";
+const KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const HANGUL = /\p{Script=Hangul}/u;
+const EAST_ASIAN =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff01-\uff60]/u;
 const OPEN = /[([{（［｛〈《「『【〔〖〘〚‘“]$/u;
 const CLOSE = /^[)\]}）］｝〉》」』】〕〗〙〛’”、。；：！？％，…,.!?;:%]/u;
 // Headline particles and short connectives read better with the preceding text.
 const ATTACHED_HAN = /^[的前后中内里上下时与和]/u;
 
-// Fontsource splits Noto Sans SC into unicode-range WOFF2 subsets. Load only
-// subsets used by the card text, and keep them out of the client bundle.
-const CJK_CSS = "@fontsource/noto-sans-sc/500.css";
-let subsets: ReturnType<typeof loadSubsets> | undefined;
+// Load only Fontsource subsets that intersect the card text. These files are
+// read by the build, never imported into the browser.
+const subsets = new Map<string, ReturnType<typeof loadSubsets>>();
 const subsetBuffers = new Map<string, Promise<Buffer>>();
 
-async function loadSubsets() {
-  const url = import.meta.resolve(CJK_CSS);
+async function loadSubsets(specifier: string) {
+  const url = import.meta.resolve(specifier);
   const css = await readFile(new URL(url), "utf8");
   return [
     ...css.matchAll(
@@ -53,16 +65,20 @@ async function loadSubsets() {
   }));
 }
 
-async function cjkBuffers(value: string) {
-  const codes = new Set(
-    [...value]
-      .filter((ch) => EAST_ASIAN.test(ch))
-      .map((ch) => ch.codePointAt(0)!),
-  );
-  const files = (await (subsets ??= loadSubsets())).filter(({ ranges }) =>
-    ranges.some(([start, end = start]) =>
-      [...codes].some((code) => start <= code && code <= end),
-    ),
+async function matchingBuffers(
+  specifier: string,
+  value: string,
+  latinExt = false,
+) {
+  const codes = [...new Set([...value].map((ch) => ch.codePointAt(0)!))];
+  let pending = subsets.get(specifier);
+  if (!pending) subsets.set(specifier, (pending = loadSubsets(specifier)));
+  const files = (await pending).filter(
+    ({ url, ranges }) =>
+      (!latinExt || url.includes("/inter-latin-ext-")) &&
+      ranges.some(([start, end = start]) =>
+        codes.some((code) => start <= code && code <= end),
+      ),
   );
   return Promise.all(
     files.map(({ url }) => {
@@ -146,18 +162,26 @@ function measure(font: ResvgRenderOptions["font"], style: TextStyle) {
   };
 }
 
-const wordsZh = new Intl.Segmenter("zh-CN", { granularity: "word" });
+const segmenters = Object.fromEntries(
+  ["zh-CN", "ja", "ko"].map((locale) => [
+    locale,
+    new Intl.Segmenter(locale, { granularity: "word" }),
+  ]),
+);
 
-/** Keep Latin words, punctuation, and trailing particles together. Prefer Chinese word boundaries. */
+/** Keep Latin words, punctuation, and trailing particles together. Prefer locale-specific word boundaries. */
 export function wrapCjk(
   value: string,
   width: number,
   widthOf: (line: string) => number,
+  locale: keyof typeof cjkFonts = "zh-CN",
 ) {
   const chars = [...value];
   const preferred = new Set(
-    [...wordsZh.segment(value)].map(({ index }) => index),
+    [...segmenters[locale].segment(value)].map(({ index }) => index),
   );
+  const attached = (char: string) =>
+    locale === "zh-CN" && ATTACHED_HAN.test(char);
   const breaks = [0];
   for (let i = 1; i < chars.length; i++) {
     const before = chars[i - 1];
@@ -170,7 +194,7 @@ export function wrapCjk(
     if (
       !OPEN.test(chars[i - (before === " " ? 2 : 1)] ?? "") &&
       !CLOSE.test(after) &&
-      !ATTACHED_HAN.test(after)
+      !attached(after)
     )
       breaks.push(i);
   }
@@ -214,7 +238,7 @@ export function wrapCjk(
         // Prefer ending a phrase with its particle to breaking a word for balance.
         return (
           (natural(point) ? 0 : width * 0.25) -
-          (ATTACHED_HAN.test(trailing) ? width * 0.2 : 0)
+          (attached(trailing) ? width * 0.2 : 0)
         );
       };
       let score = upperWidth - lowerWidth + penalty(prior);
@@ -242,12 +266,19 @@ function fit(
   smallest: number,
   maxLines: number,
   widthOf: ReturnType<typeof measure>,
+  cjkLocale?: keyof typeof cjkFonts,
 ) {
-  const normalized = value.trim().replace(/\s+/gu, " ");
+  const normalized = value.normalize("NFC").trim().replace(/\s+/gu, " ");
   const cjk = EAST_ASIAN.test(normalized);
   const words = normalized.split(" ");
   function wrap(size: number) {
-    if (cjk) return wrapCjk(normalized, width, (line) => widthOf(line, size));
+    if (cjk && cjkLocale !== "ko")
+      return wrapCjk(
+        normalized,
+        width,
+        (line) => widthOf(line, size),
+        cjkLocale,
+      );
     const lines: string[] = [];
     let line = "";
     for (const word of words) {
@@ -365,23 +396,52 @@ async function renderCard({
   locale = "en",
 }: Card) {
   const { font: base, mark } = await (resources ??= loadResources());
-  const chinese = locale === "zh-CN";
-  const font = chinese
-    ? {
-        ...base,
-        fontBuffers: [
-          ...base.fontBuffers,
-          ...(await cjkBuffers(title + footer + messages[locale].title)),
-        ],
-      }
-    : base;
-  const titleStyle = chinese
-    ? { ...headline, family: `'${DISPLAY}', '${CJK}'`, tracking: -0.012 }
-    : headline;
-  const footerStyle = chinese
-    ? { ...monospace, family: `'${MONO}', '${CJK}'` }
-    : monospace;
   const home = section === "PROJECT";
+  const sectionLabel =
+    home || locale === "en" ? section : messages[locale].title;
+  const cardText = `${title} ${footer} ${sectionLabel}`.normalize("NFC");
+  const cjkText = [...cardText].filter((ch) => EAST_ASIAN.test(ch)).join("");
+  const cjkLocale =
+    locale === "zh-CN" || locale === "ja" || locale === "ko"
+      ? locale
+      : HANGUL.test(cjkText)
+        ? "ko"
+        : KANA.test(cjkText)
+          ? "ja"
+          : "zh-CN";
+  const fonts = cjkText ? [cjkFonts[cjkLocale]] : [];
+  if (cjkLocale !== "ko" && HANGUL.test(cjkText)) fonts.push(cjkFonts.ko);
+  if (cjkLocale !== "ja" && KANA.test(cjkText)) fonts.push(cjkFonts.ja);
+  const ext = /[^\u0000-\u00ff]/u.test(cardText)
+    ? await matchingBuffers(LATIN_EXT, cardText, true)
+    : [];
+  const cjkBuffers = await Promise.all(
+    fonts.map(({ css }) => matchingBuffers(css, cjkText)),
+  );
+  const font = {
+    ...base,
+    fontBuffers: [...base.fontBuffers, ...ext, ...cjkBuffers.flat()],
+  };
+  const family = (primary: string) =>
+    [
+      primary,
+      ...(ext.length ? [TEXT] : []),
+      ...fonts.map(({ family }) => family),
+    ]
+      .map((font) => `'${font}'`)
+      .join(", ");
+  const titleStyle =
+    fonts.length || ext.length
+      ? {
+          ...headline,
+          family: family(DISPLAY),
+          tracking: fonts.length ? -0.012 : headline.tracking,
+        }
+      : headline;
+  const footerStyle =
+    fonts.length || ext.length
+      ? { ...monospace, family: family(MONO) }
+      : monospace;
   const width = cover ? 532 : home ? 775 : 1040;
   const { lines, size } = fit(
     title,
@@ -390,14 +450,27 @@ async function renderCard({
     cover ? 42 : 54,
     home ? 2 : 3,
     measure(font, titleStyle),
+    cjkLocale,
   );
-  const lineHeight = size * (chinese ? 1.17 : 1.07);
+  const lineHeight = size * (EAST_ASIAN.test(title) ? 1.17 : 1.07);
   const firstBaseline =
     317 + size * 0.32 - (lineHeight * (lines.length - 1)) / 2;
   const {
     lines: [footerLine],
     size: footerSize,
-  } = fit(footer, chinese ? 795 : 805, 22, 16, 1, measure(font, footerStyle));
+  } = fit(
+    footer,
+    locale === "en" ? 805 : 795,
+    22,
+    16,
+    1,
+    measure(font, footerStyle),
+    cjkLocale,
+  );
+  const siteLabel = home
+    ? "a13n.dev"
+    : `a13n.dev${blogPath(locale).slice(0, -1)}`;
+  const siteX = home ? 1030 : 1140 - siteLabel.length * 13.25;
 
   const source = svg(`
     <rect width="1200" height="630" fill="${PAPER}" />
@@ -411,12 +484,12 @@ async function renderCard({
     ${placeSvg(mark, 62, 49, 47, 47)}
     ${text("a13n", 119, 85, 33, headline)}
     <path d="M213.5 59V87" stroke="${RULE}" />
-    ${text(chinese ? messages[locale].title : section, 235, 80, 19, footerStyle, ACCENT)}
+    ${text(sectionLabel, 235, 80, 19, footerStyle, ACCENT)}
     <path d="M64 159h39" stroke="${INDIGO}" stroke-width="3" />
     ${lines.map((line, index) => text(line, 61, firstBaseline + lineHeight * index, size, titleStyle)).join("")}
     ${cover ? coverPlate(cover) : home ? placeSvg(mark, 839, 187, 256, 256) : ""}
     ${text(footerLine, 64, 567, footerSize, footerStyle, MUTED)}
-    ${text(home ? "a13n.dev" : chinese ? "a13n.dev/blog/zh-CN" : "a13n.dev/blog", home ? 1030 : chinese ? 885 : 964, 567, 22, monospace, ACCENT)}
+    ${text(siteLabel, siteX, 567, 22, monospace, ACCENT)}
   `);
   const renderer = new Resvg(source, { font });
   try {
@@ -454,10 +527,11 @@ export function blogOg(locale: Locale = "en") {
   });
 }
 
-export function homeOg() {
+export function homeOg(locale: Locale = "en") {
   return renderCard({
     section: "PROJECT",
-    title: "Open-source managed AI agents",
+    locale,
+    title: landingCopy[locale].headline,
     footer: "Agent Foundation",
   });
 }

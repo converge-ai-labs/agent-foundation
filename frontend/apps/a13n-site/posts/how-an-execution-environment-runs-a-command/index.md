@@ -14,7 +14,7 @@ Starting the script and checking the result are two separate tool calls. While t
 
 ## Why do we need envd?
 
-The sales data and the analysis script both live in `/workspace` on the target machine. Harness needs a way to read files there, start Python there, and get the results back. a13n's execution service, envd, runs on the target machine or inside the sandbox. It gives Harness a common interface for working with files and processes across machines.
+The sales data and the analysis script both live in `/workspace` on the target machine. Harness needs a way to read files there, start Python there, and get the results back. a13n's execution service, [Envd](/docs/a13n-envd/), runs on the target machine or inside the sandbox. It gives Harness a common interface for working with files and processes across machines.
 
 For the sales report, envd has four jobs.
 
