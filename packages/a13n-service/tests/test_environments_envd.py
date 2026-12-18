@@ -1218,10 +1218,12 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
     from a13n_service.runs.environments.tables import ThreadSessionBindingRow
 
     from .client_envd_support import (
+        check_cancelled_transfer_open,
         check_client_revocation,
         check_interrupted_upload,
         check_long_client_command,
         check_lost_start_reply,
+        check_lost_transfer_open_reply,
         check_retained_client_process,
         check_screen_stream,
         check_stale_client_request,
@@ -1302,6 +1304,7 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
                             "default_working_directory": str(workspace),
                             "full_control": True,
                             "idle_timeout_ms": 1000 if reconnect == "expired" else 30000,
+                            "limits": {"max_concurrent_file_transfers": 1},
                         }
                     ),
                 },
@@ -1572,6 +1575,8 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
                 await check_interrupted_upload(files, workspace)
                 if reconnect == "resume":
                     await check_transfer_cancellation_and_timeout(files, workspace, service, monkeypatch)
+                    await check_cancelled_transfer_open(logical, workspace, service, monkeypatch)
+                    await check_lost_transfer_open_reply(logical, workspace, service, monkeypatch)
                 await check_long_client_command(execution, workspace)
                 await check_lost_start_reply(execution, workspace, worker, monkeypatch)
                 await check_stale_client_request(service, worker, workspace)
@@ -2223,15 +2228,16 @@ async def test_session_head_io_is_independent_of_binding_history(service, daemon
         )
 
 
-@pytest.mark.parametrize("failure", ["close_before", "open_rejected"])
+@pytest.mark.parametrize("failure", ["close_before", "open_rejected", "operator_reset"])
 async def test_session_replacement_recovers_from_durable_head(
     service, daemons, scripted_model, runs_kit, monkeypatch, failure
 ):
     from a13n_envd_client import EIPDeviceConnection, HttpTransport
     from a13n_envd_client.eip.v1 import SessionConfiguration as NativeConfiguration
     from a13n_envd_client.eip.v1.methods import SESSION_CLOSE
-    from a13n_envd_client.errors import EIPMethodError
+    from a13n_envd_client.errors import EIPMethodError, EIPSessionStateError
     from a13n_envd_client.requester import SessionRequester
+    from a13n_harness.environment.models import EnvironmentError
     from a13n_service.infra.db import transaction
     from a13n_service.runs.claim import claim
     from a13n_service.runs.environments.bindings import SessionHead
@@ -2297,7 +2303,7 @@ async def test_session_replacement_recovers_from_durable_head(
             return await original_request(requester, method, params, **kwargs)
 
         with monkeypatch.context() as patch:
-            if failure == "close_before":
+            if failure in {"close_before", "operator_reset"}:
                 patch.setattr(SessionRequester, "request", uncertain_close)
             with pytest.raises(EIPMethodError if failure == "open_rejected" else TimeoutError):
                 async with borrower.borrow(device, **arguments):
@@ -2316,6 +2322,16 @@ async def test_session_replacement_recovers_from_durable_head(
             assert failed.session_version == 1
         # A fresh owner has no in-memory recovery hints; PostgreSQL alone drives retry.
         restored = await Contexts(service.runtime).get(lease, captured)
+        if failure == "operator_reset":
+            old = await device.attach_session(failed.session.descriptor, owner_epoch=99)
+            await old.close()
+            with pytest.raises(EnvironmentError, match="exact Session"):
+                await restored.exact(old.session_id).retire_after_reset(failed.session)
+            with pytest.raises(EIPSessionStateError, match="no longer matches"):
+                await restored.retire_after_reset(first.session)
+            await restored.retire_after_reset(failed.session)
+            retired = await read_head()
+            assert retired.session is not None and retired.session.status == "retired"
         async with restored.borrow(device, **arguments) as successor:
             assert successor.session_id != first.session.descriptor.session_id
             assert successor.descriptor.working_directory == str(destination)

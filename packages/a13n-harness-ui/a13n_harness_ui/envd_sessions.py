@@ -15,6 +15,7 @@ from a13n_harness.environment.session_recovery import (
     configuration_digest,
     resolve_configuration,
 )
+from a13n_harness.providers.environment.local_envd.configuration import LocalEnvdLaunchConfiguration
 from a13n_harness.tool_execution import current_execution
 from anyio import CancelScope, fail_after
 
@@ -118,12 +119,9 @@ class SessionBinding:
         await self._idle(acquiring=True)
         old_target = self._head.session_target
         assert old_target is not None
-        await self._checkpoint(previous.model_copy(update={"status": "retiring"}))
         device = await self._retirement_device(old_target, previous)
         if device is None:
-            # Host-owned stdio daemons die with their owner; no remote endpoint is guessed.
-            await self._checkpoint(previous.model_copy(update={"status": "retired"}))
-            self._recovery.state = self._head.session
+            await self._recovery.retire_after_reset(previous)
         else:
             await self._recovery.retire(device, target=previous.target)
 
@@ -154,7 +152,13 @@ class SessionBinding:
                         previous.status == "retiring"
                         or (
                             previous.status == "active"
-                            and previous.configuration_digest != configuration_digest(configuration)
+                            and (
+                                previous.configuration_digest != configuration_digest(configuration)
+                                or (
+                                    isinstance(head.session_target, LocalEnvdLaunchConfiguration)
+                                    and previous.descriptor.device_id != device.descriptor.device_id
+                                )
+                            )
                         )
                     )
                 )

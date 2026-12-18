@@ -55,6 +55,17 @@ def build_schema(index: SchemaIndex, options: OptionReader, models_path: Path) -
     for message in index.messages.values():
         message_option = options.message(message)
         if message_option is not None and message_option.discriminated_union:
+            # Pydantic leaves default-valued tags optional in each variant's schema,
+            # but requires the tag when validating the discriminated union.
+            union_schema = definitions[message.name]
+            assert isinstance(union_schema, dict)
+            discriminator = union_schema["discriminator"]
+            for ref in discriminator["mapping"].values():
+                variant_schema = definitions[ref.removeprefix("#/$defs/")]
+                assert isinstance(variant_schema, dict)
+                required = variant_schema.setdefault("required", [])
+                if discriminator["propertyName"] not in required:
+                    required.insert(0, discriminator["propertyName"])
             continue
         oneofs = real_oneofs(message)
         if not oneofs:
@@ -110,6 +121,8 @@ def build_openrpc(records: list[dict[str, Any]], schema: dict[str, object]) -> d
             "params": params,
             "paramStructure": "by-name",
             "x-eip-kind": record["kind"],
+            "x-eip-admission": record["admission"],
+            "x-eip-device-scoped": record["device_scoped"],
             "x-eip-replay-class": record["replay_class"],
             "x-eip-introduced": record["introduced"],
             "x-eip-error-family": record["error_family"],

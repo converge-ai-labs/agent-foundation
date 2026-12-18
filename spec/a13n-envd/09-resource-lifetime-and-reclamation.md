@@ -18,7 +18,7 @@ Worker preparation counts toward the Session maximum lifetime. Publication start
 - Framed carrier loss or `session.detach` detaches the Session and aborts incomplete transfers while preserving commands and existing deadlines; the authenticated Host can reattach in the same generation before expiry with a strictly newer `owner_epoch` (preserving working directory/policy/resources without restoring transfers).
 - HTTP connection loss leaves the Session attached until close or idle expiry. Explicit close starts cleanup immediately.
 
-The Host persists Session identity separately from live clients and replaces a proven expired Session or lost daemon generation for new work without replaying uncertain commands.
+The Host persists Session identity separately from live clients. New work replaces a lost Session only after the recovery rules below establish loss or the Host authorizes a reset. Replacement never replays uncertain commands.
 
 ### Ownership Transfer
 
@@ -30,7 +30,7 @@ Takeover serializes with request admission and attachment cleanup at the outer S
 
 Harness UI and Service persist a Host-owned `SessionRecoveryRecord` with schema version `1`, target, configuration digest, status (`active`, `retiring`, or `retired`), and recovery identity. The identity contains the Device ID and generation, Session ID and owner epoch, working directory, path style, immutable digest, known methods, and native limits. The digest covers a fixed field list for the execution boundary (including policy digest, VM and grants), system, shell profiles, execution features and lifecycle. Egress state, secrets, transport minima and additive wire fields are excluded.
 
-The Host reserves an owner epoch before attach and verifies that immutable identity is unchanged and advertised methods and limits did not widen. A failed validation detaches the new owner and retains its reserved epoch. Only confirmed loss on the same Device and generation allows replacement or retirement; exact recovery never opens a replacement. Legacy unversioned data projects to version 1 on read and is upgraded on save under the normal typed compare-and-swap. Unknown schema versions fail closed.
+The Host reserves an owner epoch before attach and verifies that immutable identity is unchanged and advertised methods and limits did not widen. A failed validation detaches the new owner and retains its reserved epoch. The original Device and generation establish native Session expiry or retirement. An unexpected remote generation change fails closed: the new route cannot attest to loss of the original owner. After the Host settles retained borrowers, independently established owner loss or an explicit authorized reset permits the Host to checkpoint the exact stored binding as retired, including a binding already marked `retiring`. Only ordinary acquisition may then open a new Session. Exact recovery never opens a replacement. Legacy unversioned data projects to version 1 on read and is upgraded on save under the normal typed compare-and-swap. Unknown schema versions fail closed.
 
 ## Session Cleanup
 

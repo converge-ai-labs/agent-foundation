@@ -296,9 +296,13 @@ async def check_screen_stream(service, logical, workspace, monkeypatch):
             return await native(eip.METHODS["file.close_reader"], params, max_response_bytes=max_response_bytes)
         return await native(method, params, max_response_bytes=max_response_bytes)
 
+    async def claim(method, params, *, consume, max_response_bytes=None):
+        return consume(await capture(method, params, max_response_bytes=max_response_bytes))
+
     with monkeypatch.context() as changes:
         changes.setattr(session, "_descriptor", session.descriptor.model_copy(update={"available_methods": methods}))
         changes.setattr(session.requester, "request", capture)
+        changes.setattr(session.requester, "claim_transfer", claim)
         async with EIPComputerObservationReader(logical.requester, eip.EIPClient(logical.requester)) as reader:
             handle = reader.opened.reader.root
             selector = {"session_id": session.session_id, "handle": handle, "direction": "read"}
@@ -325,6 +329,101 @@ async def check_screen_stream(service, logical, workspace, monkeypatch):
             assert b"".join([chunk async for chunk in reader]) == content
             assert reader.opened.observation.observation_id == "obs-test"
         assert handle not in scope.transfers
+
+
+async def check_cancelled_transfer_open(logical, workspace, service, monkeypatch):
+    from a13n_envd_client.eip.v1 import EIPPath, FileWriteMode
+    from a13n_envd_client.requester import RequestCoordinator
+    from a13n_service.runs.environments.clients.worker import SessionTransport
+
+    native = next(iter(service.runtime.client_sessions.scopes.values()))
+    coordinator = logical.requester._device
+    transport = coordinator._transport
+    assert isinstance(transport, SessionTransport)
+    original = RequestCoordinator._handle_control
+    path = workspace / "cancelled-open"
+    path.write_bytes(b"offered file")
+    for writing in (False, True):
+        delayed = asyncio.Queue()
+        field = "writer" if writing else "reader"
+
+        def delay_response(receiver, frame, *, delayed=delayed, field=field):
+            if receiver is coordinator:
+                body = json.loads(frame.payload).get("result", {})
+                if field in body:
+                    delayed.put_nowait((body[field], frame))
+                    return
+            original(receiver, frame)
+
+        transfer = (
+            logical.open_writer(EIPPath(path=str(path)), mode=FileWriteMode.REPLACE)
+            if writing
+            else logical.open_reader(EIPPath(path=str(path)))
+        )
+        with monkeypatch.context() as changes:
+            changes.setattr(RequestCoordinator, "_handle_control", delay_response)
+            entering = asyncio.create_task(transfer.__aenter__())
+            handle, frame = await asyncio.wait_for(delayed.get(), 5)
+            assert handle in native.transfers
+            entering.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(entering, 2)
+        original(coordinator, frame)
+        async with asyncio.timeout(5):
+            while handle in native.transfers or (logical.session_id, handle) in transport.streams.bodies:
+                await asyncio.sleep(0.01)
+        assert (await logical.readiness()).ready
+        assert path.read_bytes() == b"offered file"
+
+
+async def check_lost_transfer_open_reply(logical, workspace, service, monkeypatch):
+    from a13n_envd_client import EIPMethodError
+    from a13n_envd_client.eip.v1 import EIPPath, ErrorType, FileWriteMode
+    from a13n_service.runs.environments.clients.routing import Response, Result, reply_channel
+    from anyio import fail_after
+    from redis.exceptions import RedisError
+
+    (scope,) = service.runtime.client_sessions.scopes.values()
+    assert scope.session.descriptor.limits.max_concurrent_file_transfers == 1
+    path = EIPPath(path=str(workspace / "lost-open.txt"))
+    target = workspace / "lost-open.txt"
+    settings = service.runtime.settings
+    redis = service.runtime.client_routing.redis
+    publish = redis.publish
+    dropped = asyncio.Queue()
+
+    async def lose_open_result(channel, payload):
+        if channel == reply_channel(scope.request.environment_id):
+            response = Response.model_validate_json(payload)
+            if isinstance(response.outcome, Result) and "writer" in response.outcome.value and dropped.empty():
+                handle = response.outcome.value["writer"]
+                transfer = scope.transfers[handle]
+                assert not transfer.attached and transfer.claim_task is not None
+                dropped.put_nowait((handle, transfer.claim_task))
+                raise RedisError("Injected loss of the open reply")
+        return await publish(channel, payload)
+
+    with monkeypatch.context() as changes, fail_after(12):
+        changes.setitem(
+            settings.__dict__,
+            "client_environments",
+            settings.client_environments.model_copy(update={"request_seconds": 5.1}),
+        )
+        changes.setattr(redis, "publish", lose_open_result)
+        with pytest.raises(EIPMethodError) as error:
+            async with logical.open_writer(path, mode=FileWriteMode.CREATE):
+                pytest.fail("Worker must not see the dropped open result")
+        assert error.value.error.data.error_type is ErrorType.UNKNOWN_OUTCOME
+        handle, expiry = dropped.get_nowait()
+        await expiry
+        assert handle not in scope.transfers
+        assert not target.exists()
+
+    async with logical.open_writer(path, mode=FileWriteMode.CREATE) as writer:
+        await writer.write(b"reused the native slot")
+        await writer.commit()
+    assert target.read_bytes() == b"reused the native slot"
+    assert (await logical.readiness()).ready
 
 
 async def check_transfer_cancellation_and_timeout(files, workspace, service, monkeypatch):

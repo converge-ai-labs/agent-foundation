@@ -1057,8 +1057,7 @@ class EnvironmentRunService:
                     "Device connections are unavailable.", code="device_connections_unavailable"
                 )
             return await self._devices.acquire_device(target)
-        device = self._reconstructor.envd.running_device(target)
-        return device if device is not None and device.descriptor.device_id == previous.descriptor.device_id else None
+        return await self._reconstructor.envd.retirement_device(previous.descriptor.device_id)
 
     async def _session_context(
         self,

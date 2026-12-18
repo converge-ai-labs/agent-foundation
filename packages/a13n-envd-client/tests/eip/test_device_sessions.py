@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import pytest
 from a13n_envd_client import (
     AcceptedWebSocketTransport,
+    ControlFrame,
     EIPDeviceConnection,
     EIPMethodError,
     EIPRequestTimeoutError,
@@ -511,6 +512,57 @@ def test_late_open_releases_native_capacity_without_closing_sibling(tmp_path: Pa
                 assert replacement.session_id != sibling.session_id
                 assert (await sibling.readiness()).ready
             await sibling.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("carrier", ["stdio", "http", "websocket"])
+@pytest.mark.parametrize("reply_first", [False, True])
+def test_cancelled_writer_open_releases_native_slot_without_harming_sibling(tmp_path, carrier, reply_first):
+    async def scenario():
+        async with running_device(tmp_path, carrier, limits={"max_concurrent_file_transfers": 1}) as device:
+            async with await device.open_session() as session, await device.open_session() as sibling:
+                coordinator = device._requester
+                receive = coordinator._handle_control
+                delayed = asyncio.Queue()
+                cleanup = asyncio.Event()
+
+                def hold_open(frame):
+                    payload = json.loads(frame.payload)
+                    if payload.get("result", {}).get("writer") is not None:
+                        delayed.put_nowait(frame)
+                    else:
+                        receive(frame)
+
+                async def record_abort(frame):
+                    await send(frame)
+                    if (
+                        isinstance(frame, ControlFrame)
+                        and json.loads(frame.payload).get("method") == "file.abort_writer"
+                    ):
+                        cleanup.set()
+
+                send = coordinator._transport.send
+                coordinator._transport.send = record_abort
+                coordinator._handle_control = hold_open
+                path = EIPPath(path=device_path(tmp_path / "alpha" / "not-published"))
+                task = asyncio.create_task(session.open_writer(path, mode=FileWriteMode.CREATE).__aenter__())
+                frame = await asyncio.wait_for(delayed.get(), 2)
+                coordinator._handle_control = receive
+                if reply_first:
+                    receive(frame)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                if not reply_first:
+                    receive(frame)
+                await asyncio.wait_for(cleanup.wait(), 3)
+                async with asyncio.timeout(3):
+                    while session._requester._retired or session._requester._control_admission.active:
+                        await asyncio.sleep(0)
+                async with session.open_writer(path, mode=FileWriteMode.CREATE):
+                    assert (await sibling.readiness()).ready
+                assert not (tmp_path / "alpha" / "not-published").exists()
 
     asyncio.run(scenario())
 

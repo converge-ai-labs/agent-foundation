@@ -592,7 +592,13 @@ def test_peer_reset_has_reserved_inbox_slot():
     asyncio.run(scenario())
 
 
-def test_bad_session_result_closes_only_that_session():
+@pytest.mark.parametrize(
+    "malformed",
+    ["result", "unknown_error", "wrong_code", "both", "both_null", "no_payload", "duplicate_result", "duplicate_error"],
+)
+def test_bad_session_response_closes_only_that_session(malformed, monkeypatch):
+    from a13n_envd_client import requester
+
     async def scenario():
         transport = FakeTransport()
         device = RequestCoordinator(transport)
@@ -600,9 +606,35 @@ def test_bad_session_result_closes_only_that_session():
         b = device.session("ses-b", limits=limits())
         bad = asyncio.create_task(a.request(ENVIRONMENT_READINESS, params()))
         request = await transport.request()
-        transport.reply(request, {"ready": "not-a-boolean"})
-        with pytest.raises(EIPProtocolError):
-            await bad
+        error = {
+            "code": -32602,
+            "message": "not ready",
+            "data": {"error_type": "invalid_params", "retry_hint": "never", "dispatch_stage": "pre_dispatch"},
+        }
+        match malformed:
+            case "result":
+                payload = {"result": {"ready": "not-a-boolean"}}
+            case "unknown_error":
+                payload = {"error": {**error, "data": {**error["data"], "error_type": "unknown_type"}}}
+            case "wrong_code":
+                payload = {"error": {**error, "code": -32603}}
+            case "both":
+                payload = {"result": readiness(), "error": error}
+            case "both_null":
+                payload = {"result": readiness(), "error": None}
+            case _:
+                payload = {}
+        envelope = {"jsonrpc": "2.0", "id": request.id, "eip_session": request.eip_session, **payload}
+        # The codec tests cover exact JSON classification. Inject that verdict
+        # here to check which Session owns the resulting failure.
+        with monkeypatch.context() as codec:
+            if malformed.startswith("duplicate_"):
+                codec.setattr(
+                    requester, "decode_response_json", lambda _: (envelope, malformed.removeprefix("duplicate_"))
+                )
+            transport.responses.put_nowait(ControlFrame(json.dumps(envelope).encode()))
+            with pytest.raises(EIPProtocolError):
+                await bad
         close_request = await transport.request()
         assert close_request.eip_session == "ses-a" and close_request.method == "session.close"
         transport.reply(close_request, {"closed": True})
@@ -611,6 +643,31 @@ def test_bad_session_result_closes_only_that_session():
         transport.reply(request, readiness("ses-b"))
         assert (await good).ready and not transport.closed
         await device.close()
+
+    asyncio.run(scenario())
+
+
+def test_ambiguous_response_header_fails_both_pending_sessions(monkeypatch):
+    from a13n_envd_client import requester
+
+    def ambiguous(_):
+        raise ValueError("response routing header is ambiguous")
+
+    monkeypatch.setattr(requester, "decode_response_json", ambiguous)
+
+    async def scenario():
+        transport = FakeTransport()
+        device = RequestCoordinator(transport)
+        pending = []
+        for session_id in ("ses-a", "ses-b"):
+            session = device.session(session_id, limits=limits())
+            pending.append(asyncio.create_task(session.request(ENVIRONMENT_READINESS, params())))
+            request = await transport.request()
+        transport.reply(request, readiness("ses-b"))
+        failures = await asyncio.gather(*pending, return_exceptions=True)
+        assert all(isinstance(error, EIPProtocolError) for error in failures)
+        await device.close()
+        assert transport.closed
 
     asyncio.run(scenario())
 
@@ -868,7 +925,7 @@ def test_reader_retirement_waits_for_evidence_without_blocking_siblings(completi
 def test_stalled_reset_ack_closes_affected_session_not_shared_carrier(monkeypatch):
     import a13n_envd_client.requester as runtime
 
-    monkeypatch.setattr(runtime, "_TRANSFER_TEARDOWN_TIMEOUT", 0.005)
+    monkeypatch.setattr(runtime, "TRANSFER_TEARDOWN_TIMEOUT", 0.005)
 
     async def scenario():
         transport = FakeTransport()
@@ -900,14 +957,14 @@ def test_encoding_deadline_expiry_does_not_dispatch(monkeypatch):
 
     import a13n_envd_client.requester as runtime
 
-    original = runtime.encode_model
+    original = runtime.dump_model
 
     def delayed(model):
         encoded = original(model)
         time.sleep(0.003)
         return encoded
 
-    monkeypatch.setattr(runtime, "encode_model", delayed)
+    monkeypatch.setattr(runtime, "dump_model", delayed)
 
     async def scenario():
         transport = FakeTransport()

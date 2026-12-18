@@ -8,7 +8,9 @@ The [canonical IDL](08-protocol-source-client-and-generation.md) generates Rust/
 
 ## Control Envelope
 
-Each message is one JSON-RPC request/response, without batches or application notifications. IDs are strings or signed 64-bit integers, never booleans. A response echoes its request ID and contains exactly one result/error. Session-scoped messages carry and echo `eip_session`; requests also carry `eip_owner_epoch` to fence obsolete owners; `initialize`, `device.describe`, `device.metrics`, `directory.list` and `session.open` omit it. This field is a route selector, not a credential.
+Each message is one JSON-RPC request/response, without batches or application notifications. IDs are strings of 1 to 128 UTF-8 bytes or signed 64-bit integers, never booleans. A response echoes its request ID and contains exactly one of the `result` and `error` members. Presence counts even when the value is `null`; the present member must satisfy its result or error schema. Session-scoped messages carry and echo `eip_session`; requests also carry `eip_owner_epoch` to fence obsolete owners; `initialize`, `device.describe`, `device.metrics`, `directory.list` and `session.open` omit it. This field is a route selector, not a credential.
+
+Clients correlate the validated response header by request ID and Session selector before validating the result or typed error. A duplicate routing field at the envelope root invalidates the header. A malformed payload on a correlated Session response, including duplicate payload fields, fails that Session without closing sibling Sessions on the carrier.
 
 Framing, JSON sizes and typed values are bounded. Validate required types, method availability, route ownership and native operation inputs at their owning boundary. There is no additional per-resource authorization lattice. Small inherent bytes such as stdin use `EncodedBytes(encoding="base64", data=...)` with canonical unpadded base64. Native file content uses the raw data plane.
 
