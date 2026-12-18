@@ -849,8 +849,7 @@ fn render_constant_deserializer(
     if !option.has_field_by_name("const_string") {
         return Ok(None);
     }
-    // Untagged unions choose a variant during deserialization, before EipValidate runs.
-    // Enforce constants here so variants with omitted default fields cannot match the wrong arm.
+    // Enforce constants on direct Serde callers as well as the EIP validation path.
     let expected = string_field(&option, "const_string")?;
     let function = format!(
         "deserialize_{}_{}",
@@ -890,6 +889,76 @@ fn response_only_messages(pool: &DescriptorPool) -> Result<BTreeSet<String>, Str
         .collect::<Vec<_>>();
     responses.extend(pool.get_message_by_name(&format!("{PACKAGE}.EIPError")));
     Ok(closure(responses).difference(&requests).cloned().collect())
+}
+
+fn render_discriminated_union(
+    output: &mut String,
+    descriptor: &MessageDescriptor,
+    variants: &[FieldDescriptor],
+    extensions: &Extensions,
+) -> Result<(), String> {
+    let name = descriptor.name();
+    let mut variant_tags = Vec::new();
+    for variant in variants {
+        let Kind::Message(message) = variant.kind() else {
+            return Err(format!("{name} variants must be messages"));
+        };
+        let mut tags = BTreeMap::new();
+        for field in message.fields() {
+            if let Some(option) = field_option_message(&field, extensions)?
+                && option.has_field_by_name("const_string")
+            {
+                tags.insert(
+                    field.name().to_owned(),
+                    string_field(&option, "const_string")?,
+                );
+            }
+        }
+        variant_tags.push(tags);
+    }
+    let common_tags: Vec<_> = variant_tags[0]
+        .keys()
+        .filter(|tag| variant_tags.iter().all(|tags| tags.contains_key(*tag)))
+        .collect();
+    let [tag] = common_tags.as_slice() else {
+        return Err(format!("{name} variants must share one constant tag field"));
+    };
+
+    output.push_str(&format!(
+        "#[derive(Debug, Clone, PartialEq, Serialize)]\n#[serde(untagged)]\npub enum {name} {{\n"
+    ));
+    for field in variants {
+        output.push_str(&format!(
+            "    {}({}),\n",
+            field.name().to_upper_camel_case(),
+            rust_base_type(field)?
+        ));
+    }
+    // The wire decoder checks duplicate keys before Serde. Keep the tag in the
+    // selected variant's input so required and default-valued tags work alike.
+    output.push_str(&format!(
+        "}}\n\nimpl<'de> Deserialize<'de> for {name} {{\n\
+         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {{\n\
+             let value = serde_json::Value::Object(serde_json::Map::deserialize(deserializer)?);\n\
+             match value.get({tag:?}).and_then(serde_json::Value::as_str) {{\n"
+    ));
+    let mut seen = BTreeSet::new();
+    for (variant, tags) in variants.iter().zip(&variant_tags) {
+        let value = &tags[*tag];
+        if !seen.insert(value) {
+            return Err(format!(
+                "{name} variants repeat discriminator value {value:?}"
+            ));
+        }
+        output.push_str(&format!(
+            "Some({value:?}) => serde_json::from_value(value).map(Self::{}).map_err(serde::de::Error::custom),\n",
+            variant.name().to_upper_camel_case()
+        ));
+    }
+    output.push_str(
+        "_ => Err(serde::de::Error::custom(\"missing or invalid discriminator\")),\n}\n}\n}\n\n",
+    );
+    Ok(())
 }
 
 fn render_message(
@@ -936,17 +1005,7 @@ fn render_message(
                 descriptor.full_name()
             ));
         }
-        output.push_str("#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]\n");
-        output.push_str("#[serde(untagged)]\n");
-        output.push_str(&format!("pub enum {} {{\n", descriptor.name()));
-        for field in &oneofs[0] {
-            output.push_str(&format!(
-                "    {}({}),\n",
-                field.name().to_upper_camel_case(),
-                rust_base_type(field)?
-            ));
-        }
-        output.push_str("}\n\n");
+        render_discriminated_union(output, descriptor, &oneofs[0], extensions)?;
         render_validation_impl(output, descriptor, &fields, extensions, false, true)?;
         return Ok(());
     }
@@ -1640,6 +1699,15 @@ pub enum JsonRpcId {
     Integer(i64),
 }
 
+fn validate_jsonrpc_id(id: &JsonRpcId) -> Result<(), ValidationError> {
+    if let JsonRpcId::String(value) = id
+        && (value.is_empty() || value.len() > 128)
+    {
+        return Err(ValidationError("string JSON-RPC ID must be 1 to 128 UTF-8 bytes".into()));
+    }
+    Ok(())
+}
+
 fn deserialize_nullable_jsonrpc_id<'de, D>(deserializer: D) -> Result<Option<JsonRpcId>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1678,6 +1746,7 @@ pub struct JsonRpcRequest {
 
 impl EipValidate for JsonRpcRequest {
     fn validate(&self) -> Result<(), ValidationError> {
+        validate_jsonrpc_id(&self.id)?;
         if self.eip_max_response_bytes.is_some_and(|maximum| maximum < 4096) {
             return Err(ValidationError("eip_max_response_bytes must be at least 4096".into()));
         }
@@ -1698,6 +1767,10 @@ pub struct JsonRpcSuccessResponse {
 
 impl EipValidate for JsonRpcSuccessResponse {
     fn validate(&self) -> Result<(), ValidationError> {
+        validate_jsonrpc_id(&self.id)?;
+        if self.extensions.contains_key("error") {
+            return Err(ValidationError("response must contain exactly one of result and error".into()));
+        }
         validate_jsonrpc_envelope(&self.jsonrpc, &self.extensions)
     }
 }
@@ -1716,6 +1789,12 @@ pub struct JsonRpcErrorResponse {
 
 impl EipValidate for JsonRpcErrorResponse {
     fn validate(&self) -> Result<(), ValidationError> {
+        if let Some(id) = &self.id {
+            validate_jsonrpc_id(id)?;
+        }
+        if self.extensions.contains_key("result") {
+            return Err(ValidationError("response must contain exactly one of result and error".into()));
+        }
         validate_jsonrpc_envelope(&self.jsonrpc, &self.extensions)?;
         self.error.validate()
     }

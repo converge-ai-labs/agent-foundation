@@ -1,4 +1,10 @@
 {
+  "invalid_accessibility_range_queries": [
+    {},
+    {"kind": "unknown"},
+    {"kind": 1},
+    {"kind": "active_composition", "span": {"unit": "atspi_character", "start": 0, "end": 2}}
+  ],
   "cases": [
     {
       "type": "SystemInfo",

@@ -17,6 +17,7 @@ from a13n_harness.environment.retention import (
     OpaqueOutputCursor,
     OpaqueOutputReference,
     _unwrap_opaque,
+    materialize_capture,
 )
 from a13n_harness.providers.environment.eip._common import (
     convert_receipt,
@@ -58,7 +59,7 @@ class EIPOutputRegistry:
         self._records: dict[str, _OutputRecord] = {}
         self._raw_tokens: dict[eip.OutputReference, str] = {}
         self._cursors: dict[str, _CursorRecord] = {}
-        self._pending_cleanup: set[eip.OutputReference] = set()
+        self._pending_cleanup: dict[eip.OutputReference, bool] = {}
 
     def capture(
         self,
@@ -176,11 +177,25 @@ class EIPOutputRegistry:
         record = self._records.get(output_token)
         if record is None:
             raise EnvironmentError("Retained output is unavailable", code="environment_not_found")
-        self._pending_cleanup.add(record.reference)
-        return await self._release_record(output_token, record)
+        self.defer_cleanup(record.reference)
+        return await self._release_record(record)
 
-    def defer_cleanup(self, reference: eip.OutputReference) -> None:
-        self._pending_cleanup.add(reference)
+    def defer_cleanup(self, reference: eip.OutputReference, *, best_effort: bool = False) -> None:
+        self._pending_cleanup.setdefault(reference, best_effort)
+
+    async def materialize_command_output(
+        self, output: eip.OutputInfo, policy: EnvironmentOutputPolicy
+    ) -> EnvironmentOutputCapture:
+        capture = self.capture(output, policy=policy.model_copy(update={"overflow": "retain"}))
+        if capture.reference is not None:
+            return await materialize_capture(self, capture, policy)
+        # Fully inline and empty streams have native references but expose no
+        # BoundOutputReference for the shared materializer to release.
+        try:
+            await self.release_hidden(output.reference)
+        except EnvironmentError:
+            pass
+        return capture
 
     async def release_hidden(self, reference: eip.OutputReference) -> None:
         self.defer_cleanup(reference)
@@ -193,7 +208,7 @@ class EIPOutputRegistry:
 
     def _forget_reference(self, reference: eip.OutputReference) -> None:
         output_token = self._raw_tokens.pop(reference, None)
-        self._pending_cleanup.discard(reference)
+        self._pending_cleanup.pop(reference, None)
         if output_token is None:
             return
         self._records.pop(output_token, None)
@@ -204,13 +219,13 @@ class EIPOutputRegistry:
         if output_token is None:
             released, receipt = await self._release_reference(reference)
             if released:
-                self._pending_cleanup.discard(reference)
+                self._pending_cleanup.pop(reference, None)
             return receipt
-        return await self._release_record(output_token, self._records[output_token])
+        return await self._release_record(self._records[output_token])
 
     async def cleanup_pending(self) -> None:
         first_error: EnvironmentError | None = None
-        for reference in tuple(self._pending_cleanup):
+        for reference, best_effort in tuple(self._pending_cleanup.items()):
             try:
                 await self.release_raw(reference)
             except EnvironmentError as error:
@@ -218,22 +233,23 @@ class EIPOutputRegistry:
                 # output. Absence settles internal cleanup, not a public release.
                 if error.code == "environment_not_found":
                     self._forget_reference(reference)
-                elif first_error is None:
+                elif not best_effort and first_error is None:
                     first_error = error
         if first_error is not None:
             raise first_error
 
     async def _release_record(
         self,
-        output_token: str,
         record: _OutputRecord,
     ) -> EnvironmentOperationReceipt:
-        released, receipt = await self._release_reference(record.reference)
+        try:
+            released, receipt = await self._release_reference(record.reference)
+        except EnvironmentError as error:
+            if error.code == "environment_not_found":
+                self._forget_reference(record.reference)
+            raise
         if released:
-            self._records.pop(output_token, None)
-            self._raw_tokens.pop(record.reference, None)
-            self._pending_cleanup.discard(record.reference)
-            self._cursors = {token: item for token, item in self._cursors.items() if item.output_token != output_token}
+            self._forget_reference(record.reference)
         return receipt
 
     async def _release_reference(

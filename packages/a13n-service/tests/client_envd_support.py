@@ -296,9 +296,13 @@ async def check_screen_stream(service, logical, workspace, monkeypatch):
             return await native(eip.METHODS["file.close_reader"], params, max_response_bytes=max_response_bytes)
         return await native(method, params, max_response_bytes=max_response_bytes)
 
+    async def claim(method, params, *, consume, max_response_bytes=None):
+        return consume(await capture(method, params, max_response_bytes=max_response_bytes))
+
     with monkeypatch.context() as changes:
         changes.setattr(session, "_descriptor", session.descriptor.model_copy(update={"available_methods": methods}))
         changes.setattr(session.requester, "request", capture)
+        changes.setattr(session.requester, "claim_transfer", claim)
         async with EIPComputerObservationReader(logical.requester, eip.EIPClient(logical.requester)) as reader:
             handle = reader.opened.reader.root
             selector = {"session_id": session.session_id, "handle": handle, "direction": "read"}
@@ -325,6 +329,51 @@ async def check_screen_stream(service, logical, workspace, monkeypatch):
             assert b"".join([chunk async for chunk in reader]) == content
             assert reader.opened.observation.observation_id == "obs-test"
         assert handle not in scope.transfers
+
+
+async def check_cancelled_transfer_open(logical, workspace, service, monkeypatch):
+    from a13n_envd_client.eip.v1 import EIPPath, FileWriteMode
+    from a13n_envd_client.requester import RequestCoordinator
+    from a13n_service.runs.environments.clients.worker import SessionTransport
+
+    native = next(iter(service.runtime.client_sessions.scopes.values()))
+    coordinator = logical.requester._device
+    transport = coordinator._transport
+    assert isinstance(transport, SessionTransport)
+    original = RequestCoordinator._handle_control
+    path = workspace / "cancelled-open"
+    path.write_bytes(b"offered file")
+    for writing in (False, True):
+        delayed = asyncio.Queue()
+        field = "writer" if writing else "reader"
+
+        def delay_response(receiver, frame, *, delayed=delayed, field=field):
+            if receiver is coordinator:
+                body = json.loads(frame.payload).get("result", {})
+                if field in body:
+                    delayed.put_nowait((body[field], frame))
+                    return
+            original(receiver, frame)
+
+        transfer = (
+            logical.open_writer(EIPPath(path=str(path)), mode=FileWriteMode.REPLACE)
+            if writing
+            else logical.open_reader(EIPPath(path=str(path)))
+        )
+        with monkeypatch.context() as changes:
+            changes.setattr(RequestCoordinator, "_handle_control", delay_response)
+            entering = asyncio.create_task(transfer.__aenter__())
+            handle, frame = await asyncio.wait_for(delayed.get(), 5)
+            assert handle in native.transfers
+            entering.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(entering, 2)
+        original(coordinator, frame)
+        async with asyncio.timeout(5):
+            while handle in native.transfers or (logical.session_id, handle) in transport.streams.bodies:
+                await asyncio.sleep(0.01)
+        assert (await logical.readiness()).ready
+        assert path.read_bytes() == b"offered file"
 
 
 async def check_transfer_cancellation_and_timeout(files, workspace, service, monkeypatch):

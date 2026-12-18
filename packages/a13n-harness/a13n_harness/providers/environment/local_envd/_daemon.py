@@ -44,8 +44,13 @@ class LocalDaemon:
     def __init__(self) -> None:
         self._stack = AsyncExitStack()
         self._close_task: asyncio.Task[None] | None = None
+        self._process: asyncio.subprocess.Process | None = None
         self.device: EIPDeviceConnection | None = None
         self.configuration: LocalEnvdLaunchConfiguration | None = None
+
+    @property
+    def has_exited(self) -> bool:
+        return self._process is None or self._process.returncode is not None
 
     async def launch(
         self,
@@ -100,6 +105,7 @@ class LocalDaemon:
                 env=environment,
                 **options,
             )
+            self._process = process
             self._stack.push_async_callback(_terminate_process_tree, process)
             if job is not None:
                 job.assign_and_resume(process.pid)

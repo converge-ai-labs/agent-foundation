@@ -499,6 +499,9 @@
           "type": "array"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityBoundsValue",
       "type": "object"
     },
@@ -830,6 +833,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityDocumentSelectionsRead",
       "type": "object"
     },
@@ -988,6 +994,9 @@
           "type": "integer"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityIdleRead",
       "type": "object"
     },
@@ -1095,6 +1104,7 @@
         }
       },
       "required": [
+        "kind",
         "source",
         "name"
       ],
@@ -1307,6 +1317,7 @@
         }
       },
       "required": [
+        "kind",
         "group"
       ],
       "title": "AccessibilityNativeRead",
@@ -1383,6 +1394,7 @@
         }
       },
       "required": [
+        "kind",
         "direction"
       ],
       "title": "AccessibilityNavigateRead",
@@ -1605,6 +1617,9 @@
           "type": "array"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityNodesValue",
       "type": "object"
     },
@@ -1653,6 +1668,7 @@
         }
       },
       "required": [
+        "kind",
         "groups"
       ],
       "title": "AccessibilityPropertyRead",
@@ -1678,6 +1694,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeAcquireActiveComposition",
       "type": "object"
     },
@@ -1691,6 +1710,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeAcquireCaret",
       "type": "object"
     },
@@ -1704,6 +1726,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeAcquireConversionTarget",
       "type": "object"
     },
@@ -1717,6 +1742,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeAcquireDocument",
       "type": "object"
     },
@@ -1730,6 +1758,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeAcquireSelection",
       "type": "object"
     },
@@ -1743,6 +1774,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeAcquireVisible",
       "type": "object"
     },
@@ -1760,6 +1794,7 @@
         }
       },
       "required": [
+        "kind",
         "child"
       ],
       "title": "AccessibilityRangeChild",
@@ -1801,6 +1836,7 @@
         }
       },
       "required": [
+        "kind",
         "other"
       ],
       "title": "AccessibilityRangeCompare",
@@ -1834,6 +1870,7 @@
         }
       },
       "required": [
+        "kind",
         "endpoint",
         "other",
         "other_endpoint"
@@ -1868,6 +1905,7 @@
         }
       },
       "required": [
+        "kind",
         "text"
       ],
       "title": "AccessibilityRangeFind",
@@ -1898,6 +1936,7 @@
         }
       },
       "required": [
+        "kind",
         "attribute_id",
         "value"
       ],
@@ -1921,6 +1960,7 @@
         }
       },
       "required": [
+        "kind",
         "index"
       ],
       "title": "AccessibilityRangeIndexIndex",
@@ -1943,6 +1983,7 @@
         }
       },
       "required": [
+        "kind",
         "index"
       ],
       "title": "AccessibilityRangeIndexLine",
@@ -1965,6 +2006,7 @@
         }
       },
       "required": [
+        "kind",
         "index"
       ],
       "title": "AccessibilityRangeIndexLineForIndex",
@@ -2002,6 +2044,7 @@
         }
       },
       "required": [
+        "kind",
         "unit"
       ],
       "title": "AccessibilityRangeMoveExpand",
@@ -2052,6 +2095,7 @@
         }
       },
       "required": [
+        "kind",
         "unit"
       ],
       "title": "AccessibilityRangeMoveMove",
@@ -2089,6 +2133,7 @@
         }
       },
       "required": [
+        "kind",
         "unit"
       ],
       "title": "AccessibilityRangeMoveMoveEndpoint",
@@ -2108,6 +2153,7 @@
         }
       },
       "required": [
+        "kind",
         "point"
       ],
       "title": "AccessibilityRangePoint",
@@ -2215,6 +2261,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeReadAttributes",
       "type": "object"
     },
@@ -2239,6 +2288,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeReadBounds",
       "type": "object"
     },
@@ -2263,6 +2315,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeReadChildren",
       "type": "object"
     },
@@ -2287,6 +2342,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeReadEnclosingElement",
       "type": "object"
     },
@@ -2344,6 +2402,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangeReadText",
       "type": "object"
     },
@@ -2524,6 +2585,7 @@
         }
       },
       "required": [
+        "kind",
         "span"
       ],
       "title": "AccessibilityRangeSpan",
@@ -2547,6 +2609,9 @@
           "type": "array"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRangesValue",
       "type": "object"
     },
@@ -2630,6 +2695,9 @@
           "type": "array"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityRelationsRead",
       "type": "object"
     },
@@ -2734,6 +2802,7 @@
         }
       },
       "required": [
+        "kind",
         "value"
       ],
       "title": "AccessibilityScalar",
@@ -2770,6 +2839,9 @@
           "type": "array"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityScalarsValue",
       "type": "object"
     },
@@ -2783,6 +2855,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilitySimpleReadDocument",
       "type": "object"
     },
@@ -2796,6 +2871,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilitySimpleReadNumericValue",
       "type": "object"
     },
@@ -2809,6 +2887,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilitySimpleReadScroll",
       "type": "object"
     },
@@ -2822,6 +2903,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilitySimpleReadSelection",
       "type": "object"
     },
@@ -2834,6 +2918,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilitySpecialValueMixed",
       "type": "object"
     },
@@ -2846,6 +2933,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilitySpecialValueProtected",
       "type": "object"
     },
@@ -2858,6 +2948,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilitySpecialValueUnavailable",
       "type": "object"
     },
@@ -2870,6 +2963,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilitySpecialValueUnsupported",
       "type": "object"
     },
@@ -2921,6 +3017,9 @@
           "type": "integer"
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityTableRead",
       "type": "object"
     },
@@ -2997,6 +3096,9 @@
           "default": null
         }
       },
+      "required": [
+        "kind"
+      ],
       "title": "AccessibilityTextRead",
       "type": "object"
     },

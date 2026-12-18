@@ -37,7 +37,6 @@ from a13n_harness.environment.retention import (
     EnvironmentOutputSegment,
     OpaqueProcessHandle,
     _unwrap_opaque,
-    materialize_capture,
 )
 from a13n_harness.environment.variables import with_defaults
 from a13n_harness.providers.environment.eip._common import (
@@ -350,31 +349,13 @@ class EIPShellOperations:
         except Exception as error:
             raise_converted(error)
         receipt = self._conversions.receipt(result.receipt)
+        outputs = self._conversions._outputs
         raw_outputs = (result.output.stdout, result.output.stderr)
-        try:
-            stdout = self._conversions._outputs.capture(
-                raw_outputs[0],
-                policy=request.output_policy.model_copy(update={"overflow": "retain"}),
-            )
-            stderr = self._conversions._outputs.capture(
-                raw_outputs[1],
-                policy=request.output_policy.model_copy(update={"overflow": "retain"}),
-            )
-        except BaseException:
-            for output in raw_outputs:
-                self._conversions._outputs.defer_cleanup(output.reference)
-            try:
-                await self._conversions._outputs.cleanup_pending()
-            except EnvironmentError:
-                pass
-            raise
-        stdout, stderr = await asyncio.gather(
-            materialize_capture(self._conversions._outputs, stdout, request.output_policy),
-            materialize_capture(self._conversions._outputs, stderr, request.output_policy),
-        )
         for output in raw_outputs:
-            self._conversions._outputs.defer_cleanup(output.reference)
-        await self._conversions._outputs.cleanup_pending()
+            outputs.defer_cleanup(output.reference, best_effort=True)
+        stdout, stderr = await asyncio.gather(
+            *(outputs.materialize_command_output(output, request.output_policy) for output in raw_outputs)
+        )
         return ShellExecResult(
             status=self._conversions.convert_status(result.status),
             output=ProcessOutputSnapshot(stdout=stdout, stderr=stderr),

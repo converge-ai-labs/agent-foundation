@@ -308,6 +308,57 @@ async def test_http_provider_operations_identity_and_sequential_reentry(binary, 
             await again.close()
 
 
+@pytest.mark.parametrize("fail_once", [False, True])
+async def test_shell_exec_releases_each_capture_once_and_preserves_known_outcome(
+    binary, tmp_path, http_runtime, monkeypatch, fail_once
+):
+    from a13n_envd_client.eip.v1 import EIPClient
+    from a13n_envd_client.errors import EIPTransportError
+
+    port = free_port()
+    provider = HTTP_ENVD
+    async with daemon(binary, tmp_path, "http", f"127.0.0.1:{port}"):
+        mounted = connector(
+            provider,
+            RemoteEnvdEnvironmentConfiguration(),
+            environment_id=LOGICAL_ID,
+            state=state(provider),
+            runtime=http_runtime(f"http://127.0.0.1:{port}"),
+        )
+        execution = await mounted.open()
+        original = EIPClient.output_release
+        attempts = []
+
+        async def release(client, params):
+            attempts.append(params.reference)
+            if fail_once and len(attempts) == 1:
+                raise EIPTransportError("injected output release failure")
+            return await original(client, params)
+
+        monkeypatch.setattr(EIPClient, "output_release", release)
+        try:
+            shell = execution.operations.shell
+            assert shell is not None
+            result = await shell.exec(
+                CommandRequest(
+                    command=ArgvCommand(
+                        executable=Path(sys.executable).resolve().name,
+                        arguments=("-c", "import sys; print('materialize stdout'); print('inline', file=sys.stderr)"),
+                    ),
+                    output_policy=EnvironmentOutputPolicy(max_inline_bytes=8, max_output_bytes=64, overflow="retain"),
+                )
+            )
+            assert result.status.exit_code == 0
+            assert result.output.stdout.inline == b"materialize stdout\n"
+            assert result.output.stderr.inline == b"inline\n"
+            assert len(attempts) == len(set(attempts)) == 2
+        finally:
+            await execution.close()
+        assert len(attempts) == (3 if fail_once else 2)
+        if fail_once:
+            assert attempts[-1] == attempts[0]
+
+
 async def test_closed_eip_process_and_port_facets_raise_environment_errors(binary, tmp_path, http_runtime):
     port = free_port()
     provider = HTTP_ENVD
@@ -616,6 +667,27 @@ async def test_http_recovery_does_not_retire_a_different_generation(binary, tmp_
             ):
                 pytest.fail("Another generation cannot confirm loss")
         assert recovery.state == saved
+        successor_device = await restored.acquire_device(expected_device_id=NATIVE_ID)
+        with pytest.raises(EIPSessionStateError, match="same Device generation"):
+            await recovery.retire(successor_device, target=endpoint)
+        retiring = recovery.state
+        assert retiring is not None and retiring.status == "retiring"
+        with pytest.raises(EIPSessionStateError, match="no longer matches"):
+            await recovery.retire_after_reset(saved)
+        await recovery.retire_after_reset(retiring)
+        assert recovery.state is not None and recovery.state.status == "retired"
+        with pytest.raises(EnvironmentError, match="original Session"):
+            async with restored.open_session(
+                expected_device_id=NATIVE_ID,
+                required_methods=frozenset(),
+                session_recovery=recovery.exact(original.session_id),
+            ):
+                pytest.fail("An exact borrow cannot open the reset binding")
+        async with restored.open_session(
+            expected_device_id=NATIVE_ID, required_methods=frozenset(), session_recovery=recovery
+        ) as successor:
+            assert successor.session.session_id != original.session_id
+            assert successor.session.descriptor.generation != saved.descriptor.generation
 
 
 @pytest.mark.parametrize("failure", ["transport", "protocol"])

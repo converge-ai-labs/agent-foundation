@@ -592,7 +592,8 @@ def test_peer_reset_has_reserved_inbox_slot():
     asyncio.run(scenario())
 
 
-def test_bad_session_result_closes_only_that_session():
+@pytest.mark.parametrize("malformed", ["result", "unknown_error", "wrong_code", "both", "both_null", "no_payload"])
+def test_bad_session_response_closes_only_that_session(malformed):
     async def scenario():
         transport = FakeTransport()
         device = RequestCoordinator(transport)
@@ -600,7 +601,26 @@ def test_bad_session_result_closes_only_that_session():
         b = device.session("ses-b", limits=limits())
         bad = asyncio.create_task(a.request(ENVIRONMENT_READINESS, params()))
         request = await transport.request()
-        transport.reply(request, {"ready": "not-a-boolean"})
+        error = {
+            "code": -32602,
+            "message": "not ready",
+            "data": {"error_type": "invalid_params", "retry_hint": "never", "dispatch_stage": "pre_dispatch"},
+        }
+        match malformed:
+            case "result":
+                payload = {"result": {"ready": "not-a-boolean"}}
+            case "unknown_error":
+                payload = {"error": {**error, "data": {**error["data"], "error_type": "unknown_type"}}}
+            case "wrong_code":
+                payload = {"error": {**error, "code": -32603}}
+            case "both":
+                payload = {"result": readiness(), "error": error}
+            case "both_null":
+                payload = {"result": readiness(), "error": None}
+            case _:
+                payload = {}
+        envelope = {"jsonrpc": "2.0", "id": request.id, "eip_session": request.eip_session, **payload}
+        transport.responses.put_nowait(ControlFrame(json.dumps(envelope).encode()))
         with pytest.raises(EIPProtocolError):
             await bad
         close_request = await transport.request()
@@ -900,14 +920,14 @@ def test_encoding_deadline_expiry_does_not_dispatch(monkeypatch):
 
     import a13n_envd_client.requester as runtime
 
-    original = runtime.encode_model
+    original = runtime.dump_model
 
     def delayed(model):
         encoded = original(model)
         time.sleep(0.003)
         return encoded
 
-    monkeypatch.setattr(runtime, "encode_model", delayed)
+    monkeypatch.setattr(runtime, "dump_model", delayed)
 
     async def scenario():
         transport = FakeTransport()

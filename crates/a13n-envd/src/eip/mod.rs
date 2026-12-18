@@ -86,6 +86,24 @@ mod tests {
     }
 
     #[test]
+    fn discriminated_union_rejects_shared_invalid_queries() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../protocol/eip/v1/testdata/golden.json"))
+                .unwrap();
+        for query in fixture["invalid_accessibility_range_queries"]
+            .as_array()
+            .unwrap()
+        {
+            assert!(
+                decode::<super::AccessibilityRangeQuery>(&query.to_string()).is_err(),
+                "{query}"
+            );
+        }
+        let shorthand: super::AccessibilityRangeAcquireActiveComposition = decode("{}").unwrap();
+        assert_eq!(shorthand.kind, "active_composition");
+    }
+
+    #[test]
     fn accessibility_nested_message_defaults_match_explicit_empty_objects() {
         let defaults = super::AccessibilityLimits::default();
         let explicit: super::AccessibilityLimits = decode("{}").unwrap();
@@ -385,6 +403,44 @@ mod tests {
         assert!(decode::<JsonRpcErrorResponse>(error_max).is_ok());
         assert!(decode::<JsonRpcErrorResponse>(error_over).is_err());
         assert!(decode::<JsonRpcErrorResponse>(error_missing_id).is_err());
+    }
+
+    #[test]
+    fn rust_jsonrpc_string_ids_use_utf8_bytes() {
+        let payload = |id: &str| {
+            serde_json::json!({
+                "jsonrpc":"2.0", "id":id, "method":"environment.describe", "params":{}
+            })
+            .to_string()
+        };
+        let maximum = "🧪".repeat(32);
+        assert!(decode::<JsonRpcRequest>(&payload(&maximum)).is_ok());
+        for id in [String::new(), maximum + "a"] {
+            assert!(decode::<JsonRpcRequest>(&payload(&id)).is_err());
+        }
+    }
+
+    #[test]
+    fn rust_jsonrpc_response_payloads_are_exclusive_by_presence() {
+        let error = serde_json::json!({
+            "code": -32603, "message": "internal error",
+            "data": {"error_type":"internal_error","retry_hint":"never","dispatch_stage":"unknown"}
+        });
+        for value in [
+            serde_json::json!({"jsonrpc":"2.0", "id":1, "result":{}, "error":null}),
+            serde_json::json!({"jsonrpc":"2.0", "id":1, "result":{}, "error":error}),
+            serde_json::json!({"jsonrpc":"2.0", "id":1, "result":null, "error":error}),
+            serde_json::json!({"jsonrpc":"2.0", "id":1}),
+        ] {
+            assert!(
+                decode::<JsonRpcSuccessResponse>(&value.to_string()).is_err(),
+                "{value}"
+            );
+            assert!(
+                decode::<JsonRpcErrorResponse>(&value.to_string()).is_err(),
+                "{value}"
+            );
+        }
     }
 
     #[test]

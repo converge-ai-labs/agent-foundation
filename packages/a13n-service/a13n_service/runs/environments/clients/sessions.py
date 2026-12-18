@@ -479,18 +479,29 @@ class Sessions:
                 context.get("timeout_ms", native_limit), native_limit, max(1, int(remaining * 1000))
             )
             params = method.params_type.model_validate(values)
-        result = await scope.session.requester.request(
-            method, params, max_response_bytes=request.eip_max_response_bytes
-        )
+        if method.transfer_action == "open":
+
+            def claim(result: BaseModel) -> BaseModel:
+                if self.scopes.get(request.scope_id) is not scope or not scope.active:
+                    raise self._session_lost()
+                if isinstance(result, (FileReaderOpenResult, ComputerObserveResult, ComputerZoomResult)):
+                    self._transfer(scope, result.reader.root, "read", actions, request.caller)
+                elif isinstance(result, FileWriterOpenResult):
+                    self._transfer(scope, result.writer.root, "write", actions, request.caller)
+                return result
+
+            result = await scope.session.requester.claim_transfer(
+                method, params, consume=claim, max_response_bytes=request.eip_max_response_bytes
+            )
+        else:
+            result = await scope.session.requester.request(
+                method, params, max_response_bytes=request.eip_max_response_bytes
+            )
         if isinstance(result, EnvironmentDescribeResult):
             result = EnvironmentDescribeResult(descriptor=_forwarded_descriptor(result.descriptor))
         if request.caller.execution_id is not None and isinstance(result, (ProcessInspectResult, ProcessStartResult)):
             scope.processes[request.caller.execution_id] = result.process
-        if isinstance(result, (FileReaderOpenResult, ComputerObserveResult, ComputerZoomResult)):
-            self._transfer(scope, result.reader.root, "read", actions, request.caller)
-        elif isinstance(result, FileWriterOpenResult):
-            self._transfer(scope, result.writer.root, "write", actions, request.caller)
-        elif handle is not None:
+        if handle is not None:
             completed = scope.transfers.pop(handle, None)
             if completed is not None:
                 await streaming.stop(completed)

@@ -97,9 +97,8 @@ class _EIPReader[Opened: (FileReaderOpenResult, ComputerObserveResult, ComputerZ
         if self._entered:
             raise EIPSessionStateError("reader context cannot be entered more than once")
         self._entered = True
-        acquisition = asyncio.create_task(self._acquire(), name="eip-reader-acquire")
         try:
-            await asyncio.shield(acquisition)
+            await self._acquire()
             channel = self._require_channel()
             await self._requester.send_data_frame(
                 channel,
@@ -109,23 +108,16 @@ class _EIPReader[Opened: (FileReaderOpenResult, ComputerObserveResult, ComputerZ
             _expect_frame(attached, DataFrameKind.ATTACHED, offset=0)
             return self
         except BaseException:
-            await _ignore_cleanup_failure(self._abandon_after_acquisition(acquisition))
+            await _ignore_cleanup_failure(self._abandon())
             raise
 
     async def _acquire(self) -> None:
-        # Cancellation of the caller must not discard a late successful reader.
         self._opened, self._max_bytes = await self._open()
         self._channel = self._requester.register_transfer(
             self._opened.reader.root,
             direction="read",
             inbound_frames=EIP_TRANSFER_WINDOW_CHUNKS + 1,
         )
-
-    async def _abandon_after_acquisition(self, acquisition: asyncio.Task[None]) -> None:
-        try:
-            await acquisition
-        finally:
-            await self._abandon()
 
     def __aiter__(self) -> Self:
         if not self._entered:

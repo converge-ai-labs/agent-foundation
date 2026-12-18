@@ -751,44 +751,76 @@ def render_codec() -> str:
         + """from __future__ import annotations
 
 import json
+from functools import lru_cache
 
 from pydantic import BaseModel, TypeAdapter
 
 
-def _object_without_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    value: dict[str, object] = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError(f"duplicate JSON field: {key}")
-        value[key] = item
-    return value
+def dump_model(value: BaseModel) -> dict[str, object]:
+    candidate = value.model_dump(mode="python", round_trip=True, warnings="error")
+    validated = type(value).model_validate(candidate)
+    return validated.model_dump(mode="json", exclude_unset=True, exclude_defaults=True, warnings="error")
 
 
 def encode_model(value: BaseModel) -> bytes:
-    candidate = value.model_dump(mode="python", round_trip=True, warnings="error")
-    validated = type(value).model_validate(candidate)
-    data = validated.model_dump(mode="json", exclude_unset=True, exclude_defaults=True, warnings="error")
+    data = dump_model(value)
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
-def _decode_json(payload: bytes | str) -> object:
+def _decode_json(payload: bytes | str, *, defer_nested_duplicates: bool) -> tuple[object, str | None]:
+    duplicate: tuple[dict[str, object], str] | None = None
+
+    def read_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        nonlocal duplicate
+        value: dict[str, object] = {}
+        for key, item in pairs:
+            if key in value:
+                if not defer_nested_duplicates:
+                    raise ValueError(f"duplicate JSON field: {key}")
+                duplicate = (value, key)
+            else:
+                value[key] = item
+        return value
+
     if isinstance(payload, bytes):
         payload = payload.decode("utf-8")
-    return json.loads(
+    data: object = json.loads(
         payload,
-        object_pairs_hook=_object_without_duplicates,
+        object_pairs_hook=read_object,
         parse_constant=lambda value: (_ for _ in ()).throw(ValueError(f"invalid JSON number: {value}")),
     )
+    if duplicate is None:
+        return data, None
+    # The JSON hook reads children before parents, so a duplicate in the
+    # envelope itself always takes precedence over duplicates in its payload.
+    owner, key = duplicate
+    if owner is data:
+        raise ValueError(f"duplicate JSON field: {key}")
+    return data, key
+
+
+def decode_json(payload: bytes | str) -> object:
+    return _decode_json(payload, defer_nested_duplicates=False)[0]
+
+
+def decode_response_json(payload: bytes | str) -> tuple[object, str | None]:
+    # Preserve the header and flag nested duplicates for scoped rejection.
+    return _decode_json(payload, defer_nested_duplicates=True)
 
 
 def decode_model[T](payload: bytes | str, model_type: type[T]) -> T:
-    return TypeAdapter(model_type).validate_python(_decode_json(payload))
+    return TypeAdapter(model_type).validate_python(decode_json(payload))
+
+
+@lru_cache(maxsize=256)
+def _response_adapter[T](model_type: type[T]) -> TypeAdapter[T]:
+    return TypeAdapter(model_type)
 
 
 def decode_response[T](payload: bytes | str | dict[str, object], model_type: type[T]) -> T:
     # Recognized response members are typed, but may contain additive fields even in shared request types.
-    data = _decode_json(payload) if isinstance(payload, (bytes, str)) else payload
-    return TypeAdapter(model_type).validate_python(data, extra="ignore")
+    data = decode_json(payload) if isinstance(payload, (bytes, str)) else payload
+    return _response_adapter(model_type).validate_python(data, extra="ignore")
 """
     )
 
@@ -955,7 +987,7 @@ def render_protocol(descriptor_sha256: str) -> str:
 
 from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
 from .models import EIPError, Identifier
 
@@ -965,7 +997,15 @@ EIP_PROTOCOL_MINOR: Final = 5
 EIP_PROTO_PACKAGE: Final = "a13n.agent_envd.eip.v1"
 EIP_DESCRIPTOR_SHA256: Final = "__DESCRIPTOR_SHA256__"
 
-type JsonRpcId = StrictStr | Annotated[StrictInt, Field(ge=-(2**63), le=2**63 - 1)]
+def _validate_string_id(value: str) -> str:
+    if not 1 <= len(value.encode("utf-8")) <= 128:
+        raise ValueError("string JSON-RPC ID must be 1 to 128 UTF-8 bytes")
+    return value
+
+
+type JsonRpcId = Annotated[StrictStr, AfterValidator(_validate_string_id)] | Annotated[
+    StrictInt, Field(ge=-(2**63), le=2**63 - 1)
+]
 
 
 class JsonRpcEnvelope(BaseModel):
@@ -979,7 +1019,7 @@ class JsonRpcEnvelope(BaseModel):
             unknown = set(value) - set(cls.model_fields)
             reserved = sorted(name for name in unknown if isinstance(name, str) and name.startswith("eip_"))
             if reserved:
-                raise ValueError(f"unknown reserved JSON-RPC field: {{reserved[0]}}")
+                raise ValueError(f"unknown reserved JSON-RPC field: {reserved[0]}")
         return value
 
 
@@ -992,15 +1032,26 @@ class JsonRpcRequest(JsonRpcEnvelope):
     params: dict[str, object]
 
 
-class JsonRpcSuccessResponse(JsonRpcEnvelope):
+class JsonRpcResponseHeader(JsonRpcEnvelope):
     jsonrpc: Literal["2.0"]
+    id: JsonRpcId | None
+
+
+class _JsonRpcResponse(JsonRpcResponseHeader):
+    @model_validator(mode="before")
+    @classmethod
+    def _require_exclusive_payload(cls, value: object) -> object:
+        if isinstance(value, dict) and (("result" in value) == ("error" in value)):
+            raise ValueError("response must contain exactly one of result and error")
+        return value
+
+
+class JsonRpcSuccessResponse(_JsonRpcResponse):
     id: JsonRpcId
     result: dict[str, object]
 
 
-class JsonRpcErrorResponse(JsonRpcEnvelope):
-    jsonrpc: Literal["2.0"]
-    id: JsonRpcId | None
+class JsonRpcErrorResponse(_JsonRpcResponse):
     error: EIPError
 """
     )

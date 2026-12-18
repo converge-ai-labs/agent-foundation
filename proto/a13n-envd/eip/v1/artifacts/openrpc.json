@@ -22,6 +22,8 @@
           "$ref": "schema.json#/$defs/AccessibilityDescription"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -85,6 +87,8 @@
           "$ref": "schema.json#/$defs/AccessibilityTree"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -148,6 +152,8 @@
           "$ref": "schema.json#/$defs/AccessibilityTree"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -204,6 +210,8 @@
           "$ref": "schema.json#/$defs/AccessibilityRangeResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -253,6 +261,8 @@
           "$ref": "schema.json#/$defs/AccessibilityRangeResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -302,6 +312,8 @@
           "$ref": "schema.json#/$defs/AccessibilityContent"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -344,6 +356,8 @@
           "$ref": "schema.json#/$defs/AccessibilityTree"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -393,6 +407,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -442,6 +458,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -491,6 +509,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -540,6 +560,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -589,6 +611,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -638,6 +662,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -687,6 +713,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -736,6 +764,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -785,6 +815,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -834,6 +866,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -883,6 +917,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -932,6 +968,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -981,6 +1019,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1030,6 +1070,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1079,6 +1121,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1128,6 +1172,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1177,6 +1223,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1226,6 +1274,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1275,6 +1325,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1324,6 +1376,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1373,6 +1427,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1422,6 +1478,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1471,6 +1529,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1520,6 +1580,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1569,6 +1631,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1618,6 +1682,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1667,6 +1733,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1716,6 +1784,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1765,6 +1835,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1814,6 +1886,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1863,6 +1937,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1912,6 +1988,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -1961,6 +2039,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2010,6 +2090,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2059,6 +2141,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2108,6 +2192,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2157,6 +2243,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2206,6 +2294,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2255,6 +2345,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2304,6 +2396,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2353,6 +2447,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2402,6 +2498,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2451,6 +2549,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2500,6 +2600,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2549,6 +2651,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2598,6 +2702,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2647,6 +2753,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2696,6 +2804,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2745,6 +2855,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2801,6 +2913,8 @@
           "$ref": "schema.json#/$defs/ComputerActionResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -2836,6 +2950,8 @@
           "$ref": "schema.json#/$defs/FileReaderCloseResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -2871,6 +2987,8 @@
           "$ref": "schema.json#/$defs/ComputerCloseScreenStreamResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -2899,6 +3017,8 @@
           "$ref": "schema.json#/$defs/ComputerDescribeResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -2962,6 +3082,8 @@
           "$ref": "schema.json#/$defs/ComputerActionResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -3004,6 +3126,8 @@
           "$ref": "schema.json#/$defs/ComputerActionResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -3046,6 +3170,8 @@
           "$ref": "schema.json#/$defs/ComputerObserveResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -3102,6 +3228,8 @@
           "$ref": "schema.json#/$defs/ComputerOpenScreenStreamResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3137,6 +3265,8 @@
           "$ref": "schema.json#/$defs/ComputerActionResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -3172,6 +3302,8 @@
           "$ref": "schema.json#/$defs/ComputerReadClipboardResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.3",
       "x-eip-kind": "request_response",
@@ -3235,6 +3367,8 @@
           "$ref": "schema.json#/$defs/ComputerActionResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -3270,6 +3404,8 @@
           "$ref": "schema.json#/$defs/ComputerActionResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -3319,6 +3455,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3368,6 +3506,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3417,6 +3557,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3466,6 +3608,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3515,6 +3659,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3564,6 +3710,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3613,6 +3761,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3662,6 +3812,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3711,6 +3863,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3760,6 +3914,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3809,6 +3965,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3858,6 +4016,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3907,6 +4067,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -3956,6 +4118,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4005,6 +4169,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4054,6 +4220,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4103,6 +4271,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4152,6 +4322,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4201,6 +4373,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4250,6 +4424,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4299,6 +4475,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4348,6 +4526,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4397,6 +4577,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4446,6 +4628,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4495,6 +4679,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4544,6 +4730,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4593,6 +4781,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4642,6 +4832,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4691,6 +4883,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4740,6 +4934,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4789,6 +4985,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4838,6 +5036,8 @@
           "$ref": "schema.json#/$defs/AccessibilityMutationResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.5",
       "x-eip-kind": "request_response",
@@ -4873,6 +5073,8 @@
           "$ref": "schema.json#/$defs/ComputerWriteClipboardResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.3",
       "x-eip-kind": "request_response",
@@ -4922,6 +5124,8 @@
           "$ref": "schema.json#/$defs/ComputerZoomResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.2",
       "x-eip-kind": "request_response",
@@ -4942,6 +5146,8 @@
           "$ref": "schema.json#/$defs/DeviceDescribeResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": true,
       "x-eip-error-family": "initialization",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -4977,6 +5183,8 @@
           "$ref": "schema.json#/$defs/DeviceMetricsResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": true,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.2",
       "x-eip-kind": "request_response",
@@ -5033,6 +5241,8 @@
           "$ref": "schema.json#/$defs/DirectoryListResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": true,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5082,6 +5292,8 @@
           "$ref": "schema.json#/$defs/EgressUpdateResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "session",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5110,6 +5322,8 @@
           "$ref": "schema.json#/$defs/EnvironmentDescribeResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "common",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5138,6 +5352,8 @@
           "$ref": "schema.json#/$defs/EnvironmentReadinessResult"
         }
       },
+      "x-eip-admission": "reconcile",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "common",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5173,6 +5389,8 @@
           "$ref": "schema.json#/$defs/FileWriterAbortResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5208,6 +5426,8 @@
           "$ref": "schema.json#/$defs/FileReaderCloseResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5257,6 +5477,8 @@
           "$ref": "schema.json#/$defs/FileWriterCommitResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5306,6 +5528,8 @@
           "$ref": "schema.json#/$defs/FileCopyResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5390,6 +5614,8 @@
           "$ref": "schema.json#/$defs/FileDiscoverDocumentsResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.4",
       "x-eip-kind": "request_response",
@@ -5474,6 +5700,8 @@
           "$ref": "schema.json#/$defs/FileFindResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5530,6 +5758,8 @@
           "$ref": "schema.json#/$defs/FileListResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5579,6 +5809,8 @@
           "$ref": "schema.json#/$defs/FileMkdirResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5628,6 +5860,8 @@
           "$ref": "schema.json#/$defs/FileMoveResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5677,6 +5911,8 @@
           "$ref": "schema.json#/$defs/FileReaderOpenResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5733,6 +5969,8 @@
           "$ref": "schema.json#/$defs/FileWriterOpenResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5782,6 +6020,8 @@
           "$ref": "schema.json#/$defs/FilePatchTextResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5845,6 +6085,8 @@
           "$ref": "schema.json#/$defs/FileReadTextResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -5901,6 +6143,8 @@
           "$ref": "schema.json#/$defs/FileRemoveResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6027,6 +6271,8 @@
           "$ref": "schema.json#/$defs/FileSearchResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6069,6 +6315,8 @@
           "$ref": "schema.json#/$defs/FileStatResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6153,6 +6401,8 @@
           "$ref": "schema.json#/$defs/FileTreeResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.4",
       "x-eip-kind": "request_response",
@@ -6209,6 +6459,8 @@
           "$ref": "schema.json#/$defs/FileWriteTextResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6244,6 +6496,8 @@
           "$ref": "schema.json#/$defs/InitializeResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": true,
       "x-eip-error-family": "initialization",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6279,6 +6533,8 @@
           "$ref": "schema.json#/$defs/OperationCancelResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "common",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6335,6 +6591,8 @@
           "$ref": "schema.json#/$defs/OutputReadResult"
         }
       },
+      "x-eip-admission": "reconcile",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "output",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6370,6 +6628,8 @@
           "$ref": "schema.json#/$defs/OutputReleaseResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "output",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6405,6 +6665,8 @@
           "$ref": "schema.json#/$defs/PortInspectResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6447,6 +6709,8 @@
           "$ref": "schema.json#/$defs/PortWaitResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6482,6 +6746,8 @@
           "$ref": "schema.json#/$defs/ProcessCloseStdinResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6517,6 +6783,8 @@
           "$ref": "schema.json#/$defs/ProcessInspectResult"
         }
       },
+      "x-eip-admission": "reconcile",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6552,6 +6820,8 @@
           "$ref": "schema.json#/$defs/ProcessKillResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6587,6 +6857,8 @@
           "$ref": "schema.json#/$defs/ProcessReleaseResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6622,6 +6894,8 @@
           "$ref": "schema.json#/$defs/ProcessStartResult"
         }
       },
+      "x-eip-admission": "reconcile",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
       "x-eip-introduced": "0.4",
       "x-eip-kind": "request_response",
@@ -6664,6 +6938,8 @@
           "$ref": "schema.json#/$defs/ProcessSignalResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6699,6 +6975,8 @@
           "$ref": "schema.json#/$defs/ProcessStartResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6741,6 +7019,8 @@
           "$ref": "schema.json#/$defs/ProcessWaitResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6790,6 +7070,8 @@
           "$ref": "schema.json#/$defs/ProcessWriteStdinResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6825,6 +7107,8 @@
           "$ref": "schema.json#/$defs/ReceiptGetResult"
         }
       },
+      "x-eip-admission": "reconcile",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "common",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6845,6 +7129,8 @@
           "$ref": "schema.json#/$defs/SessionOpenResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "session",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6865,6 +7151,8 @@
           "$ref": "schema.json#/$defs/SessionCloseResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "session",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6885,6 +7173,8 @@
           "$ref": "schema.json#/$defs/SessionDetachResult"
         }
       },
+      "x-eip-admission": "control",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "session",
       "x-eip-introduced": "0.4",
       "x-eip-kind": "request_response",
@@ -6905,6 +7195,8 @@
           "$ref": "schema.json#/$defs/SessionKeepaliveResult"
         }
       },
+      "x-eip-admission": "keepalive",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "session",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6954,6 +7246,8 @@
           "$ref": "schema.json#/$defs/SessionOpenResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": true,
       "x-eip-error-family": "session",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
@@ -6989,6 +7283,8 @@
           "$ref": "schema.json#/$defs/ShellExecResult"
         }
       },
+      "x-eip-admission": "ordinary",
+      "x-eip-device-scoped": false,
       "x-eip-error-family": "command",
       "x-eip-introduced": "0.1",
       "x-eip-kind": "request_response",
