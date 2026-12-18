@@ -92,6 +92,15 @@ type RootActivityBatchLookup = Callable[[tuple[str, ...]], Awaitable[Mapping[str
 type ActiveThreadIdsLookup = Callable[[], Awaitable[tuple[str, ...]]]
 
 
+def _unverified_execution(thread: Thread, activity: RootActivityView) -> bool:
+    execution = thread.last_execution
+    return (
+        execution is not None
+        and execution.status in {"preparing", "running"}
+        and activity.receipt_id != execution.execution_id
+    )
+
+
 class _ThreadFilters(TypedDict, total=False):
     memory: bool
     query: str | None
@@ -200,14 +209,8 @@ class ThreadProjectionService:
         self._inspection_loads: WeakValueDictionary[str, Lock] = WeakValueDictionary()
 
     async def get_thread(self, thread_id: str) -> ThreadSummary:
-        thread, owner, coordinator, worker_count = await self._required_thread_with_roles(thread_id)
-        return await self._summary(
-            thread,
-            configuration=await self._single_configuration(thread, owner),
-            owner=owner,
-            coordinator=coordinator,
-            worker_count=worker_count,
-        )
+        _, summary = await self._thread_with_summary(thread_id)
+        return summary
 
     async def list_threads(self, **filters: Unpack[_ThreadFilters]) -> ThreadPage:
         page = await self.list_thread_records(**filters)
@@ -380,33 +383,32 @@ class ThreadProjectionService:
             return ()
         thread_ids = tuple(item.thread_id for item in records)
         activities = {} if self._root_activities is None else await self._root_activities(thread_ids)
+        observations = [await self._observe_execution(item, activities.get(item.thread_id)) for item in records]
         owners, coordinators, worker_counts = await self._store.threads.roles(thread_ids)
         source = (
             await self._configurations.current()
-            if any(item.configuration.working_directory_mode != "custom" for item in records)
+            if any(item.configuration.working_directory_mode != "custom" for item, _ in observations)
             else None
         )
         owner_configurations = await self._store.threads.configurations_for(
             {
                 owners[item.thread_id]
-                for item in records
+                for item, _ in observations
                 if item.configuration.working_directory_mode == "coordinator" and item.thread_id in owners
             }
         )
         return tuple(
-            [
-                await self._summary(
-                    item,
-                    configuration=_effective_view(
-                        item.configuration, source, owner_configurations.get(owners.get(item.thread_id, ""))
-                    ),
-                    activity=activities.get(item.thread_id),
-                    owner=owners.get(item.thread_id),
-                    coordinator=coordinators.get(item.thread_id),
-                    worker_count=worker_counts.get(item.thread_id, 0),
-                )
-                for item in records
-            ]
+            self._summary(
+                item,
+                configuration=_effective_view(
+                    item.configuration, source, owner_configurations.get(owners.get(item.thread_id, ""))
+                ),
+                activity=activity,
+                owner=owners.get(item.thread_id),
+                coordinator=coordinators.get(item.thread_id),
+                worker_count=worker_counts.get(item.thread_id, 0),
+            )
+            for item, activity in observations
         )
 
     async def detail(
@@ -417,14 +419,7 @@ class ThreadProjectionService:
     ) -> ThreadDetail:
         from a13n_harness_ui.bot_models import BOT_THREAD_ID
 
-        thread, owner, coordinator, worker_count = await self._required_thread_with_roles(thread_id)
-        summary = await self._summary(
-            thread,
-            configuration=await self._single_configuration(thread, owner),
-            owner=owner,
-            coordinator=coordinator,
-            worker_count=worker_count,
-        )
+        thread, summary = await self._thread_with_summary(thread_id)
         continuation_id = None
         requests: tuple[DeferredRequestView, ...] = ()
         if thread.parent_thread_id is not None:
@@ -443,8 +438,8 @@ class ThreadProjectionService:
                     if requests:
                         actions.append("respond")
                 has_active_workers = (
-                    coordinator is not None
-                    and worker_count > 0
+                    summary.role == "coordinator"
+                    and bool(summary.unarchived_worker_count)
                     and self._active_thread_ids is not None
                     and thread_id in await self._store.threads.unarchived_worker_owners(await self._active_thread_ids())
                 )
@@ -765,11 +760,45 @@ class ThreadProjectionService:
             raise ThreadError("Thread does not exist.", code="thread_missing")
         return thread
 
-    async def _required_thread_with_roles(self, thread_id: str) -> tuple[Thread, str | None, Coordinator | None, int]:
+    async def _thread_with_summary(self, thread_id: str) -> tuple[Thread, ThreadSummary]:
         result = await self._store.threads.get_with_roles(thread_id)
         if result is None:
             raise ThreadError("Thread does not exist.", code="thread_missing")
-        return result
+        thread, owner, coordinator, worker_count = result
+        thread, activity = await self._observe_execution(thread)
+        return thread, self._summary(
+            thread,
+            configuration=await self._single_configuration(thread, owner),
+            activity=activity,
+            owner=owner,
+            coordinator=coordinator,
+            worker_count=worker_count,
+        )
+
+    async def _observe_execution(
+        self, thread: Thread, activity: RootActivityView | None = None
+    ) -> tuple[Thread, RootActivityView]:
+        if activity is None:
+            activity = _ROOT_INACTIVE
+            if thread.parent_thread_id is None and self._root_activity is not None:
+                activity = await self._root_activity(thread.thread_id)
+        if _unverified_execution(thread, activity):
+            # Settlement saves the outcome before releasing local activity. A read
+            # crossing that boundary can pair a stale running row with inactive.
+            # Read the durable Thread again before reporting an unknown outcome.
+            refreshed = await self._store.threads.get(thread.thread_id)
+            if refreshed is not None:
+                if (
+                    self._root_activity is not None
+                    and refreshed.parent_thread_id is None
+                    and _unverified_execution(refreshed, activity)
+                    and refreshed.last_execution != thread.last_execution
+                ):
+                    # The reread saw a newer admission. Don't compare it to an
+                    # activity sample taken before the admission became visible.
+                    activity = await self._root_activity(thread.thread_id)
+                thread = refreshed
+        return thread, activity
 
     async def _single_configuration(self, thread: Thread, owner: str | None) -> ThreadConfigurationView:
         configuration = thread.configuration
@@ -782,20 +811,16 @@ class ThreadProjectionService:
         )
         return _effective_view(configuration, await self._configurations.current(), owners.get(owner or ""))
 
-    async def _summary(
+    def _summary(
         self,
         thread: Thread,
         *,
         configuration: ThreadConfigurationView,
-        activity: RootActivityView | None = None,
+        activity: RootActivityView,
         owner: str | None,
         coordinator: Coordinator | None,
         worker_count: int,
     ) -> ThreadSummary:
-        if activity is None:
-            activity = _ROOT_INACTIVE
-            if thread.parent_thread_id is None and self._root_activity is not None:
-                activity = await self._root_activity(thread.thread_id)
         goal = None if thread.read_model is None else thread.read_model.goal
         if goal is not None and goal.active and activity.state is RootActivityState.inactive:
             # An active checkpoint left by an interrupted process is not liveness.
@@ -811,11 +836,7 @@ class ThreadProjectionService:
                 pending = thread.read_model is not None and thread.read_model.deferred_requests is not None
                 goal = goal.model_copy(update={"status": "suspended" if pending else "unverified_stop"})
         execution = thread.last_execution
-        if (
-            execution is not None
-            and execution.status in {"preparing", "running"}
-            and (activity.receipt_id != execution.execution_id)
-        ):
+        if execution is not None and _unverified_execution(thread, activity):
             # Another App may still own this attempt. Absence of local authority
             # proves neither success nor failure; never mutate shared storage here.
             execution = execution.model_copy(
