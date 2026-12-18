@@ -49,6 +49,8 @@ Issue 和 PR 是这个循环中的协作节点。Issue 承载问题分析、延�
 
 ## 做自己的协作工具，在使用中改进 a13n
 
+我们用 [a13n Harness UI](/docs/zh-CN/a13n-harness-ui/) 跑这套开发流程。[如何在同一个仓库里分配注意力](/blog/zh-CN/partitioning-attention-in-one-repository/)接着追踪一项变更，看看设计、实现和独立审查如何衔接。
+
 为了更好地协作，我们用 a13n 做了自己的 bot，接入 Lark、Slack 和 GitHub。它参与日常开发，实际使用让我们看清 a13n 还需要改进哪些地方。
 
 我们希望用统一的方式获取项目上下文。讨论可以散在不同平台；换一个平台时，应当能接着聊、接着做，不必重新介绍背景。我们的 bot 串起这些讨论的项目上下文。我们也持续改进 a13n 的上下文共享和跨 Thread 通信，让信息跟着工作走。[^shared-context]

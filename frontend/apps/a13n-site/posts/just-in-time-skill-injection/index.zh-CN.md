@@ -1,6 +1,6 @@
 ---
-title: 按需注入 Skill
-description: a13n 将大型 Skill 目录留在提示词之外，在工具真正执行前交付匹配的操作手册。在包含 1,000 个 Skill 的工作流测试中，内联交付使总 token 用量下降了 88–90%。
+title: Agent Skills 与按需技能注入
+description: a13n 按需加载 Agent Skills，在工具执行前提供与调用匹配的操作手册。在包含 1,000 个 Skill 的工作流测试中，内联交付使总 token 用量下降了 88–90%。
 date: '2026-12-11'
 authors:
   - name: Zhongsheng Ji

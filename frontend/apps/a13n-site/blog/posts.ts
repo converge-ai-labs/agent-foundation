@@ -1,7 +1,8 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { postPath, type Locale } from "./identity.ts";
+import { locales, postPath, type Locale } from "./identity.ts";
+import { matchingLocale } from "../src/locales.ts";
 import { render, type Heading } from "./markdown.ts";
 
 /** The site's posts/ directory: one folder per post, named by its slug. */
@@ -22,7 +23,7 @@ export interface SourceReport {
 export interface Post {
   slug: string;
   locale: Locale;
-  hasTranslation: boolean;
+  availableLocales: Locale[];
   title: string;
   description: string;
   /** ISO date, YYYY-MM-DD */
@@ -46,6 +47,12 @@ const FRONT_MATTER = /^---\n([\s\S]*?)\n---\n/;
 
 export type Posts = Record<Locale, Post[]>;
 
+export const blogIndexLocales = (posts: Posts) =>
+  locales.filter((locale) => posts[locale].length > 0);
+
+const editionFile = (locale: Locale) =>
+  locale === "en" ? "index.md" : `index.${locale}.md`;
+
 /** Published posts by language, newest first. A translation is optional. */
 export async function loadPosts(dir = POSTS_DIR): Promise<Posts> {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -60,19 +67,21 @@ export async function loadPosts(dir = POSTS_DIR): Promise<Posts> {
     .sort(
       (a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug),
     );
-  return {
-    en: posts.filter((post) => post.locale === "en"),
-    "zh-CN": posts.filter((post) => post.locale === "zh-CN"),
-  };
+  return Object.fromEntries(
+    locales.map((locale) => [
+      locale,
+      posts.filter((post) => post.locale === locale),
+    ]),
+  ) as Posts;
 }
 
 async function loadPost(dir: string, slug: string): Promise<Post[]> {
   const source = `posts/${slug}/index.md`;
   if (!SLUG.test(slug))
     throw new Error(`${source}: the folder name must be a lowercase slug`);
-  if (slug === "zh-cn")
+  if (matchingLocale(slug) && slug !== "en")
     throw new Error(
-      `${source}: the folder name is reserved for the Chinese blog`,
+      `${source}: the folder name is reserved for a localized blog index`,
     );
   const names = (await readdir(dir, { withFileTypes: true }))
     .filter((entry) => entry.isFile())
@@ -81,19 +90,21 @@ async function loadPost(dir: string, slug: string): Promise<Post[]> {
     throw new Error(
       `${source}: og.png is reserved for the generated social preview`,
     );
-  const hasTranslation = names.includes("index.zh-CN.md");
+  const availableLocales = locales.filter((locale) =>
+    names.includes(editionFile(locale)),
+  );
   const cover = names.includes("cover.svg")
     ? await readFile(join(dir, "cover.svg"), "utf8")
     : null;
   const files = names.filter(
-    (name) => !["index.md", "index.zh-CN.md", "cover.svg"].includes(name),
+    (name) => name !== "cover.svg" && !/^index(?:\..+)?\.md$/.test(name),
   );
 
   async function edition(
     locale: Locale,
     canonicalHeadings?: Heading[],
   ): Promise<Post> {
-    const filename = locale === "en" ? "index.md" : "index.zh-CN.md";
+    const filename = editionFile(locale);
     const source = `posts/${slug}/${filename}`;
     const text = await readFile(join(dir, filename), "utf8");
     const match = FRONT_MATTER.exec(text);
@@ -121,7 +132,7 @@ async function loadPost(dir: string, slug: string): Promise<Post[]> {
     return {
       slug,
       locale,
-      hasTranslation,
+      availableLocales,
       cover,
       files,
       ...meta,
@@ -133,7 +144,12 @@ async function loadPost(dir: string, slug: string): Promise<Post[]> {
   }
 
   const en = await edition("en");
-  return hasTranslation ? [en, await edition("zh-CN", en.headings)] : [en];
+  return [
+    en,
+    ...(await Promise.all(
+      availableLocales.slice(1).map((locale) => edition(locale, en.headings)),
+    )),
+  ];
 }
 
 function frontMatter(data: unknown, source: string) {

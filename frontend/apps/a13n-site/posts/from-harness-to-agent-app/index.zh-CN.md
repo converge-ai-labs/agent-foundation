@@ -1,11 +1,11 @@
 ---
-title: 为什么一个 Harness 还撑不起 Agent 应用？
-description: 要让 agent 可靠地运行、管好它们使用的资源，并弄清它们做过什么，应用需要承担哪些工作？
+title: 从 Agent Harness 到托管 AI agent 平台
+description: 当应用需要持久化执行、细粒度权限和可追溯的执行记录时，哪些工作可以从 Agent Harness 交给托管 AI agent 平台？
 date: '2026-11-06'
 authors: [a13n team]
 ---
 
-做 agent 应用时，你可能想给已有产品加一个 agent，或为内部团队提供分派任务的入口。从一套现有的 Harness 起步很合适：模型与工具之间的循环已经有人处理，你可以专注于 agent 需要的指令、工具和 Skill。
+做 agent 应用时，你可能想给已有产品加一个 agent，或为内部团队提供分派任务的入口。可以先接入 [a13n Harness](/docs/zh-CN/a13n-harness/) 这样的执行底座：模型与工具之间的循环已经有人处理，你可以专注于 agent 需要的指令、工具和 Skill。
 
 Harness 也可能提供检查点、人工审批、MCP 连接与追踪。根据应用的需求，执行层的大部分代码也许已有现成实现。
 

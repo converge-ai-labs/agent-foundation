@@ -25,6 +25,9 @@
     "a13n-ui": "workspace:*"
   },
   "devDependencies": {
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/noto-sans-jp": "^5.3.2",
+    "@fontsource/noto-sans-kr": "^5.3.2",
     "@fontsource/noto-sans-sc": "^5.3.2",
     "@fontsource/space-grotesk": "^5.3.1",
     "@resvg/resvg-wasm": "^2.6.2",

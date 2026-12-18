@@ -1,15 +1,12 @@
 import { $, context2d } from "../dom";
 import { clamp, easeInOut, type Point, rand, reduced, smooth } from "../motion";
+import { landingUi } from "../landing-ui";
 import { LIGHTS } from "./lights";
 
-const HINT = matchMedia("(hover: none)").matches
-  ? "Tap a worker to take it offline."
-  : "Click a worker to take it offline.";
 const COLUMNS = 6; // session columns per worker
 const BUSY = 0.62; // share of slots the fleet keeps busy
 const DOWN_FOR = 3800; // ms a worker stays offline before it is replaced
 const CLEAR = 104; // px of the stage the wall leaves to the nav bar and the air below
-const fmt = (n: number) => n.toLocaleString("en-US");
 
 interface Rack {
   i: number;
@@ -57,6 +54,8 @@ export class Run {
 
   private readonly ctx = context2d(this.canvas);
   private readonly mono: string;
+  private readonly ui = landingUi();
+  private readonly fmt = new Intl.NumberFormat(this.ui.locale).format;
   private readonly say = $("#fleet-say");
   private readonly stats = {
     running: $("#st-running"),
@@ -259,7 +258,7 @@ export class Run {
       s.moved = t0 + s.fly.dur;
     });
     this.msg = {
-      text: `${rack.id} offline · ${moving.length} sessions moved`,
+      text: this.ui.copy.offline(rack.id, this.fmt(moving.length)),
       tone: "down",
       until: t + 3900,
     };
@@ -279,7 +278,11 @@ export class Run {
       if (r.down && t - r.down > DOWN_FOR) {
         r.down = 0;
         r.back = t;
-        this.msg = { text: `${r.id} replaced`, tone: "up", until: t + 2400 };
+        this.msg = {
+          text: this.ui.copy.replaced(r.id),
+          tone: "up",
+          until: t + 2400,
+        };
       }
     const live = this.sessions;
     for (let i = live.length - 1; i >= 0; i--) {
@@ -306,18 +309,18 @@ export class Run {
 
   private report() {
     const up = this.up().length;
-    this.stats.running.textContent = fmt(
+    this.stats.running.textContent = this.fmt(
       this.sessions.filter((s) => s.state !== "end").length,
     );
     this.stats.workers.textContent = `${up}/${this.racks.length}`;
-    this.stats.done.textContent = fmt(this.done);
+    this.stats.done.textContent = this.fmt(this.done);
     const msg = this.msg && this.t < this.msg.until ? this.msg : null;
     const h = this.hover;
     const text = msg
       ? msg.text
       : h && !h.down
-        ? `${h.id} · ${fmt(h.n)} sessions`
-        : HINT;
+        ? `${h.id} · ${this.ui.copy.sessions(this.fmt(h.n))}`
+        : this.ui.copy.hint;
     if (this.say.textContent !== text) this.say.textContent = text;
     this.say.dataset.tone = msg ? msg.tone : h ? "on" : "";
   }

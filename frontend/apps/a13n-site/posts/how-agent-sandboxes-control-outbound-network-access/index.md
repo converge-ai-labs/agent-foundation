@@ -22,6 +22,8 @@ For this task, the application can grant access to the reporting service alone. 
 
 ## Which egress policies does envd support?
 
+If you are choosing where to run a sandbox, start with [execution environments](/docs/environments/). The [Envd documentation](/docs/a13n-envd/) explains how the runtime connects to the sandbox that enforces its network policy.
+
 When the application opens an execution session, it chooses a network mode within the limits of the deployment. The choice applies to scripts and their child processes throughout that session.
 
 | Mode         | Network access                                                   | When to use it                                                                     |

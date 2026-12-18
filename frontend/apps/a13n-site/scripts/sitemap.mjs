@@ -14,6 +14,7 @@ assert.ok(
 const output = new URL("../dist/", import.meta.url);
 const origin = "https://a13n.dev";
 const urls = new Set();
+const siteAlternates = new Map();
 
 // The assembled HTML owns indexability and canonical URLs for both applications.
 for await (const path of glob("**/*.html", { cwd: fileURLToPath(output) })) {
@@ -47,6 +48,42 @@ for await (const path of glob("**/*.html", { cwd: fileURLToPath(output) })) {
   assert.equal(canonical, `${origin}/${publishedPath}`, path);
   assert.ok(!urls.has(canonical), `Duplicate canonical URL: ${canonical}`);
   urls.add(canonical);
+  if (!publishedPath.startsWith("docs/")) {
+    const alternates = tags.filter(
+      (tag) => tag.tag === "link" && tag.rel === "alternate" && tag.hreflang,
+    );
+    if (alternates.length) {
+      const byLang = Object.fromEntries(
+        alternates.map((tag) => [tag.hreflang, tag.href]),
+      );
+      assert.equal(
+        Object.keys(byLang).length,
+        alternates.length,
+        `${path} repeats an hreflang`,
+      );
+      assert.ok(
+        alternates.some(
+          (tag) => tag.hreflang !== "x-default" && tag.href === canonical,
+        ),
+        `${path} has no self hreflang`,
+      );
+      assert.ok(byLang["x-default"], `${path} has no x-default`);
+      siteAlternates.set(canonical, byLang);
+    }
+  }
+}
+for (const [canonical, alternates] of siteAlternates) {
+  for (const target of new Set(Object.values(alternates))) {
+    assert.ok(
+      urls.has(target),
+      `${canonical} links to an unpublished alternate: ${target}`,
+    );
+    assert.deepEqual(
+      siteAlternates.get(target),
+      alternates,
+      `${canonical} and ${target} must agree on their alternates`,
+    );
+  }
 }
 assert.ok(urls.has(`${origin}/`), "The home page must be indexed");
 assert.ok(urls.has(`${origin}/docs/`), "Assemble the documentation first");

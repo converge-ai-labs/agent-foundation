@@ -100,7 +100,7 @@ The strength of isolation also depends on how the environment is configured, not
 
 ## How a13n handles execution environments
 
-In a13n, environments are resources that can be selected and managed independently. An application can use a local environment directly or connect to a container, a cloud sandbox, or an existing remote device such as a user's computer. Commands do not have to run remotely, and each agent run does not have to create a new sandbox.
+In a13n, [execution environments](/docs/environments/) are resources that can be selected and managed independently. An application can use a local environment directly or connect to a container, a cloud sandbox, or an existing remote device such as a user's computer. Commands do not have to run remotely, and each agent run does not have to create a new sandbox.
 
 We distinguish managing an environment from using it. Creating, starting, stopping, renewing, and destroying a target are resource-management responsibilities. Reading and writing files or executing commands on a selected target are execution capabilities.
 
@@ -112,4 +112,4 @@ An environment does not have to belong permanently to one agent instance. A task
 
 Returning to the CSV example, a local application can read the file the user selects. A shared service can place it in a restricted sandbox. When data needs to remain on the user's device, the application can connect to that device and perform operations there, but it must also control what comes back: a remote agent can request file contents, and tool results may send those contents or analysis outputs to the cloud. Restrictions on returned data are a separate requirement.
 
-Later posts will explore how environments are implemented in a13n.
+Continue with [how agents use execution environments](/blog/how-agents-use-execution-environments/) to see how Harness selects a target, calls its tools, and receives results.

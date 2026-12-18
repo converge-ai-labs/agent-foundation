@@ -14,7 +14,7 @@ This time, assume the application has selected an environment and placed the CSV
 
 The model needs to know where the file is and which operations are available. It then needs tools to read and write files, run programs, and retrieve results.
 
-In a13n Harness, three parts work together: context tells the model about the available environments, tools define the permitted operations, and Harness routes tool calls to the selected environment for execution.
+In [a13n Harness](/docs/a13n-harness/), three parts work together: context tells the model about the available environments, tools define the permitted operations, and Harness routes tool calls to the selected environment for execution.
 
 ## What Harness tells the model
 
@@ -42,6 +42,8 @@ There are two main reasons for this choice. First, explicit parameters and resul
 For CSV analysis, the model can inspect the data and write a script with file tools, run Python through the shell, then use process tools to follow execution and file tools to inspect the chart. The model uses the same tool interfaces whether the backend uses local APIs, Docker, or a provider such as E2B, Modal, or Daytona.
 
 ## How a call reaches the right environment
+
+The [execution environment documentation](/docs/environments/) describes the lifecycle of the target that Harness selects for each call.
 
 Once the model has chosen a tool and its arguments, Harness sends the call to the appropriate execution environment.
 

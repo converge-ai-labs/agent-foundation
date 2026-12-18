@@ -294,11 +294,6 @@ export class Hero {
       if (e instanceof PointerEvent && e.pointerType === "mouse") return;
       this.touch(!this.open);
     });
-    this.name.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" && e.key !== " ") return;
-      e.preventDefault();
-      this.touch(!this.open);
-    });
   }
 
   private touch(open: boolean) {

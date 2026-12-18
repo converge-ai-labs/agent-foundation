@@ -14,7 +14,7 @@ authors:
 
 ## 为什么需要 Envd？
 
-销售数据和分析脚本都在目标机器的 `/workspace`。Harness 得能在那里读文件、启动 Python，再把结果取回来。a13n 的执行服务 Envd 运行在目标机器上或沙箱内，为 Harness 提供一套通用接口，跨机器操作文件和进程。
+销售数据和分析脚本都在目标机器的 `/workspace`。Harness 得能在那里读文件、启动 Python，再把结果取回来。a13n 的执行服务 [Envd](/docs/zh-CN/a13n-envd/) 运行在目标机器上或沙箱内，为 Harness 提供一套通用接口，跨机器操作文件和进程。
 
 在这个销售报表任务里，Envd 做四件事：
 

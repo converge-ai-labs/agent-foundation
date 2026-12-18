@@ -1,8 +1,12 @@
+import { docsPath, homePath, localeInfo } from "../src/locales.ts";
 import type { AuthorProfile, Post } from "./posts.ts";
 import type { Heading } from "./markdown.ts";
 
 import {
+  alternates,
   blogPath,
+  languageSwitch,
+  ogAlternates,
   messages,
   type Locale,
   day,
@@ -29,7 +33,7 @@ const image = (path: string) => ({
 function breadcrumbs(locale: Locale, post?: Post) {
   const m = messages[locale];
   const crumbs = [
-    { name: m.home, item: `${ORIGIN}/` },
+    { name: m.home, item: `${ORIGIN}${homePath(locale)}` },
     { name: m.title, item: `${ORIGIN}${blogPath(locale)}` },
   ];
   if (post)
@@ -51,34 +55,22 @@ interface Head {
   description: string;
   data: object;
   post?: Post;
-}
-
-const language = { en: "EN", "zh-CN": "中文" };
-
-function languageSwitch(locale: Locale, other: Locale, alternate: string) {
-  const choices = (["en", "zh-CN"] as const).map((choice) =>
-    choice === locale
-      ? `<span lang="${choice}" aria-current="true">${language[choice]}</span>`
-      : `<a href="${alternate}" lang="${choice}" hreflang="${choice === "en" ? "en" : "zh-Hans"}" data-blog-locale="${other}">${language[choice]}</a>`,
-  );
-  return `<div class="blog-languages" role="group" aria-label="${locale === "en" ? "Language" : "语言"}">${choices.join("")}</div>`;
+  availableLocales: readonly Locale[];
 }
 
 function htmlPage(
-  { locale, title, description, data, post }: Head,
+  { locale, title, description, data, post, availableLocales }: Head,
   body: string,
 ) {
   const m = messages[locale];
   const blog = blogPath(locale);
-  const docs = locale === "en" ? "/docs/" : "/docs/zh-CN/";
+  const docs = docsPath(locale);
   const localizedPath = (edition: Locale) =>
     post ? postPath({ slug: post.slug, locale: edition }) : blogPath(edition);
   const path = localizedPath(locale);
-  const other = locale === "en" ? "zh-CN" : "en";
-  const alternate = !post || post.hasTranslation ? localizedPath(other) : null;
   const url = `${ORIGIN}${path}`;
   const social = image(path);
-  const alt = `${m.name}${locale === "en" ? ": " : "："}${post?.title ?? m.tagline}`;
+  const alt = `${m.name}${locale === "zh-CN" || locale === "ja" ? "：" : ": "}${post?.title ?? m.tagline}`;
   const articleMeta = post
     ? [
         `    <meta property="article:published_time" content="${esc(post.date)}" />`,
@@ -102,23 +94,13 @@ function htmlPage(
     <meta name="description" content="${esc(description)}" />
     <meta name="theme-color" content="#fbfbfd" />
     <link rel="canonical" href="${url}" />
-${
-  alternate
-    ? `    <link rel="alternate" hreflang="en" href="${ORIGIN}${localizedPath("en")}" />
-    <link rel="alternate" hreflang="zh-Hans" href="${ORIGIN}${localizedPath("zh-CN")}" />
-    <link rel="alternate" hreflang="x-default" href="${ORIGIN}${localizedPath("en")}" />
-`
-    : ""
-}    <link rel="alternate" type="application/rss+xml" title="${m.name}" href="${ORIGIN}${rssPath(locale)}" />
+    ${alternates(availableLocales, localizedPath)}
+    <link rel="alternate" type="application/rss+xml" title="${m.name}" href="${ORIGIN}${rssPath(locale)}" />
     <script type="application/ld+json">${structured}</script>
     <meta property="og:site_name" content="a13n" />
-    <meta property="og:locale" content="${m.ogLocale}" />
-${
-  alternate
-    ? `    <meta property="og:locale:alternate" content="${messages[other].ogLocale}" />
-`
-    : ""
-}    <meta property="og:type" content="${post ? "article" : "website"}" />
+    <meta property="og:locale" content="${localeInfo[locale].og}" />
+    ${ogAlternates(locale, availableLocales)}
+    <meta property="og:type" content="${post ? "article" : "website"}" />
     <meta property="og:url" content="${url}" />
     <meta property="og:title" content="${esc(title)}" />
     <meta property="og:description" content="${esc(description)}" />
@@ -138,7 +120,7 @@ ${articleMeta}    <link rel="icon" type="image/svg+xml" href="/node_modules/a13n
   </head>
   <body>
     <header class="nav solid blog-nav">
-      <a class="brand" href="/" aria-label="${m.brand}">
+      <a class="brand" href="${homePath(locale)}" aria-label="${m.brand}">
         <span data-mark="20"></span>
         <span class="brand-word">a13n</span>
       </a>
@@ -146,7 +128,7 @@ ${articleMeta}    <link rel="icon" type="image/svg+xml" href="/node_modules/a13n
         <a href="${docs}">${m.docs}</a>
         <a href="${blog}" aria-current="${post ? "true" : "page"}">${m.title}</a>
         <a href="${GITHUB}" data-stars>GitHub</a>
-        ${alternate ? languageSwitch(locale, other, alternate) : ""}
+        ${languageSwitch(locale, availableLocales, localizedPath, true)}
       </nav>
     </header>
 ${body}
@@ -193,18 +175,21 @@ const card = (post: Post, level: 2 | 3) => `<li class="item">
           </a>
         </li>`;
 
-export function indexPage(posts: Post[], locale: Locale = "en") {
+export function indexPage(
+  posts: Post[],
+  locale: Locale = "en",
+  availableLocales: readonly Locale[] = [locale],
+) {
   const [lead, ...rest] = posts;
-  if (!lead && locale === "en") throw new Error("posts/ has no posts");
+  if (!lead) throw new Error(`No published blog posts for ${locale}`);
   const m = messages[locale];
   const path = blogPath(locale);
   const url = `${ORIGIN}${path}`;
+  const cjk = locale === "ja" || locale === "zh-CN";
   const body = `    <main>
       <header class="wrap head">
-        <h1 class="statement">${m.title}${locale === "en" ? ". " : "。"}<span class="dim">${m.tagline}${locale === "en" ? "." : ""}</span></h1>
-      </header>${
-        lead
-          ? `
+        <h1 class="statement">${m.title}${cjk ? "。" : ". "}<span class="dim">${m.tagline}${cjk ? "" : "."}</span></h1>
+      </header>
       <div class="wrap">
         <a class="lead" href="${postPath(lead)}">
           ${plate(lead)}
@@ -214,9 +199,7 @@ export function indexPage(posts: Post[], locale: Locale = "en") {
             ${meta(lead)}
           </span>
         </a>
-      </div>`
-          : ""
-      }${
+      </div>${
         rest.length
           ? `
       <ol class="wrap grid">
@@ -228,6 +211,7 @@ export function indexPage(posts: Post[], locale: Locale = "en") {
   return htmlPage(
     {
       locale,
+      availableLocales,
       title: `${m.title} — a13n`,
       description: m.description,
       data: {
@@ -325,6 +309,7 @@ ${post.html}
       title: `${post.title} — a13n`,
       description: post.description,
       post,
+      availableLocales: post.availableLocales,
       data: {
         "@type": "BlogPosting",
         inLanguage: locale,

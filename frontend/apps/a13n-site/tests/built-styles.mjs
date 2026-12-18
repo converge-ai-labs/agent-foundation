@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
 
@@ -41,4 +41,25 @@ test("built blog and not-found pages retain their styles over the shared default
     blog.close();
     notFound.close();
   }
+});
+
+test("the shipped landing editions share a client entry and keep new OG fonts out of browser assets", async () => {
+  const html = await readFile(new URL("index.html", dist), "utf8");
+  const getEntry = (markup) =>
+    markup.match(/<script type="module"[^>]+src="([^"]+)"/)?.[1];
+  assert.ok(getEntry(html));
+  for (const locale of ["zh-CN", "ja", "ko", "es", "pt-BR", "de", "fr"]) {
+    const localized = await readFile(
+      new URL(`${locale}/index.html`, dist),
+      "utf8",
+    );
+    assert.match(localized, new RegExp(`<html lang="${locale}">`));
+    assert.equal(getEntry(localized), getEntry(html));
+  }
+  const assets = await readdir(new URL("assets/", dist));
+  assert.ok(
+    !assets.some((asset) =>
+      /noto-sans-(?:sc|jp|kr)|inter-latin-ext-400-normal/.test(asset),
+    ),
+  );
 });

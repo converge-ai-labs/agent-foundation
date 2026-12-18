@@ -11,7 +11,7 @@ function page({
 } = {}) {
   const alternate = other === "en" ? "/blog/post/" : "/blog/zh-CN/post/";
   const { window } = new JSDOM(
-    `<a href="${alternate}" data-blog-locale="${other}">Switch</a>`,
+    `<html lang="${other === "en" ? "zh-CN" : "en"}"><details class="locale-switch"><summary>Language</summary><a href="${alternate}" data-blog-locale="${other}">Switch</a><a href="/blog/ja/post/" data-blog-locale="ja">日本語</a></details>`,
     {
       url: `https://a13n.dev/blog/${other === "en" ? "zh-CN/" : ""}post/?src=link#heading`,
     },
@@ -31,7 +31,7 @@ function page({
         hash: window.location.hash,
         replace,
       },
-      navigator: { languages, language, webdriver },
+      navigator: { languages, language: language ?? "en-US", webdriver },
       localStorage: { getItem: vi.fn(() => stored), setItem },
       addEventListener: window.addEventListener.bind(window),
     },
@@ -47,7 +47,7 @@ test.each([
     const { browser, replace, setItem } = page(navigator);
     mountBlogLocale(browser);
     expect(replace).toHaveBeenCalledExactlyOnceWith(
-      "/blog/zh-CN/post/?src=link#heading",
+      "https://a13n.dev/blog/zh-CN/post/?src=link#heading",
     );
     expect(setItem).not.toHaveBeenCalled();
   },
@@ -95,4 +95,17 @@ test("an unavailable storage API leaves normal links usable", () => {
   link.click();
   expect(replace).not.toHaveBeenCalled();
   expect(link.getAttribute("href")).toBe("/blog/zh-CN/post/?src=link#heading");
+});
+
+test("prefers an available non-Chinese edition and keeps explicit alternate links usable", () => {
+  const { browser, replace } = page({ languages: ["ja-JP", "en-US"] });
+  mountBlogLocale(browser);
+  expect(replace).toHaveBeenCalledExactlyOnceWith(
+    "https://a13n.dev/blog/ja/post/?src=link#heading",
+  );
+  expect(
+    browser.document
+      .querySelector('[data-blog-locale="zh-CN"]')
+      .getAttribute("href"),
+  ).toBe("/blog/zh-CN/post/?src=link#heading");
 });

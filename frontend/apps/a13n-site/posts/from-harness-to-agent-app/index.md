@@ -1,11 +1,11 @@
 ---
-title: Why agent apps need more than a harness
-description: The work involved in running agents reliably, managing their resources, and understanding what they do.
+title: From agent harness to managed agent platform
+description: When an agent app needs durable execution, scoped access, and traces, see which responsibilities move from the agent harness to a managed agent platform.
 date: '2026-11-06'
 authors: [a13n team]
 ---
 
-If you're building an agent app, you might be adding an agent to an existing product or giving an internal team a way to delegate work. An existing harness is a sensible starting point. It handles the model-and-tool loop, so you can spend your time on the instructions, tools and skills the agent needs.
+If you're building an agent app, you might be adding an agent to an existing product or giving an internal team a way to delegate work. An agent harness such as [a13n Harness](/docs/a13n-harness/) is a sensible starting point. It handles the model-and-tool loop, so you can spend your time on the instructions, tools and skills the agent needs.
 
 A harness may also support checkpoints, human approvals, MCP connections and tracing. Depending on what you're building, much of the execution code may already exist.
 
@@ -114,4 +114,4 @@ Managed agents provide a backend for that work. Applications call agents through
 
 The service's boundaries matter. It may bundle a particular harness, restrict the available environments, or impose an access model that doesn't fit the app. External side effects still need safe tool contracts. The application still owns its business rules and the criteria for a useful result. For a small app whose existing backend already covers the work, adopting another service may add little.
 
-In a13n, Service provides the agent backend and runs on your infrastructure. Console is the frontend for managing and testing agents, inspecting execution traces, and reviewing usage and cost. Applications call those agents through an API or SDK. The [Service documentation](https://a13n.dev/docs/a13n-service/) covers that workflow and the deployment requirements.
+In a13n, Service provides the agent backend and runs on your infrastructure. Console is the frontend for managing and testing agents, inspecting execution traces, and reviewing usage and cost. Applications call those agents through an API or SDK. The [Service documentation](/docs/a13n-service/) covers that workflow and the deployment requirements.

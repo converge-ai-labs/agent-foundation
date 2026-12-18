@@ -49,6 +49,8 @@ The same requirements apply to human-written and agent-generated code. A change 
 
 ## Build tools for collaboration, improve a13n through use
 
+We run this development loop in [a13n Harness UI](/docs/a13n-harness-ui/). The companion article on [partitioning attention in one repository](/blog/partitioning-attention-in-one-repository/) follows a change through design, implementation, and a fresh review.
+
 To collaborate better, we built our own bot with a13n and connected it to Lark, Slack, and GitHub. We use it in actual development, and that work helps us identify where a13n needs to improve.
 
 We want a unified way to reach our project context. Discussions can happen in different places, but switching platforms should let us continue existing conversations and work without explaining the background again. Our bot connects project context across those discussions, while we keep improving a13n's context sharing and cross-thread communication so information can follow the work.[^shared-context]

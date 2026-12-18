@@ -14,7 +14,7 @@ authors:
 
 [用 a13n 开发 a13n](/blog/zh-CN/building-a13n-with-a13n/) 介绍了我们在仓库外层的协作与治理循环：公开的 Issue 承载问题分析与设计结论，`spec/` 和 `DEVELOPMENT.md` 为人工编写与 agent 生成的代码提供同一套评判基线，`MAINTAINERS.md` 按架构边界路由 PR 评审。在那篇文章的流程图里，从 Issue 达成共识到提交 PR 之间的全过程被收在一个方框内——负责人选择趁手的工具与 agent 完成实现和检查。
 
-这一篇拆开那个方框内部的控制机制。当 `agent-foundation` 仓库同时在 `.worktrees/` 下并行推进几十项变更时，我们用 Harness UI 的 Coordinator 模式配合 `coordinate-pair-design` 与 `coordinate-worktree-pr`，把 agent 的注意力本身当作受运行时管理的资源。正如[按需注入 Skill](/blog/zh-CN/just-in-time-skill-injection/) 把庞杂的操作手册留在提示词之外、直到具体工具执行前才精准交付，Coordinator 模式按决策层级把工作拆进独立的对话历史，让不同模型各自聚焦当前阶段真正需要的抽象层，自动驱动契约设计、隔离实现、独立审查与打回返工走向收敛。
+这一篇拆开那个方框内部的控制机制。当 `agent-foundation` 仓库同时在 `.worktrees/` 下并行推进几十项变更时，我们用 [Harness UI](/docs/zh-CN/a13n-harness-ui/) 的 Coordinator 模式配合 `coordinate-pair-design` 与 `coordinate-worktree-pr`，把 agent 的注意力本身当作受运行时管理的资源。正如[按需注入 Skill](/blog/zh-CN/just-in-time-skill-injection/) 把庞杂的操作手册留在提示词之外、直到具体工具执行前才精准交付，Coordinator 模式按决策层级把工作拆进独立的对话历史，让不同模型各自聚焦当前阶段真正需要的抽象层，自动驱动契约设计、隔离实现、独立审查与打回返工走向收敛。
 
 ## 为什么单一上下文撑不住完整开发闭环
 

@@ -1,6 +1,6 @@
 ---
-title: a13n Harness on Terminal-Bench 4.0
-description: A 62-task run with GPT-6.1 Sol. Observed pass rates and inference-cost estimates under the published Codex cache-hit assumptions.
+title: 'Terminal-Bench 4.0: benchmarking a13n Harness'
+description: a13n Harness ran 62 Terminal-Bench 4.0 tasks with GPT-6.1 Sol. Compare observed pass rates and inference costs estimated under a common cache assumption.
 date: '2026-11-03'
 authors: [a13n team]
 report:
@@ -12,7 +12,7 @@ report:
     avatar: https://avatars.githubusercontent.com/u/43375501?u=fc30be3ffc549b9c2ceb82590c9e2782eeaeaeef&v=4&s=80
 ---
 
-We ran a13n Harness on 62 Terminal-Bench 4.0 tasks with GPT-6.1 Sol at maximum reasoning effort. a13n passed **36 tasks (58.06%)**, compared with **58.77% for Codex 0.159.0**, recomputed from its published results on the same task set. The observed gap was about **0.7 percentage points**.
+We ran [a13n Harness](/docs/a13n-harness/) on 62 Terminal-Bench 4.0 tasks with GPT-6.1 Sol at maximum reasoning effort. a13n passed **36 tasks (58.06%)**, compared with **58.77% for Codex 0.159.0**, recomputed from its published results on the same task set. The observed gap was about **0.7 percentage points**.
 
 On the 61 tasks with complete official usage records, estimated inference cost was **$98.73 for a13n** and **$97.70 per Codex round**. **The a13n cost is an estimate under Codex’s per-task cache-hit assumptions.** It does not measure a13n’s actual cache performance or billed spend. [Evaluation report](https://github.com/converge-ai-labs/agent-foundation/discussions/1015)
 

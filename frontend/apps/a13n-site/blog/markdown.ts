@@ -22,8 +22,7 @@ const processor = (locale: Locale) =>
       // Posts and their inline SVGs are reviewed repository source.
       allowDangerousHtml: true,
       footnoteLabel: messages[locale].notes,
-      footnoteBackLabel:
-        locale === "zh-CN" ? () => messages[locale].noteBack : undefined,
+      footnoteBackLabel: () => messages[locale].noteBack,
       footnoteLabelProperties: { className: ["notes-head"] },
     });
 
@@ -50,11 +49,14 @@ export async function render(
   let words = 0;
   let han = 0;
   visit(mdast, "text", ({ value }) => {
-    if (locale === "zh-CN") {
-      value = value.replace(/\p{Script=Han}/gu, () => {
-        han++;
-        return " ";
-      });
+    if (locale === "zh-CN" || locale === "ja") {
+      value = value.replace(
+        /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu,
+        () => {
+          han++;
+          return " ";
+        },
+      );
     }
     words += value.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
   });
