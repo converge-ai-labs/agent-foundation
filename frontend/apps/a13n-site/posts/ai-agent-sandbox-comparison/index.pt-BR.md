@@ -1,0 +1,67 @@
+---
+title: 'Sandboxes de agentes de IA: comparativo de isolamento e execução'
+description: Compare sandboxes do sistema operacional, Docker, gVisor e microVMs e veja o que E2B, Daytona, Modal, OpenSandbox, Docker Sandboxes e a13n preservam após uma reinicialização.
+date: '2026-12-18'
+authors: [a13n team]
+---
+
+Um sandbox de agentes de IA limita o que o código executado em nome do agente pode ler e alterar e com quais destinos pode se comunicar. A escolha envolve três decisões: qual barreira isola o processo, quem opera as máquinas e o que se preserva quando o trabalho é interrompido. Pela API de execução, dois sandboxes podem parecer idênticos até a primeira reinicialização.
+
+Este comparativo se baseia na documentação dos projetos e provedores disponível em 18 de dezembro de 2026. Ele distingue os recursos que cada plataforma oferece diretamente daqueles que a integração de fato usa.
+
+## Escolha a barreira de isolamento
+
+Um agente de programação pode executar um instalador de pacotes que roda um script de build que, por sua vez, inicia um compilador. Revisar o comando de instalação cobre apenas uma decisão. O sandbox precisa impor limites a toda a árvore de processos. Comece pelo código em que você menos confia e pelos recursos aos quais ele jamais deve ter acesso.
+
+| Barreira                                                                          | Destino das chamadas de sistema da carga de trabalho                                                                                                                                             | Vantagens e cuidados operacionais                                                                                                                                 |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Sandbox do sistema operacional](/docs/a13n-envd/isolation/)                      | O kernel do host restringe os processos locais. O Envd pode usar o Landlock do Linux para limitar o acesso ao conteúdo dos arquivos ou o bubblewrap para restringir o que os processos enxergam. | Reaproveite as ferramentas instaladas. Verifique separadamente o acesso aos metadados dos arquivos, o acesso à rede e o suporte da plataforma.                    |
+| [Contêiner Docker padrão no Linux](https://docs.docker.com/engine/security/)      | Os processos usam o kernel do host Docker, com namespaces para isolamento e cgroups para controle de recursos.                                                                                   | Empacote um conjunto reproduzível de ferramentas. Audite as montagens com permissão de escrita, as capabilities e o acesso ao daemon do host.                     |
+| [gVisor](https://gvisor.dev/docs/architecture_guide/intro/)                       | O Sentry implementa uma interface de chamadas de sistema do Linux no espaço do usuário e faz suas próprias chamadas restritas ao host.                                                           | Reduza a parcela da interface do kernel do host exposta à carga de trabalho. Teste as ferramentas de build que dependem de recursos específicos do kernel.        |
+| [MicroVM Firecracker com KVM](https://github.com/firecracker-microvm/firecracker) | O kernel convidado atende às chamadas da carga de trabalho em uma máquina com virtualização assistida por hardware.                                                                              | Dê à carga de trabalho um kernel próprio. Considere os custos das imagens do sistema convidado, da inicialização ou restauração, da rede e da manutenção do host. |
+
+Um checkout com permissão de escrita continua aceitando alterações em qualquer um desses cenários. Se a tarefa exige apenas inspecionar um patch, monte uma cópia somente para leitura. Se exige compilação, forneça um diretório de saída separado. Se for preciso alterar a árvore de arquivos, decida como extrair o diff do sandbox antes de liberar a execução da suíte de testes.
+
+O [RuntimeClass do Kubernetes](https://kubernetes.io/docs/concepts/containers/runtime-class/) seleciona um runtime configurado para um Pod. Dizer que algo “roda no Kubernetes” indica quem agenda a execução. Pergunte qual runtime o Pod de fato usa, quais volumes monta e onde se aplica a política de rede de saída. [Onde os agentes executam seus comandos](/blog/pt-BR/where-agents-run-their-commands/) acompanha essas escolhas desde uma conta local até máquinas remotas.
+
+## Compare as plataformas de execução pelo que você precisa preservar
+
+Quem busca uma alternativa ao E2B pode ter dois objetivos bem diferentes: manter um processo Python ativo entre turnos ou assumir a administração das máquinas e da política de rede. O primeiro requisito diz respeito à memória. O segundo, ao plano de controle.
+
+| Opção                                                                             | Implantação ou interface                                                                                                        | O que verificar antes de escolher                                                                                                                                                                                   |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [E2B](https://docs.e2b.dev/sandbox/persistence)                                   | API de sandbox gerenciado com pausa e retomada                                                                                  | A pausa preserva arquivos e memória. Isso ajuda quando é caro recarregar um conjunto de dados ou recriar o estado de um interpretador em execução. Compare o prazo de retenção com o tempo previsto de inatividade. |
+| [Daytona](https://www.daytona.io/docs/en/network-limits/)                         | Sandboxes gerenciados com controles de rede sujeitos à política da organização                                                  | Confira se a conta permite definir regras de domínio ou CIDR por sandbox. Ao parar e iniciar o sandbox pelo a13n, prepare-se para reiniciar os processos.                                                           |
+| [Modal](https://modal.com/docs/guide/sandbox-snapshots)                           | Sandboxes gerenciados com snapshots de sistema de arquivos, diretório e memória                                                 | O snapshot do sistema de arquivos raiz exclui os Volumes montados. A integração com o a13n usa um snapshot do sistema de arquivos e cria um novo sandbox na inicialização.                                          |
+| [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox)                   | APIs auto-hospedadas de ciclo de vida e execução para Docker e Kubernetes, com exemplos de desktop e controles de rede de saída | Escolha o runtime e a política de armazenamento. Sua equipe opera o conjunto de máquinas e o serviço que aloca os sandboxes.                                                                                        |
+| [Docker Sandboxes em modo local](https://docs.docker.com/sandboxes/architecture/) | Uma microVM na máquina do desenvolvedor com daemon Docker próprio e um proxy de rede no host                                    | Confira quais diretórios do projeto são compartilhados. O agente pode criar contêineres sem acesso ao daemon do host.                                                                                               |
+| [Ambientes do a13n](/docs/environments/)                                          | Interface de execução em Python no `a13n-harness`, disponível de forma independente ou pelo Service                             | Escolha o provedor subjacente. O ciclo de vida do provedor determina o que pode ser restaurado; a interface de execução determina como o agente trabalha nesse ambiente.                                            |
+
+Sua equipe pode usar o a13n **com** E2B, Daytona ou Modal. Os [adaptadores de provedores de nuvem](/docs/environments/cloud-providers/) oferecem suporte a Native Files & Shell ou Envd no E2B e usam o Envd no Daytona e no Modal. Se a aplicação depende de uma operação de snapshot específica do provedor, confira o adaptador antes de migrar a carga de trabalho.
+
+## Separe a máquina da sessão de execução
+
+No a13n, o provedor cria ou localiza o destino. Na integração via Envd, o [a13n-envd](/docs/a13n-envd/) roda nesse destino. O conector abre uma sessão via EIP com um diretório de trabalho fixo. O agente pode iniciar um comando, ler a saída e conferir o código de saída. [Como os agentes usam ambientes de execução](/blog/pt-BR/how-agents-use-execution-environments/) mostra as chamadas de ferramentas; [Como um ambiente de execução roda um comando](/blog/pt-BR/how-an-execution-environment-runs-a-command/) acompanha o processo do outro lado.
+
+Duas sessões no mesmo diretório podem alterar os mesmos arquivos. Fechar uma sessão libera os recursos de execução e mantém os arquivos do workspace no lugar. Para cargas de trabalho sem confiança mútua, aloque ambientes externos separados. Para edições simultâneas dentro da mesma equipe, worktrees separadas podem bastar para evitar que alguém sobrescreva alterações por acidente.
+
+Duas [implantações do Service](/docs/a13n-service/environments/) ilustram as possibilidades:
+
+- **Kubernetes:** cada instância roda como um Pod com o Envd em um contêiner designado. Se o checkout precisar sobreviver ao Pod, configure armazenamento persistente e teste um Pod substituto com esse armazenamento.
+- **Cloudflare Containers:** um Worker atua como gateway entre o Service e um contêiner de curta duração. O provedor permite renovar e excluir a instância, mas não oferece parada e retomada nem workspace persistente. Exporte o resultado enquanto a instância estiver ativa.
+
+## Decida onde manter as credenciais e o acesso ao desktop
+
+Um comando que baixa dependências privadas precisa acessar um registro de pacotes. Talvez ele nem precise ver um token reutilizável. Em hosts Linux compatíveis, o [controle de rede de saída do Envd](/docs/a13n-envd/egress/) fornece ao comando um marcador no lugar da credencial. Um intermediário externo ao worker verifica o destino e insere a credencial em um cabeçalho HTTPS autorizado. [Como os sandboxes de agentes controlam a rede de saída](/blog/pt-BR/how-agent-sandboxes-control-outbound-network-access/) acompanha a requisição.
+
+Teste os dois lados da regra com uma credencial descartável. Baixe uma dependência permitida, confirme o bloqueio de um destino sem relação com a tarefa e procure o marcador no ambiente do comando. Confira também o escopo da credencial: se o registro permite downloads e uploads no mesmo host, o nome do host por si só não basta para decidir o que autorizar.
+
+Automatizar o desktop muda a barreira de isolamento. O [Computer Use do Envd](/docs/a13n-envd/computer-use/) exige um desktop interativo compatível, o OS Sandbox do Envd desativado e uma política de rede de saída herdada. Para uma tarefa não confiável com interface gráfica, coloque o desktop em um ambiente externo dedicado e aplique ali as regras de rede. Se o navegador estiver conectado a uma conta de administrador, o agente terá acesso a esses privilégios pelo mouse e pelo teclado.
+
+## Meça a inicialização a frio até o primeiro comando útil
+
+Meça o tempo desde a admissão da tarefa até a primeira leitura bem-sucedida de um arquivo conhecido no checkout esperado. Registre separadamente a alocação, a preparação da imagem, a restauração do workspace e o momento em que o ambiente fica pronto para executar comandos. Uma resposta rápida à solicitação de criação pode vir antes de um download demorado de dependências. Teste inicializações a frio, com o ambiente já aquecido e após uma retomada, usando a mesma imagem, o mesmo repositório e a mesma região. Apresente a distribuição de latência de cada cenário em separado.
+
+Se a preparação e a inferência começarem juntas, a espera na primeira chamada de ferramenta será o tempo de preparação que ainda falta quando o modelo solicitar a ferramenta. [Como iniciar a inferência antes de o sandbox despertar](/blog/pt-BR/starting-inference-before-the-sandbox-wakes/) explica quando uma observação autorizada anteriormente pode embasar a primeira chamada ao modelo. Uma decisão que depende do conteúdo atual do arquivo ainda exige uma nova leitura.
+
+Para concluir o teste, grave um marcador em um arquivo e mantenha outro apenas em uma variável de processo. Pare e retome o ambiente de destino pela API que pretende usar. Leia os dois marcadores, confira novamente a regra de rede e exporte o artefato. Esse pequeno teste permite distinguir, por trás da mesma API, um processo restaurado, um sistema de arquivos restaurado e uma máquina nova.
