@@ -1,0 +1,13 @@
+{
+  "title": "実行環境",
+  "description": "実行先を問わず使えるファイル・コマンド操作とサンドボックス",
+  "root": true,
+  "icon": "environments",
+  "pages": [
+    "index",
+    "---はじめに---",
+    "getting-started",
+    "---Envd デーモン---",
+    "...../a13n-envd"
+  ]
+}
