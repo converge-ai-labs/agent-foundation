@@ -9,7 +9,7 @@ import { useInputPrediction } from "./input-prediction";
 function mount(draft: ThreadDraft) {
   return renderHook(
     ({ head, enabled }) => {
-      useSyncExternalStore(draft.subscribe, draft.getSnapshot);
+      useSyncExternalStore(draft.subscribe, draft.getComposerSnapshot);
       return useInputPrediction(draft, head, enabled);
     },
     { initialProps: { head: "old", enabled: true } },

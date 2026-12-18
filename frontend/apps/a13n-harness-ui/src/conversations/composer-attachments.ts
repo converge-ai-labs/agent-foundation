@@ -26,7 +26,7 @@ import { clipboardHtml } from "./clipboard-image";
 import { retainedImage } from "./attachment-thumbnail";
 import { prefetchRetainedAttachment } from "./attachment-cache";
 import { isInlineImageAttachment } from "./attachment-preview-policy";
-import styles from "./conversation.module.css";
+import styles from "./inline-attachment.module.css";
 import chipRemove from "./chip-remove.module.css";
 import type { TFunction } from "i18next";
 

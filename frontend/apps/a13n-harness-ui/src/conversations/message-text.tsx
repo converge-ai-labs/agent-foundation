@@ -3,6 +3,10 @@ import {
   createContext,
   memo,
   useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
   useMemo,
   type ComponentPropsWithoutRef,
 } from "react";
@@ -22,6 +26,7 @@ import { CitationMark, CitationMarkdown } from "a13n-ui/citation-markdown";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { HtmlPreviewEnabled } from "a13n-ui/html-code-preview";
+import { StreamingCode } from "./syntax-code";
 import { MarkdownPre, MarkdownTable } from "./markdown-block";
 import styles from "./markdown.module.css";
 import {
@@ -225,12 +230,43 @@ const components: Components & { "a13n-citation": typeof CitationMark } = {
 type MessageTextProps = {
   text: string;
   previewHtml?: boolean;
+  streaming?: boolean;
   citations?: readonly Citation[];
   basePath?: string;
   onLineJump?: (line: number) => void;
 };
 
-export const MessageText = memo(function MessageText(props: MessageTextProps) {
+// Coalesce only the rich view. Source text, copy, and the final render stay
+// current; never render a partial citation set with another version of the text.
+export const MessageText = memo(function MessageText(next: MessageTextProps) {
+  const [visible, setVisible] = useState<MessageTextProps | null>(null);
+  const interval =
+    next.streaming && next.text.length >= 4096
+      ? next.text.length >= 16384
+        ? 500
+        : 200
+      : 0;
+  const latest = useRef(next);
+  const behind =
+    !!interval &&
+    (visible?.text !== next.text || visible?.citations !== next.citations);
+  useLayoutEffect(() => {
+    latest.current = next;
+  }, [next]);
+  // A concurrent chunk can keep us behind even as the visible text advances.
+  useEffect(() => {
+    if (!behind) return;
+    const timer = setTimeout(() => setVisible(latest.current), interval);
+    return () => clearTimeout(timer);
+  }, [behind, interval, visible]);
+  const continuing = visible && next.text.startsWith(visible.text);
+  if (interval && !continuing) setVisible(next);
+  else if (!interval && visible) setVisible(null);
+  const props =
+    behind && continuing
+      ? { ...next, text: visible.text, citations: visible.citations }
+      : next;
+
   return useInRouterContext() ? (
     <RoutedMessageText {...props} />
   ) : (
@@ -254,6 +290,7 @@ function RoutedMessageText(props: MessageTextProps) {
 const MarkdownMessage = memo(function MarkdownMessage({
   text,
   previewHtml = false,
+  streaming = false,
   citations,
   basePath,
   onLineJump,
@@ -262,14 +299,10 @@ const MarkdownMessage = memo(function MarkdownMessage({
 }: MessageTextProps & { currentHref: string; inRouter?: boolean }) {
   const guest = useGuestAccess();
   const { t } = useTranslation();
-  const currentUrl = new URL(currentHref);
   const prepared = useMemo(
     () => prepareCitations({ text, citations }),
     [text, citations],
   );
-  const fileLinkPlugins: ComponentPropsWithoutRef<
-    typeof Markdown
-  >["remarkPlugins"] = guest ? [] : [[rejectInvalidFileLinks, { basePath }]];
   return (
     <div className={styles.markdown} data-markdown-root="">
       <CitationMarkdown
@@ -296,44 +329,69 @@ const MarkdownMessage = memo(function MarkdownMessage({
                   }
             }
           >
-            <Markdown
-              remarkPlugins={[
-                remarkGfm,
-                remarkCjkFriendly,
-                remarkMath,
-                remarkLatex,
-                remarkClosedDiagram,
-                [remarkCitations, prepared],
-                ...fileLinkPlugins,
-              ]}
-              rehypePlugins={
-                guest
-                  ? [
-                      rehypeKatex,
-                      [markdownHeadings, { localAnchorsOnly: true }],
-                    ]
-                  : [
-                      rehypeKatex,
-                      markdownHeadings,
-                      [
-                        localFileLinks,
-                        {
-                          currentPath: currentUrl.pathname,
-                          project: currentUrl.searchParams.get("project"),
-                          basePath,
-                        },
-                      ],
-                      [linkedMediaPreviews, { currentHref }],
-                    ]
-              }
-              skipHtml
-              components={components}
-            >
-              {prepared.markdown}
-            </Markdown>
+            <StreamingCode value={streaming}>
+              <ParsedMarkdown
+                prepared={prepared}
+                guest={!!guest}
+                basePath={basePath}
+                currentHref={currentHref}
+              />
+            </StreamingCode>
           </MarkdownNavigation>
         </HtmlPreviewEnabled>
       </CitationMarkdown>
     </div>
+  );
+});
+
+// Only document and link policy changes should run the Markdown pipeline.
+const ParsedMarkdown = memo(function ParsedMarkdown({
+  prepared,
+  guest,
+  basePath,
+  currentHref,
+}: {
+  prepared: ReturnType<typeof prepareCitations>;
+  guest: boolean;
+  basePath?: string;
+  currentHref: string;
+}) {
+  const currentUrl = new URL(currentHref);
+  const fileLinkPlugins: ComponentPropsWithoutRef<
+    typeof Markdown
+  >["remarkPlugins"] = guest ? [] : [[rejectInvalidFileLinks, { basePath }]];
+  return (
+    <Markdown
+      remarkPlugins={[
+        remarkGfm,
+        remarkCjkFriendly,
+        remarkMath,
+        remarkLatex,
+        remarkClosedDiagram,
+        [remarkCitations, prepared],
+        ...fileLinkPlugins,
+      ]}
+      rehypePlugins={
+        guest
+          ? [rehypeKatex, [markdownHeadings, { localAnchorsOnly: true }]]
+          : [
+              rehypeKatex,
+              markdownHeadings,
+              [
+                localFileLinks,
+                {
+                  currentPath: currentUrl.pathname,
+                  project: currentUrl.searchParams.get("project"),
+                  basePath,
+                },
+              ],
+              [linkedMediaPreviews, { currentHref }],
+            ]
+      }
+      skipHtml
+      components={components}
+    >
+      {prepared.markdown}
+    </Markdown>
   );
 });

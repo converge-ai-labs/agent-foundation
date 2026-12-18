@@ -17,6 +17,17 @@ import {
 import { renderDiagram } from "a13n-ui/mermaid-render";
 import { OpenHostFile } from "./tool-call";
 import { OpenHostChanges } from "../native/workspace-links";
+const parses = vi.hoisted(() => vi.fn());
+vi.mock("react-markdown", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-markdown")>();
+  return {
+    ...actual,
+    default: (props: Parameters<typeof actual.default>[0]) => {
+      parses();
+      return actual.default(props);
+    },
+  };
+});
 const highlights = vi.hoisted(() => vi.fn());
 vi.mock("lowlight", async (importOriginal) => {
   const actual = await importOriginal<typeof import("lowlight")>();
@@ -44,6 +55,7 @@ vi.mock("./linked-media-preview", () => ({
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
   document.documentElement.classList.remove("dark");
 });
 
@@ -431,7 +443,9 @@ it("renders fenced HTML as source until preview is available and selected", asyn
   const text = `\`\`\`html\n${html}\n\`\`\``;
   const view = render(<MessageText text={text} />);
   expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
-  view.rerender(<MessageText text={text} previewHtml />);
+  parses.mockClear();
+  view.rerender(<MessageText text={text} previewHtml onLineJump={() => {}} />);
+  expect(parses).not.toHaveBeenCalled();
   expect(
     screen.getByRole("region", { name: "html code" }).textContent,
   ).toContain(html);
@@ -643,4 +657,116 @@ it("keeps external citation links and leaves same-origin citations non-navigable
       .getAttribute("href"),
   ).toBe("https://example.com/notes");
   expect(screen.getByText("Local citation").tagName).toBe("SPAN");
+});
+
+it("keeps streaming when a new chunk lands in the same batch as a scheduled render", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const prefix = "x".repeat(4096) + "\n\n";
+    const reply = (text: string) => (
+      <MessageText streaming text={prefix + text} />
+    );
+    const view = render(reply("one"));
+    view.rerender(reply("one two"));
+    act(() => {
+      vi.advanceTimersByTime(200);
+      view.rerender(reply("one two three"));
+    });
+    expect(screen.getByText("one two")).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(screen.getByText("one two three")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("coalesces large rich replies, flushes on settle and highlights only settled code", async () => {
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+    ],
+  });
+  try {
+    const prefix = "x".repeat(4096) + "\n\n```js\nconst a = 1;\n```\n\n";
+    const view = render(<MessageText streaming text={prefix + "one"} />);
+    view.rerender(<MessageText streaming text={prefix + "one two"} />);
+    view.rerender(<MessageText streaming text={prefix + "one two three"} />);
+    expect(view.container.textContent).toContain("one");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(view.container.textContent).toContain("three");
+    expect(highlights).not.toHaveBeenCalled();
+    view.rerender(
+      <MessageText streaming text={prefix + "one two three pending"} />,
+    );
+    view.rerender(<MessageText text={prefix + "final"} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(view.container.textContent).toContain("final");
+    expect(highlights).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("upgrades nearby blocks one per frame without replacing selected or unmounted text", () => {
+  let notify!: (entries: Partial<IntersectionObserverEntry>[]) => void;
+  const observe = vi.fn();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: typeof notify) {
+        notify = callback;
+      }
+      observe = observe;
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    },
+  );
+  vi.useFakeTimers({
+    toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+  });
+  try {
+    const text = [1, 2, 3]
+      .map((n) => "```js\nconst n = " + n + ";\n```")
+      .join("\n\n");
+    const view = render(<MessageText text={text} />);
+    const blocks = [...view.container.querySelectorAll("pre code")];
+    expect(observe).toHaveBeenCalledTimes(3);
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(blocks[0]);
+    const intersect = (target: Element) => ({ target, isIntersecting: true });
+    notify(blocks.map(intersect));
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(highlights).not.toHaveBeenCalled();
+    expect(selection.toString()).toContain("const n = 1;");
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(highlights).toHaveBeenCalledOnce();
+    notify([{ target: blocks[2], isIntersecting: false }]);
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(highlights).toHaveBeenCalledTimes(2);
+    notify([intersect(blocks[2])]);
+    view.unmount();
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(highlights).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -26,6 +26,7 @@ import {
 } from "../transport/context";
 import { ErrorNotice } from "../shell/ui";
 import styles from "./conversation.module.css";
+import attachmentStyles from "./inline-attachment.module.css";
 import { RetainedImagePreview } from "./image-preview";
 import { AttachmentThumbnail } from "./attachment-thumbnail";
 import {
@@ -150,10 +151,10 @@ function Attachment({
     const prefetch = () =>
       prefetchRetainedAttachment(transport, threadId, attachment);
     return (
-      <span className={styles.inlineAttachment}>
+      <span className={attachmentStyles.inlineAttachment}>
         <button
           type="button"
-          className={styles.inlineAttachmentOpen}
+          className={attachmentStyles.inlineAttachmentOpen}
           title={attachment.name}
           onPointerEnter={prefetch}
           onFocus={prefetch}

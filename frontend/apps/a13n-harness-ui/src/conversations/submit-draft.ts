@@ -102,6 +102,7 @@ export type SubmitDraftOptions = {
   acpCommands?: readonly Schema<"AcpCommand">[];
   projectId?: () => string | null | undefined;
   retainSubmittedParts?: boolean;
+  preview?: "immediate" | "accepted" | "none";
   onStart?: (attempt: SubmissionAttempt) => (() => void) | void;
   onSettled?: () => void;
   onSubmitted?: (threadId?: string) => void | Promise<void>;
@@ -126,6 +127,7 @@ export async function submitDraft(
     acpCommands,
     projectId,
     retainSubmittedParts,
+    preview = "immediate",
     onStart,
     onSettled,
     onSubmitted,
@@ -182,7 +184,7 @@ export async function submitDraft(
         attachments,
         preset ?? (retryParts ? "" : undefined),
         previewCatalog,
-        !(retainSubmittedParts || retryParts),
+        preview === "immediate" && !retryParts,
         excludedSlashNames,
       );
       if (retryParts)
@@ -303,6 +305,8 @@ export async function submitDraft(
             throw new Error(
               "Instruction acknowledgement did not match this operation.",
             );
+          if (accepted.delivery === "unknown")
+            throw new Error("Could not confirm instruction delivery.");
           if (!accepted.accepted) {
             localRejection = true;
             throw new ApiError(
@@ -313,6 +317,14 @@ export async function submitDraft(
           acceptedReceipt = receipt;
         }
         input.state = "accepted";
+        if (
+          action === "steer" &&
+          preview === "accepted" &&
+          draft.observedSteer !== input.id
+        ) {
+          input.steerReceipt = acceptedReceipt;
+          draft.localInputs = [...draft.localInputs, input];
+        }
         if (!retryParts) draft.clear(capture, action === "send");
         if (annotations.length)
           draft.setAnnotations(
@@ -376,6 +388,10 @@ export async function submitDraft(
           captured = undefined;
         }
       }
+    }
+    if (input && draft.observedSteer === input.id) {
+      draft.observedSteer = undefined;
+      draft.confirmSubmission(new Set([input.id]));
     }
     draft.notify();
     onSettled?.();

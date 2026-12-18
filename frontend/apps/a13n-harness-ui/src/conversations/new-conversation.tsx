@@ -203,12 +203,17 @@ function NewConversation({
   const legacyRecovery = useContext(LegacyDraftRecovery);
   const composerDraft = useDraft(threadId);
   const active = useRef(false);
+  const handedOff = useRef(false);
   useLayoutEffect(() => {
     active.current = true;
     return () => {
       active.current = false;
+      // The outgoing route can still render until navigation commits. Keep
+      // its alias alive so useDraft cannot replace the visible first input.
+      if (handedOff.current && composers.get(threadId) === composerDraft)
+        composers.delete(threadId);
     };
-  }, []);
+  }, [composerDraft, composers, threadId]);
   const [preparing, setPreparing] = useState(false);
   const coordinatorDefault = Boolean(
     requestedProject &&
@@ -265,7 +270,7 @@ function NewConversation({
     const reviewing = !!composerDraft.localCaptureUnderReview;
     session.finishHandoff();
     handoffComposer(targetThreadId);
-    composers.delete(threadId);
+    handedOff.current = true;
     drafts.unregister(threadId);
     if (!reviewing) clearOfflineDraft(scope, threadId);
     void queries.invalidateQueries({ queryKey: ["new-drafts"] });

@@ -740,3 +740,103 @@ it("keeps same-origin citation URLs readable but unlinked for guests", () => {
   expect(screen.queryByRole("link")).toBeNull();
   expect(screen.getByText("Private")).toBeTruthy();
 });
+
+it("separates an unconfirmed ACP steer from the active run until its source appears", () => {
+  const input: LocalInput = { ...local(), action: "steer", steerReceipt: "r" };
+  const renderPreview = (entries: Schema<"TranscriptEntry">[]) => (
+    <ConversationTranscript
+      threadId="one"
+      localInputs={[input]}
+      entries={entries}
+      blocks={[]}
+    />
+  );
+  const view = render(renderPreview([]));
+  expect(screen.getByRole("status").textContent).toBe(
+    "Accepted, waiting to appear",
+  );
+  input.state = "unconfirmed";
+  view.rerender(renderPreview([]));
+  expect(screen.getByRole("status").textContent).toBe(
+    "Previous run · Delivery unconfirmed",
+  );
+  expect(screen.getByText("Hello").closest("aside")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Copy/ })).toBeTruthy();
+  view.rerender(
+    renderPreview([saved(input.parts as Schema<"TranscriptPart">[])]),
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.getAllByText("Hello")).toHaveLength(1);
+});
+
+it("backfills the latest partial turn immediately and older turns only when approached", async () => {
+  let notify!: (entries: Partial<IntersectionObserverEntry>[]) => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: typeof notify) {
+        notify = callback;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    },
+  );
+  const GET = vi.fn(() => new Promise(() => {}));
+  const queries = new QueryClient();
+  const turns = [0, 2].map((position) => ({
+    turn_id: `turn-${position}`,
+    input_position: position,
+    end_position: position + 2,
+    preview: `Task ${position}`,
+  }));
+  const view = render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <ConversationTranscript
+          threadId="one"
+          continuation="C0"
+          loadDetails
+          turns={turns}
+          entries={turns.map((turn) =>
+            saved(
+              [
+                {
+                  kind: "user",
+                  text: turn.preview,
+                  metadata: { display: true },
+                },
+              ],
+              turn.input_position,
+            ),
+          )}
+          localInputs={[]}
+          blocks={[]}
+        />
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
+  expect(GET).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({
+      params: expect.objectContaining({
+        query: expect.objectContaining({ turn_id: "turn-2" }),
+      }),
+    }),
+  );
+  const target = view.container.querySelector('[data-turn-id="turn-0"]')!;
+  expect(target.textContent).toContain("Task 0");
+  act(() => notify([{ target, isIntersecting: true }]));
+  await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
+  expect(GET).toHaveBeenLastCalledWith(
+    expect.any(String),
+    expect.objectContaining({
+      params: expect.objectContaining({
+        query: expect.objectContaining({ turn_id: "turn-0" }),
+      }),
+    }),
+  );
+  view.unmount();
+  queries.clear();
+});

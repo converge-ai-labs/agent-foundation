@@ -556,7 +556,7 @@ function WorkbenchContent({
                   )
                     return (
                       document.querySelector<HTMLElement>(
-                        "[data-composer-editor]",
+                        "[data-composer-host], [data-composer-editor]",
                       ) ?? mobileMenuButton.current
                     );
                   return mobileMenuButton.current;

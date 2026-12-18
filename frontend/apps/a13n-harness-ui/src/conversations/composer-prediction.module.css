@@ -2,7 +2,7 @@
   min-width: 0;
 }
 
-.editor :global(.cm-placeholder):has(> .ghost) {
+:global(.cm-content .cm-placeholder):has(> .ghost) {
   max-width: 100%;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

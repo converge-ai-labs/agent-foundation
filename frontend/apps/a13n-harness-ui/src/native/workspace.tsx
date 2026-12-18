@@ -1107,7 +1107,9 @@ export function NativeWorkspace({
     setFocusedArea("page");
     requestAnimationFrame(() =>
       pageElement.current
-        ?.querySelector<HTMLElement>("[data-composer-editor]")
+        ?.querySelector<HTMLElement>(
+          "[data-composer-host], [data-composer-editor]",
+        )
         ?.focus(),
     );
   };
@@ -2159,7 +2161,7 @@ export function NativeWorkspace({
                       return;
                     const editor =
                       pageElement.current?.querySelector<HTMLElement>(
-                        "[data-main-composer] .cm-content",
+                        "[data-main-composer] [data-composer-host], [data-main-composer] .cm-content",
                       );
                     (editor ?? pageElement.current)?.focus();
                   });

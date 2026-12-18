@@ -14,6 +14,7 @@
     "./theme.css": "./src/styles/theme.css",
     "./skins.css": "./src/styles/skins.css",
     "./themes": "./src/themes.ts",
+    "./scrollbars.css": "./src/styles/scrollbars.css",
     "./tokens.css": "./src/styles/tokens.css",
     "./fonts.css": "./src/styles/fonts.css",
     "./brand/brands": "./src/brand/brands.ts",

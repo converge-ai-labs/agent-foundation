@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import scrollbarCss from "a13n-ui/scrollbars.css?inline";
+import attachmentCss from "./inline-attachment.module.css?inline";
+import removeCss from "./chip-remove.module.css?inline";
+import skillCss from "./skill-chip.module.css?inline";
+import predictionCss from "./composer-prediction.module.css?inline";
 import { X } from "@phosphor-icons/react";
 import { Button } from "a13n-ui";
 import { useComposerSendShortcut } from "./send-shortcut";
@@ -53,6 +59,30 @@ import {
   refreshAttachments,
   type ComposerAttachmentView,
 } from "./composer-attachments";
+
+// Keep editor mutations out of the document's relational selector invalidation
+// scope. Retain the document editor where native shadow selection is unavailable.
+const isolateEditor =
+  typeof ShadowRoot !== "undefined" &&
+  "getSelection" in ShadowRoot.prototype &&
+  "adoptedStyleSheets" in ShadowRoot.prototype;
+let editorSheet: CSSStyleSheet | undefined;
+function editorRoot(node: HTMLElement) {
+  if (!editorSheet) {
+    editorSheet = new CSSStyleSheet();
+    editorSheet.replaceSync(`
+      *, *::before, *::after { box-sizing: border-box; }
+      button { color: inherit; font: inherit; border: 0; background: none; margin: 0; }
+      ::selection { background: color-mix(in srgb, var(--a13n-signal) 22%, transparent); }
+      ${scrollbarCss} ${attachmentCss} ${removeCss} ${skillCss} ${predictionCss}
+    `);
+  }
+  const root =
+    node.shadowRoot ??
+    node.attachShadow({ mode: "open", delegatesFocus: true });
+  root.adoptedStyleSheets = [editorSheet];
+  return root;
+}
 
 // CodeMirror retains each distinct theme in the document even after an editor unmounts.
 const composerTheme = EditorView.theme({
@@ -244,6 +274,10 @@ export function ComposerEditor({
   const { t } = useTranslation();
   const translate = useRef(t);
   translate.current = t;
+  const [root, setRoot] = useState<ShadowRoot | null>(null);
+  const attach = useCallback((node: HTMLDivElement | null) => {
+    if (node) setRoot(editorRoot(node));
+  }, []);
   const pickerHost = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const attributes = useRef(new Compartment());
@@ -393,15 +427,21 @@ export function ComposerEditor({
       }
     };
     awareness.on("update", publish);
+    let shownPresence = "";
     const syncPresence = () => {
+      const remote = Object.entries(draft.participants).filter(
+        ([id]) => id !== draft.participantId,
+      );
+      const signature = JSON.stringify(remote);
+      if (signature === shownPresence) return;
+      shownPresence = signature;
       // These local display keys are not Yjs client IDs or App participant IDs.
       const states = awareness.getStates();
       const removed = [...states.keys()].filter((id) => id !== doc.clientID);
       removed.forEach((id) => states.delete(id));
       const added: number[] = [];
       let key = -1;
-      for (const [id, participant] of Object.entries(draft.participants)) {
-        if (id === draft.participantId) continue;
+      for (const [, participant] of remote) {
         let cursor = null;
         try {
           if (participant.anchor && participant.head)
@@ -428,6 +468,9 @@ export function ComposerEditor({
         predictionRef.current?.text,
         translate.current("Ask anything, or describe a task…"),
       ] as const;
+    let shownAttachments = draft.getAttachmentSnapshot();
+    let shownContext = attachmentContext.current;
+    let shownTranslation = translate.current;
     let shownAttributes = currentAttributes.current;
     let [shownPrediction, shownHint] = placeholderInputs();
     // CodeMirror discards DOM input it has not read yet when another
@@ -441,7 +484,26 @@ export function ComposerEditor({
       stale = true;
       if (disposed || settling || view.compositionStarted) return;
       stale = false;
-      const effects: StateEffect<unknown>[] = [refreshAttachments.of(null)];
+      const effects: StateEffect<unknown>[] = [];
+      const context = attachmentContext.current;
+      const inputs = draft.getAttachmentSnapshot();
+      if (
+        inputs !== shownAttachments ||
+        shownTranslation !== translate.current ||
+        context?.threadId !== shownContext?.threadId ||
+        context?.transport !== shownContext?.transport ||
+        context?.metadata.size !== shownContext?.metadata.size ||
+        (context !== shownContext &&
+          context &&
+          [...context.metadata].some(
+            ([id, value]) => shownContext?.metadata.get(id) !== value,
+          ))
+      ) {
+        shownAttachments = inputs;
+        shownContext = context;
+        shownTranslation = translate.current;
+        effects.push(refreshAttachments.of(null));
+      }
       if (currentAttributes.current !== shownAttributes) {
         shownAttributes = currentAttributes.current;
         effects.push(attributes.current.reconfigure(shownAttributes));
@@ -456,10 +518,11 @@ export function ComposerEditor({
         );
       }
       syncPresence();
-      view.dispatch({ effects });
+      if (effects.length) view.dispatch({ effects });
     };
     const view = new EditorView({
       parent: host.current,
+      root: root ?? document,
       doc: doc.getText("text").toString(),
       extensions: [
         EditorView.lineWrapping,
@@ -511,6 +574,7 @@ export function ComposerEditor({
             composingActive = true;
             settling = true;
             editor.dom.classList.add(predictionStyles.composing);
+            root?.host.classList.add(predictionStyles.composing);
             compositionRef.current?.(true);
           },
           compositionend: (_event, editor) => {
@@ -521,6 +585,7 @@ export function ComposerEditor({
             frame = requestAnimationFrame(() => {
               settling = false;
               editor.dom.classList.remove(predictionStyles.composing);
+              root?.host.classList.remove(predictionStyles.composing);
               if (stale) refresh();
             });
           },
@@ -594,6 +659,7 @@ export function ComposerEditor({
       currentView.current = null;
       if (editor) editor.current = null;
       editorDocs.delete(view);
+      root?.host.classList.remove(predictionStyles.composing);
       view.destroy();
       awareness.destroy();
       report.current({
@@ -603,7 +669,7 @@ export function ComposerEditor({
         head: null,
       });
     };
-  }, [draft, doc, editor]);
+  }, [root, draft, doc, editor]);
   useEffect(() => {
     refreshEditor.current();
   }, [attachments, contentAttributes, prediction?.text, t]);
@@ -612,7 +678,7 @@ export function ComposerEditor({
   }, [appearance.sizes.composer]);
   useEffect(() => {
     if (autoFocus) currentView.current?.focus();
-  }, [autoFocus, draft, doc, editor]);
+  }, [autoFocus, root, draft, doc, editor]);
   useEffect(() => {
     const view = currentView.current;
     if (!view) return;
@@ -753,12 +819,22 @@ export function ComposerEditor({
     return () => {
       disposed = true;
     };
-  }, [draft, doc, editor, skillContext, externalCommands, !!loadSkills, t]);
+  }, [
+    root,
+    draft,
+    doc,
+    editor,
+    skillContext,
+    externalCommands,
+    !!loadSkills,
+    t,
+  ]);
   useEffect(() => {
     report.current({ name: profile.display_name, color: profile.color });
   }, [profile]);
-  return (
+  const surface = (
     <>
+      <div ref={host} />
       <div className={skillStyles.anchor}>
         <div className={skillStyles.pickerHeader}>
           <span>{t(externalCommands ? "Commands & skills" : "Skills")}</span>
@@ -781,45 +857,53 @@ export function ComposerEditor({
         </div>
         <div ref={pickerHost} />
       </div>
-      <div className={predictionStyles.editor}>
-        <div ref={host} data-presence-anchor="composer" />
-        {prediction && (
-          <div className={predictionStyles.actions}>
-            <Button
-              variant="ghost"
-              size="xs"
-              className={predictionStyles.accept}
-              aria-label={t("Use suggestion")}
-              aria-keyshortcuts="Tab"
-              tooltip
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                const view = currentView.current;
-                if (view && acceptRef.current?.(view)) view.focus();
-              }}
-            >
-              <kbd className={predictionStyles.key} aria-hidden="true">
-                {t("Tab")}
-              </kbd>
-              <span className={predictionStyles.touch} aria-hidden="true">
-                {t("Use suggestion")}
-              </span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className={predictionStyles.dismiss}
-              aria-label={t("Dismiss suggestion")}
-              aria-keyshortcuts="Escape"
-              title={t("Dismiss suggestion (Esc)")}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => prediction.dismiss()}
-            >
-              <X aria-hidden="true" />
-            </Button>
-          </div>
-        )}
-      </div>
     </>
+  );
+  return (
+    <div className={predictionStyles.editor}>
+      <div
+        ref={isolateEditor ? attach : undefined}
+        data-presence-anchor="composer"
+        data-composer-host={isolateEditor ? "" : undefined}
+      >
+        {isolateEditor ? root && createPortal(surface, root) : surface}
+      </div>
+      {prediction && (
+        <div className={predictionStyles.actions}>
+          <Button
+            variant="ghost"
+            size="xs"
+            className={predictionStyles.accept}
+            aria-label={t("Use suggestion")}
+            aria-keyshortcuts="Tab"
+            tooltip
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              const view = currentView.current;
+              if (view && acceptRef.current?.(view)) view.focus();
+            }}
+          >
+            <kbd className={predictionStyles.key} aria-hidden="true">
+              {t("Tab")}
+            </kbd>
+            <span className={predictionStyles.touch} aria-hidden="true">
+              {t("Use suggestion")}
+            </span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className={predictionStyles.dismiss}
+            aria-label={t("Dismiss suggestion")}
+            aria-keyshortcuts="Escape"
+            title={t("Dismiss suggestion (Esc)")}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => prediction.dismiss()}
+          >
+            <X aria-hidden="true" />
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
