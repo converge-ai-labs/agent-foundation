@@ -7,6 +7,18 @@
     "index",
     "---빠른 시작---",
     "getting-started",
+    "examples",
+    "---파일 및 프로세스 작업---",
+    "operations",
+    "commands",
+    "lifecycle",
+    "---제공자 및 샌드박스---",
+    "configuration",
+    "providers",
+    "cloud-providers",
+    "provider-plugins",
+    "remote-envd",
+    "configuration-reference",
     "---Envd 데몬---",
     "...../a13n-envd"
   ]
