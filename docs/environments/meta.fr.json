@@ -7,6 +7,18 @@
     "index",
     "---Premiers pas---",
     "getting-started",
+    "examples",
+    "---Opérations sur les fichiers et processus---",
+    "operations",
+    "commands",
+    "lifecycle",
+    "---Fournisseurs et sandboxes---",
+    "configuration",
+    "providers",
+    "cloud-providers",
+    "provider-plugins",
+    "remote-envd",
+    "configuration-reference",
     "---Démon Envd---",
     "...../a13n-envd"
   ]
