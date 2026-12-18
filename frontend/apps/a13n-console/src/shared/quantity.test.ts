@@ -2,7 +2,8 @@ import { expect, test } from "vitest";
 import { i18n } from "../i18n";
 import { formatDurationHuman } from "./quantity";
 
-test("formats mixed durations with Console translations", () => {
+test("formats mixed durations with Console translations", async () => {
+  await i18n.loadLanguages("zh-CN");
   const en = i18n.getFixedT("en");
   const zh = i18n.getFixedT("zh-CN");
   expect(formatDurationHuman(0, "seconds", en)).toBe("0 seconds");

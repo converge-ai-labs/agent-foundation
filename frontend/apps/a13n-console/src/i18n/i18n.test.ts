@@ -1,8 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { i18n } from "./index";
 import en from "./locales/en.json";
-import hi from "./locales/hi.json";
-import zhCN from "./locales/zh-CN.json";
+import { supportedLanguages } from "./locales";
 
 type Catalog = Record<string, string>;
 
@@ -78,7 +77,7 @@ afterEach(async () => {
 });
 
 test("falls back to English for unsupported languages", async () => {
-  await i18n.changeLanguage("fr");
+  await i18n.changeLanguage("x-unsupported");
   expect(i18n.t("Session")).toBe(en.Session);
 });
 
@@ -108,7 +107,26 @@ test("translates catalogue text and shows new English text until translated", as
 });
 
 test("localized catalogs have required, nonempty, compatible messages", () => {
-  expect(catalogErrors({ en, "zh-CN": zhCN, hi })).toEqual([]);
+  const catalogs = import.meta.glob<Record<string, string>>(
+    "./locales/*.json",
+    {
+      eager: true,
+      import: "default",
+    },
+  );
+  expect(Object.keys(catalogs).sort()).toEqual(
+    supportedLanguages.map((locale) => `./locales/${locale}.json`).sort(),
+  );
+  expect(
+    catalogErrors(
+      Object.fromEntries(
+        supportedLanguages.map((locale) => [
+          locale,
+          catalogs[`./locales/${locale}.json`],
+        ]),
+      ),
+    ),
+  ).toEqual([]);
 });
 
 test("disambiguates context-sensitive Chinese labels without changing English text", async () => {
@@ -175,4 +193,20 @@ test("catalog validation reports each locale's required plural forms", () => {
   expect(
     catalogErrors({ en: english, "zh-CN": validCatalogs["zh-CN"] }),
   ).toEqual(["en: missing or empty {{count}} item_one"]);
+});
+
+test("keeps the active language until the catalog loads and honors the latest choice", async () => {
+  await i18n.changeLanguage("en");
+  i18n.removeResourceBundle("hi", "translation");
+  // Removing a bundle also unregisters its namespace in i18next.
+  i18n.addResourceBundle("en", "translation", {});
+
+  const pending = i18n.changeLanguage("hi");
+  expect(i18n.t("Display language")).toBe("Display language");
+  await i18n.changeLanguage("en");
+  await pending;
+  expect(i18n.resolvedLanguage).toBe("en");
+
+  await i18n.changeLanguage("hi");
+  expect(i18n.t("Display language")).toBe("डिस्प्ले भाषा");
 });

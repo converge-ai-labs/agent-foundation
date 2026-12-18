@@ -64,9 +64,12 @@ afterEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-async function language(name: string) {
+async function language(name: string, expectedLanguage: string) {
   await userEvent.click(screen.getByRole("combobox"));
   await userEvent.click(await screen.findByRole("option", { name }));
+  await waitFor(() => {
+    expect(document.documentElement.lang).toBe(expectedLanguage);
+  });
 }
 
 import { AppearanceProvider } from "../appearance/react";
@@ -152,9 +155,8 @@ it("switches the real language control without replacing the editor, selection, 
   const document = draft.doc;
   const undo = draft.undo;
   expect(textbox.textContent).toContain("Ask anything, or describe a task…");
-  await language("简体中文");
+  await language("简体中文", "zh-CN");
   expect(textbox.textContent).toContain("提出问题，或描述任务…");
-  expect(window.document.documentElement.lang).toBe("zh-CN");
   expect(draft.doc.getText("text").toString()).toBe("");
   act(() =>
     editor.dispatch({
@@ -186,7 +188,7 @@ it("switches the real language control without replacing the editor, selection, 
   const imageCreations = createObjectURL.mock.calls.length;
   const imageReleases = revokeObjectURL.mock.calls.length;
   const selection = editor.state.selection.toJSON();
-  await language("English");
+  await language("English", "en");
   act(() => {
     appearance.setSize("composer", 20);
     appearance.setTheme("dark");
@@ -207,7 +209,7 @@ it("switches the real language control without replacing the editor, selection, 
   act(() => undo.undo());
   expect(draft.doc.getText("text").toString()).toBe(originalText);
   expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
-  await language("System");
+  await language("System", "en");
   expect(screen.getByRole("textbox", { name: "Message" })).toBe(textbox);
 });
 
@@ -227,7 +229,7 @@ it("keeps one captured submission while switching language before an unknown res
   await waitFor(() => expect(post).toHaveBeenCalledOnce());
   const request = post.mock.calls[0][1];
   const sourceId = request.body.source_id;
-  await language("简体中文");
+  await language("简体中文", "zh-CN");
   expect(screen.getByRole("button", { name: "正在提交" })).toHaveProperty(
     "disabled",
     true,
@@ -249,7 +251,7 @@ it("keeps one captured submission while switching language before an unknown res
       true,
     );
   }
-  await language("English");
+  await language("English", "en");
   expect(post).toHaveBeenCalledOnce();
   expect(draft.localInputs[0].id).toBe(sourceId);
   expect(connect).toHaveBeenCalledOnce();
@@ -283,7 +285,7 @@ it("translates an uncertain Stop without replaying it or translating its diagnos
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   await screen.findByText("Requesting Stop…");
   const request = draft.stop;
-  await language("简体中文");
+  await language("简体中文", "zh-CN");
   await screen.findByText("正在请求停止…");
   expect(post).toHaveBeenCalledOnce();
   await act(async () => {
@@ -293,7 +295,7 @@ it("translates an uncertain Stop without replaying it or translating its diagnos
 
   expect(screen.getByRole("alert").textContent).toContain("请求未重发");
   const observations = get.mock.calls.length;
-  await language("English");
+  await language("English", "en");
   expect(draft.stop).toBe(request);
   expect(post).toHaveBeenCalledOnce();
   expect(get).toHaveBeenCalledTimes(observations);

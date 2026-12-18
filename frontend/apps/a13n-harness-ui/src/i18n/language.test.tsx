@@ -61,6 +61,9 @@ it("shares preferences between controls, persists them and follows the browser o
   );
   expect(screen.getByRole("combobox").textContent).toBe("English");
   await selectLanguage("System");
+  expect(
+    await screen.findByRole("combobox", { name: "显示语言" }),
+  ).toBeTruthy();
   expect(document.documentElement.lang).toBe("zh-CN");
   expect(localStorage.getItem("a13n-harness-ui.language")).toBe("system");
   languages.mockReturnValue(["en-GB"]);
@@ -89,10 +92,28 @@ it("switches a rejected login and its error without losing the key or replaying 
   );
   const requests = fetcher.mock.calls.length;
   await selectLanguage("简体中文");
-  expect(screen.getByRole("heading", { name: "登录 Harness UI" })).toBeTruthy();
+  expect(
+    await screen.findByRole("heading", { name: "登录 Harness UI" }),
+  ).toBeTruthy();
   expect(screen.getByLabelText("实例 API 密钥")).toBe(field);
   expect(field).toHaveProperty("value", "test-only-key");
   expect(screen.getByRole("alert").textContent).toContain("实例密钥未通过验证");
   expect(fetcher).toHaveBeenCalledTimes(requests);
   expect(document.documentElement.lang).toBe("zh-CN");
+});
+
+it("keeps the active language until the catalog loads and honors the latest choice", async () => {
+  await i18n.changeLanguage("en");
+  i18n.removeResourceBundle("hi", "translation");
+  // Removing a bundle also unregisters its namespace in i18next.
+  i18n.addResourceBundle("en", "translation", {});
+
+  const pending = i18n.changeLanguage("hi");
+  expect(i18n.t("Display language")).toBe("Display language");
+  await i18n.changeLanguage("en");
+  await pending;
+  expect(i18n.resolvedLanguage).toBe("en");
+
+  await i18n.changeLanguage("hi");
+  expect(i18n.t("Display language")).toBe("डिस्प्ले भाषा");
 });

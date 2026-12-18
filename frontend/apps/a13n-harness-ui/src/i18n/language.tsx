@@ -11,10 +11,14 @@ import { SettingsChoice } from "../shell/settings";
 import styles from "./language.module.css";
 import { i18n } from "./index";
 import {
+  isLanguagePreference,
+  languageOptions,
+  type LanguagePreference,
+} from "./locales";
+import {
   readLanguagePreference,
   resolveLanguage,
   saveLanguage,
-  type LanguagePreference,
 } from "./preferences";
 
 const PreferenceContext = createContext<{
@@ -27,13 +31,13 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   const select = (value: LanguagePreference) => {
     setPreference(value);
     saveLanguage(value);
-    void i18n.changeLanguage(resolveLanguage(value));
   };
   useEffect(() => {
     const followBrowser = () => {
       void i18n.changeLanguage(resolveLanguage(preference));
     };
     followBrowser();
+    if (preference !== "system") return;
     window.addEventListener("languagechange", followBrowser);
     return () => window.removeEventListener("languagechange", followBrowser);
   }, [preference]);
@@ -74,21 +78,11 @@ export function LanguageChoice({
       hideLabel={compact}
       value={preference}
       onValueChange={(value) => {
-        if (
-          value !== "system" &&
-          value !== "en" &&
-          value !== "zh-CN" &&
-          value !== "hi"
-        )
-          return;
+        if (!isLanguagePreference(value)) return;
         select(value);
       }}
-      options={[
-        { value: "system", label: t("System") },
-        { value: "en", label: "English" },
-        { value: "zh-CN", label: "简体中文" },
-        { value: "hi", label: "हिन्दी" },
-      ]}
+      options={[{ value: "system", label: t("System") }, ...languageOptions]}
+      popupClassName="max-h-[min(18rem,var(--available-height))]"
     />
   );
   return settingsRow ? (

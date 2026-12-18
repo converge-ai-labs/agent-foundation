@@ -63,7 +63,7 @@ async function mountSettings(children?: ReactNode) {
   };
 }
 
-it("updates visible text immediately when the language control changes", async () => {
+it("updates visible text when the language control changes", async () => {
   const { selectLanguage } = await mountSettings();
   expect(
     screen.getByRole("combobox", { name: "Display language" }),
@@ -233,14 +233,14 @@ it("preserves composer drafts and active work without replaying requests", async
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
 
   await selectLanguage("简体中文");
-  expect(screen.getByRole("textbox", { name: "消息" })).toBe(input);
+  expect(await screen.findByRole("textbox", { name: "消息" })).toBe(input);
   expect((input as HTMLTextAreaElement).value).toBe("Keep this draft");
   expect(submit).toHaveBeenCalledTimes(1);
   expect(mounted).toHaveBeenCalledTimes(1);
   expect(unmounted).not.toHaveBeenCalled();
 
   await selectLanguage("English");
-  expect(screen.getByRole("textbox", { name: "Message" })).toBe(input);
+  expect(await screen.findByRole("textbox", { name: "Message" })).toBe(input);
   expect((input as HTMLTextAreaElement).value).toBe("Keep this draft");
   expect(submit).toHaveBeenCalledTimes(1);
   expect(mounted).toHaveBeenCalledTimes(1);
