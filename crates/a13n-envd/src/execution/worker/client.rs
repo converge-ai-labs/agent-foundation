@@ -189,9 +189,9 @@ impl Client {
         Ok(resources)
     }
 
-    pub async fn close_worker(&self) -> io::Result<bool> {
+    pub async fn close_worker(&self, cause: crate::daemon::CloseCause) -> io::Result<bool> {
         let ticket = self.ticket()?;
-        let response = self.call(ticket, Command::Close { ticket }).await?;
+        let response = self.call(ticket, Command::Close { ticket, cause }).await?;
         let payload: serde_json::Value =
             serde_json::from_slice(&response.payload).map_err(|_| broken())?;
         payload

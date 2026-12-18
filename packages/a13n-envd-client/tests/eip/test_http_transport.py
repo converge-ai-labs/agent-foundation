@@ -28,7 +28,7 @@ def session_requester(device):
         max_operation_duration_ms=1000,
         max_output_preview_bytes=1,
         max_output_bytes_per_stream=1,
-        max_transfer_frame_bytes=65536,
+        max_transfer_frame_bytes=128 * 1024,
         max_concurrent_file_transfers=2,
         max_file_transfer_bytes=65536,
         max_file_bytes=65536,

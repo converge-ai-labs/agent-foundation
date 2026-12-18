@@ -101,6 +101,8 @@ enum TerminationReason {
   TERMINATION_REASON_CANCELLED = 4 [(eip_enum_value).json_name = "cancelled"];
   TERMINATION_REASON_OUTPUT_LIMIT = 5 [(eip_enum_value).json_name = "output_limit"];
   TERMINATION_REASON_BACKEND_LOST = 6 [(eip_enum_value).json_name = "backend_lost"];
+  TERMINATION_REASON_SESSION_CLOSED = 7 [(eip_enum_value).json_name = "session_closed"];
+  TERMINATION_REASON_SESSION_EXPIRED = 8 [(eip_enum_value).json_name = "session_expired"];
 }
 
 enum ProcessSignal {

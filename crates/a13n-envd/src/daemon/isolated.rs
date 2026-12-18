@@ -68,9 +68,13 @@ impl Daemon {
         })
     }
 
-    pub(crate) async fn close_isolated_session(&self, session_id: &str) -> bool {
+    pub(crate) async fn close_isolated_session(&self, session_id: &str, cause: CloseCause) -> bool {
         match self.lookup(session_id) {
-            Ok(session) => session.close(Duration::from_secs(3)).await,
+            Ok(session) => {
+                session
+                    .close_with_cause(Duration::from_secs(3), cause)
+                    .await
+            }
             Err(_) => true,
         }
     }

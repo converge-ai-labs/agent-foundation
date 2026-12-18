@@ -13,6 +13,7 @@ from a13n_envd_client import (
     EIPSessionStateError,
     EIPTransferError,
     EIPTransportClosedError,
+    EIPTransportError,
     EIPTransportFrame,
     RequestCoordinator,
 )
@@ -52,6 +53,9 @@ BOUNDARY = ExecutionBoundary.model_validate(
 
 
 class FakeTransport:
+    max_response_bytes = 2**20
+    max_transfer_frame_bytes = 2**20
+
     def __init__(self) -> None:
         self.sent: asyncio.Queue[EIPTransportFrame] = asyncio.Queue()
         self.responses: asyncio.Queue[EIPTransportFrame | BaseException] = asyncio.Queue()
@@ -94,7 +98,7 @@ def limits() -> EIPLimits:
         max_operation_duration_ms=1000,
         max_output_preview_bytes=128,
         max_output_bytes_per_stream=1024,
-        max_transfer_frame_bytes=1024,
+        max_transfer_frame_bytes=128 * 1024,
         max_concurrent_file_transfers=2,
         max_file_transfer_bytes=4096,
         max_file_bytes=4096,
@@ -433,6 +437,9 @@ def test_independent_scopes_and_out_of_order_replies():
 
 @pytest.mark.parametrize("cancel", [True, False])
 def test_abandoned_request_keeps_admission_until_late_reply_without_harming_sibling(cancel: bool):
+    from a13n_envd_client.eip.v1 import EnvironmentDescribeParams
+    from a13n_envd_client.eip.v1.methods import ENVIRONMENT_DESCRIBE
+
     async def scenario():
         transport = FakeTransport()
         device = RequestCoordinator(transport, request_timeout=0.015)
@@ -446,7 +453,10 @@ def test_abandoned_request_keeps_admission_until_late_reply_without_harming_sibl
             await abandoned
         for index in range(3):
             with pytest.raises(EIPRequestTimeoutError) as caught:
-                await a.request(ENVIRONMENT_READINESS, params(f"blocked-{index}", timeout_ms=1))
+                await a.request(
+                    ENVIRONMENT_DESCRIBE,
+                    EnvironmentDescribeParams(context=params(f"blocked-{index}", timeout_ms=1).context),
+                )
             assert not caught.value.dispatched
         assert len(device._pending) == 1 and a._admission.active == 1
         sibling = asyncio.create_task(b.request(ENVIRONMENT_READINESS, params()))
@@ -934,6 +944,135 @@ def test_exact_session_reattachment_does_not_initialize_or_replay_operations():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("failure", ["attach-result", "attach-identity", "readiness-result", "readiness-identity"])
+def test_reattachment_protocol_failure_detaches_only_exact_owner(failure: str):
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        sibling = await opened(device, transport, "ses-sibling")
+        task = asyncio.create_task(device.attach_session(descriptor()))
+        attach = await transport.request()
+        observed = descriptor("ses-sibling" if failure == "attach-identity" else "ses-a").model_copy(
+            update={"owner_epoch": 2}
+        )
+        transport.reply(attach, {} if failure == "attach-result" else {"descriptor": observed.model_dump(mode="json")})
+        if failure.startswith("readiness"):
+            probe = await transport.request()
+            assert probe.method == "environment.readiness"
+            transport.reply(probe, {} if failure == "readiness-result" else readiness("ses-sibling"))
+        detach = await transport.request()
+        assert (detach.method, detach.eip_session, detach.eip_owner_epoch) == ("session.detach", "ses-a", 2)
+        transport.reply(detach, {"detached": True})
+        with pytest.raises(EIPProtocolError):
+            await task
+        await device._requester.wait_session_released("ses-a", owner_epoch=2, timeout=1)
+        assert not device.is_closed and transport.sent.empty()
+        alive = asyncio.create_task(sibling.readiness())
+        transport.reply(await transport.request(), readiness("ses-sibling"))
+        assert (await alive).ready
+        await closed(sibling, transport)
+        await device.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reply_first", [False, True])
+@pytest.mark.parametrize("send_error", [False, True])
+def test_cancelled_session_attach_detaches_exact_owner_without_touching_sibling(reply_first: bool, send_error: bool):
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        sibling = await opened(device, transport, "ses-sibling")
+        task = asyncio.create_task(device.attach_session(descriptor()))
+        attach = await transport.request()
+        if send_error:
+            send = transport.send
+
+            async def detach_send(frame: EIPTransportFrame) -> None:
+                await send(frame)
+                if (
+                    isinstance(frame, ControlFrame)
+                    and decode_model(frame.payload, JsonRpcRequest).method == "session.detach"
+                ):
+                    raise EIPTransportError("detach may have been sent")
+
+            transport.send = detach_send
+        result = {"descriptor": descriptor().model_copy(update={"owner_epoch": 2}).model_dump(mode="json")}
+        if reply_first:
+            device._requester._handle_control(
+                ControlFrame(
+                    json.dumps({"jsonrpc": "2.0", "id": attach.id, "eip_session": "ses-a", "result": result}).encode()
+                )
+            )
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        if not reply_first:
+            transport.reply(attach, result)
+        detach = await transport.request()
+        assert (detach.method, detach.eip_session, detach.eip_owner_epoch) == ("session.detach", "ses-a", 2)
+        assert detach.eip_max_response_bytes == device.effective_limits.max_response_bytes
+        alive = asyncio.create_task(sibling.readiness())
+        probe = await transport.request()
+        assert (probe.method, probe.eip_session) == ("environment.readiness", "ses-sibling")
+        transport.reply(probe, readiness("ses-sibling"))
+        assert (await alive).ready and detach.id in device._requester._pending
+        transport.reply(detach, {"detached": True})
+        await device._requester.wait_session_released("ses-a", owner_epoch=3, timeout=1)
+        assert not device.is_closed and not transport.closed and transport.sent.empty()
+        await closed(sibling, transport)
+        await device.close()
+
+    asyncio.run(scenario())
+
+
+def test_abandoned_attach_does_not_detach_an_unconfirmed_epoch():
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        task = asyncio.create_task(device.attach_session(descriptor()))
+        attach = await transport.request()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        transport.reply(
+            attach, {"descriptor": descriptor().model_copy(update={"owner_epoch": 3}).model_dump(mode="json")}
+        )
+        await device._requester.wait_session_released("ses-a", owner_epoch=3, timeout=1)
+        assert not device.is_closed and transport.sent.empty()
+        await device.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("bad_limits", [{"max_response_bytes": 4095}, {"max_transfer_frame_bytes": 128 * 1024 - 1}])
+def test_open_with_invalid_framing_releases_device_admission_after_exact_close(bad_limits: dict[str, int]):
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        sibling = await opened(device, transport, "ses-sibling")
+        coordinator = device._requester
+        coordinator._device_admission.limit = 1
+        task = asyncio.create_task(device.open_session())
+        request = await transport.request()
+        rejected = descriptor("ses-rejected").model_copy(update={"limits": limits().model_copy(update=bad_limits)})
+        transport.reply(request, {"descriptor": rejected.model_dump(mode="json")})
+        with pytest.raises(EIPProtocolError, match="framing"):
+            await task
+        cleanup = await transport.request()
+        assert (cleanup.method, cleanup.eip_session, cleanup.eip_owner_epoch) == ("session.close", "ses-rejected", 1)
+        assert cleanup.eip_max_response_bytes == device.effective_limits.max_response_bytes
+        assert coordinator._device_admission.active == 1
+        transport.reply(cleanup, {"closed": True})
+        replacement = await opened(device, transport, "ses-replacement")
+        assert coordinator._device_admission.active == 0 and not device.is_closed
+        await closed(replacement, transport)
+        await closed(sibling, transport)
+        await device.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("abandon", ["cancel", "timeout", "response-race"])
 def test_abandoned_session_open_keeps_capacity_through_exact_cleanup(abandon: str):
     async def scenario():
@@ -1032,6 +1171,50 @@ def test_device_shutdown_drains_open_response_and_cleanup_before_carrier_close(c
         await asyncio.wait_for(shutdown, 1)
         assert transport.closed and not device._requester._pending
         assert not device._sessions
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("phase", ["cancelled-attach", "cancelled-detach", "live-attach"])
+def test_device_shutdown_drains_reattachment_through_exact_detach(phase: str, monkeypatch):
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        incoming = asyncio.create_task(device.attach_session(descriptor()))
+        attach = await transport.request()
+        if phase != "live-attach":
+            incoming.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await incoming
+        result = {"descriptor": descriptor().model_copy(update={"owner_epoch": 2}).model_dump(mode="json")}
+        detach = None
+        if phase == "cancelled-detach":
+            transport.reply(attach, result)
+            detach = await transport.request()
+
+        closing = asyncio.Event()
+        coordinator = device._requester
+        original_close = coordinator._close
+
+        async def close_carrier():
+            closing.set()
+            await original_close()
+
+        monkeypatch.setattr(coordinator, "_close", close_carrier)
+        shutdown = asyncio.create_task(device.close())
+        await asyncio.wait_for(closing.wait(), 1)
+        assert not transport.closed
+        if detach is None:
+            transport.reply(attach, result)
+            if phase == "live-attach":
+                with pytest.raises(EIPSessionStateError, match="closed"):
+                    await incoming
+            detach = await transport.request()
+        assert (detach.method, detach.eip_session, detach.eip_owner_epoch) == ("session.detach", "ses-a", 2)
+        assert not shutdown.done() and not transport.closed and transport.sent.empty()
+        transport.reply(detach, {"detached": True})
+        await asyncio.wait_for(shutdown, 1)
+        assert transport.closed and not coordinator._pending and transport.sent.empty()
 
     asyncio.run(scenario())
 

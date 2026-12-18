@@ -27,11 +27,13 @@ async def test_admitted_versions_replace_sessions_and_fence_stale_views(tmp_path
     (tmp_path / "devices").mkdir()
     (tmp_path / "devices/build.yaml").write_text(recipe.model_dump_json())
     opened = []
+    descriptors = []
     original_open = EIPDeviceConnection.open_session
 
     async def open_session(self, *args, **kwargs):
         result = await original_open(self, *args, **kwargs)
         opened.append(result.session_id)
+        descriptors.append(result.descriptor)
         return result
 
     monkeypatch.setattr(EIPDeviceConnection, "open_session", open_session)
@@ -82,8 +84,29 @@ async def test_admitted_versions_replace_sessions_and_fence_stale_views(tmp_path
             finally:
                 await active.close()
 
+            # A legacy DB row compares equal to the typed binding and upgrades on CAS.
+            import json
+
+            from a13n_harness_ui.storage.database import transaction
+            from a13n_harness_ui.storage.models import EnvdSessionBindingRecord
+
+            repository = app._store.envd_sessions
+            head = await repository.get(thread.thread_id, recipe.id)
+            assert head is not None and head.session is not None
+            async with transaction(repository._sessions) as db:
+                row = await db.get(EnvdSessionBindingRecord, (thread.thread_id, recipe.id))
+                assert row is not None
+                payload = json.loads(row.head_json)
+                payload["session"].pop("schema_version")
+                payload["session"]["descriptor"] = descriptors[0].model_dump(mode="json")
+                row.head_json = json.dumps(payload)
+            assert await repository.get(thread.thread_id, recipe.id) == head
+
             second = await capture(changed)
             assert second.session_versions[recipe.id] == 2
+            async with transaction(repository._sessions) as db:
+                row = await db.get(EnvdSessionBindingRecord, (thread.thread_id, recipe.id))
+                assert row is not None and json.loads(row.head_json)["session"]["schema_version"] == 1
             next_mount, _ = await service._prepare_device_mount(second, second.environment_bindings[0])
             next_active = await next_mount.environment.open()
             await next_active.close()

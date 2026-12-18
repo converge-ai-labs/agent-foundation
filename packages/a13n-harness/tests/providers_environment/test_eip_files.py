@@ -150,7 +150,7 @@ async def test_large_text_writes_select_streaming_before_dispatch(monkeypatch, u
         descriptor = eip.SessionDescriptor.model_construct(
             limits=limits, available_methods=methods, working_directory="/"
         )
-        session = EIPSession(device, Mock(), descriptor)
+        session = EIPSession(device, Mock(effective_limits=coordinator.effective_limits), descriptor)
         assert session.max_request_bytes == 65_536
         files = EIPFileOperator(session=session, environment_id="env", execution_id="workspace", generation="1")
         no_inline = carrier.send
@@ -242,12 +242,13 @@ async def test_document_discovery_assembles_contiguous_utf8_prefix_without_extra
         ),
     ]
     files, session = discovery_operator(pages)
+    session.max_response_bytes = 4096
     values = [item async for item in files.discover_documents(FileDocumentRequest(root="/skills", basename="SKILL.md"))]
     assert len(values) == 1 and isinstance(values[0], FileDocumentText)
     assert values[0].prefix.text == "中文\n" and values[0].info.kind == "file"
     calls = session.client.file_discover_documents.call_args_list
     assert len(calls) == 2 and calls[1].args[0].position == position
-    assert all(call.args[0].result_byte_limit == 4096 for call in calls)
+    assert all(call.args[0].result_byte_limit == 3072 for call in calls)
 
 
 async def test_document_discovery_rejects_inconsistent_fragments():

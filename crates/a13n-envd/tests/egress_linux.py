@@ -153,7 +153,33 @@ class Device:
     def success(self, script, **kwargs):
         result = self.shell(script, **kwargs)
         assert result["status"]["exit_code"] == 0, result
-        return base64.b64decode(result["output"]["stdout"]["preview"]["data"] + "===").decode()
+        return self.read_shell_output(result, "stdout")
+
+    def read_shell_output(self, result, stream):
+        info = result["output"][stream]
+        preview = info.get("preview")
+        retained = info["retained_bytes"]
+        data = base64.b64decode(preview["data"] + "===") if preview is not None else b""
+        if len(data) == retained:
+            return data.decode()
+        # Read the complete retained prefix. Preview bytes are not a read cursor.
+        chunks = []
+        offset = 0
+        while offset < retained:
+            page = self.call(
+                "output.read",
+                {
+                    "context": {"operation_id": "op-" + uuid.uuid4().hex[:12]},
+                    "reference": info["reference"],
+                    "start_offset": offset,
+                },
+            )
+            chunk = base64.b64decode(page["data"]["data"] + "===")
+            assert chunk and page["start_offset"] == offset, page
+            offset += len(chunk)
+            assert page["next_offset"] == offset <= retained, page
+            chunks.append(chunk)
+        return b"".join(chunks).decode()
 
     def close(self):
         if self.session:

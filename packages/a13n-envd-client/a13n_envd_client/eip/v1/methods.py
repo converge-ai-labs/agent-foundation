@@ -11,6 +11,7 @@ from .models import (
     AccessibilityMutationResult,
     AccessibilityRangeResult,
     AccessibilityTree,
+    AdmissionClass,
     ComputerA11yDescribeParams,
     ComputerA11yFindParams,
     ComputerA11yInspectParams,
@@ -222,6 +223,7 @@ class MethodSpec[P, R]:
     error_family: str
     params_type: type[P]
     result_type: type[R]
+    admission: AdmissionClass = AdmissionClass.ORDINARY
     device_scoped: bool = False
     transfer_action: Literal["open", "close", "commit", "abort"] | None = None
     transfer_direction: Literal["server_to_client", "client_to_server"] | None = None
@@ -238,6 +240,7 @@ COMPUTER_A11Y_DESCRIBE = MethodSpec(
     params_type=ComputerA11yDescribeParams,
     result_type=AccessibilityDescription,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_A11Y_FIND = MethodSpec(
@@ -251,6 +254,7 @@ COMPUTER_A11Y_FIND = MethodSpec(
     params_type=ComputerA11yFindParams,
     result_type=AccessibilityTree,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_A11Y_INSPECT = MethodSpec(
@@ -264,6 +268,7 @@ COMPUTER_A11Y_INSPECT = MethodSpec(
     params_type=ComputerA11yInspectParams,
     result_type=AccessibilityTree,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_A11Y_RANGE = MethodSpec(
@@ -277,6 +282,7 @@ COMPUTER_A11Y_RANGE = MethodSpec(
     params_type=ComputerA11yRangeParams,
     result_type=AccessibilityRangeResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_A11Y_RANGE_READ = MethodSpec(
@@ -290,6 +296,7 @@ COMPUTER_A11Y_RANGE_READ = MethodSpec(
     params_type=ComputerA11yRangeReadParams,
     result_type=AccessibilityRangeResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_A11Y_READ = MethodSpec(
@@ -303,6 +310,7 @@ COMPUTER_A11Y_READ = MethodSpec(
     params_type=ComputerA11yReadParams,
     result_type=AccessibilityContent,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_A11Y_ROOTS = MethodSpec(
@@ -316,6 +324,7 @@ COMPUTER_A11Y_ROOTS = MethodSpec(
     params_type=ComputerA11yRootsParams,
     result_type=AccessibilityTree,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_CARET_SET = MethodSpec(
@@ -329,6 +338,7 @@ COMPUTER_ATSPI_CARET_SET = MethodSpec(
     params_type=ComputerAtspiCaretSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_COMPONENT_EXTENTS_SET = MethodSpec(
@@ -342,6 +352,7 @@ COMPUTER_ATSPI_COMPONENT_EXTENTS_SET = MethodSpec(
     params_type=ComputerAtspiComponentExtentsSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_COMPONENT_POSITION_SET = MethodSpec(
@@ -355,6 +366,7 @@ COMPUTER_ATSPI_COMPONENT_POSITION_SET = MethodSpec(
     params_type=ComputerAtspiComponentPositionSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_COMPONENT_SIZE_SET = MethodSpec(
@@ -368,6 +380,7 @@ COMPUTER_ATSPI_COMPONENT_SIZE_SET = MethodSpec(
     params_type=ComputerAtspiComponentSizeSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_DO_ACTION = MethodSpec(
@@ -381,6 +394,7 @@ COMPUTER_ATSPI_DO_ACTION = MethodSpec(
     params_type=ComputerAtspiDoActionParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_DOCUMENT_SELECTIONS_SET = MethodSpec(
@@ -394,6 +408,7 @@ COMPUTER_ATSPI_DOCUMENT_SELECTIONS_SET = MethodSpec(
     params_type=ComputerAtspiDocumentSelectionsSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_FOCUS = MethodSpec(
@@ -407,6 +422,7 @@ COMPUTER_ATSPI_FOCUS = MethodSpec(
     params_type=ComputerAtspiFocusParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_RANGE_SCROLL_TO = MethodSpec(
@@ -420,6 +436,7 @@ COMPUTER_ATSPI_RANGE_SCROLL_TO = MethodSpec(
     params_type=ComputerAtspiRangeScrollToParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_RANGE_SCROLL_TO_POINT = MethodSpec(
@@ -433,6 +450,7 @@ COMPUTER_ATSPI_RANGE_SCROLL_TO_POINT = MethodSpec(
     params_type=ComputerAtspiRangeScrollToPointParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_SCROLL_TO = MethodSpec(
@@ -446,6 +464,7 @@ COMPUTER_ATSPI_SCROLL_TO = MethodSpec(
     params_type=ComputerAtspiScrollToParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_SCROLL_TO_POINT = MethodSpec(
@@ -459,6 +478,7 @@ COMPUTER_ATSPI_SCROLL_TO_POINT = MethodSpec(
     params_type=ComputerAtspiScrollToPointParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_SELECTION_ADD_CHILD = MethodSpec(
@@ -472,6 +492,7 @@ COMPUTER_ATSPI_SELECTION_ADD_CHILD = MethodSpec(
     params_type=ComputerAtspiSelectionAddChildParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_SELECTION_ALL = MethodSpec(
@@ -485,6 +506,7 @@ COMPUTER_ATSPI_SELECTION_ALL = MethodSpec(
     params_type=ComputerAtspiSelectionAllParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_SELECTION_CLEAR = MethodSpec(
@@ -498,6 +520,7 @@ COMPUTER_ATSPI_SELECTION_CLEAR = MethodSpec(
     params_type=ComputerAtspiSelectionClearParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_SELECTION_REMOVE_CHILD = MethodSpec(
@@ -511,6 +534,7 @@ COMPUTER_ATSPI_SELECTION_REMOVE_CHILD = MethodSpec(
     params_type=ComputerAtspiSelectionRemoveChildParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_SELECTION_REMOVE_SELECTED = MethodSpec(
@@ -524,6 +548,7 @@ COMPUTER_ATSPI_SELECTION_REMOVE_SELECTED = MethodSpec(
     params_type=ComputerAtspiSelectionRemoveSelectedParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TABLE_COLUMN_SELECT = MethodSpec(
@@ -537,6 +562,7 @@ COMPUTER_ATSPI_TABLE_COLUMN_SELECT = MethodSpec(
     params_type=ComputerAtspiTableColumnSelectParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TABLE_COLUMN_UNSELECT = MethodSpec(
@@ -550,6 +576,7 @@ COMPUTER_ATSPI_TABLE_COLUMN_UNSELECT = MethodSpec(
     params_type=ComputerAtspiTableColumnUnselectParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TABLE_ROW_SELECT = MethodSpec(
@@ -563,6 +590,7 @@ COMPUTER_ATSPI_TABLE_ROW_SELECT = MethodSpec(
     params_type=ComputerAtspiTableRowSelectParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TABLE_ROW_UNSELECT = MethodSpec(
@@ -576,6 +604,7 @@ COMPUTER_ATSPI_TABLE_ROW_UNSELECT = MethodSpec(
     params_type=ComputerAtspiTableRowUnselectParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TEXT_CONTENTS_SET = MethodSpec(
@@ -589,6 +618,7 @@ COMPUTER_ATSPI_TEXT_CONTENTS_SET = MethodSpec(
     params_type=ComputerAtspiTextContentsSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TEXT_COPY = MethodSpec(
@@ -602,6 +632,7 @@ COMPUTER_ATSPI_TEXT_COPY = MethodSpec(
     params_type=ComputerAtspiTextCopyParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TEXT_CUT = MethodSpec(
@@ -615,6 +646,7 @@ COMPUTER_ATSPI_TEXT_CUT = MethodSpec(
     params_type=ComputerAtspiTextCutParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TEXT_DELETE = MethodSpec(
@@ -628,6 +660,7 @@ COMPUTER_ATSPI_TEXT_DELETE = MethodSpec(
     params_type=ComputerAtspiTextDeleteParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TEXT_INSERT = MethodSpec(
@@ -641,6 +674,7 @@ COMPUTER_ATSPI_TEXT_INSERT = MethodSpec(
     params_type=ComputerAtspiTextInsertParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TEXT_PASTE = MethodSpec(
@@ -654,6 +688,7 @@ COMPUTER_ATSPI_TEXT_PASTE = MethodSpec(
     params_type=ComputerAtspiTextPasteParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TEXT_SELECTION_ADD = MethodSpec(
@@ -667,6 +702,7 @@ COMPUTER_ATSPI_TEXT_SELECTION_ADD = MethodSpec(
     params_type=ComputerAtspiTextSelectionAddParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TEXT_SELECTION_REMOVE = MethodSpec(
@@ -680,6 +716,7 @@ COMPUTER_ATSPI_TEXT_SELECTION_REMOVE = MethodSpec(
     params_type=ComputerAtspiTextSelectionRemoveParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_TEXT_SELECTION_SET = MethodSpec(
@@ -693,6 +730,7 @@ COMPUTER_ATSPI_TEXT_SELECTION_SET = MethodSpec(
     params_type=ComputerAtspiTextSelectionSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ATSPI_VALUE_SET = MethodSpec(
@@ -706,6 +744,7 @@ COMPUTER_ATSPI_VALUE_SET = MethodSpec(
     params_type=ComputerAtspiValueSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_DISCLOSING_SET = MethodSpec(
@@ -719,6 +758,7 @@ COMPUTER_AX_DISCLOSING_SET = MethodSpec(
     params_type=ComputerAXDisclosingSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_EXPANDED_SET = MethodSpec(
@@ -732,6 +772,7 @@ COMPUTER_AX_EXPANDED_SET = MethodSpec(
     params_type=ComputerAXExpandedSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_FOCUS = MethodSpec(
@@ -745,6 +786,7 @@ COMPUTER_AX_FOCUS = MethodSpec(
     params_type=ComputerAXFocusParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_FOCUSED_WINDOW_SET = MethodSpec(
@@ -758,6 +800,7 @@ COMPUTER_AX_FOCUSED_WINDOW_SET = MethodSpec(
     params_type=ComputerAXFocusedWindowSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_MAIN_SET = MethodSpec(
@@ -771,6 +814,7 @@ COMPUTER_AX_MAIN_SET = MethodSpec(
     params_type=ComputerAXMainSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_MINIMIZED_SET = MethodSpec(
@@ -784,6 +828,7 @@ COMPUTER_AX_MINIMIZED_SET = MethodSpec(
     params_type=ComputerAXMinimizedSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_PERFORM_ACTION = MethodSpec(
@@ -797,6 +842,7 @@ COMPUTER_AX_PERFORM_ACTION = MethodSpec(
     params_type=ComputerAXPerformActionParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_POSITION_SET = MethodSpec(
@@ -810,6 +856,7 @@ COMPUTER_AX_POSITION_SET = MethodSpec(
     params_type=ComputerAXPositionSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_SELECTED_CHILDREN_SET = MethodSpec(
@@ -823,6 +870,7 @@ COMPUTER_AX_SELECTED_CHILDREN_SET = MethodSpec(
     params_type=ComputerAXSelectedChildrenSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_SELECTED_COLUMNS_SET = MethodSpec(
@@ -836,6 +884,7 @@ COMPUTER_AX_SELECTED_COLUMNS_SET = MethodSpec(
     params_type=ComputerAXSelectedColumnsSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_SELECTED_ROWS_SET = MethodSpec(
@@ -849,6 +898,7 @@ COMPUTER_AX_SELECTED_ROWS_SET = MethodSpec(
     params_type=ComputerAXSelectedRowsSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_SELECTED_SET = MethodSpec(
@@ -862,6 +912,7 @@ COMPUTER_AX_SELECTED_SET = MethodSpec(
     params_type=ComputerAXSelectedSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_SELECTED_TEXT_SET = MethodSpec(
@@ -875,6 +926,7 @@ COMPUTER_AX_SELECTED_TEXT_SET = MethodSpec(
     params_type=ComputerAXSelectedTextSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_SIZE_SET = MethodSpec(
@@ -888,6 +940,7 @@ COMPUTER_AX_SIZE_SET = MethodSpec(
     params_type=ComputerAXSizeSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_TEXT_RANGE_SELECT = MethodSpec(
@@ -901,6 +954,7 @@ COMPUTER_AX_TEXT_RANGE_SELECT = MethodSpec(
     params_type=ComputerAXTextRangeSelectParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_TEXT_RANGES_SELECT = MethodSpec(
@@ -914,6 +968,7 @@ COMPUTER_AX_TEXT_RANGES_SELECT = MethodSpec(
     params_type=ComputerAXTextRangesSelectParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_VALUE_NUMBER_SET = MethodSpec(
@@ -927,6 +982,7 @@ COMPUTER_AX_VALUE_NUMBER_SET = MethodSpec(
     params_type=ComputerAXValueNumberSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_VALUE_STRING_SET = MethodSpec(
@@ -940,6 +996,7 @@ COMPUTER_AX_VALUE_STRING_SET = MethodSpec(
     params_type=ComputerAXValueStringSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_AX_VISIBLE_TEXT_RANGE_SET = MethodSpec(
@@ -953,6 +1010,7 @@ COMPUTER_AX_VISIBLE_TEXT_RANGE_SET = MethodSpec(
     params_type=ComputerAXVisibleTextRangeSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_CLICK = MethodSpec(
@@ -966,6 +1024,7 @@ COMPUTER_CLICK = MethodSpec(
     params_type=ComputerClickParams,
     result_type=ComputerActionResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_CLOSE_OBSERVATION = MethodSpec(
@@ -979,6 +1038,7 @@ COMPUTER_CLOSE_OBSERVATION = MethodSpec(
     params_type=FileReaderCloseParams,
     result_type=FileReaderCloseResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 COMPUTER_CLOSE_SCREEN_STREAM = MethodSpec(
@@ -992,6 +1052,7 @@ COMPUTER_CLOSE_SCREEN_STREAM = MethodSpec(
     params_type=ComputerCloseScreenStreamParams,
     result_type=ComputerCloseScreenStreamResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 COMPUTER_DESCRIBE = MethodSpec(
@@ -1005,6 +1066,7 @@ COMPUTER_DESCRIBE = MethodSpec(
     params_type=ComputerDescribeParams,
     result_type=ComputerDescribeResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_DRAG = MethodSpec(
@@ -1018,6 +1080,7 @@ COMPUTER_DRAG = MethodSpec(
     params_type=ComputerDragParams,
     result_type=ComputerActionResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_MOVE = MethodSpec(
@@ -1031,6 +1094,7 @@ COMPUTER_MOVE = MethodSpec(
     params_type=ComputerMoveParams,
     result_type=ComputerActionResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_OBSERVE = MethodSpec(
@@ -1044,6 +1108,7 @@ COMPUTER_OBSERVE = MethodSpec(
     params_type=ComputerObserveParams,
     result_type=ComputerObserveResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_OPEN_SCREEN_STREAM = MethodSpec(
@@ -1057,6 +1122,7 @@ COMPUTER_OPEN_SCREEN_STREAM = MethodSpec(
     params_type=ComputerOpenScreenStreamParams,
     result_type=ComputerOpenScreenStreamResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_PRESS_KEYS = MethodSpec(
@@ -1070,6 +1136,7 @@ COMPUTER_PRESS_KEYS = MethodSpec(
     params_type=ComputerPressKeysParams,
     result_type=ComputerActionResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_READ_CLIPBOARD = MethodSpec(
@@ -1083,6 +1150,7 @@ COMPUTER_READ_CLIPBOARD = MethodSpec(
     params_type=ComputerReadClipboardParams,
     result_type=ComputerReadClipboardResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_SCROLL = MethodSpec(
@@ -1096,6 +1164,7 @@ COMPUTER_SCROLL = MethodSpec(
     params_type=ComputerScrollParams,
     result_type=ComputerActionResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_TYPE_TEXT = MethodSpec(
@@ -1109,6 +1178,7 @@ COMPUTER_TYPE_TEXT = MethodSpec(
     params_type=ComputerTypeTextParams,
     result_type=ComputerActionResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_COLLAPSE = MethodSpec(
@@ -1122,6 +1192,7 @@ COMPUTER_UIA_COLLAPSE = MethodSpec(
     params_type=ComputerUIACollapseParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_DOCK_SET = MethodSpec(
@@ -1135,6 +1206,7 @@ COMPUTER_UIA_DOCK_SET = MethodSpec(
     params_type=ComputerUIADockSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_EXPAND = MethodSpec(
@@ -1148,6 +1220,7 @@ COMPUTER_UIA_EXPAND = MethodSpec(
     params_type=ComputerUIAExpandParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_FOCUS = MethodSpec(
@@ -1161,6 +1234,7 @@ COMPUTER_UIA_FOCUS = MethodSpec(
     params_type=ComputerUIAFocusParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_INVOKE = MethodSpec(
@@ -1174,6 +1248,7 @@ COMPUTER_UIA_INVOKE = MethodSpec(
     params_type=ComputerUIAInvokeParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_LEGACY_DEFAULT_ACTION = MethodSpec(
@@ -1187,6 +1262,7 @@ COMPUTER_UIA_LEGACY_DEFAULT_ACTION = MethodSpec(
     params_type=ComputerUIALegacyDefaultActionParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_LEGACY_SELECT = MethodSpec(
@@ -1200,6 +1276,7 @@ COMPUTER_UIA_LEGACY_SELECT = MethodSpec(
     params_type=ComputerUIALegacySelectParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_LEGACY_VALUE_SET = MethodSpec(
@@ -1213,6 +1290,7 @@ COMPUTER_UIA_LEGACY_VALUE_SET = MethodSpec(
     params_type=ComputerUIALegacyValueSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_RANGE_ADD_SELECTION = MethodSpec(
@@ -1226,6 +1304,7 @@ COMPUTER_UIA_RANGE_ADD_SELECTION = MethodSpec(
     params_type=ComputerUIARangeAddSelectionParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_RANGE_REMOVE_SELECTION = MethodSpec(
@@ -1239,6 +1318,7 @@ COMPUTER_UIA_RANGE_REMOVE_SELECTION = MethodSpec(
     params_type=ComputerUIARangeRemoveSelectionParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_RANGE_SCROLL_INTO_VIEW = MethodSpec(
@@ -1252,6 +1332,7 @@ COMPUTER_UIA_RANGE_SCROLL_INTO_VIEW = MethodSpec(
     params_type=ComputerUIARangeScrollIntoViewParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_RANGE_SELECT = MethodSpec(
@@ -1265,6 +1346,7 @@ COMPUTER_UIA_RANGE_SELECT = MethodSpec(
     params_type=ComputerUIARangeSelectParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_RANGE_SHOW_CONTEXT_MENU = MethodSpec(
@@ -1278,6 +1360,7 @@ COMPUTER_UIA_RANGE_SHOW_CONTEXT_MENU = MethodSpec(
     params_type=ComputerUIARangeShowContextMenuParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_RANGE_VALUE_SET = MethodSpec(
@@ -1291,6 +1374,7 @@ COMPUTER_UIA_RANGE_VALUE_SET = MethodSpec(
     params_type=ComputerUIARangeValueSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_REALIZE = MethodSpec(
@@ -1304,6 +1388,7 @@ COMPUTER_UIA_REALIZE = MethodSpec(
     params_type=ComputerUIARealizeParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_SCROLL_AMOUNT = MethodSpec(
@@ -1317,6 +1402,7 @@ COMPUTER_UIA_SCROLL_AMOUNT = MethodSpec(
     params_type=ComputerUIAScrollAmountParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_SCROLL_INTO_VIEW = MethodSpec(
@@ -1330,6 +1416,7 @@ COMPUTER_UIA_SCROLL_INTO_VIEW = MethodSpec(
     params_type=ComputerUIAScrollIntoViewParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_SCROLL_PERCENT = MethodSpec(
@@ -1343,6 +1430,7 @@ COMPUTER_UIA_SCROLL_PERCENT = MethodSpec(
     params_type=ComputerUIAScrollPercentParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_SELECTION_ADD = MethodSpec(
@@ -1356,6 +1444,7 @@ COMPUTER_UIA_SELECTION_ADD = MethodSpec(
     params_type=ComputerUIASelectionAddParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_SELECTION_REMOVE = MethodSpec(
@@ -1369,6 +1458,7 @@ COMPUTER_UIA_SELECTION_REMOVE = MethodSpec(
     params_type=ComputerUIASelectionRemoveParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_SELECTION_SELECT = MethodSpec(
@@ -1382,6 +1472,7 @@ COMPUTER_UIA_SELECTION_SELECT = MethodSpec(
     params_type=ComputerUIASelectionSelectParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_SHOW_CONTEXT_MENU = MethodSpec(
@@ -1395,6 +1486,7 @@ COMPUTER_UIA_SHOW_CONTEXT_MENU = MethodSpec(
     params_type=ComputerUIAShowContextMenuParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_TOGGLE = MethodSpec(
@@ -1408,6 +1500,7 @@ COMPUTER_UIA_TOGGLE = MethodSpec(
     params_type=ComputerUIAToggleParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_TRANSFORM_MOVE = MethodSpec(
@@ -1421,6 +1514,7 @@ COMPUTER_UIA_TRANSFORM_MOVE = MethodSpec(
     params_type=ComputerUIATransformMoveParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_TRANSFORM_RESIZE = MethodSpec(
@@ -1434,6 +1528,7 @@ COMPUTER_UIA_TRANSFORM_RESIZE = MethodSpec(
     params_type=ComputerUIATransformResizeParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_TRANSFORM_ROTATE = MethodSpec(
@@ -1447,6 +1542,7 @@ COMPUTER_UIA_TRANSFORM_ROTATE = MethodSpec(
     params_type=ComputerUIATransformRotateParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_TRANSFORM_ZOOM = MethodSpec(
@@ -1460,6 +1556,7 @@ COMPUTER_UIA_TRANSFORM_ZOOM = MethodSpec(
     params_type=ComputerUIATransformZoomParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_TRANSFORM_ZOOM_UNIT = MethodSpec(
@@ -1473,6 +1570,7 @@ COMPUTER_UIA_TRANSFORM_ZOOM_UNIT = MethodSpec(
     params_type=ComputerUIATransformZoomUnitParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_VALUE_SET = MethodSpec(
@@ -1486,6 +1584,7 @@ COMPUTER_UIA_VALUE_SET = MethodSpec(
     params_type=ComputerUIAValueSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_VIEW_SET = MethodSpec(
@@ -1499,6 +1598,7 @@ COMPUTER_UIA_VIEW_SET = MethodSpec(
     params_type=ComputerUIAViewSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_WINDOW_CLOSE = MethodSpec(
@@ -1512,6 +1612,7 @@ COMPUTER_UIA_WINDOW_CLOSE = MethodSpec(
     params_type=ComputerUIAWindowCloseParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_UIA_WINDOW_STATE_SET = MethodSpec(
@@ -1525,6 +1626,7 @@ COMPUTER_UIA_WINDOW_STATE_SET = MethodSpec(
     params_type=ComputerUIAWindowStateSetParams,
     result_type=AccessibilityMutationResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_WRITE_CLIPBOARD = MethodSpec(
@@ -1538,6 +1640,7 @@ COMPUTER_WRITE_CLIPBOARD = MethodSpec(
     params_type=ComputerWriteClipboardParams,
     result_type=ComputerWriteClipboardResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 COMPUTER_ZOOM = MethodSpec(
@@ -1551,6 +1654,7 @@ COMPUTER_ZOOM = MethodSpec(
     params_type=ComputerZoomParams,
     result_type=ComputerZoomResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 DEVICE_DESCRIBE = MethodSpec(
@@ -1564,6 +1668,7 @@ DEVICE_DESCRIBE = MethodSpec(
     params_type=DeviceDescribeParams,
     result_type=DeviceDescribeResult,
     device_scoped=True,
+    admission=AdmissionClass.ORDINARY,
 )
 
 DEVICE_METRICS = MethodSpec(
@@ -1577,6 +1682,7 @@ DEVICE_METRICS = MethodSpec(
     params_type=DeviceMetricsParams,
     result_type=DeviceMetricsResult,
     device_scoped=True,
+    admission=AdmissionClass.ORDINARY,
 )
 
 DIRECTORY_LIST = MethodSpec(
@@ -1590,6 +1696,7 @@ DIRECTORY_LIST = MethodSpec(
     params_type=DirectoryListParams,
     result_type=DirectoryListResult,
     device_scoped=True,
+    admission=AdmissionClass.ORDINARY,
 )
 
 EGRESS_UPDATE = MethodSpec(
@@ -1603,6 +1710,7 @@ EGRESS_UPDATE = MethodSpec(
     params_type=EgressUpdateParams,
     result_type=EgressUpdateResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 ENVIRONMENT_DESCRIBE = MethodSpec(
@@ -1616,6 +1724,7 @@ ENVIRONMENT_DESCRIBE = MethodSpec(
     params_type=EnvironmentDescribeParams,
     result_type=EnvironmentDescribeResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 ENVIRONMENT_READINESS = MethodSpec(
@@ -1629,6 +1738,7 @@ ENVIRONMENT_READINESS = MethodSpec(
     params_type=EnvironmentReadinessParams,
     result_type=EnvironmentReadinessResult,
     device_scoped=False,
+    admission=AdmissionClass.RECONCILE,
 )
 
 FILE_ABORT_WRITER = MethodSpec(
@@ -1642,6 +1752,7 @@ FILE_ABORT_WRITER = MethodSpec(
     params_type=FileWriterAbortParams,
     result_type=FileWriterAbortResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 FILE_CLOSE_READER = MethodSpec(
@@ -1655,6 +1766,7 @@ FILE_CLOSE_READER = MethodSpec(
     params_type=FileReaderCloseParams,
     result_type=FileReaderCloseResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 FILE_COMMIT_WRITER = MethodSpec(
@@ -1668,6 +1780,7 @@ FILE_COMMIT_WRITER = MethodSpec(
     params_type=FileWriterCommitParams,
     result_type=FileWriterCommitResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_COPY = MethodSpec(
@@ -1681,6 +1794,7 @@ FILE_COPY = MethodSpec(
     params_type=FileCopyParams,
     result_type=FileCopyResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_DISCOVER_DOCUMENTS = MethodSpec(
@@ -1694,6 +1808,7 @@ FILE_DISCOVER_DOCUMENTS = MethodSpec(
     params_type=FileDiscoverDocumentsParams,
     result_type=FileDiscoverDocumentsResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_FIND = MethodSpec(
@@ -1707,6 +1822,7 @@ FILE_FIND = MethodSpec(
     params_type=FileFindParams,
     result_type=FileFindResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_LIST = MethodSpec(
@@ -1720,6 +1836,7 @@ FILE_LIST = MethodSpec(
     params_type=FileListParams,
     result_type=FileListResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_MKDIR = MethodSpec(
@@ -1733,6 +1850,7 @@ FILE_MKDIR = MethodSpec(
     params_type=FileMkdirParams,
     result_type=FileMkdirResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_MOVE = MethodSpec(
@@ -1746,6 +1864,7 @@ FILE_MOVE = MethodSpec(
     params_type=FileMoveParams,
     result_type=FileMoveResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_OPEN_READER = MethodSpec(
@@ -1759,6 +1878,7 @@ FILE_OPEN_READER = MethodSpec(
     params_type=FileReaderOpenParams,
     result_type=FileReaderOpenResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_OPEN_WRITER = MethodSpec(
@@ -1772,6 +1892,7 @@ FILE_OPEN_WRITER = MethodSpec(
     params_type=FileWriterOpenParams,
     result_type=FileWriterOpenResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_PATCH_TEXT = MethodSpec(
@@ -1785,6 +1906,7 @@ FILE_PATCH_TEXT = MethodSpec(
     params_type=FilePatchTextParams,
     result_type=FilePatchTextResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_READ_TEXT = MethodSpec(
@@ -1798,6 +1920,7 @@ FILE_READ_TEXT = MethodSpec(
     params_type=FileReadTextParams,
     result_type=FileReadTextResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_REMOVE = MethodSpec(
@@ -1811,6 +1934,7 @@ FILE_REMOVE = MethodSpec(
     params_type=FileRemoveParams,
     result_type=FileRemoveResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_SEARCH = MethodSpec(
@@ -1824,6 +1948,7 @@ FILE_SEARCH = MethodSpec(
     params_type=FileSearchParams,
     result_type=FileSearchResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_STAT = MethodSpec(
@@ -1837,6 +1962,7 @@ FILE_STAT = MethodSpec(
     params_type=FileStatParams,
     result_type=FileStatResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_TREE = MethodSpec(
@@ -1850,6 +1976,7 @@ FILE_TREE = MethodSpec(
     params_type=FileTreeParams,
     result_type=FileTreeResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 FILE_WRITE_TEXT = MethodSpec(
@@ -1863,6 +1990,7 @@ FILE_WRITE_TEXT = MethodSpec(
     params_type=FileWriteTextParams,
     result_type=FileWriteTextResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 INITIALIZE = MethodSpec(
@@ -1876,6 +2004,7 @@ INITIALIZE = MethodSpec(
     params_type=InitializeParams,
     result_type=InitializeResult,
     device_scoped=True,
+    admission=AdmissionClass.ORDINARY,
 )
 
 OPERATION_CANCEL = MethodSpec(
@@ -1889,6 +2018,7 @@ OPERATION_CANCEL = MethodSpec(
     params_type=OperationCancelParams,
     result_type=OperationCancelResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 OUTPUT_READ = MethodSpec(
@@ -1902,6 +2032,7 @@ OUTPUT_READ = MethodSpec(
     params_type=OutputReadParams,
     result_type=OutputReadResult,
     device_scoped=False,
+    admission=AdmissionClass.RECONCILE,
 )
 
 OUTPUT_RELEASE = MethodSpec(
@@ -1915,6 +2046,7 @@ OUTPUT_RELEASE = MethodSpec(
     params_type=OutputReleaseParams,
     result_type=OutputReleaseResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 PORT_INSPECT = MethodSpec(
@@ -1928,6 +2060,7 @@ PORT_INSPECT = MethodSpec(
     params_type=PortInspectParams,
     result_type=PortInspectResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 PORT_WAIT = MethodSpec(
@@ -1941,6 +2074,7 @@ PORT_WAIT = MethodSpec(
     params_type=PortWaitParams,
     result_type=PortWaitResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 PROCESS_CLOSE_STDIN = MethodSpec(
@@ -1954,6 +2088,7 @@ PROCESS_CLOSE_STDIN = MethodSpec(
     params_type=ProcessCloseStdinParams,
     result_type=ProcessCloseStdinResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 PROCESS_INSPECT = MethodSpec(
@@ -1967,6 +2102,7 @@ PROCESS_INSPECT = MethodSpec(
     params_type=ProcessInspectParams,
     result_type=ProcessInspectResult,
     device_scoped=False,
+    admission=AdmissionClass.RECONCILE,
 )
 
 PROCESS_KILL = MethodSpec(
@@ -1980,6 +2116,7 @@ PROCESS_KILL = MethodSpec(
     params_type=ProcessKillParams,
     result_type=ProcessKillResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 PROCESS_RELEASE = MethodSpec(
@@ -1993,6 +2130,7 @@ PROCESS_RELEASE = MethodSpec(
     params_type=ProcessReleaseParams,
     result_type=ProcessReleaseResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 PROCESS_RESOLVE_START = MethodSpec(
@@ -2006,6 +2144,7 @@ PROCESS_RESOLVE_START = MethodSpec(
     params_type=ProcessResolveStartParams,
     result_type=ProcessStartResult,
     device_scoped=False,
+    admission=AdmissionClass.RECONCILE,
 )
 
 PROCESS_SIGNAL = MethodSpec(
@@ -2019,6 +2158,7 @@ PROCESS_SIGNAL = MethodSpec(
     params_type=ProcessSignalParams,
     result_type=ProcessSignalResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 PROCESS_START = MethodSpec(
@@ -2032,6 +2172,7 @@ PROCESS_START = MethodSpec(
     params_type=ProcessStartParams,
     result_type=ProcessStartResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 PROCESS_WAIT = MethodSpec(
@@ -2045,6 +2186,7 @@ PROCESS_WAIT = MethodSpec(
     params_type=ProcessWaitParams,
     result_type=ProcessWaitResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 PROCESS_WRITE_STDIN = MethodSpec(
@@ -2058,6 +2200,7 @@ PROCESS_WRITE_STDIN = MethodSpec(
     params_type=ProcessWriteStdinParams,
     result_type=ProcessWriteStdinResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 RECEIPT_GET = MethodSpec(
@@ -2071,6 +2214,7 @@ RECEIPT_GET = MethodSpec(
     params_type=ReceiptGetParams,
     result_type=ReceiptGetResult,
     device_scoped=False,
+    admission=AdmissionClass.RECONCILE,
 )
 
 SESSION_ATTACH = MethodSpec(
@@ -2084,6 +2228,7 @@ SESSION_ATTACH = MethodSpec(
     params_type=SessionAttachParams,
     result_type=SessionOpenResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 SESSION_CLOSE = MethodSpec(
@@ -2097,6 +2242,7 @@ SESSION_CLOSE = MethodSpec(
     params_type=SessionCloseParams,
     result_type=SessionCloseResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 SESSION_DETACH = MethodSpec(
@@ -2110,6 +2256,7 @@ SESSION_DETACH = MethodSpec(
     params_type=SessionDetachParams,
     result_type=SessionDetachResult,
     device_scoped=False,
+    admission=AdmissionClass.CONTROL,
 )
 
 SESSION_KEEPALIVE = MethodSpec(
@@ -2123,6 +2270,7 @@ SESSION_KEEPALIVE = MethodSpec(
     params_type=SessionKeepaliveParams,
     result_type=SessionKeepaliveResult,
     device_scoped=False,
+    admission=AdmissionClass.KEEPALIVE,
 )
 
 SESSION_OPEN = MethodSpec(
@@ -2136,6 +2284,7 @@ SESSION_OPEN = MethodSpec(
     params_type=SessionOpenParams,
     result_type=SessionOpenResult,
     device_scoped=True,
+    admission=AdmissionClass.ORDINARY,
 )
 
 SHELL_EXEC = MethodSpec(
@@ -2149,6 +2298,7 @@ SHELL_EXEC = MethodSpec(
     params_type=ShellExecParams,
     result_type=ShellExecResult,
     device_scoped=False,
+    admission=AdmissionClass.ORDINARY,
 )
 
 METHODS = MappingProxyType(

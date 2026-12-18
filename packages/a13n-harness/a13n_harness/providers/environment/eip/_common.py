@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 import math
 import secrets
@@ -12,9 +11,11 @@ from a13n_envd_client import EIPSession
 from a13n_envd_client.eip import v1 as eip
 from a13n_envd_client.errors import (
     EIPMethodError,
+    EIPPreAdmissionError,
     EIPProtocolError,
+    EIPRequestTimeoutError,
+    EIPRequestTooLargeError,
     EIPSessionStateError,
-    EIPTransportClosedError,
     EIPTransportError,
 )
 from pydantic import JsonValue
@@ -28,6 +29,8 @@ from a13n_harness.environment.models import (
 from a13n_harness.providers.environment._file_patterns import PATTERN_HINTS
 
 _UINT64_MAX = 2**64 - 1
+# EIP page payloads leave room for the correlation ID and response envelope.
+RESPONSE_ENVELOPE_RESERVE_BYTES = 1024
 
 
 def session_client(session: EIPSession) -> eip.EIPClient:
@@ -115,6 +118,10 @@ def convert_error(error: BaseException) -> EnvironmentError:
             eip.ErrorType.BUSY: "environment_busy",
             eip.ErrorType.QUOTA_EXCEEDED: "environment_too_large",
             eip.ErrorType.OUTPUT_LIMIT_EXCEEDED: "environment_too_large",
+            eip.ErrorType.RESPONSE_TOO_LARGE: "environment_too_large",
+            eip.ErrorType.SESSION_NOT_FOUND: "environment_unavailable",
+            eip.ErrorType.SESSION_EXPIRED: "environment_unavailable",
+            eip.ErrorType.NOT_READY: "environment_unavailable",
             eip.ErrorType.TIMEOUT: "environment_timeout",
             eip.ErrorType.CANCELLED: "environment_cancelled",
             eip.ErrorType.UNKNOWN_OUTCOME: "environment_unknown_outcome",
@@ -207,9 +214,24 @@ def convert_error(error: BaseException) -> EnvironmentError:
             "EIP operation failed",
             code=code,
             details=details,
-            retry_hint="reconcile_first" if code == "environment_unknown_outcome" else None,
+            retry_hint="reconcile_first" if data.retry_hint == eip.RetryHint.RECONCILE_FIRST else None,
         )
-    if isinstance(error, EIPSessionStateError | EIPTransportClosedError | EIPTransportError):
+    if isinstance(error, EIPPreAdmissionError) or (isinstance(error, EIPRequestTimeoutError) and not error.dispatched):
+        return EnvironmentInvocationError(
+            "EIP request was rejected before dispatch",
+            code="environment_request_invalid"
+            if isinstance(error, EIPRequestTooLargeError)
+            else "environment_unavailable",
+            details={"dispatch_stage": "pre_dispatch"},
+        )
+    if isinstance(error, EIPTransportError):
+        return EnvironmentError(
+            "EIP transport did not confirm the operation outcome",
+            code="environment_unknown_outcome",
+            details={"dispatch_stage": "unknown"},
+            retry_hint="reconcile_first",
+        )
+    if isinstance(error, EIPSessionStateError):
         return EnvironmentInvocationError(
             "EIP environment is unavailable",
             code="environment_unavailable",
@@ -231,7 +253,5 @@ def raise_converted(error: BaseException) -> Never:
 async def invoke[T](awaitable: Awaitable[T]) -> T:
     try:
         return await awaitable
-    except asyncio.CancelledError:
-        raise
-    except BaseException as error:
+    except Exception as error:
         raise_converted(error)

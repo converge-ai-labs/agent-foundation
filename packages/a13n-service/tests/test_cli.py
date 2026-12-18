@@ -13,10 +13,11 @@ from a13n_service.app_definitions import AppDefinition, InstalledApp
 from a13n_service.cli import main
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.crypto import secret_hash
-from a13n_service.settings import Settings
+from a13n_service.settings import ClientEnvironments, Settings
 from a13n_service.tenancy.credentials import verify_password
 from a13n_service.tenancy.tables import OrganizationRow, PasswordRow, PrincipalRow, TokenRow
 from click.testing import CliRunner
+from pydantic import ValidationError
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -39,7 +40,7 @@ runpy.run_module('a13n_service.cli', run_name='__main__', alter_sys=True)
 
 
 @pytest.mark.parametrize(
-    ("message_bytes", "ws_max_size"), [(1024, 2**20), (4 * 2**20, 4 * 2**20), (32 * 2**20, 32 * 2**20)]
+    ("message_bytes", "ws_max_size"), [(4096, 2**20), (4 * 2**20, 4 * 2**20), (32 * 2**20, 32 * 2**20)]
 )
 def test_server_sizes_websocket_messages_without_increasing_queue(
     monkeypatch, clean_environment, message_bytes, ws_max_size
@@ -51,6 +52,11 @@ def test_server_sizes_websocket_messages_without_increasing_queue(
     assert result.exit_code == 0, result.output
     assert options["ws_max_size"] == ws_max_size
     assert options["ws_max_queue"] == 8
+
+
+def test_client_environment_rejects_insufficient_response_budget():
+    with pytest.raises(ValidationError, match="greater than or equal to 4096"):
+        ClientEnvironments(message_bytes=4095)
 
 
 def test_bootstrap_then_operator_disables_and_enables_a_user(

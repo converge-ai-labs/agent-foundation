@@ -14,6 +14,7 @@ from io import BytesIO
 import httpx
 import pytest
 from a13n_envd_client.eip import v1 as eip
+from a13n_envd_client.transport import MIN_TRANSFER_FRAME_BYTES
 from a13n_harness.environment.models import COMPUTER_ACTIONS, EnvironmentPermissionSet
 from a13n_harness_ui.configuration.mutation import ResourceMutationRequest
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
@@ -50,7 +51,7 @@ def descriptors():
             "max_operation_duration_ms": 30000,
             "max_output_preview_bytes": 1024,
             "max_output_bytes_per_stream": 1024,
-            "max_transfer_frame_bytes": 65536,
+            "max_transfer_frame_bytes": MIN_TRANSFER_FRAME_BYTES,
             "max_concurrent_file_transfers": 2,
             "max_file_transfer_bytes": 4194304,
             "max_file_bytes": 4194304,
@@ -103,7 +104,7 @@ async def desktop_peer(ws, image):
         async def serve():
             async for message in connection:
                 if isinstance(message, bytes):
-                    frame = eip.decode_data_frame(message, max_frame_bytes=65536)
+                    frame = eip.decode_data_frame(message, max_frame_bytes=MIN_TRANSFER_FRAME_BYTES)
                     if frame.kind is eip.DataFrameKind.ATTACH:
                         for response in (
                             eip.DataFrame(
@@ -122,7 +123,9 @@ async def desktop_peer(ws, image):
                                 offset=len(image),
                             ),
                         ):
-                            await connection.send(eip.encode_data_frame(response, max_frame_bytes=65536))
+                            await connection.send(
+                                eip.encode_data_frame(response, max_frame_bytes=MIN_TRANSFER_FRAME_BYTES)
+                            )
                     else:
                         assert frame.kind is eip.DataFrameKind.CREDIT
                     continue

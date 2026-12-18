@@ -5,9 +5,12 @@ from importlib.metadata import PackageNotFoundError, version
 from .errors import (
     EIPClientError,
     EIPConnectionError,
+    EIPHttpAdmissionError,
     EIPMethodError,
+    EIPPreAdmissionError,
     EIPProtocolError,
     EIPRequestTimeoutError,
+    EIPRequestTooLargeError,
     EIPSessionStateError,
     EIPTransferError,
     EIPTransportClosedError,
@@ -18,7 +21,7 @@ from .http import HttpTransport, normalize_http_endpoint
 from .output import EIPOutputPage, EIPOutputReader
 from .requester import RequestCoordinator, SessionRequester
 from .screen_stream import EIPScreenStream, ScreenFrame
-from .session import EIPDeviceConnection, EIPSession
+from .session import EIPDeviceConnection, EIPSession, SessionSelector
 from .stdio import StdioTransport
 from .transport import ControlFrame, EIPTransport, EIPTransportFrame
 from .websocket import AcceptedWebSocketTransport, WebSocketConnection
@@ -37,11 +40,14 @@ __all__ = [
     "EIPDeviceConnection",
     "EIPFileReader",
     "EIPFileWriter",
+    "EIPHttpAdmissionError",
     "EIPMethodError",
     "EIPOutputPage",
     "EIPOutputReader",
+    "EIPPreAdmissionError",
     "EIPProtocolError",
     "EIPRequestTimeoutError",
+    "EIPRequestTooLargeError",
     "EIPScreenStream",
     "EIPSession",
     "EIPSessionStateError",
@@ -54,6 +60,7 @@ __all__ = [
     "RequestCoordinator",
     "ScreenFrame",
     "SessionRequester",
+    "SessionSelector",
     "StdioTransport",
     "WebSocketConnection",
     "__version__",

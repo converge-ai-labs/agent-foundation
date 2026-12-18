@@ -27,6 +27,22 @@ class EIPConnectionError(EIPTransportError):
     """
 
 
+class EIPPreAdmissionError(EIPTransportError):
+    """The request was rejected without native dispatch."""
+
+    dispatched = False
+
+
+class EIPRequestTooLargeError(EIPPreAdmissionError):
+    """The final encoded request exceeds the effective carrier limit."""
+
+
+class EIPHttpAdmissionError(EIPPreAdmissionError):
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"EIP HTTP rejected the request before admission ({status_code})")
+        self.status_code = status_code
+
+
 class EIPRequestTimeoutError(EIPTransportError):
     """A local transport wait expired without claiming an operation outcome."""
 

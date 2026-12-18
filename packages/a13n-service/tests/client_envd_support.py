@@ -267,7 +267,7 @@ async def check_screen_stream(service, logical, workspace, monkeypatch):
     path.write_bytes(content)
     native = session.requester.request
 
-    async def capture(method, params):
+    async def capture(method, params, *, max_response_bytes=None):
         if method.name == "computer.observe":
             opened = await native(
                 eip.METHODS["file.open_reader"],
@@ -275,6 +275,7 @@ async def check_screen_stream(service, logical, workspace, monkeypatch):
                     context=params.context,
                     path=eip.EIPPath(path=str(path)),
                 ),
+                max_response_bytes=max_response_bytes,
             )
             return eip.ComputerObserveResult.model_validate(
                 {
@@ -292,8 +293,8 @@ async def check_screen_stream(service, logical, workspace, monkeypatch):
                 }
             )
         if method.name == "computer.close_observation":
-            return await native(eip.METHODS["file.close_reader"], params)
-        return await native(method, params)
+            return await native(eip.METHODS["file.close_reader"], params, max_response_bytes=max_response_bytes)
+        return await native(method, params, max_response_bytes=max_response_bytes)
 
     with monkeypatch.context() as changes:
         changes.setattr(session, "_descriptor", session.descriptor.model_copy(update={"available_methods": methods}))

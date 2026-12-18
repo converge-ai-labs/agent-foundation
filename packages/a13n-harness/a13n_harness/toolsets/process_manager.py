@@ -749,6 +749,7 @@ class _ProcessController:
         entry = self._entry(process_id)
         async with entry.control_lock:
             self._require_live(entry)
+            baseline = entry.latest
             encoded = data.encode("utf-8")
             accepted_bytes = 0
             stdin_open = entry.latest.stdin_open
@@ -763,7 +764,6 @@ class _ProcessController:
             elif close_stdin:
                 await processes.close_stdin(entry.handle)
                 stdin_open = False
-            baseline = entry.latest
             try:
                 inspected = await processes.inspect(entry.handle)
             except EnvironmentError:
@@ -771,7 +771,7 @@ class _ProcessController:
                 inspected = baseline.model_copy(
                     update={"status": ProcessStatus(phase="unknown"), "stdin_open": stdin_open}
                 )
-            self._adopt_info(entry, inspected, baseline=baseline)
+            self._adopt_info(entry, inspected)
         return {
             "ok": True,
             "process_id": process_id,
@@ -792,14 +792,13 @@ class _ProcessController:
         entry = self._entry(process_id)
         async with entry.control_lock:
             self._require_live(entry)
-            baseline = entry.latest
             if signal == "kill":
                 result = await processes.kill(entry.handle)
-                self._adopt_info(entry, result.process, baseline=baseline)
+                self._adopt_info(entry, result.process)
                 accepted = True
             else:
                 result = await processes.signal(entry.handle, signal)
-                self._adopt_info(entry, result.process, baseline=baseline)
+                self._adopt_info(entry, result.process)
                 accepted = result.accepted
         return {
             "ok": True,
@@ -824,19 +823,15 @@ class _ProcessController:
         deadline = monotonic() + wait_seconds
         if wait_seconds > 0:
             try:
-                baseline = entry.latest
                 waited = await processes.wait(
                     entry.handle,
                     condition="initial_terminal",
                     timeout_seconds=wait_seconds,
                 )
-                self._adopt_info(entry, waited, baseline=baseline)
+                self._adopt_info(entry, waited)
             except EnvironmentError as exc:
                 if exc.code != "environment_timeout":
                     raise
-        baseline = entry.latest
-        inspected = await processes.inspect(entry.handle)
-        self._adopt_info(entry, inspected, baseline=baseline)
         output = await processes.read_output(
             entry.handle,
             stdout_start_offset=stdout_offset,
@@ -857,7 +852,6 @@ class _ProcessController:
         self._validate_output(
             entry,
             output,
-            minimum_info=inspected,
             stdout_offset=stdout_offset,
             stderr_offset=stderr_offset,
         )
@@ -869,7 +863,7 @@ class _ProcessController:
                 )
             }
         )
-        self._adopt_info(entry, observed, baseline=inspected)
+        self._adopt_info(entry, observed)
         await self._emit_status(entry)
         return observed, output
 
@@ -957,8 +951,6 @@ class _ProcessController:
         self,
         entry: _ProcessEntry,
         info: ProcessInfo,
-        *,
-        baseline: ProcessInfo | None = None,
     ) -> None:
         if info.handle != entry.handle:
             raise EnvironmentInvocationError(
@@ -974,7 +966,6 @@ class _ProcessController:
         entry: _ProcessEntry,
         output: ProcessReadOutputResult,
         *,
-        minimum_info: ProcessInfo,
         stdout_offset: int,
         stderr_offset: int,
     ) -> None:

@@ -134,8 +134,8 @@ where
                             Command::Resources {ticket} => {
                                 send_reply(&controls, ticket, serde_json::to_value(daemon.local_resources()).map_err(io::Error::other)?, false).await?;
                             }
-                            Command::Close {ticket} => {
-                                let closed = daemon.close_isolated_session(&session_id).await;
+                            Command::Close {ticket, cause} => {
+                                let closed = daemon.close_isolated_session(&session_id, cause).await;
                                 reply(&controls, ticket, serde_json::json!({"closed":closed})).await?;
                             }
                             Command::Detach {ticket} => {
@@ -292,7 +292,12 @@ mod tests {
             resources,
             json!({"processes":0,"transfers":0,"retained_output_bytes":0})
         );
-        assert!(client.close_worker().await.unwrap());
+        assert!(
+            client
+                .close_worker(crate::daemon::CloseCause::Closed)
+                .await
+                .unwrap()
+        );
         client.shutdown();
         drop(client);
         tokio::time::timeout(Duration::from_secs(5), task)
@@ -404,7 +409,10 @@ mod tests {
         assert_eq!(received(&mut reader).await.ticket, 0);
         // Prefetching Close with Detach must not lose the second frame.
         let mut commands = frame(Command::Detach { ticket: 1 });
-        commands.extend(frame(Command::Close { ticket: 2 }));
+        commands.extend(frame(Command::Close {
+            ticket: 2,
+            cause: crate::daemon::CloseCause::Closed,
+        }));
         writer.write_all(&commands).await.unwrap();
         assert_eq!(received(&mut reader).await.ticket, 1);
         let closed = received(&mut reader).await;

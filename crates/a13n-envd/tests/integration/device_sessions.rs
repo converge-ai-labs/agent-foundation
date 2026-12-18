@@ -226,7 +226,7 @@ async fn discovery_and_independent_sessions_use_device_absolute_paths() {
     let stale = device
         .response(Some(&alpha), "session.keepalive", json!({}))
         .await;
-    assert_eq!(stale["error"]["data"]["error_type"], "not_initialized");
+    assert_eq!(stale["error"]["data"]["error_type"], "session_not_found");
     device
         .call(Some(&beta), "session.keepalive", json!({}))
         .await;
@@ -332,7 +332,10 @@ async fn keepalive_renews_only_its_owner_and_device_reads_do_not_keep_abandoned_
     let expired = device
         .response(Some(&alpha), "session.keepalive", json!({}))
         .await;
-    assert_eq!(expired["error"]["data"]["error_type"], "not_initialized");
+    assert!(matches!(
+        expired["error"]["data"]["error_type"].as_str(),
+        Some("session_expired" | "session_not_found" | "not_ready")
+    ));
     device
         .call(Some(&beta), "session.keepalive", json!({}))
         .await;
@@ -394,7 +397,14 @@ async fn saturated_session_preserves_sibling_progress_keepalive_and_close() {
     let first = device.receive().await;
     let second = device.receive().await;
     let responses = [first, second];
-    assert!(responses.iter().any(|response| response["id"] == running));
+    let stopped = responses
+        .iter()
+        .find(|response| response["id"] == running)
+        .unwrap();
+    let status = &stopped["result"]["status"];
+    assert_eq!(status["phase"], "cancelled", "{stopped}");
+    assert_eq!(status["termination_reason"], "session_closed");
+    assert!(status["exit_code"].is_null());
     assert!(
         responses
             .iter()
@@ -440,18 +450,18 @@ async fn default_output_budget_supports_sixteen_quiet_commands_in_one_session() 
 
 #[cfg(unix)]
 #[tokio::test]
-async fn large_stdout_and_stderr_pages_fit_with_full_previews() {
+async fn retained_eight_mib_pages_have_linear_wire_cost() {
     use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 
-    const OUTPUT_BYTES: u64 = 12 * 1024 * 1024;
-    const PREVIEW_BYTES: usize = 2 * 1024 * 1024;
-    const RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+    const OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
+    const PREVIEW_BYTES: usize = 4 * 1024;
+    const RESPONSE_BYTES: usize = 96 * 1024;
 
     let mut device = Device::start(shell_config(json!({}))).await;
     let session = device.open("alpha").await;
     let mut params = shell_params(
         "large",
-        "head -c 12582912 /dev/zero; head -c 12582912 /dev/zero >&2",
+        "head -c 8388608 /dev/zero; head -c 8388608 /dev/zero >&2",
     );
     params["context"]["timeout_ms"] = json!(30_000);
     let id = device.send(Some(&session), "shell.exec", params).await;
@@ -472,14 +482,21 @@ async fn large_stdout_and_stderr_pages_fit_with_full_previews() {
         assert_eq!(info["retained_bytes"], OUTPUT_BYTES);
         let mut offset = 0;
         let mut pages = 0;
+        let mut wire_bytes = 0;
+        assert_eq!(
+            info["preview"]["data"].as_str().unwrap().len(),
+            (PREVIEW_BYTES * 4).div_ceil(3)
+        );
         while offset < OUTPUT_BYTES {
             let mut params = context(&format!("{stream}-{offset}"));
             params["context"]["timeout_ms"] = json!(30_000);
             params["reference"] = reference.clone();
             params["start_offset"] = json!(offset);
+            params["max_bytes"] = json!(65536);
             let id = device.send(Some(&session), "output.read", params).await;
             let bytes = device.receive_payload(Duration::from_secs(35)).await;
             assert!(bytes.len() <= RESPONSE_BYTES);
+            wire_bytes += bytes.len();
             let response: Value = serde_json::from_slice(&bytes).unwrap();
             drop(bytes);
             assert_eq!(response["id"], id);
@@ -491,23 +508,22 @@ async fn large_stdout_and_stderr_pages_fit_with_full_previews() {
             );
             let page = &response["result"];
             assert_eq!(page["start_offset"], offset);
-            assert_eq!(page["output"]["preview"], info["preview"]);
+            assert!(page["output"].get("preview").is_none());
             assert_eq!(page["output"]["producer_complete"], true);
             assert_eq!(page["output"]["content_complete"], true);
-            assert_eq!(
-                page["output"]["preview"]["data"].as_str().unwrap().len(),
-                (PREVIEW_BYTES * 4).div_ceil(3)
-            );
             let data = STANDARD_NO_PAD
                 .decode(page["data"]["data"].as_str().unwrap())
                 .unwrap();
             assert!(!data.is_empty() && data.iter().all(|&byte| byte == 0));
             let next = page["next_offset"].as_u64().unwrap();
+            assert!(next <= OUTPUT_BYTES);
             assert_eq!(next, offset + data.len() as u64);
             offset = next;
             pages += 1;
         }
-        assert_eq!(pages, 2);
+        assert_eq!(pages, 128);
+        assert!(wire_bytes < 11 * 1024 * 1024);
+        eprintln!("{stream}: {pages} pages, {wire_bytes} encoded JSON bytes");
         assert_eq!(offset, OUTPUT_BYTES);
     }
     device
@@ -562,6 +578,82 @@ async fn resolve_start_returns_original_process_and_current_status_without_repla
         .await;
     device
         .call(Some(&sibling), "session.close", json!({}))
+        .await;
+    device.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pinned_start_leaves_capacity_for_reconciliation_and_control() {
+    let mut device = Device::start(shell_config(json!({
+        "max_concurrent_operations": 1, "max_device_concurrent_operations": 1,
+        "max_operation_records": 1, "max_device_operation_records": 1
+    })))
+    .await;
+    let session = device.open("alpha").await;
+    let mut params = shell_params("pinned", "printf ready; read -r line");
+    params["request"]["keep_stdin_open"] = json!(true);
+    let started = device.call(Some(&session), "process.start", params).await;
+    let handle = &started["process"]["handle"];
+    assert!(
+        started["process"]["output"]["stdout"]
+            .get("preview")
+            .is_none()
+    );
+    let ready = device
+        .call(Some(&session), "environment.readiness", context("recover"))
+        .await;
+    assert_eq!(ready["ready"], true);
+    let resolved = device
+        .call(
+            Some(&session),
+            "process.resolve_start",
+            json!({
+                "context": {"operation_id": "resolve"}, "target_operation_id": "pinned"
+            }),
+        )
+        .await;
+    assert_eq!(resolved["process"]["handle"], *handle);
+    let inspected = device
+        .call(
+            Some(&session),
+            "process.inspect",
+            json!({
+                "context": {"operation_id": "inspect"}, "handle": handle,
+            }),
+        )
+        .await;
+    assert_eq!(inspected["process"]["status"]["phase"], "running");
+    let cancelled = device
+        .call(
+            Some(&session),
+            "operation.cancel",
+            json!({
+                "context": {"operation_id": "cancel"}, "target_operation_id": "pinned"
+            }),
+        )
+        .await;
+    assert_eq!(cancelled["status"], "already_terminal");
+    device
+        .call(
+            Some(&session),
+            "process.kill",
+            json!({
+                "context": {"operation_id": "kill"}, "handle": handle,
+            }),
+        )
+        .await;
+    device
+        .call(
+            Some(&session),
+            "process.release",
+            json!({
+                "context": {"operation_id": "release"}, "handle": handle,
+            }),
+        )
+        .await;
+    device
+        .call(Some(&session), "session.close", json!({}))
         .await;
     device.stop().await;
 }

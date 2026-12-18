@@ -41,6 +41,10 @@ enum ErrorType {
   ERROR_TYPE_COMMAND_START_FAILED = 26 [(eip_enum_value).json_name = "command_start_failed", (eip_enum_value).error_code = -32053];
   ERROR_TYPE_CONFLICT = 27 [(eip_enum_value).json_name = "conflict", (eip_enum_value).error_code = -32060];
   ERROR_TYPE_INTEGRITY_MISMATCH = 29 [(eip_enum_value).json_name = "integrity_mismatch", (eip_enum_value).error_code = -32061];
+  ERROR_TYPE_SESSION_EXPIRED = 30 [(eip_enum_value).json_name = "session_expired", (eip_enum_value).error_code = -32022];
+  ERROR_TYPE_SESSION_NOT_FOUND = 31 [(eip_enum_value).json_name = "session_not_found", (eip_enum_value).error_code = -32023];
+  ERROR_TYPE_NOT_READY = 32 [(eip_enum_value).json_name = "not_ready", (eip_enum_value).error_code = -32004];
+  ERROR_TYPE_RESPONSE_TOO_LARGE = 33 [(eip_enum_value).json_name = "response_too_large", (eip_enum_value).error_code = -32033];
 }
 
 enum RetryHint {
@@ -90,6 +94,7 @@ message EIPErrorData {
   reserved "available_start", "available_end";
   optional ProcessInfo process = 20;
   optional ProcessOutput output = 21;
+  optional uint64 accepted_stdin_bytes = 23;
 }
 
 message EIPError {

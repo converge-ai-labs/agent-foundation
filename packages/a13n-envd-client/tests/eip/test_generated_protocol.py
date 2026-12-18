@@ -83,7 +83,7 @@ def test_accessibility_union_tags_survive_compact_encoding(union: object, payloa
 def test_constant_serializers_preserve_model_json_schema(model: type[BaseModel]):
     for mode in ("validation", "serialization"):
         schema = model.model_json_schema(mode=mode)
-        assert schema["additionalProperties"] is False
+        assert schema.get("additionalProperties") is (False if model is wire.AccessibilityTextRead else None)
         assert schema["properties"]["kind"]["type"] == "string"
         assert "const" in schema["properties"]["kind"]
     assert model.model_json_schema(mode="serialization") == model.model_json_schema(mode="validation")
@@ -578,8 +578,7 @@ def test_output_info_rejects_unusable_structural_states() -> None:
     assert output.reference.root == "output-1"
     with pytest.raises(ValidationError, match="complete output must retain every produced byte"):
         OutputInfo.model_validate({**base, "reference": "output-1", "produced_bytes": 2})
-    with pytest.raises(ValidationError):
-        OutputInfo.model_validate({**base, "reference": "output-1", "captured_bytes": 1})
+    assert OutputInfo.model_validate({**base, "reference": "output-1", "captured_bytes": 1}) == output
 
 
 def test_receipt_lookup_requires_an_operation_id() -> None:
@@ -592,7 +591,7 @@ def test_receipt_lookup_requires_an_operation_id() -> None:
     assert ReceiptGetParams.model_validate({**base, "operation_id": "op-target"}).operation_id == "op-target"
 
 
-def test_error_rejects_removed_retention_fields_and_identity() -> None:
+def test_error_ignores_additive_fields_and_rejects_unknown_error_type() -> None:
     common = {"retry_hint": "never", "dispatch_stage": "completed"}
     with pytest.raises(ValidationError):
         EIPError.model_validate(
@@ -602,14 +601,14 @@ def test_error_rejects_removed_retention_fields_and_identity() -> None:
                 "data": {**common, "error_type": "retention_gap"},
             }
         )
-    with pytest.raises(ValidationError):
-        EIPError.model_validate(
-            {
-                "code": -32603,
-                "message": "wrong",
-                "data": {**common, "error_type": "internal_error", "available_start": 0},
-            }
-        )
+    error = EIPError.model_validate(
+        {
+            "code": -32603,
+            "message": "wrong",
+            "data": {**common, "error_type": "internal_error", "future_field": 0},
+        }
+    )
+    assert "future_field" not in error.data.model_dump()
 
 
 def test_output_read_requires_an_explicit_offset() -> None:

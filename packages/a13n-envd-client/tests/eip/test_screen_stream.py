@@ -110,7 +110,7 @@ async def _screen_device(
                 {
                     "computer_use": True,
                     "default_working_directory": str(tmp_path),
-                    "limits": {"max_transfer_frame_bytes": 1024},
+                    "limits": {"max_transfer_frame_bytes": 128 * 1024},
                 }
             )
         )

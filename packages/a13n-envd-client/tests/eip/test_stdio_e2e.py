@@ -42,6 +42,7 @@ from a13n_envd_client.eip.v1 import (
     FileReadTextParams,
     FileSearchParams,
     FileStatParams,
+    FileTreeParams,
     FileWriteMode,
     FileWriteTextParams,
     InitializeParams,
@@ -914,6 +915,75 @@ def test_configured_daemon_command_process_and_output_plane(tmp_path: Path) -> N
         await session.close()
         await device.close()
         await wait_for_exit(process)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("configured_budget", [4096, 16384])
+def test_file_list_and_tree_fit_minimum_response_budget(tmp_path: Path, configured_budget: int) -> None:
+    from a13n_envd_client.eip.v1.methods import FILE_LIST, FILE_TREE
+
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    config_path = tmp_path / "envd.json"
+    config_path.write_text(
+        json.dumps({"default_working_directory": str(workspace), "limits": {"max_response_bytes": configured_budget}})
+    )
+    path = EIPPath(path=device_path(workspace))
+
+    async def scenario() -> None:
+        process = await start_daemon(a13n_envd_binary(), config_path=config_path)
+        try:
+            device = await EIPDeviceConnection.initialize(
+                StdioTransport.from_process(process), expected_device_id="env-e2e", request_timeout=5
+            )
+            async with device:
+                session = await device.open_session(required_methods=("file.list", "file.tree"))
+                async with session:
+                    tree = await session.requester.request(
+                        FILE_TREE,
+                        FileTreeParams(
+                            context=EIPCallContext(operation_id="tree-empty"),
+                            root=path,
+                            max_depth=2,
+                            max_entries=20,
+                            max_directory_calls=10,
+                            include_hidden=False,
+                            metadata_byte_limit=4096,
+                            path_prefix_bytes=0,
+                            result_byte_limit=configured_budget,
+                        ),
+                        max_response_bytes=4096,
+                    )
+                    assert tree.entries == () and not tree.truncated
+                    (workspace / "entry.txt").touch()
+                    entries = await session.requester.request(
+                        FILE_LIST,
+                        FileListParams(context=EIPCallContext(operation_id="list-one"), path=path),
+                        max_response_bytes=4096,
+                    )
+                    assert [entry.relative_path for entry in entries.entries] == ["entry.txt"]
+                    assert not entries.has_more
+                    for index in range(16):
+                        (workspace / f"{index:02d}-{'a' * 200}").touch()
+                    seen = []
+                    offset = 0
+                    for page_index in range(18):
+                        page = await session.requester.request(
+                            FILE_LIST,
+                            FileListParams(
+                                context=EIPCallContext(operation_id=f"list-page-{page_index}"), path=path, offset=offset
+                            ),
+                            max_response_bytes=4096,
+                        )
+                        assert page.entries and page.offset == offset
+                        seen.extend(entry.relative_path for entry in page.entries)
+                        if not page.has_more:
+                            break
+                        offset += len(page.entries)
+                    assert seen == sorted(entry.name for entry in workspace.iterdir())
+        finally:
+            await wait_for_exit(process)
 
     asyncio.run(scenario())
 

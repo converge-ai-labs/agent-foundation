@@ -271,20 +271,14 @@ async def test_eip_retained_output_offloads_all_pages_beyond_one_mebibyte():
     )
     offsets = []
 
-    def open_output(reference, *, start_offset, observed):
-        assert reference == output.reference and observed == output
+    async def read_output_page(reference, *, start_offset, observed, wait_ms, max_bytes):
+        assert reference == output.reference and observed.reference == output.reference and wait_ms == 0
         offsets.append(start_offset)
-
-        async def read_page(*, wait_ms):
-            assert wait_ms == 0
-            return SimpleNamespace(
-                output=output, start_offset=start_offset, data=data[start_offset : start_offset + 8192]
-            )
-
-        return SimpleNamespace(read_page=read_page)
+        chunk = data[start_offset : start_offset + min(max_bytes, 8192)]
+        return SimpleNamespace(output=output, start_offset=start_offset, data=chunk)
 
     registry = EIPOutputRegistry(
-        session=SimpleNamespace(open_output=open_output),
+        session=SimpleNamespace(read_output_page=read_output_page),
         environment_id="env-one",
         execution_id="exec-one",
         generation="generation-one",

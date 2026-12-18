@@ -65,40 +65,40 @@ boxd 和 kosa8 的执行与管理使用同一配置模型，没有独立的 Serv
 
 守护进程预算，默认值和约束与 config.rs 保持一致。
 
-| 字段                               | 必填  | 类型 / 可选值 | 约束与默认值                                                |
-| ---------------------------------- | ----- | ------------- | ----------------------------------------------------------- |
-| `max_device_spool_bytes`           | false | 整数          | minimum=1; maximum=2305843009213693951; default=17179869184 |
-| `max_device_spool_objects`         | false | 整数          | minimum=1; maximum=2305843009213693951; default=65536       |
-| `max_device_staged_file_bytes`     | false | 整数          | minimum=1; maximum=2305843009213693951; default=34359738368 |
-| `max_device_staged_file_objects`   | false | 整数          | minimum=1; maximum=2305843009213693951; default=2048        |
-| `max_device_concurrent_operations` | false | 整数          | minimum=1; maximum=2305843009213693951; default=512         |
-| `max_device_processes`             | false | 整数          | minimum=1; maximum=2305843009213693951; default=512         |
-| `max_device_operation_records`     | false | 整数          | minimum=1; maximum=2305843009213693951; default=65536       |
-| `max_device_process_records`       | false | 整数          | minimum=1; maximum=2305843009213693951; default=4096        |
-| `max_device_file_transfers`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=128         |
-| `max_device_file_transfer_records` | false | 整数          | minimum=1; maximum=2305843009213693951; default=2048        |
-| `max_sessions`                     | false | 整数          | minimum=1; maximum=2305843009213693951; default=128         |
-| `max_file_bytes`                   | false | 整数          | minimum=1; maximum=2305843009213693951; default=8589934592  |
-| `max_request_bytes`                | false | 整数          | minimum=1; maximum=2305843009213693951; default=16777216    |
-| `max_response_bytes`               | false | 整数          | minimum=1; maximum=2305843009213693951; default=16777216    |
-| `max_concurrent_operations`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=128         |
-| `max_processes`                    | false | 整数          | minimum=1; maximum=2305843009213693951; default=128         |
-| `max_operation_duration_ms`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=86400000    |
-| `max_output_preview_bytes`         | false | 整数          | minimum=1; maximum=2305843009213693951; default=2097152     |
-| `max_output_bytes_per_stream`      | false | 整数          | minimum=1; maximum=2305843009213693951; default=134217728   |
-| `max_spool_bytes`                  | false | 整数          | minimum=1; maximum=2305843009213693951; default=4294967296  |
-| `max_spool_objects`                | false | 整数          | minimum=1; maximum=2305843009213693951; default=16384       |
-| `max_operation_records`            | false | 整数          | minimum=1; maximum=2305843009213693951; default=16384       |
-| `operation_record_ttl_ms`          | false | 整数          | minimum=1; maximum=2305843009213693951; default=86400000    |
-| `max_process_records`              | false | 整数          | minimum=1; maximum=2305843009213693951; default=1024        |
-| `max_transfer_frame_bytes`         | false | 整数          | minimum=26; maximum=2305843009213693951; default=4194304    |
-| `max_concurrent_file_transfers`    | false | 整数          | minimum=1; maximum=2305843009213693951; default=32          |
-| `max_file_transfer_records`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=512         |
-| `file_transfer_record_ttl_ms`      | false | 整数          | minimum=1; maximum=2305843009213693951; default=86400000    |
-| `max_staged_file_bytes`            | false | 整数          | minimum=1; maximum=2305843009213693951; default=8589934592  |
-| `max_staged_file_objects`          | false | 整数          | minimum=1; maximum=2305843009213693951; default=512         |
-| `file_transfer_idle_ttl_ms`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=600000      |
-| `max_file_transfer_duration_ms`    | false | 整数          | minimum=1; maximum=2305843009213693951; default=7200000     |
+| 字段                               | 必填  | 类型 / 可选值 | 约束与默认值                                                 |
+| ---------------------------------- | ----- | ------------- | ------------------------------------------------------------ |
+| `max_device_spool_bytes`           | false | 整数          | minimum=1; maximum=2305843009213693951; default=17179869184  |
+| `max_device_spool_objects`         | false | 整数          | minimum=1; maximum=2305843009213693951; default=65536        |
+| `max_device_staged_file_bytes`     | false | 整数          | minimum=1; maximum=2305843009213693951; default=34359738368  |
+| `max_device_staged_file_objects`   | false | 整数          | minimum=1; maximum=2305843009213693951; default=2048         |
+| `max_device_concurrent_operations` | false | 整数          | minimum=1; maximum=2305843009213693951; default=512          |
+| `max_device_processes`             | false | 整数          | minimum=1; maximum=2305843009213693951; default=512          |
+| `max_device_operation_records`     | false | 整数          | minimum=1; maximum=2305843009213693951; default=65536        |
+| `max_device_process_records`       | false | 整数          | minimum=1; maximum=2305843009213693951; default=4096         |
+| `max_device_file_transfers`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=128          |
+| `max_device_file_transfer_records` | false | 整数          | minimum=1; maximum=2305843009213693951; default=2048         |
+| `max_sessions`                     | false | 整数          | minimum=1; maximum=2305843009213693951; default=128          |
+| `max_file_bytes`                   | false | 整数          | minimum=1; maximum=2305843009213693951; default=8589934592   |
+| `max_request_bytes`                | false | 整数          | minimum=1; maximum=2305843009213693951; default=16777216     |
+| `max_response_bytes`               | false | 整数          | minimum=4096; maximum=2305843009213693951; default=16777216  |
+| `max_concurrent_operations`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=128          |
+| `max_processes`                    | false | 整数          | minimum=1; maximum=2305843009213693951; default=128          |
+| `max_operation_duration_ms`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=86400000     |
+| `max_output_preview_bytes`         | false | 整数          | minimum=1; maximum=2305843009213693951; default=2097152      |
+| `max_output_bytes_per_stream`      | false | 整数          | minimum=1; maximum=2305843009213693951; default=134217728    |
+| `max_spool_bytes`                  | false | 整数          | minimum=1; maximum=2305843009213693951; default=4294967296   |
+| `max_spool_objects`                | false | 整数          | minimum=1; maximum=2305843009213693951; default=16384        |
+| `max_operation_records`            | false | 整数          | minimum=1; maximum=2305843009213693951; default=16384        |
+| `operation_record_ttl_ms`          | false | 整数          | minimum=1; maximum=2305843009213693951; default=86400000     |
+| `max_process_records`              | false | 整数          | minimum=1; maximum=2305843009213693951; default=1024         |
+| `max_transfer_frame_bytes`         | false | 整数          | minimum=131072; maximum=2305843009213693951; default=4194304 |
+| `max_concurrent_file_transfers`    | false | 整数          | minimum=1; maximum=2305843009213693951; default=32           |
+| `max_file_transfer_records`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=512          |
+| `file_transfer_record_ttl_ms`      | false | 整数          | minimum=1; maximum=2305843009213693951; default=86400000     |
+| `max_staged_file_bytes`            | false | 整数          | minimum=1; maximum=2305843009213693951; default=8589934592   |
+| `max_staged_file_objects`          | false | 整数          | minimum=1; maximum=2305843009213693951; default=512          |
+| `file_transfer_idle_ttl_ms`        | false | 整数          | minimum=1; maximum=2305843009213693951; default=600000       |
+| `max_file_transfer_duration_ms`    | false | 整数          | minimum=1; maximum=2305843009213693951; default=7200000      |
 
 ## `EnvdSettings`
 

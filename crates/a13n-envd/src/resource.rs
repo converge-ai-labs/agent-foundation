@@ -81,7 +81,9 @@ const MAX_SEARCH_BYTES_PER_OPERATION: u64 = 256 * 1024 * 1024;
 
 type IgnoreStack = Arc<Vec<Arc<IgnoreSpec>>>;
 type TraversalEntry = (PathBuf, String, u32, IgnoreStack, bool);
-const RESPONSE_RESERVE_BYTES: u64 = 4096;
+// Covers the maximally escaped 128-byte request ID (768 bytes), compact
+// daemon-issued Session selector, JSON-RPC envelope, and page result metadata.
+const RESPONSE_RESERVE_BYTES: u64 = 1024;
 const MAX_GIT_IGNORE_BYTES: u64 = 1024 * 1024;
 
 struct IgnoreSpec {
@@ -92,6 +94,7 @@ struct IgnoreSpec {
 #[derive(Clone)]
 pub(crate) struct ResourceRegistry {
     inner: Arc<ResourceInner>,
+    page_response_bytes: u64,
 }
 
 struct ResourceInner {
@@ -154,6 +157,14 @@ impl ResourceRegistry {
                 max_response_bytes: config.limits.max_response_bytes,
                 operations,
             }),
+            page_response_bytes: config.limits.max_response_bytes,
+        }
+    }
+
+    pub(crate) fn with_page_response_budget(&self, budget: Option<u64>) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            page_response_bytes: self.page_response_bytes.min(budget.unwrap_or(u64::MAX)),
         }
     }
 
@@ -379,8 +390,7 @@ impl ResourceRegistry {
 
     fn discovery_byte_limit(&self, params: &FileDiscoverDocumentsParams) -> u64 {
         params.result_byte_limit.min(
-            self.inner
-                .max_response_bytes
+            self.page_response_bytes
                 .saturating_sub(RESPONSE_RESERVE_BYTES),
         )
     }
@@ -1102,8 +1112,7 @@ impl ResourceRegistry {
         self.inner
             .max_inline_bytes
             .min(
-                self.inner
-                    .max_response_bytes
+                self.page_response_bytes
                     .saturating_sub(RESPONSE_RESERVE_BYTES),
             )
             .max(1)
@@ -1724,6 +1733,7 @@ impl<T: Serialize> PageCollector<T> {
             let size = serde_json::to_vec(&item)
                 .map_err(|_| ResourceError::Internal)?
                 .len() as u64;
+            let size = size + u64::from(!selected.is_empty()); // comma between entries
             if encoded.saturating_add(size) > self.max_bytes {
                 if selected.is_empty() {
                     return Err(ResourceError::OutputLimit);
@@ -1976,6 +1986,7 @@ impl SearchPage {
         }
         let size = json_size(&item)? + preview.escaped_bytes + context_bytes
             - u64::from(context_bytes != 0);
+        let size = size + u64::from(!self.matches.is_empty()); // comma between matches
         item.context.clear();
         if self.encoded_bytes.saturating_add(size) > self.max_bytes {
             self.byte_limited = true;
@@ -2582,8 +2593,8 @@ mod tests {
         for (budget, retained) in [
             (item_bytes - 1, 0),
             (item_bytes, 1),
-            (2 * item_bytes - 1, 1),
-            (2 * item_bytes, 2),
+            (2 * item_bytes, 1),
+            (2 * item_bytes + 1, 2),
         ] {
             let mut page = super::SearchPage {
                 matches: Vec::new(),
@@ -2597,9 +2608,50 @@ mod tests {
             page.push(&path, 1, 0, &lines).unwrap();
             page.push(&path, 1, 0, &lines).unwrap();
             assert_eq!(page.matches.len(), retained);
-            assert_eq!(page.encoded_bytes, item_bytes * retained as u64);
+            assert_eq!(
+                page.encoded_bytes,
+                item_bytes * retained as u64 + u64::from(retained == 2)
+            );
             assert_eq!(page.byte_limited, retained < 2);
         }
+    }
+
+    #[test]
+    fn search_many_short_matches_fit_the_response_budget() {
+        let fixture = Fixture::read_only();
+        fs::write(fixture.native.join("short.txt"), "x\n".repeat(8_000)).unwrap();
+        let budget = 512 * 1024;
+        let result = fixture
+            .resources
+            .with_page_response_budget(Some(budget))
+            .search(
+                &fixture.filesystem,
+                &FileSearchParams {
+                    context: context("many-matches"),
+                    root: fixture.path("/short.txt"),
+                    query: "x".to_owned(),
+                    mode: SearchMode::Literal,
+                    case_sensitive: true,
+                    offset: 0,
+                    max_results: 8_000,
+                    include_hidden: false,
+                    max_line_length: 32,
+                    include_pattern: "**/*.txt".to_owned(),
+                    respect_git_ignore: false,
+                    context_lines: 0,
+                    max_matches_per_file: None,
+                    max_files: Some(1),
+                    max_file_bytes: super::MAX_SEARCH_BYTES_PER_FILE,
+                },
+            )
+            .unwrap();
+        assert!(result.has_more);
+        assert!(result.matches.len() > 1_100);
+        let response = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "eip_session": "ses-test", "result": result
+        });
+        let size = super::json_size(&response).unwrap();
+        assert!(size <= budget, "response uses {size} bytes of {budget}");
     }
 
     #[test]

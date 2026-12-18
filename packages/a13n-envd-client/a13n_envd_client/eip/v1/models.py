@@ -132,6 +132,10 @@ class EIPModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class EIPResponseModel(EIPModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+
 class AccessibilityCapabilitySupported(StrEnum):
     YES = "yes"
     CANDIDATE = "candidate"
@@ -277,6 +281,13 @@ class AccessibilityTextContentStatus(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+class AdmissionClass(StrEnum):
+    ORDINARY = "ordinary"
+    KEEPALIVE = "keepalive"
+    CONTROL = "control"
+    RECONCILE = "reconcile"
+
+
 class AtspiRangeScrollAlignment(StrEnum):
     TOP_LEFT = "top_left"
     BOTTOM_RIGHT = "bottom_right"
@@ -370,6 +381,10 @@ class ErrorType(StrEnum):
     COMMAND_START_FAILED = "command_start_failed"
     CONFLICT = "conflict"
     INTEGRITY_MISMATCH = "integrity_mismatch"
+    SESSION_EXPIRED = "session_expired"
+    SESSION_NOT_FOUND = "session_not_found"
+    NOT_READY = "not_ready"
+    RESPONSE_TOO_LARGE = "response_too_large"
 
 
 class ExecutionBackend(StrEnum):
@@ -505,6 +520,8 @@ class TerminationReason(StrEnum):
     CANCELLED = "cancelled"
     OUTPUT_LIMIT = "output_limit"
     BACKEND_LOST = "backend_lost"
+    SESSION_CLOSED = "session_closed"
+    SESSION_EXPIRED = "session_expired"
 
 
 class UIADockPosition(StrEnum):
@@ -579,6 +596,10 @@ EIP_ERROR_CODES: Final[Mapping[ErrorType, int]] = MappingProxyType(
         ErrorType.COMMAND_START_FAILED: -32053,
         ErrorType.CONFLICT: -32060,
         ErrorType.INTEGRITY_MISMATCH: -32061,
+        ErrorType.SESSION_EXPIRED: -32022,
+        ErrorType.SESSION_NOT_FOUND: -32023,
+        ErrorType.NOT_READY: -32004,
+        ErrorType.RESPONSE_TOO_LARGE: -32033,
     }
 )
 
@@ -715,7 +736,7 @@ class AXStringValue(EIPModel):
         return result
 
 
-class AccessibilityAttributeMetadata(EIPModel):
+class AccessibilityAttributeMetadata(EIPResponseModel):
     name: Annotated[StrictStr, Field(min_length=1, max_length=1024)]
     parameterized: StrictBool
     writable: StrictBool | None = None
@@ -731,7 +752,7 @@ class AccessibilityDocumentSelectionsRead(EIPModel):
         return result
 
 
-class AccessibilityFieldError(EIPModel):
+class AccessibilityFieldError(EIPResponseModel):
     field: Annotated[StrictStr, Field(max_length=128)]
     reason: AccessibilityFieldErrorReason
     native_code: Annotated[StrictInt, Field(ge=-2147483648, le=2147483647)] | None = None
@@ -758,7 +779,7 @@ class AccessibilityIdleRead(EIPModel):
         return result
 
 
-class AccessibilityImageProjection(EIPModel):
+class AccessibilityImageProjection(EIPResponseModel):
     source_observation_id: Identifier
     status: AccessibilityImageProjectionStatus
     left: Annotated[StrictFloat, Field(allow_inf_nan=False)] | None = None
@@ -778,7 +799,7 @@ class AccessibilityLimits(EIPModel):
     timeout_ms: Annotated[StrictInt, Field(ge=1, le=15000)] = 5000
 
 
-class AccessibilityNativeBounds(EIPModel):
+class AccessibilityNativeBounds(EIPResponseModel):
     frame: AccessibilityDescriptionFrames
     x: Annotated[StrictFloat, Field(allow_inf_nan=False)]
     y: Annotated[StrictFloat, Field(allow_inf_nan=False)]
@@ -827,7 +848,7 @@ class AccessibilityNodeReference(EIPModel):
     node_handle: Annotated[StrictStr, Field(min_length=1, max_length=128)]
 
 
-class AccessibilityNodesValue(EIPModel):
+class AccessibilityNodesValue(EIPResponseModel):
     kind: Literal["nodes"] = "nodes"
     values: Annotated[tuple[AccessibilityNodeReference, ...], Field(max_length=512)] = ()
 
@@ -1103,7 +1124,7 @@ class AccessibilityRangeSpan(EIPModel):
         return result
 
 
-class AccessibilityRangesValue(EIPModel):
+class AccessibilityRangesValue(EIPResponseModel):
     kind: Literal["ranges"] = "ranges"
     values: Annotated[tuple[AccessibilityRangeReference, ...], Field(max_length=256)] = ()
 
@@ -1136,7 +1157,7 @@ class AccessibilityScalar(EIPModel):
         return result
 
 
-class AccessibilityScalarsValue(EIPModel):
+class AccessibilityScalarsValue(EIPResponseModel):
     kind: Literal["scalars"] = "scalars"
     values: Annotated[
         tuple[StrictBool | StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)] | StrictStr, ...],
@@ -1190,7 +1211,7 @@ class AccessibilitySimpleReadSelection(EIPModel):
         return result
 
 
-class AccessibilitySpecialValueMixed(EIPModel):
+class AccessibilitySpecialValueMixed(EIPResponseModel):
     kind: Literal["mixed"] = "mixed"
 
     @model_serializer(mode="wrap")
@@ -1200,7 +1221,7 @@ class AccessibilitySpecialValueMixed(EIPModel):
         return result
 
 
-class AccessibilitySpecialValueProtected(EIPModel):
+class AccessibilitySpecialValueProtected(EIPResponseModel):
     kind: Literal["protected"] = "protected"
 
     @model_serializer(mode="wrap")
@@ -1210,7 +1231,7 @@ class AccessibilitySpecialValueProtected(EIPModel):
         return result
 
 
-class AccessibilitySpecialValueUnavailable(EIPModel):
+class AccessibilitySpecialValueUnavailable(EIPResponseModel):
     kind: Literal["unavailable"] = "unavailable"
 
     @model_serializer(mode="wrap")
@@ -1220,7 +1241,7 @@ class AccessibilitySpecialValueUnavailable(EIPModel):
         return result
 
 
-class AccessibilitySpecialValueUnsupported(EIPModel):
+class AccessibilitySpecialValueUnsupported(EIPResponseModel):
     kind: Literal["unsupported"] = "unsupported"
 
     @model_serializer(mode="wrap")
@@ -1246,7 +1267,7 @@ class AccessibilityTableRead(EIPModel):
         return result
 
 
-class AccessibilityTextContent(EIPModel):
+class AccessibilityTextContent(EIPResponseModel):
     status: AccessibilityTextContentStatus
     source: Annotated[StrictStr, Field(max_length=128)]
     text: StrictStr | None = None
@@ -1629,11 +1650,11 @@ class CommandLimits(EIPModel):
     cpu_time_ms: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
 
 
-class ComputerCloseScreenStreamResult(EIPModel):
+class ComputerCloseScreenStreamResult(EIPResponseModel):
     closed: StrictBool
 
 
-class ComputerObservation(EIPModel):
+class ComputerObservation(EIPResponseModel):
     observation_id: Identifier
     target_id: Identifier
     width: Annotated[StrictInt, Field(ge=1, le=4294967295)]
@@ -1647,7 +1668,7 @@ class ComputerPoint(EIPModel):
     y: Annotated[StrictInt, Field(ge=0, le=4294967295)]
 
 
-class ComputerReadClipboardResult(EIPModel):
+class ComputerReadClipboardResult(EIPResponseModel):
     status: ComputerClipboardStatus
     text: StrictStr | None = None
 
@@ -1659,14 +1680,14 @@ class ComputerRegion(EIPModel):
     bottom: Annotated[StrictInt, Field(ge=0, le=4294967295)]
 
 
-class ComputerTarget(EIPModel):
+class ComputerTarget(EIPResponseModel):
     target_id: Identifier
     name: StrictStr
     width: Annotated[StrictInt, Field(ge=1, le=4294967295)]
     height: Annotated[StrictInt, Field(ge=1, le=4294967295)]
 
 
-class ComputerZoomImage(EIPModel):
+class ComputerZoomImage(EIPResponseModel):
     source_observation_id: Identifier
     target_id: Identifier
     source_width: Annotated[StrictInt, Field(ge=1, le=4294967295)]
@@ -1678,7 +1699,7 @@ class ComputerZoomImage(EIPModel):
     captured_at: EIPTimestamp
 
 
-class ConnectionMetrics(EIPModel):
+class ConnectionMetrics(EIPResponseModel):
     tcp_total: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
     tcp_states: Annotated[
         dict[StrictStr, Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]], Field(max_length=16)
@@ -1697,7 +1718,7 @@ class ContentDigest(EIPModel):
         return result
 
 
-class CpuTimeSeconds(EIPModel):
+class CpuTimeSeconds(EIPResponseModel):
     user: Annotated[StrictFloat, Field(allow_inf_nan=False, ge=0.0)] | None = None
     nice: Annotated[StrictFloat, Field(allow_inf_nan=False, ge=0.0)] | None = None
     system: Annotated[StrictFloat, Field(allow_inf_nan=False, ge=0.0)] | None = None
@@ -1708,7 +1729,7 @@ class CpuTimeSeconds(EIPModel):
     steal: Annotated[StrictFloat, Field(allow_inf_nan=False, ge=0.0)] | None = None
 
 
-class DaemonMetrics(EIPModel):
+class DaemonMetrics(EIPResponseModel):
     sessions: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     processes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
     transfers: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
@@ -1725,7 +1746,7 @@ class DeviceMetricsParams(EIPModel):
     expected_generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
 
 
-class DirectoryEntry(EIPModel):
+class DirectoryEntry(EIPResponseModel):
     name: StrictStr
     path: AbsoluteEIPPath
 
@@ -1738,7 +1759,7 @@ class DirectoryListParams(EIPModel):
     limit: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
 
 
-class DirectoryListResult(EIPModel):
+class DirectoryListResult(EIPResponseModel):
     path: AbsoluteEIPPath
     parent_path: AbsoluteEIPPath | None = None
     entries: tuple[DirectoryEntry, ...] = ()
@@ -1755,7 +1776,7 @@ class DisabledSandbox(EIPModel):
         return result
 
 
-class DiskIoMetrics(EIPModel):
+class DiskIoMetrics(EIPResponseModel):
     identity: Annotated[StrictStr, Field(max_length=128)]
     read_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
     written_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
@@ -1768,7 +1789,7 @@ class DiskIoMetrics(EIPModel):
     in_progress: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
 
 
-class DiskMetrics(EIPModel):
+class DiskMetrics(EIPResponseModel):
     devices: Annotated[dict[StrictStr, DiskIoMetrics], Field(max_length=64)] = Field(default_factory=dict)
     truncated: StrictBool
 
@@ -1783,7 +1804,7 @@ class EIPClientInfo(EIPModel):
     version: StrictStr
 
 
-class EIPLimits(EIPModel):
+class EIPLimits(EIPResponseModel):
     max_request_bytes: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     max_response_bytes: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     max_concurrent_operations: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
@@ -1807,7 +1828,7 @@ class EIPPath(EIPModel):
     path: AbsoluteEIPPath
 
 
-class EIPServerInfo(EIPModel):
+class EIPServerInfo(EIPResponseModel):
     name: Literal["a13n-envd"]
     version: StrictStr
 
@@ -1827,7 +1848,7 @@ class EgressSecret(EIPModel):
         return [(None, "[REDACTED]")]
 
 
-class EgressSecretStatus(EIPModel):
+class EgressSecretStatus(EIPResponseModel):
     env: StrictStr
     sentinel: StrictStr
     inject_hosts: tuple[StrictStr, ...] = ()
@@ -1852,7 +1873,7 @@ class EnvironmentReadinessParams(EIPModel):
     context: EIPCallContext
 
 
-class EnvironmentReadinessResult(EIPModel):
+class EnvironmentReadinessResult(EIPResponseModel):
     ready: StrictBool
     device_id: Identifier
     generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
@@ -1887,7 +1908,7 @@ type ExecutableSpec = Annotated[
 ]
 
 
-class ExecutionFeatures(EIPModel):
+class ExecutionFeatures(EIPResponseModel):
     process_count_limit: StrictBool
     memory_bytes_limit: StrictBool
     cpu_time_limit: StrictBool
@@ -1895,7 +1916,7 @@ class ExecutionFeatures(EIPModel):
     signal_terminate: StrictBool
 
 
-class ExecutionIdentity(EIPModel):
+class ExecutionIdentity(EIPResponseModel):
     uid: Annotated[StrictInt, Field(ge=0, le=4294967295)]
     gid: Annotated[StrictInt, Field(ge=0, le=4294967295)]
 
@@ -1929,7 +1950,7 @@ class FileFindParams(EIPModel):
     respect_git_ignore: StrictBool = False
 
 
-class FileInfo(EIPModel):
+class FileInfo(EIPResponseModel):
     path: EIPPath
     kind: FileKind
     size_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
@@ -1937,7 +1958,7 @@ class FileInfo(EIPModel):
     executable: StrictBool | None = None
 
 
-class FileListEntry(EIPModel):
+class FileListEntry(EIPResponseModel):
     relative_path: StrictStr
     info: FileInfo
 
@@ -1950,7 +1971,7 @@ class FileListParams(EIPModel):
     include_hidden: StrictBool = False
 
 
-class FileListResult(EIPModel):
+class FileListResult(EIPResponseModel):
     entries: tuple[FileListEntry, ...] = ()
     offset: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     has_more: StrictBool
@@ -1984,7 +2005,7 @@ class FilePatchTextParams(EIPModel):
         return result
 
 
-class FileReadCompletion(EIPModel):
+class FileReadCompletion(EIPResponseModel):
     produced_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     digest: ContentDigest
 
@@ -1998,7 +2019,7 @@ class FileReadTextParams(EIPModel):
     text_byte_limit: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)] | None = None
 
 
-class FileReadTextResult(EIPModel):
+class FileReadTextResult(EIPResponseModel):
     info: FileInfo
     text: StrictStr
     line_offset: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
@@ -2007,7 +2028,7 @@ class FileReadTextResult(EIPModel):
     truncated_lines: tuple[Annotated[StrictInt, Field(ge=0, le=18446744073709551615)], ...] = ()
 
 
-class FileReaderCloseResult(EIPModel):
+class FileReaderCloseResult(EIPResponseModel):
     completion: FileReadCompletion
 
 
@@ -2023,7 +2044,7 @@ class FileReaderOpenParams(EIPModel):
     transfer_timeout_ms: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)] | None = None
 
 
-class FileReaderOpenResult(EIPModel):
+class FileReaderOpenResult(EIPResponseModel):
     reader: FileReaderHandle
     info: FileInfo
     expires_at: EIPTimestamp
@@ -2037,7 +2058,7 @@ class FileRemoveParams(EIPModel):
     max_entries: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] = 1
 
 
-class FileSearchMatch(EIPModel):
+class FileSearchMatch(EIPResponseModel):
     path: EIPPath
     line_number: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     preview: StrictStr
@@ -2064,7 +2085,7 @@ class FileSearchParams(EIPModel):
     max_file_bytes: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)] = 67108864
 
 
-class FileSearchResult(EIPModel):
+class FileSearchResult(EIPResponseModel):
     matches: tuple[FileSearchMatch, ...] = ()
     offset: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     has_more: StrictBool
@@ -2077,7 +2098,7 @@ class FileStatParams(EIPModel):
     follow_symlinks: StrictBool = True
 
 
-class FileStatResult(EIPModel):
+class FileStatResult(EIPResponseModel):
     info: FileInfo
 
 
@@ -2093,7 +2114,7 @@ class FileTreeParams(EIPModel):
     result_byte_limit: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
 
 
-class FileTreeResult(EIPModel):
+class FileTreeResult(EIPResponseModel):
     entries: tuple[FileListEntry, ...] = ()
     truncated: StrictBool
     directory_calls: Annotated[StrictInt, Field(ge=0, le=4294967295)]
@@ -2107,7 +2128,7 @@ class FileWriteTextParams(EIPModel):
     executable: StrictBool | None = None
 
 
-class FileWriterAbortResult(EIPModel):
+class FileWriterAbortResult(EIPResponseModel):
     status: FileWriterAbortStatus
 
 
@@ -2124,18 +2145,18 @@ class FileWriterOpenParams(EIPModel):
     transfer_timeout_ms: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)] | None = None
 
 
-class FileWriterOpenResult(EIPModel):
+class FileWriterOpenResult(EIPResponseModel):
     writer: FileWriterHandle
     max_transfer_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     expires_at: EIPTimestamp
 
 
-class FilesystemInventory(EIPModel):
+class FilesystemInventory(EIPResponseModel):
     filesystems: Annotated[dict[StrictStr, FilesystemObservation], Field(max_length=16)] = Field(default_factory=dict)
     truncated: StrictBool
 
 
-class FilesystemMetrics(EIPModel):
+class FilesystemMetrics(EIPResponseModel):
     total_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     available_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     free_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
@@ -2144,7 +2165,7 @@ class FilesystemMetrics(EIPModel):
     available_inodes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
 
 
-class FilesystemObservation(EIPModel):
+class FilesystemObservation(EIPResponseModel):
     metrics: FilesystemMetrics | None = None
 
 
@@ -2153,7 +2174,7 @@ class InitializeParams(EIPModel):
     expected_device_id: Identifier | None = None
 
 
-class LimitedCpuLimit(EIPModel):
+class LimitedCpuLimit(EIPResponseModel):
     kind: Literal["limited"]
     quota_usec: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     period_usec: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
@@ -2165,7 +2186,7 @@ class LimitedCpuLimit(EIPModel):
         return result
 
 
-class LimitedMemoryLimit(EIPModel):
+class LimitedMemoryLimit(EIPResponseModel):
     kind: Literal["limited"]
     bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
 
@@ -2176,7 +2197,7 @@ class LimitedMemoryLimit(EIPModel):
         return result
 
 
-class MemoryEvents(EIPModel):
+class MemoryEvents(EIPResponseModel):
     low: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
     high: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
     max: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
@@ -2195,7 +2216,7 @@ class NativeIsolation(EIPModel):
         return result
 
 
-class NetworkInterfaceMetrics(EIPModel):
+class NetworkInterfaceMetrics(EIPResponseModel):
     identity: Annotated[StrictStr, Field(max_length=128)]
     received_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
     transmitted_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
@@ -2207,7 +2228,7 @@ class NetworkInterfaceMetrics(EIPModel):
     transmit_drops: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
 
 
-class NetworkMetrics(EIPModel):
+class NetworkMetrics(EIPResponseModel):
     interfaces: Annotated[dict[StrictStr, NetworkInterfaceMetrics], Field(max_length=64)] = Field(default_factory=dict)
     truncated: StrictBool
 
@@ -2217,11 +2238,11 @@ class OperationCancelParams(EIPModel):
     target_operation_id: Annotated[Identifier, Field(max_length=128)]
 
 
-class OperationCancelResult(EIPModel):
+class OperationCancelResult(EIPResponseModel):
     status: OperationCancelStatus
 
 
-class OperationReceipt(EIPModel):
+class OperationReceipt(EIPResponseModel):
     operation_id: Annotated[Identifier, Field(max_length=128)]
     method: StrictStr
     device_id: Identifier
@@ -2243,7 +2264,7 @@ class OutputReleaseParams(EIPModel):
     reference: OutputReference
 
 
-class OutputReleaseResult(EIPModel):
+class OutputReleaseResult(EIPResponseModel):
     released: StrictBool
     receipt: OperationReceipt
 
@@ -2266,14 +2287,14 @@ class PortWaitParams(EIPModel):
     desired_status: DesiredPortStatus
 
 
-class PressureLevel(EIPModel):
+class PressureLevel(EIPResponseModel):
     avg10_percent: Annotated[StrictFloat, Field(allow_inf_nan=False, ge=0.0, le=100.0)]
     avg60_percent: Annotated[StrictFloat, Field(allow_inf_nan=False, ge=0.0, le=100.0)]
     avg300_percent: Annotated[StrictFloat, Field(allow_inf_nan=False, ge=0.0, le=100.0)]
     total_usec: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
 
 
-class ProcessCloseStdinResult(EIPModel):
+class ProcessCloseStdinResult(EIPResponseModel):
     stdin_open: Literal[False]
     receipt: OperationReceipt
 
@@ -2298,7 +2319,7 @@ class ProcessReleaseParams(EIPModel):
     handle: ProcessHandle
 
 
-class ProcessReleaseResult(EIPModel):
+class ProcessReleaseResult(EIPResponseModel):
     released: StrictBool
     receipt: OperationReceipt
 
@@ -2314,7 +2335,7 @@ class ProcessSignalParams(EIPModel):
     signal: RequestedProcessSignal
 
 
-class ProcessStatus(EIPModel):
+class ProcessStatus(EIPResponseModel):
     phase: ProcessPhase
     termination_reason: TerminationReason | None = None
     exit_code: Annotated[StrictInt, Field(ge=-2147483648, le=2147483647)] | None = None
@@ -2337,7 +2358,7 @@ class ProcessWriteStdinParams(EIPModel):
     close_after_write: StrictBool = False
 
 
-class ProcessWriteStdinResult(EIPModel):
+class ProcessWriteStdinResult(EIPResponseModel):
     accepted_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     stdin_open: StrictBool
     receipt: OperationReceipt
@@ -2358,7 +2379,7 @@ class ReceiptGetParams(EIPModel):
     operation_id: Annotated[Identifier, Field(max_length=128)]
 
 
-class ReceiptGetResult(EIPModel):
+class ReceiptGetResult(EIPResponseModel):
     receipt: OperationReceipt
 
 
@@ -2375,7 +2396,7 @@ class SessionCloseParams(EIPModel):
     pass
 
 
-class SessionCloseResult(EIPModel):
+class SessionCloseResult(EIPResponseModel):
     closed: Literal[True]
 
 
@@ -2383,7 +2404,7 @@ class SessionDetachParams(EIPModel):
     pass
 
 
-class SessionDetachResult(EIPModel):
+class SessionDetachResult(EIPResponseModel):
     detached: Literal[True]
 
 
@@ -2391,7 +2412,7 @@ class SessionKeepaliveParams(EIPModel):
     pass
 
 
-class SessionKeepaliveResult(EIPModel):
+class SessionKeepaliveResult(EIPResponseModel):
     alive: Literal[True]
 
 
@@ -2413,14 +2434,14 @@ class ShellCommand(EIPModel):
         return result
 
 
-class ShellProfileDescriptor(EIPModel):
+class ShellProfileDescriptor(EIPResponseModel):
     profile_id: Identifier
     display_name: StrictStr
     supports_login_mode: StrictBool
     max_script_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
 
 
-class SystemInfo(EIPModel):
+class SystemInfo(EIPResponseModel):
     os: OperatingSystem
     os_version: Annotated[StrictStr, Field(max_length=256)] | None = None
     kernel_version: Annotated[StrictStr, Field(max_length=256)] | None = None
@@ -2783,7 +2804,7 @@ class UIAZoomUnit(EIPModel):
         return result
 
 
-class UnlimitedCpuLimit(EIPModel):
+class UnlimitedCpuLimit(EIPResponseModel):
     kind: Literal["unlimited"]
 
     @model_serializer(mode="wrap")
@@ -2793,7 +2814,7 @@ class UnlimitedCpuLimit(EIPModel):
         return result
 
 
-class UnlimitedMemoryLimit(EIPModel):
+class UnlimitedMemoryLimit(EIPResponseModel):
     kind: Literal["unlimited"]
 
     @model_serializer(mode="wrap")
@@ -2892,7 +2913,7 @@ class AccessibilityActionReference(EIPModel):
     native_identifier: Annotated[StrictStr, Field(min_length=1, max_length=1024)]
 
 
-class AccessibilityBoundsValue(EIPModel):
+class AccessibilityBoundsValue(EIPResponseModel):
     kind: Literal["bounds"] = "bounds"
     values: Annotated[tuple[AccessibilityNativeBounds, ...], Field(max_length=512)] = ()
 
@@ -2903,7 +2924,7 @@ class AccessibilityBoundsValue(EIPModel):
         return result
 
 
-class AccessibilityCapability(EIPModel):
+class AccessibilityCapability(EIPResponseModel):
     operation: Annotated[StrictStr, Field(min_length=1, max_length=128)]
     supported: AccessibilityCapabilitySupported
     source: Annotated[StrictStr, Field(max_length=128)]
@@ -2917,7 +2938,7 @@ class AccessibilityCursor(EIPModel):
     cursor_handle: Annotated[StrictStr, Field(min_length=1, max_length=128)]
 
 
-class AccessibilityDescription(EIPModel):
+class AccessibilityDescription(EIPResponseModel):
     backend: AccessibilityDescriptionBackend
     backend_epoch: StrictStr | None = None
     ready: StrictBool
@@ -2941,7 +2962,7 @@ class AccessibilityItemRead(EIPModel):
         return result
 
 
-class AccessibilityNode(EIPModel):
+class AccessibilityNode(EIPResponseModel):
     reference: AccessibilityNodeReference
     native_role: Annotated[StrictStr, Field(max_length=1024)]
     role: StrictStr | None = None
@@ -3275,7 +3296,7 @@ class ComputerAXVisibleTextRangeSetParams(EIPModel):
     readback: StrictBool = False
 
 
-class ComputerActionResult(EIPModel):
+class ComputerActionResult(EIPResponseModel):
     receipt: OperationReceipt
     effect: ComputerEffect
     input_cleanup_complete: StrictBool
@@ -3508,7 +3529,7 @@ class ComputerDescribeParams(EIPModel):
     context: EIPCallContext
 
 
-class ComputerDescribeResult(EIPModel):
+class ComputerDescribeResult(EIPResponseModel):
     targets: tuple[ComputerTarget, ...] = ()
     observe_ready: StrictBool
     input_ready: StrictBool
@@ -3536,7 +3557,7 @@ class ComputerObserveParams(EIPModel):
     max_dimension: Annotated[StrictInt, Field(ge=256, le=2048)] = 1280
 
 
-class ComputerObserveResult(EIPModel):
+class ComputerObserveResult(EIPResponseModel):
     observation: ComputerObservation
     reader: FileReaderHandle
     size_bytes: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
@@ -3551,7 +3572,7 @@ class ComputerOpenScreenStreamParams(EIPModel):
     diff_skip: StrictBool = True
 
 
-class ComputerOpenScreenStreamResult(EIPModel):
+class ComputerOpenScreenStreamResult(EIPResponseModel):
     reader: FileReaderHandle
     target_id: Identifier
     display_width: Annotated[StrictInt, Field(ge=1, le=4294967295)]
@@ -3812,7 +3833,7 @@ class ComputerWriteClipboardParams(EIPModel):
     text: StrictStr
 
 
-class ComputerWriteClipboardResult(EIPModel):
+class ComputerWriteClipboardResult(EIPResponseModel):
     receipt: OperationReceipt
     effect: ComputerEffect
     cleanup_complete: StrictBool
@@ -3825,7 +3846,7 @@ class ComputerZoomParams(EIPModel):
     max_dimension: Annotated[StrictInt, Field(ge=256, le=2048)] = 1280
 
 
-class ComputerZoomResult(EIPModel):
+class ComputerZoomResult(EIPResponseModel):
     image: ComputerZoomImage
     reader: FileReaderHandle
     size_bytes: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
@@ -3848,7 +3869,7 @@ class EgressPolicy(EIPModel):
     secrets: Annotated[tuple[EgressSecret, ...], Field(max_length=64)] = ()
 
 
-class EgressStatus(EIPModel):
+class EgressStatus(EIPResponseModel):
     revision: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     destinations: EgressDestinations
     secrets: tuple[EgressSecretStatus, ...] = ()
@@ -3861,11 +3882,11 @@ class EgressUpdateParams(EIPModel):
     remove_secrets: Annotated[tuple[StrictStr, ...], Field(max_length=64)] = ()
 
 
-class EgressUpdateResult(EIPModel):
+class EgressUpdateResult(EIPResponseModel):
     egress: EgressStatus
 
 
-class FileCopyResult(EIPModel):
+class FileCopyResult(EIPResponseModel):
     destination: FileInfo
     bytes_copied: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     receipt: OperationReceipt
@@ -3883,7 +3904,7 @@ class FileDiscoverDocumentsParams(EIPModel):
     position: FileDiscoveryPosition | None = None
 
 
-class FileDocumentText(EIPModel):
+class FileDocumentText(EIPResponseModel):
     kind: Literal["text"]
     prefix: FileReadTextResult
     text_byte_offset: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
@@ -3897,25 +3918,25 @@ class FileDocumentText(EIPModel):
         return result
 
 
-class FileFindResult(EIPModel):
+class FileFindResult(EIPResponseModel):
     entries: tuple[FileListEntry, ...] = ()
     offset: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     has_more: StrictBool
     omitted_unrepresentable_entries: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
 
 
-class FileMkdirResult(EIPModel):
+class FileMkdirResult(EIPResponseModel):
     info: FileInfo
     created_directories: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     receipt: OperationReceipt
 
 
-class FileMoveResult(EIPModel):
+class FileMoveResult(EIPResponseModel):
     destination: FileInfo
     receipt: OperationReceipt
 
 
-class FilePatchTextResult(EIPModel):
+class FilePatchTextResult(EIPResponseModel):
     info: FileInfo
     hunks_applied: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     receipt: OperationReceipt
@@ -3926,12 +3947,12 @@ class FileReaderCloseParams(EIPModel):
     reader: FileReaderHandle
 
 
-class FileRemoveResult(EIPModel):
+class FileRemoveResult(EIPResponseModel):
     removed_entries: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     receipt: OperationReceipt
 
 
-class FileWriteTextResult(EIPModel):
+class FileWriteTextResult(EIPResponseModel):
     info: FileInfo
     bytes_written: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     receipt: OperationReceipt
@@ -3949,7 +3970,7 @@ class FileWriterCommitParams(EIPModel):
     transfer_digest: ContentDigest
 
 
-class FileWriterCommitResult(EIPModel):
+class FileWriterCommitResult(EIPResponseModel):
     info: FileInfo
     transferred_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     transfer_digest: ContentDigest
@@ -3973,13 +3994,13 @@ type MemoryLimit = Annotated[
 ]
 
 
-class OutputInfo(EIPModel):
+class OutputInfo(EIPResponseModel):
     reference: OutputReference
     producer_complete: StrictBool
     content_complete: StrictBool
     produced_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     retained_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
-    preview: EncodedBytes
+    preview: EncodedBytes | None = None
 
     @model_validator(mode="after")
     def _validate_output_counts(self) -> OutputInfo:
@@ -3995,9 +4016,10 @@ class OutputReadParams(EIPModel):
     reference: OutputReference
     start_offset: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     wait_ms: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] = 0
+    max_bytes: Annotated[StrictInt, Field(ge=1, le=1048576)] = 65536
 
 
-class OutputReadResult(EIPModel):
+class OutputReadResult(EIPResponseModel):
     next_offset: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     start_offset: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
     data: EncodedBytes
@@ -4009,23 +4031,23 @@ class PortInspectParams(EIPModel):
     target: PortTarget
 
 
-class PortObservation(EIPModel):
+class PortObservation(EIPResponseModel):
     target: PortTarget
     status: PortStatus
     managed_process: ProcessHandle | None = None
     observed_at: EIPTimestamp
 
 
-class PortWaitResult(EIPModel):
+class PortWaitResult(EIPResponseModel):
     observation: PortObservation
 
 
-class Pressure(EIPModel):
+class Pressure(EIPResponseModel):
     some: PressureLevel | None = None
     full: PressureLevel | None = None
 
 
-class Pressures(EIPModel):
+class Pressures(EIPResponseModel):
     cpu: Pressure | None = None
     memory: Pressure | None = None
     io: Pressure | None = None
@@ -4036,7 +4058,7 @@ class ProcessCloseStdinParams(EIPModel):
     handle: ProcessHandle
 
 
-class ProcessOutput(EIPModel):
+class ProcessOutput(EIPResponseModel):
     stdout: OutputInfo
     stderr: OutputInfo
 
@@ -4059,13 +4081,13 @@ type SandboxPolicy = Annotated[
 ]
 
 
-class ShellExecResult(EIPModel):
+class ShellExecResult(EIPResponseModel):
     status: ProcessStatus
     output: ProcessOutput
     receipt: OperationReceipt
 
 
-class SystemMetrics(EIPModel):
+class SystemMetrics(EIPResponseModel):
     cpu_busy_percent: Annotated[StrictFloat, Field(allow_inf_nan=False, ge=0.0, le=100.0)] | None = None
     cpu_time_seconds: CpuTimeSeconds | None = None
     logical_cpu_count: Annotated[StrictInt, Field(ge=1, le=4294967295)] | None = None
@@ -4110,7 +4132,7 @@ class AXAction(EIPModel):
         return result
 
 
-class AccessibilityCompleteness(EIPModel):
+class AccessibilityCompleteness(EIPResponseModel):
     complete: StrictBool
     reason: AccessibilityCompletenessReason | None = None
     continuation: AccessibilityCursor | None = None
@@ -4123,7 +4145,7 @@ class AccessibilityCompleteness(EIPModel):
         return result
 
 
-class AccessibilityMutationResult(EIPModel):
+class AccessibilityMutationResult(EIPResponseModel):
     receipt: OperationReceipt
     effect: ComputerEffect
     native_status: AccessibilityMutationResultNativeStatus
@@ -4138,20 +4160,20 @@ class AccessibilityMutationResult(EIPModel):
         return result
 
 
-class AccessibilityProperty(EIPModel):
+class AccessibilityProperty(EIPResponseModel):
     name: Annotated[StrictStr, Field(min_length=1, max_length=128)]
     source: Annotated[StrictStr, Field(max_length=128)]
     value: AccessibilityValue
 
 
-class AccessibilityTree(EIPModel):
+class AccessibilityTree(EIPResponseModel):
     backend: AccessibilityDescriptionBackend
     sampled_at: EIPTimestamp
     nodes: Annotated[tuple[AccessibilityNode, ...], Field(max_length=2048)] = ()
     completeness: AccessibilityCompleteness
 
 
-class CgroupMetrics(EIPModel):
+class CgroupMetrics(EIPResponseModel):
     cpu_usage_usec: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
     cpu_user_usec: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
     cpu_system_usec: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
@@ -4185,7 +4207,7 @@ class ComputerAXPerformActionParams(EIPModel):
     readback: StrictBool = False
 
 
-class ExecutionBoundary(EIPModel):
+class ExecutionBoundary(EIPResponseModel):
     identity: ExecutionIdentity | None = None
     sandbox: SandboxPolicy
     egress: EgressMode
@@ -4196,7 +4218,7 @@ class ExecutionBoundary(EIPModel):
     landlock_abi: Annotated[StrictInt, Field(ge=3, le=4294967295)] | None = None
 
 
-class MetricsSample(EIPModel):
+class MetricsSample(EIPResponseModel):
     sequence: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     sampled_at: EIPTimestamp
     sample_age_ms: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)]
@@ -4211,11 +4233,11 @@ class MetricsSample(EIPModel):
     local_filesystems: FilesystemInventory | None = None
 
 
-class PortInspectResult(EIPModel):
+class PortInspectResult(EIPResponseModel):
     observation: PortObservation
 
 
-class ProcessInfo(EIPModel):
+class ProcessInfo(EIPResponseModel):
     handle: ProcessHandle
     device_id: Identifier
     session_id: Identifier
@@ -4225,16 +4247,16 @@ class ProcessInfo(EIPModel):
     output: ProcessOutput
 
 
-class ProcessInspectResult(EIPModel):
+class ProcessInspectResult(EIPResponseModel):
     process: ProcessInfo
 
 
-class ProcessKillResult(EIPModel):
+class ProcessKillResult(EIPResponseModel):
     process: ProcessInfo
     receipt: OperationReceipt
 
 
-class ProcessSignalResult(EIPModel):
+class ProcessSignalResult(EIPResponseModel):
     accepted: StrictBool
     process: ProcessInfo
     receipt: OperationReceipt
@@ -4245,16 +4267,16 @@ class ProcessStartParams(EIPModel):
     request: CommandRequest
 
 
-class ProcessStartResult(EIPModel):
+class ProcessStartResult(EIPResponseModel):
     process: ProcessInfo
     receipt: OperationReceipt
 
 
-class ProcessWaitResult(EIPModel):
+class ProcessWaitResult(EIPResponseModel):
     process: ProcessInfo
 
 
-class SessionDescriptor(EIPModel):
+class SessionDescriptor(EIPResponseModel):
     device_id: Identifier
     generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     session_id: Identifier
@@ -4277,7 +4299,7 @@ type SessionIsolation = Annotated[
 ]
 
 
-class SessionOpenResult(EIPModel):
+class SessionOpenResult(EIPResponseModel):
     descriptor: SessionDescriptor
 
 
@@ -4286,12 +4308,12 @@ class ShellExecParams(EIPModel):
     request: CommandRequest
 
 
-class AccessibilityAttributeRun(EIPModel):
+class AccessibilityAttributeRun(EIPResponseModel):
     range: AccessibilityRangeReference
     properties: Annotated[tuple[AccessibilityProperty, ...], Field(max_length=128)] = ()
 
 
-class AccessibilityContent(EIPModel):
+class AccessibilityContent(EIPResponseModel):
     node: AccessibilityNodeReference
     sampled_at: EIPTimestamp
     completeness: AccessibilityCompleteness
@@ -4304,7 +4326,7 @@ class AccessibilityContent(EIPModel):
     attributes: Annotated[tuple[AccessibilityAttributeMetadata, ...], Field(max_length=512)] = ()
 
 
-class AccessibilityRangeResult(EIPModel):
+class AccessibilityRangeResult(EIPResponseModel):
     node: AccessibilityNodeReference
     sampled_at: EIPTimestamp
     completeness: AccessibilityCompleteness
@@ -4320,7 +4342,7 @@ class AccessibilityRangeResult(EIPModel):
     field_errors: Annotated[tuple[AccessibilityFieldError, ...], Field(max_length=128)] = ()
 
 
-class DeviceDescriptor(EIPModel):
+class DeviceDescriptor(EIPResponseModel):
     device_id: Identifier
     generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     display_name: Annotated[StrictStr, Field(max_length=256)] | None = None
@@ -4335,14 +4357,14 @@ class DeviceDescriptor(EIPModel):
     system_info: SystemInfo | None = None
 
 
-class DeviceMetricsResult(EIPModel):
+class DeviceMetricsResult(EIPResponseModel):
     device_id: Identifier
     generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     sample_interval_ms: Annotated[StrictInt, Field(ge=1000, le=60000)]
     sample: MetricsSample | None = None
 
 
-class EIPErrorData(EIPModel):
+class EIPErrorData(EIPResponseModel):
     error_type: ErrorType
     retry_hint: RetryHint
     dispatch_stage: DispatchStage
@@ -4360,13 +4382,14 @@ class EIPErrorData(EIPModel):
     safe_detail: StrictStr | None = None
     process: ProcessInfo | None = None
     output: ProcessOutput | None = None
+    accepted_stdin_bytes: Annotated[StrictInt, Field(ge=0, le=18446744073709551615)] | None = None
 
 
-class EnvironmentDescribeResult(EIPModel):
+class EnvironmentDescribeResult(EIPResponseModel):
     descriptor: SessionDescriptor
 
 
-class InitializeResult(EIPModel):
+class InitializeResult(EIPResponseModel):
     server: EIPServerInfo
     descriptor: DeviceDescriptor
 
@@ -4388,11 +4411,11 @@ class SessionOpenParams(EIPModel):
     configuration: SessionConfiguration
 
 
-class DeviceDescribeResult(EIPModel):
+class DeviceDescribeResult(EIPResponseModel):
     descriptor: DeviceDescriptor
 
 
-class EIPError(EIPModel):
+class EIPError(EIPResponseModel):
     code: Annotated[StrictInt, Field(ge=-2147483648, le=2147483647)]
     message: StrictStr
     data: EIPErrorData
@@ -4404,7 +4427,7 @@ class EIPError(EIPModel):
         return self
 
 
-class FileDocumentFailure(EIPModel):
+class FileDocumentFailure(EIPResponseModel):
     kind: Literal["failure"]
     path: EIPPath
     phase: FileDocumentFailurePhase
@@ -4423,7 +4446,7 @@ type FileDocument = Annotated[
 ]
 
 
-class FileDiscoverDocumentsResult(EIPModel):
+class FileDiscoverDocumentsResult(EIPResponseModel):
     documents: tuple[FileDocument, ...] = ()
     next_position: FileDiscoveryPosition | None = None
     entries_exceeded: StrictBool
@@ -4976,6 +4999,7 @@ __all__ = [
     "AccessibilityTextRead",
     "AccessibilityTree",
     "AccessibilityValue",
+    "AdmissionClass",
     "AllowlistDestinations",
     "ArgvCommand",
     "AtspiAction",

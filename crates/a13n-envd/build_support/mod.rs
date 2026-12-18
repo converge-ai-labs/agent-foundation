@@ -41,6 +41,7 @@ struct MethodRecord {
     jsonrpc_method: String,
     kind: String,
     replay_class: String,
+    admission: String,
     introduced: String,
     error_family: String,
     device_scoped: bool,
@@ -230,8 +231,10 @@ impl<'de> serde::de::Visitor<'de> for UniqueJsonVisitor {
         .collect();
     messages.sort_by(|left, right| left.full_name().cmp(right.full_name()));
     let defaulted_messages = defaulted_message_types(&messages, &extensions)?;
+    let responses = response_only_messages(pool)?;
     for item in messages {
-        render_message(&mut output, &item, &extensions, &defaulted_messages)?;
+        let strict = !responses.contains(item.full_name());
+        render_message(&mut output, &item, &extensions, &defaulted_messages, strict)?;
     }
     render_jsonrpc_envelopes(&mut output);
 
@@ -863,11 +866,38 @@ fn render_constant_deserializer(
     Ok(Some(function))
 }
 
+fn response_only_messages(pool: &DescriptorPool) -> Result<BTreeSet<String>, String> {
+    fn closure(mut roots: Vec<MessageDescriptor>) -> BTreeSet<String> {
+        let mut seen = BTreeSet::new();
+        while let Some(message) = roots.pop() {
+            if seen.insert(message.full_name().to_owned()) {
+                roots.extend(message.fields().filter_map(|field| match field.kind() {
+                    Kind::Message(nested) => Some(nested),
+                    _ => None,
+                }));
+            }
+        }
+        seen
+    }
+
+    let service = pool
+        .get_service_by_name(&format!("{PACKAGE}.EnvironmentInteractionProtocol"))
+        .ok_or_else(|| "descriptor is missing EnvironmentInteractionProtocol service".to_owned())?;
+    let requests = closure(service.methods().map(|method| method.input()).collect());
+    let mut responses = service
+        .methods()
+        .map(|method| method.output())
+        .collect::<Vec<_>>();
+    responses.extend(pool.get_message_by_name(&format!("{PACKAGE}.EIPError")));
+    Ok(closure(responses).difference(&requests).cloned().collect())
+}
+
 fn render_message(
     output: &mut String,
     descriptor: &MessageDescriptor,
     extensions: &Extensions,
     defaulted_messages: &BTreeSet<String>,
+    strict: bool,
 ) -> Result<(), String> {
     let (transparent, discriminated_union) = message_flags(descriptor, extensions)?;
     let mut fields: Vec<_> = descriptor.fields().collect();
@@ -942,7 +972,9 @@ fn render_message(
     output.push_str(&format!(
         "#[derive({debug}Clone, PartialEq, Serialize, Deserialize)]\n"
     ));
-    output.push_str("#[serde(deny_unknown_fields)]\n");
+    if strict {
+        output.push_str("#[serde(deny_unknown_fields)]\n");
+    }
     output.push_str(&format!("pub struct {} {{\n", descriptor.name()));
     let real_oneof_names: BTreeSet<_> = real_oneof_fields(descriptor)
         .into_iter()
@@ -1561,6 +1593,9 @@ fn method_record(
     let replay_class = enum_field_name(&option, "replay_class")?
         .trim_start_matches("REPLAY_CLASS_")
         .to_ascii_lowercase();
+    let admission = enum_field_name(&option, "admission")?
+        .trim_start_matches("ADMISSION_CLASS_")
+        .to_upper_camel_case();
     let error_family = enum_field_name(&option, "error_family")?
         .trim_start_matches("ERROR_FAMILY_")
         .to_ascii_lowercase();
@@ -1585,6 +1620,7 @@ fn method_record(
         jsonrpc_method: string_field(&option, "jsonrpc_method")?,
         kind,
         replay_class,
+        admission,
         introduced: format!("{major}.{minor}"),
         error_family,
         device_scoped: bool_field(&option, "device_scoped"),
@@ -1630,6 +1666,8 @@ pub struct JsonRpcRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eip_owner_epoch: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eip_max_response_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eip_session: Option<String>,
     pub id: JsonRpcId,
     pub method: String,
@@ -1640,6 +1678,9 @@ pub struct JsonRpcRequest {
 
 impl EipValidate for JsonRpcRequest {
     fn validate(&self) -> Result<(), ValidationError> {
+        if self.eip_max_response_bytes.is_some_and(|maximum| maximum < 4096) {
+            return Err(ValidationError("eip_max_response_bytes must be at least 4096".into()));
+        }
         validate_jsonrpc_envelope(&self.jsonrpc, &self.extensions)
     }
 }
@@ -1691,6 +1732,7 @@ fn render_registry(output: &mut String, methods: &[MethodRecord]) {
          \x20   pub name: &'static str,\n\
          \x20   pub kind: &'static str,\n\
          \x20   pub replay_class: &'static str,\n\
+         \x20   pub admission: AdmissionClass,\n\
          \x20   pub introduced: &'static str,\n\
          \x20   pub error_family: &'static str,\n\
          \x20   pub device_scoped: bool,\n\
@@ -1715,10 +1757,11 @@ fn render_registry(output: &mut String, methods: &[MethodRecord]) {
             .as_ref()
             .map_or_else(|| "None".to_owned(), |value| format!("Some(\"{value}\")"));
         output.push_str(&format!(
-            "    MethodSpec {{ name: \"{}\", kind: \"{}\", replay_class: \"{}\", introduced: \"{}\", error_family: \"{}\", device_scoped: {}, transfer_action: {}, transfer_direction: {}, params_type: \"{}\", result_type: \"{}\" }},\n",
+            "    MethodSpec {{ name: \"{}\", kind: \"{}\", replay_class: \"{}\", admission: AdmissionClass::{}, introduced: \"{}\", error_family: \"{}\", device_scoped: {}, transfer_action: {}, transfer_direction: {}, params_type: \"{}\", result_type: \"{}\" }},\n",
             method.jsonrpc_method,
             method.kind,
             method.replay_class,
+            method.admission,
             method.introduced,
             method.error_family,
             method.device_scoped,

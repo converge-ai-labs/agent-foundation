@@ -1,6 +1,6 @@
 """One current Session binding per Thread and Host-selected Device target."""
 
-from a13n_harness.environment.session_recovery import EnvdSessionState
+from a13n_harness.environment.session_recovery import SessionRecoveryRecord
 from a13n_harness.providers.environment.local_envd.configuration import LocalEnvdLaunchConfiguration
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -20,7 +20,7 @@ class SessionBindingHead(BaseModel):
     # Configuration selection, independent of attachment owner_epoch.
     version: int = Field(ge=1)
     configuration_digest: str | None
-    session: EnvdSessionState | None = None
+    session: SessionRecoveryRecord | None = None
     session_version: int | None = None
     session_target: SessionTarget | None = None
 

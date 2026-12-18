@@ -60,6 +60,15 @@ class EnvironmentBindingSelection(BaseModel):
         default_factory=lambda: EnvironmentPermissionSet(operations=FILE_EXECUTION_ACTIONS)
     )
 
+    @field_validator("session", mode="before")
+    @classmethod
+    def _read_session_json(cls, value: object) -> object:
+        # Run capture normalizers enter Python mode before nested validation.
+        # Preserve strict JSON decoding for the serialized Session policy.
+        if isinstance(value, dict):
+            return EnvdSessionConfiguration.model_validate_json(json.dumps(value), strict=True)
+        return value
+
     @field_validator("permission_ceiling", mode="before")
     @classmethod
     def _permission_ceiling(cls, value: object) -> object:

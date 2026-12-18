@@ -21,18 +21,12 @@ use crate::{
     operation::ShortIdAllocator,
 };
 
-const RESPONSE_RESERVE_BYTES: u64 = 4096;
-const PREVIEW_FIELD_BYTES: u64 = br#","preview":{"encoding":"base64","data":""}"#.len() as u64;
+// A page carries two bounded opaque selectors, metadata, the request ID, and the JSON envelope.
+const PAGE_RESPONSE_OVERHEAD: u64 = 2048;
+const MAX_SHELL_PREVIEW_BYTES: u64 = 4096;
 
-pub(crate) fn minimum_response_bytes(max_preview_bytes: u64) -> u64 {
-    // A command error can carry stdout and stderr both directly and inside its
-    // process evidence. Unpadded base64 takes raw + ceil(raw / 3) bytes.
-    let preview_bytes = max_preview_bytes
-        .saturating_add(max_preview_bytes.div_ceil(3))
-        .saturating_add(PREVIEW_FIELD_BYTES);
-    RESPONSE_RESERVE_BYTES
-        .saturating_add(preview_bytes.saturating_mul(4))
-        .saturating_add(4)
+pub(crate) const fn minimum_response_bytes() -> u64 {
+    4096
 }
 
 #[derive(Clone)]
@@ -264,8 +258,10 @@ impl RetentionStore {
                     .as_ref()
                     .map(|runtime| runtime.spool().to_path_buf()),
                 max_output_bytes_per_stream: config.limits.max_output_bytes_per_stream,
-                max_preview_bytes: usize::try_from(config.limits.max_output_preview_bytes)
-                    .map_err(|_| RetentionError::Internal)?,
+                max_preview_bytes: config
+                    .limits
+                    .max_output_preview_bytes
+                    .min(MAX_SHELL_PREVIEW_BYTES) as usize,
                 max_response_bytes: config.limits.max_response_bytes,
                 selector_ids,
             }),
@@ -391,6 +387,7 @@ impl RetentionStore {
         &self,
         params: &OutputReadParams,
         deadline: Instant,
+        response_limit: Option<u64>,
     ) -> Result<OutputReadResult, RetentionError> {
         let object = self
             .objects()
@@ -428,10 +425,11 @@ impl RetentionStore {
         if params.start_offset > output.retained_bytes {
             return Err(RetentionError::InvalidOffset);
         }
-        let maximum = self.inner.max_response_bytes.saturating_sub(
-            RESPONSE_RESERVE_BYTES + PREVIEW_FIELD_BYTES + output.preview.data.len() as u64,
-        ) / 4
-            * 3;
+        let budget = self
+            .inner
+            .max_response_bytes
+            .min(response_limit.unwrap_or(u64::MAX));
+        let maximum = (budget.saturating_sub(PAGE_RESPONSE_OVERHEAD) / 4 * 3).min(params.max_bytes);
         let available = output.retained_bytes - params.start_offset;
         let length =
             usize::try_from(available.min(maximum)).map_err(|_| RetentionError::Internal)?;
@@ -718,6 +716,15 @@ impl LiveOutput {
         self.object.snapshot()
     }
 
+    pub(crate) fn preview(&self) -> Option<EncodedBytes> {
+        let state = self
+            .object
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (!state.preview.is_empty()).then(|| encoded(&state.preview))
+    }
+
     pub(crate) fn detach(&self) {
         self.object
             .state
@@ -747,7 +754,7 @@ impl OutputObject {
             content_complete: state.producer_complete && state.content_complete,
             produced_bytes: state.produced_bytes,
             retained_bytes: state.retained_bytes,
-            preview: encoded(&state.preview),
+            preview: None,
         })
     }
 }
@@ -866,6 +873,7 @@ mod tests {
             reference,
             start_offset,
             wait_ms: 0,
+            max_bytes: 65536,
         }
     }
 
@@ -991,6 +999,7 @@ mod tests {
             .read(
                 &read_params(stdout_info.reference.clone(), 0),
                 Instant::now() + Duration::from_secs(1),
+                None,
             )
             .await
             .expect("read retained prefix");
@@ -1045,6 +1054,7 @@ mod tests {
             .read(
                 &read_params(stdout.reference().clone(), 0),
                 Instant::now() + ttl,
+                None,
             )
             .await
             .unwrap();
@@ -1073,7 +1083,7 @@ mod tests {
             let mut params = read_params(waiting_reference, 0);
             params.wait_ms = 1_000;
             waiting_store
-                .read(&params, Instant::now() + Duration::from_secs(2))
+                .read(&params, Instant::now() + Duration::from_secs(2), None)
                 .await
         });
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1088,6 +1098,7 @@ mod tests {
             .read(
                 &read_params(reference, 4),
                 Instant::now() + Duration::from_secs(1),
+                None,
             )
             .await
             .expect("terminal eof");

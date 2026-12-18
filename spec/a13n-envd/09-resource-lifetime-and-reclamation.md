@@ -26,6 +26,12 @@ A new Session starts at `owner_epoch = 1`. Every Session control request carries
 
 Takeover serializes with request admission and attachment cleanup at the outer Session boundary, aborts old incomplete transfers, installs the new attachment and fences delayed old-carrier cleanup. It rejects subsequent admissions from the old owner; already-admitted native operations settle under their original identity without blocking takeover. The private isolated-worker carrier executes outer-admitted requests without a second public ownership fence. The Host fences result publication separately in its durable store. Lost attachment responses do not authorize command replay. Native operation identity and evidence remain unchanged across attachment.
 
+### Host recovery records
+
+Harness UI and Service persist a Host-owned `SessionRecoveryRecord` with schema version `1`, target, configuration digest, status (`active`, `retiring`, or `retired`), and recovery identity. The identity contains the Device ID and generation, Session ID and owner epoch, working directory, path style, immutable digest, known methods, and native limits. The digest covers a fixed field list for the execution boundary (including policy digest, VM and grants), system, shell profiles, execution features and lifecycle. Egress state, secrets, transport minima and additive wire fields are excluded.
+
+The Host reserves an owner epoch before attach and verifies that immutable identity is unchanged and advertised methods and limits did not widen. A failed validation detaches the new owner and retains its reserved epoch. Only confirmed loss on the same Device and generation allows replacement or retirement; exact recovery never opens a replacement. Legacy unversioned data projects to version 1 on read and is upgraded on save under the normal typed compare-and-swap. Unknown schema versions fail closed.
+
 ## Session Cleanup
 
 Open/attached, detached, closing and closed are sufficient lifecycle distinctions. Initial readiness gates ordinary operations. Close, idle expiry and maximum-lifetime expiry atomically move the Session to closing; later keepalive or attach cannot resurrect it.
@@ -38,7 +44,7 @@ One cleanup path:
 4. Close stdin and terminate owned native process targets, with bounded waits and truthful cleanup results.
 5. Remove owned output, completed records and temporary data, then retire the Session.
 
-Native work still settling keeps its accounting owner until cleanup is proved. A closed selector need not retain a permanent tombstone. A later request receives `session_expired` or an invalid-selector result. Unknown cleanup outcomes remain failures rather than freeing capacity by forgetting them.
+Native work still settling keeps its accounting owner until cleanup is proved. A closed selector need not retain a permanent tombstone. Cleanup still pending returns `not_ready`. Confirmed expiry returns `session_expired` and a missing selector returns `session_not_found`. Unknown cleanup outcomes remain failures rather than freeing capacity by forgetting them.
 
 Native worker private directories have generation-owned recovery records containing their path and filesystem identity. Session close confirms directory removal after native termination. A cleanup failure retains its record for retry on Device startup. Recovery checks the directory identity before removal and never scans unrelated temporary directories. A Windows recovery record also identifies the outer Job so startup can check that no processes remain.
 

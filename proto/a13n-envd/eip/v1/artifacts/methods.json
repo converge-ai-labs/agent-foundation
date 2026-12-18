@@ -3,6 +3,7 @@
   "method_count": 148,
   "methods": [
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -16,6 +17,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -29,6 +31,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -42,6 +45,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -55,6 +59,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -68,6 +73,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -81,6 +87,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -94,6 +101,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -107,6 +115,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -120,6 +129,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -133,6 +143,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -146,6 +157,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -159,6 +171,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -172,6 +185,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -185,6 +199,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -198,6 +213,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -211,6 +227,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -224,6 +241,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -237,6 +255,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -250,6 +269,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -263,6 +283,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -276,6 +297,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -289,6 +311,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -302,6 +325,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -315,6 +339,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -328,6 +353,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -341,6 +367,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -354,6 +381,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -367,6 +395,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -380,6 +409,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -393,6 +423,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -406,6 +437,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -419,6 +451,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -432,6 +465,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -445,6 +479,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -458,6 +493,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -471,6 +507,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -484,6 +521,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -497,6 +535,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -510,6 +549,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -523,6 +563,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -536,6 +577,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -549,6 +591,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -562,6 +605,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -575,6 +619,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -588,6 +633,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -601,6 +647,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -614,6 +661,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -627,6 +675,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -640,6 +689,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -653,6 +703,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -666,6 +717,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -679,6 +731,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -692,6 +745,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -705,6 +759,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -718,6 +773,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -731,6 +787,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -744,6 +801,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -757,6 +815,7 @@
       "transfer_direction": "server_to_client"
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -770,6 +829,7 @@
       "transfer_direction": "server_to_client"
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -783,6 +843,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -796,6 +857,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -809,6 +871,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -822,6 +885,7 @@
       "transfer_direction": "server_to_client"
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -835,6 +899,7 @@
       "transfer_direction": "server_to_client"
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -848,6 +913,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.3",
@@ -861,6 +927,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -874,6 +941,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -887,6 +955,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -900,6 +969,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -913,6 +983,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -926,6 +997,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -939,6 +1011,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -952,6 +1025,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -965,6 +1039,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -978,6 +1053,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -991,6 +1067,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1004,6 +1081,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1017,6 +1095,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1030,6 +1109,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1043,6 +1123,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1056,6 +1137,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1069,6 +1151,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1082,6 +1165,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1095,6 +1179,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1108,6 +1193,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1121,6 +1207,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1134,6 +1221,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1147,6 +1235,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1160,6 +1249,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1173,6 +1263,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1186,6 +1277,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1199,6 +1291,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1212,6 +1305,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1225,6 +1319,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1238,6 +1333,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1251,6 +1347,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1264,6 +1361,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1277,6 +1375,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1290,6 +1389,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.5",
@@ -1303,6 +1403,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.3",
@@ -1316,6 +1417,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.2",
@@ -1329,6 +1431,7 @@
       "transfer_direction": "server_to_client"
     },
     {
+      "admission": "ordinary",
       "device_scoped": true,
       "error_family": "initialization",
       "introduced": "0.1",
@@ -1342,6 +1445,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": true,
       "error_family": "resource",
       "introduced": "0.2",
@@ -1355,6 +1459,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": true,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1368,6 +1473,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "session",
       "introduced": "0.1",
@@ -1381,6 +1487,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "common",
       "introduced": "0.1",
@@ -1394,6 +1501,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "reconcile",
       "device_scoped": false,
       "error_family": "common",
       "introduced": "0.1",
@@ -1407,6 +1515,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1420,6 +1529,7 @@
       "transfer_direction": "client_to_server"
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1433,6 +1543,7 @@
       "transfer_direction": "server_to_client"
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1446,6 +1557,7 @@
       "transfer_direction": "client_to_server"
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1459,6 +1571,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.4",
@@ -1472,6 +1585,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1485,6 +1599,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1498,6 +1613,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1511,6 +1627,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1524,6 +1641,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1537,6 +1655,7 @@
       "transfer_direction": "server_to_client"
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1550,6 +1669,7 @@
       "transfer_direction": "client_to_server"
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1563,6 +1683,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1576,6 +1697,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1589,6 +1711,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1602,6 +1725,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1615,6 +1739,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.4",
@@ -1628,6 +1753,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1641,6 +1767,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": true,
       "error_family": "initialization",
       "introduced": "0.1",
@@ -1654,6 +1781,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "common",
       "introduced": "0.1",
@@ -1667,6 +1795,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "reconcile",
       "device_scoped": false,
       "error_family": "output",
       "introduced": "0.1",
@@ -1680,6 +1809,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "output",
       "introduced": "0.1",
@@ -1693,6 +1823,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1706,6 +1837,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "resource",
       "introduced": "0.1",
@@ -1719,6 +1851,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "process",
       "introduced": "0.1",
@@ -1732,6 +1865,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "reconcile",
       "device_scoped": false,
       "error_family": "process",
       "introduced": "0.1",
@@ -1745,6 +1879,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "process",
       "introduced": "0.1",
@@ -1758,6 +1893,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "process",
       "introduced": "0.1",
@@ -1771,6 +1907,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "reconcile",
       "device_scoped": false,
       "error_family": "process",
       "introduced": "0.4",
@@ -1784,6 +1921,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "process",
       "introduced": "0.1",
@@ -1797,6 +1935,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "process",
       "introduced": "0.1",
@@ -1810,6 +1949,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "process",
       "introduced": "0.1",
@@ -1823,6 +1963,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "process",
       "introduced": "0.1",
@@ -1836,6 +1977,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "reconcile",
       "device_scoped": false,
       "error_family": "common",
       "introduced": "0.1",
@@ -1849,6 +1991,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "session",
       "introduced": "0.1",
@@ -1862,6 +2005,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "session",
       "introduced": "0.1",
@@ -1875,6 +2019,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "control",
       "device_scoped": false,
       "error_family": "session",
       "introduced": "0.4",
@@ -1888,6 +2033,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "keepalive",
       "device_scoped": false,
       "error_family": "session",
       "introduced": "0.1",
@@ -1901,6 +2047,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": true,
       "error_family": "session",
       "introduced": "0.1",
@@ -1914,6 +2061,7 @@
       "transfer_direction": null
     },
     {
+      "admission": "ordinary",
       "device_scoped": false,
       "error_family": "command",
       "introduced": "0.1",

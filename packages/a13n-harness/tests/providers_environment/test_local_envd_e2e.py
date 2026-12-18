@@ -226,7 +226,7 @@ async def test_stdio_recovery_uses_common_session_source(binary, tmp_path, close
         device = await runtime.acquire_device()
         original = await device.open_session(configuration=SessionConfiguration())
         recovery = EnvdSessionRecovery(
-            EnvdSessionState(
+            EnvdSessionState.from_descriptor(
                 target=device.descriptor.device_id,
                 descriptor=original.descriptor,
                 configuration_digest=configuration_digest(SessionConfiguration()),
@@ -257,7 +257,7 @@ async def test_stdio_recovery_uses_common_session_source(binary, tmp_path, close
         await resumed.close()
 
 
-async def test_stdio_eof_exits_daemon_and_new_generation_ignores_hint(binary, tmp_path):
+async def test_stdio_eof_exits_daemon_without_retiring_a_different_generation(binary, tmp_path):
     import json
     from contextlib import suppress
 
@@ -288,15 +288,22 @@ async def test_stdio_eof_exits_daemon_and_new_generation_ignores_hint(binary, tm
         transport = StdioTransport.from_process(process)
         device = await EIPDeviceConnection.initialize(transport, expected_device_id="stdio-recovery")
         try:
+            if previous is not None:
+                from a13n_envd_client import EIPSessionStateError
+
+                with pytest.raises(EIPSessionStateError, match="another target or Device generation"):
+                    async with DeviceEIPSessionSource(device, session_recovery=recovery).open_session(
+                        expected_device_id="stdio-recovery", required_methods=frozenset()
+                    ):
+                        pytest.fail("A restarted daemon cannot confirm the original Session is gone")
+                assert recovery.state == previous
+                continue
             with suppress(EIPTransportClosedError):
                 async with DeviceEIPSessionSource(device, session_recovery=recovery).open_session(
                     expected_device_id="stdio-recovery", required_methods=frozenset()
-                ) as session:
+                ):
                     assert recovery.state is not None
                     saved = recovery.state
-                    if previous is not None:
-                        assert session.descriptor.generation != previous.descriptor.generation
-                        assert session.session_id != previous.descriptor.session_id
                     await transport.close()
                     await asyncio.wait_for(process.wait(), 10)
                     assert process.returncode == 0
@@ -387,6 +394,59 @@ async def test_directory_views_share_session_but_own_cwd_and_processes(binary, t
             assert recovery.state.descriptor.owner_epoch > original.owner_epoch
         finally:
             await resumed.close()
+
+
+@pytest.mark.parametrize("error_type", ["session_expired", "session_not_found", "unknown_outcome"])
+async def test_retirement_persists_known_gone_close_in_one_pass(binary, tmp_path, monkeypatch, error_type):
+    from a13n_envd_client.eip.v1 import EIP_ERROR_CODES, EIPClient, EIPError, ErrorType
+    from a13n_harness.environment.session_recovery import EnvdSessionRecovery, EnvdSessionState, configuration_digest
+
+    checkpoints = []
+
+    async def checkpoint(state):
+        checkpoints.append(state)
+
+    failure = ErrorType(error_type)
+    close_error = EIPError.model_validate(
+        {
+            "code": EIP_ERROR_CODES[failure],
+            "message": "Injected Session close failure",
+            "data": {"error_type": failure, "retry_hint": "never", "dispatch_stage": "completed"},
+        }
+    )
+
+    async with LocalEnvdProviderRuntime(
+        executable=binary,
+        allocate_private_runtime=TemporaryLocalEnvdRuntimeAllocator(parent=tmp_path),
+        configuration=LocalEnvdLaunchConfiguration(default_working_directory=tmp_path),
+    ) as runtime:
+        device = await runtime.acquire_device()
+        target = device.descriptor.device_id
+        original = await device.open_session()
+        saved = EnvdSessionState.from_descriptor(
+            target=target,
+            descriptor=original.descriptor,
+            configuration_digest=configuration_digest(SessionConfiguration()),
+        )
+        await original.detach()
+        recovery = EnvdSessionRecovery(state=saved, checkpoint=checkpoint)
+        send_close = EIPClient.session_close
+
+        async def close_then_report_error(client, params):
+            await send_close(client, params)
+            raise EIPMethodError(close_error)
+
+        monkeypatch.setattr(EIPClient, "session_close", close_then_report_error)
+        if failure is ErrorType.UNKNOWN_OUTCOME:
+            with pytest.raises(EIPMethodError) as caught:
+                await recovery.retire(device, target=target)
+            assert caught.value.error == close_error
+            assert checkpoints[-1].status == "retiring"
+        else:
+            await recovery.retire(device, target=target)
+            assert [state.status for state in checkpoints] == ["retiring", "retiring", "retired"]
+        assert recovery.state == checkpoints[-1]
+        assert checkpoints[-1].descriptor.owner_epoch == saved.descriptor.owner_epoch + 1
 
 
 async def test_session_replacement_requires_retirement_and_never_resurrects(binary, tmp_path):

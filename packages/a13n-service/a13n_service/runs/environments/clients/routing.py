@@ -9,8 +9,9 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from a13n_envd_client.eip.v1 import EIPError
-from a13n_envd_client.errors import EIPMethodError, EIPRequestTimeoutError, EIPTransportClosedError
+from a13n_envd_client.eip.v1 import METHODS, AdmissionClass, EIPError
+from a13n_envd_client.errors import EIPMethodError, EIPPreAdmissionError, EIPRequestTimeoutError, EIPTransportError
+from a13n_envd_client.transport import MIN_RESPONSE_BYTES
 from a13n_harness.environment.models import EnvironmentError
 from a13n_logging import exception_details, get_logger
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -25,23 +26,12 @@ from a13n_service.runs.tool_executions.routing import Caller
 from a13n_service.settings import ClientEnvironments, RedisSettings
 
 logger = get_logger(__name__)
-_CLEANUP_CAPACITY = 8
-_RESERVED_METHODS = frozenset(
-    {
-        "session.close",
-        "scope.close",
-        "scope.detach",
-        "session.keepalive",
-        "operation.cancel",
-        "process.kill",
-        "process.release",
-        "output.release",
-        "file.close_reader",
-        "file.abort_writer",
-        "computer.close_observation",
-        "transfer.release",
-    }
-)
+_CAPACITY_RESERVES = {AdmissionClass.KEEPALIVE: 2, AdmissionClass.CONTROL: 8, AdmissionClass.RECONCILE: 4}
+_PRIVATE_ADMISSION = {
+    "scope.close": AdmissionClass.CONTROL,
+    "scope.detach": AdmissionClass.CONTROL,
+    "transfer.release": AdmissionClass.CONTROL,
+}
 
 
 # Only native cleanup of an existing retained process may outlive cancellation.
@@ -122,6 +112,7 @@ class Request(BaseModel):
     caller: ScopeCaller
     method: str = Field(min_length=1, max_length=64)
     params: dict[str, JsonValue]
+    eip_max_response_bytes: int | None = Field(default=None, ge=MIN_RESPONSE_BYTES)
     expires_at: AwareDatetime
     cleanup: bool = False
 
@@ -150,8 +141,10 @@ class Request(BaseModel):
         )
 
     @property
-    def reserved_capacity(self) -> bool:
-        return self.method in _RESERVED_METHODS or self.retained_cleanup
+    def admission(self) -> AdmissionClass:
+        if method := METHODS.get(self.method):
+            return method.admission
+        return _PRIVATE_ADMISSION.get(self.method, AdmissionClass.ORDINARY)
 
 
 class Result(BaseModel):
@@ -270,11 +263,9 @@ class Routing:
             retry=Retry(NoBackoff(), 0),
         )
         self._replies: dict[str, Replies] = {}
-        self._ordinary: set[asyncio.Task[None]] = set()
-        self._cleanup: set[asyncio.Task[None]] = set()
+        self._active: dict[AdmissionClass, set[asyncio.Task[None]]] = {lane: set() for lane in AdmissionClass}
         self._closed = False
-        self._pending = 0
-        self._pending_cleanup = 0
+        self._pending = dict.fromkeys(AdmissionClass, 0)
 
     @asynccontextmanager
     async def replies(self, environment_id: str) -> AsyncIterator[Replies]:
@@ -301,9 +292,13 @@ class Routing:
                 replies.task.cancel()
                 await asyncio.gather(replies.task, return_exceptions=True)
 
-    def _capacity_exhausted(self, request: Request, count: int) -> bool:
-        limit = _CLEANUP_CAPACITY if request.reserved_capacity else self.config.max_requests
-        return count >= limit
+    def _lane(self, requested: AdmissionClass, counts: dict[AdmissionClass, int]) -> AdmissionClass | None:
+        ordinary = AdmissionClass.ORDINARY
+        if requested in (ordinary, AdmissionClass.RECONCILE) and counts[ordinary] < self.config.max_requests:
+            return ordinary
+        if requested != ordinary and counts[requested] < _CAPACITY_RESERVES[requested]:
+            return requested
+        return None
 
     async def call(self, request: Request) -> Response:
         remaining = (request.expires_at - datetime.now(UTC)).total_seconds()
@@ -320,18 +315,14 @@ class Routing:
                 code="environment_unavailable",
                 details={"dispatch_stage": "pre_dispatch"},
             )
-        cleanup = request.reserved_capacity
-        pending = self._pending_cleanup if cleanup else self._pending
-        if self._capacity_exhausted(request, pending):
+        lane = self._lane(request.admission, self._pending)
+        if lane is None:
             raise EnvironmentError(
                 "Client request capacity is exhausted.",
-                code="environment_unavailable",
+                code="environment_busy",
                 details={"dispatch_stage": "pre_dispatch"},
             )
-        if cleanup:
-            self._pending_cleanup += 1
-        else:
-            self._pending += 1
+        self._pending[lane] += 1
         published = False
         try:
             async with (
@@ -370,14 +361,12 @@ class Routing:
                 "Client response was not received; the operation outcome is unknown. Do not repeat a mutation."
                 if published
                 else "Client request could not be dispatched.",
-                code="environment_unavailable",
-                details={} if published else {"dispatch_stage": "pre_dispatch"},
+                code="environment_unknown_outcome" if published else "environment_unavailable",
+                details={"dispatch_stage": "unknown" if published else "pre_dispatch"},
+                retry_hint="reconcile_first" if published else None,
             ) from None
         finally:
-            if cleanup:
-                self._pending_cleanup -= 1
-            else:
-                self._pending -= 1
+            self._pending[lane] -= 1
 
     async def _publish(self, response: Response) -> None:
         payload = response.model_dump_json()
@@ -414,7 +403,9 @@ class Routing:
                     else "Client request expired before native dispatch.",
                     pre_dispatch=not error.dispatched,
                 )
-            except EIPTransportClosedError:
+            except EIPPreAdmissionError as error:
+                outcome = Failure(message=str(error), code="environment_request_invalid", pre_dispatch=True)
+            except EIPTransportError:
                 outcome = Failure(
                     message="Client disconnected; the dispatched operation outcome is unknown.", connection_failed=True
                 )
@@ -471,8 +462,8 @@ class Routing:
                     # A subscriber must never answer for another connection epoch.
                     if (request.environment_id, request.epoch) != (environment_id, epoch):
                         continue
-                    active = self._cleanup if request.reserved_capacity else self._ordinary
-                    if self._capacity_exhausted(request, len(active)):
+                    lane = self._lane(request.admission, {lane: len(tasks) for lane, tasks in self._active.items()})
+                    if lane is None:
                         await self._publish(
                             Response(
                                 id=request.id,
@@ -484,6 +475,7 @@ class Routing:
                         )
                         continue
                     task = tasks.create_task(self._reply(request, dispatch))
+                    active = self._active[lane]
                     active.add(task)
                     task.add_done_callback(active.discard)
         except Exception as error:

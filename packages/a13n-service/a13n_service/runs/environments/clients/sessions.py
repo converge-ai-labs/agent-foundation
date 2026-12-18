@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from a13n_envd_client.eip.v1 import (
     ComputerZoomResult,
     EgressMode,
     EgressPolicy,
+    EnvironmentDescribeResult,
     FileReaderCloseParams,
     FileReaderOpenResult,
     FileWriterAbortParams,
@@ -30,6 +32,7 @@ from a13n_envd_client.eip.v1 import (
     SessionConfiguration,
     SessionDescriptor,
     SessionLifecyclePolicy,
+    encode_model,
 )
 from a13n_envd_client.eip.v1.methods import MethodSpec
 from a13n_envd_client.errors import EIPSessionStateError
@@ -69,6 +72,28 @@ _SCOPE_METHODS = frozenset(
         "computer.close_observation",
     }
 )
+
+
+FORWARD_ACTIONS = {
+    **EIP_METHOD_ACTIONS,
+    "file.tree": (EnvironmentAction.FILE_LIST,),
+    "file.discover_documents": (
+        EnvironmentAction.FILE_LIST,
+        EnvironmentAction.FILE_STAT,
+        EnvironmentAction.FILE_READ_TEXT,
+    ),
+}
+_FORWARDED_METHODS = FORWARD_ACTIONS.keys() | _SCOPE_METHODS | {"session.close", "session.detach"}
+
+
+def _forwarded_descriptor(descriptor: SessionDescriptor) -> SessionDescriptor:
+    return descriptor.model_copy(
+        update={
+            "available_methods": tuple(
+                method for method in descriptor.available_methods if method in _FORWARDED_METHODS
+            ),
+        }
+    )
 
 
 class Open(BaseModel):
@@ -285,6 +310,13 @@ class Sessions:
                         expected_boundary=None,
                     )
                 )
+            descriptor = _forwarded_descriptor(session.descriptor)
+            if missing := set(body.required_methods) - set(descriptor.available_methods):
+                raise EnvironmentError(
+                    f"Client does not forward required method: {min(missing)}",
+                    code="environment_unsupported",
+                    details={"dispatch_stage": "pre_dispatch"},
+                )
             # Each view retains its own directory; Session cwd belongs to the shared binding.
             await self.connection(request)
             await self._resolve(request, connection, frozenset(), descriptor=session.descriptor)
@@ -303,7 +335,7 @@ class Sessions:
             scope.remember(request.caller)
             self.scopes[request.scope_id] = scope
             return {
-                "descriptor": session.descriptor.model_dump(mode="json"),
+                "descriptor": descriptor.model_dump(mode="json"),
                 "device_descriptor": connection.device.descriptor.model_dump(mode="json"),
             }
         except BaseException:
@@ -391,7 +423,7 @@ class Sessions:
                     finally:
                         await scope.lifetime.aclose()
             return {"closed": True} if request.method == "scope.close" else {"detached": True}
-        if request.method not in EIP_METHOD_ACTIONS and request.method not in _SCOPE_METHODS:
+        if request.method not in FORWARD_ACTIONS and request.method not in _SCOPE_METHODS:
             raise EnvironmentError(
                 "Unsupported client operation.",
                 code="environment_unsupported",
@@ -399,7 +431,7 @@ class Sessions:
             )
         # The wire discriminator selects both Pydantic models together.
         method = cast(MethodSpec[BaseModel, BaseModel], METHODS[request.method])
-        actions = frozenset(EIP_METHOD_ACTIONS.get(request.method, ()))
+        actions = frozenset(FORWARD_ACTIONS.get(request.method, ()))
         try:
             params = method.params_type.model_validate(request.params)
         except ValidationError as error:
@@ -447,7 +479,11 @@ class Sessions:
                 context.get("timeout_ms", native_limit), native_limit, max(1, int(remaining * 1000))
             )
             params = method.params_type.model_validate(values)
-        result = await scope.session.requester.request(method, params)
+        result = await scope.session.requester.request(
+            method, params, max_response_bytes=request.eip_max_response_bytes
+        )
+        if isinstance(result, EnvironmentDescribeResult):
+            result = EnvironmentDescribeResult(descriptor=_forwarded_descriptor(result.descriptor))
         if request.caller.execution_id is not None and isinstance(result, (ProcessInspectResult, ProcessStartResult)):
             scope.processes[request.caller.execution_id] = result.process
         if isinstance(result, (FileReaderOpenResult, ComputerObserveResult, ComputerZoomResult)):
@@ -459,7 +495,8 @@ class Sessions:
             if completed is not None:
                 await streaming.stop(completed)
                 scope.session.requester.unregister_transfer(completed.channel)
-        return result.model_dump(mode="json", exclude_none=True)
+        # Preserve EIP's omission rules when re-encoding the result for Redis.
+        return json.loads(encode_model(result))
 
     def _select_transfer(
         self, request: Request, *, missing_ok: bool = False

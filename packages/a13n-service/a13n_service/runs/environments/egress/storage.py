@@ -3,8 +3,8 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from a13n_envd_client.eip.v1 import SessionDescriptor
 from a13n_harness.environment.models import EnvironmentError
+from a13n_harness.environment.session_recovery import RecoveryIdentityV1
 from pydantic import SecretStr
 from sqlalchemy import case, delete, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -142,7 +142,7 @@ async def applied(
     key: tuple[str, str],
     version: int,
     snapshot: Snapshot,
-    descriptor: SessionDescriptor,
+    descriptor: RecoveryIdentityV1,
 ) -> None:
     versions = {credential.id: credential.version for credential in snapshot.credentials.values()}
     if versions:

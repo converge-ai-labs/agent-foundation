@@ -414,8 +414,8 @@ async def test_every_connection_expects_the_registered_device(service, daemons, 
     assert (await runs_kit.get_run(service, follow.json()["run"]["id"]))["status"] == "completed"
     version, policy, after = await binding()
     assert (version, policy, after.version) == (before_version, before_policy, before.version)
-    assert after.session.descriptor.session_id != before.session.descriptor.session_id
-    assert after.session.descriptor.generation != before.session.descriptor.generation
+    # Reconfiguration is not a confirmed loss response from the original generation.
+    assert after.session == before.session
 
 
 async def test_reverse_device_real_envd_export_cross_replica_query_and_revocation(service, tmp_path, monkeypatch):
@@ -1054,7 +1054,7 @@ async def test_thread_context_cache_restores_bindings_and_fences_checkpoints(
     from a13n_service.runs.attempts import LeaseLost
     from a13n_service.runs.claim import claim
     from a13n_service.runs.environments.contexts import Contexts
-    from a13n_service.runs.environments.tables import ThreadExecutionContextRow
+    from a13n_service.runs.environments.tables import ThreadExecutionContextRow, ThreadSessionBindingRow
     from a13n_service.runs.schemas import EnvironmentMount
     from a13n_service.runs.tables import AttemptRow, RunRow
 
@@ -1095,8 +1095,13 @@ async def test_thread_context_cache_restores_bindings_and_fences_checkpoints(
         async with recovery.borrow(device, **options) as native:
             async with changed_mount.borrow(device, **options) as shared:
                 assert shared is native
+            legacy_descriptor = native.descriptor.model_dump(mode="json")
         saved = recovery.owner.recovery.state
         assert saved is not None
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(ThreadSessionBindingRow, (lease.thread_id, environment_id, mount.session_binding))
+        legacy = {key: value for key, value in row.head["session"].items() if key != "schema_version"}
+        row.head = {**row.head, "session": {**legacy, "descriptor": legacy_descriptor}}
     reference = weakref.ref(recovery.owner)
     del recovery, changed_mount
     gc.collect()
@@ -1110,6 +1115,12 @@ async def test_thread_context_cache_restores_bindings_and_fences_checkpoints(
         saved = restored.owner.recovery.state
         assert saved is not None
     async with transaction(service.runtime.storage) as session:
+        binding = await session.get_one(
+            ThreadSessionBindingRow, (lease.thread_id, environment_id, mount.session_binding)
+        )
+        assert binding.head["session"]["schema_version"] == 1
+        assert binding.head["session"]["descriptor"]["session_id"] == saved.descriptor.session_id
+        assert "boundary" not in binding.head["session"]["descriptor"]
         row = await session.get_one(ThreadExecutionContextRow, lease.thread_id)
         row.generation += 1
     with pytest.raises(LeaseLost):
@@ -1204,6 +1215,7 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
     from a13n_service.runs.environments.clients.service import register as register_client
     from a13n_service.runs.environments.clients.worker import Target
     from a13n_service.runs.environments.schemas import DEFAULT_MOUNT_PERMISSIONS
+    from a13n_service.runs.environments.tables import ThreadSessionBindingRow
 
     from .client_envd_support import (
         check_client_revocation,
@@ -1312,6 +1324,98 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
             assert notice not in following_tool_results(after)
             owner = service.runtime.client_connections.entries[identity]
             (scope,) = service.runtime.client_sessions.scopes.values()
+            if reconnect == "resume":
+                from uuid import uuid4
+
+                from a13n_harness.environment.models import EnvironmentAction
+                from a13n_service.runs.environments.clients.routing import Failure, Result
+                from a13n_service.runs.environments.clients.tables import ClientSettingsRow
+
+                (workspace / "SKILL.md").write_text("routed document\n")
+
+                async def route(method, params):
+                    return (
+                        await worker.client_routing.call(
+                            scope.request.model_copy(
+                                update={
+                                    "id": uuid4().hex,
+                                    "caller": scope.request.caller.model_copy(update={"execution_id": None}),
+                                    "method": method,
+                                    "params": params,
+                                    "eip_max_response_bytes": 4096,
+                                }
+                            )
+                        )
+                    ).outcome
+
+                root = {"path": str(workspace)}
+                tree = await route(
+                    "file.tree",
+                    {
+                        "context": {"operation_id": "routed-tree"},
+                        "root": root,
+                        "max_depth": 2,
+                        "max_entries": 20,
+                        "max_directory_calls": 5,
+                        "include_hidden": False,
+                        "metadata_byte_limit": 2048,
+                        "path_prefix_bytes": 0,
+                        "result_byte_limit": 2048,
+                    },
+                )
+                assert isinstance(tree, Result), tree
+                assert "SKILL.md" in json.dumps(tree.value)
+                discovery = {
+                    "context": {"operation_id": "routed-discovery"},
+                    "root": root,
+                    "basename": "SKILL.md",
+                    "max_entries": 20,
+                    "line_limit": 10,
+                    "max_line_length": 100,
+                    "result_byte_limit": 2048,
+                }
+                documents = await route("file.discover_documents", discovery)
+                assert isinstance(documents, Result), documents
+                assert "routed document" in json.dumps(documents.value)
+                text = await route(
+                    "file.read_text",
+                    {
+                        "context": {"operation_id": "routed-text"},
+                        "path": {"path": str(workspace / "SKILL.md")},
+                        "line_limit": 10,
+                        "max_line_length": 100,
+                    },
+                )
+                assert isinstance(text, Result), text
+                assert text.value["text"] == "routed document\n"
+                assert "truncated_lines" not in text.value
+                async with transaction(service.runtime.storage) as db:
+                    row = await db.get_one(ClientSettingsRow, identity)
+                    ceiling = row.permission_ceiling
+                try:
+                    for action in (
+                        EnvironmentAction.FILE_STAT,
+                        EnvironmentAction.FILE_LIST,
+                        EnvironmentAction.FILE_READ_TEXT,
+                    ):
+                        async with transaction(service.runtime.storage) as db:
+                            row = await db.get_one(ClientSettingsRow, identity)
+                            row.permission_ceiling = {
+                                **ceiling,
+                                "operations": [item for item in ceiling["operations"] if item != action.value],
+                            }
+                        denied = await route("file.discover_documents", discovery)
+                        assert (
+                            isinstance(denied, Failure) and denied.pre_dispatch and denied.code == "environment_denied"
+                        )
+                finally:
+                    async with transaction(service.runtime.storage) as db:
+                        row = await db.get_one(ClientSettingsRow, identity)
+                        row.permission_ceiling = ceiling
+
+            binding = (first["thread"]["id"], identity, "default")
+            async with transaction(service.runtime.storage) as db:
+                original_head = (await db.get_one(ThreadSessionBindingRow, binding)).head
             before = (scope.session.generation, scope.session.session_id)
             assert owner.carrier is not None
             if reconnect == "session":
@@ -1364,15 +1468,19 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
             assert expected_notice in following_tool_results(again)
             next_result = await scripted_model.request()
             assert expected_notice not in following_tool_results(next_result)
-            (reopened,) = service.runtime.client_sessions.scopes.values()
-            after_session = (reopened.session.generation, reopened.session.session_id)
-            assert (after_session == before) == (reconnect in {"resume", "session"})
-            assert (after_session[0] != before[0]) == (reconnect == "restart")
+            if reconnect == "restart":
+                assert not service.runtime.client_sessions.scopes
+                async with transaction(service.runtime.storage) as db:
+                    assert (await db.get_one(ThreadSessionBindingRow, binding)).head == original_head
+            else:
+                (reopened,) = service.runtime.client_sessions.scopes.values()
+                assert (reopened.session.generation, reopened.session.session_id) == before
             finish.set()
             await asyncio.wait_for(running, 30)
             run = await runs_kit.get_run(service, first["run"]["id"])
             assert run["status"] == "completed", run["failure"]
-            assert (workspace / "proof.txt").read_text().splitlines() == ["reverse-ok", "again"]
+            expected_lines = ["reverse-ok"] if reconnect == "restart" else ["reverse-ok", "again"]
+            assert (workspace / "proof.txt").read_text().splitlines() == expected_lines
             assert not any((workspace / path).exists() for path in ("missed", "cached", "stale"))
             assert not service.runtime.client_sessions.scopes
 
@@ -1454,7 +1562,7 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
                     text_byte_limit=read_size,
                 )
                 assert (await logical.client.file_read_text(read)).text == text[:read_size]
-                with pytest.raises(EIPTransportError, match="exceeds the negotiated limit"):
+                with pytest.raises(EIPTransportError, match="exceeds its effective byte limit"):
                     await logical.client.file_write_text(
                         write.model_copy(update={"text": "y" * logical.max_request_bytes})
                     )
@@ -2020,7 +2128,7 @@ async def test_named_session_bindings_share_views_and_replace_atomically(service
         for old in (first[key], second[key]):
             with pytest.raises(EIPMethodError) as error:
                 await device.attach_session(old.session.descriptor, owner_epoch=100)
-            assert error.value.error.data.error_type.value == "not_initialized"
+            assert error.value.error.data.error_type.value == "session_not_found"
 
 
 async def test_session_head_io_is_independent_of_binding_history(service, daemons, scripted_model, runs_kit):
@@ -2119,9 +2227,11 @@ async def test_session_head_io_is_independent_of_binding_history(service, daemon
 async def test_session_replacement_recovers_from_durable_head(
     service, daemons, scripted_model, runs_kit, monkeypatch, failure
 ):
-    from a13n_envd_client import EIPDeviceConnection, EIPSession, HttpTransport
+    from a13n_envd_client import EIPDeviceConnection, HttpTransport
     from a13n_envd_client.eip.v1 import SessionConfiguration as NativeConfiguration
+    from a13n_envd_client.eip.v1.methods import SESSION_CLOSE
     from a13n_envd_client.errors import EIPMethodError
+    from a13n_envd_client.requester import SessionRequester
     from a13n_service.infra.db import transaction
     from a13n_service.runs.claim import claim
     from a13n_service.runs.environments.bindings import SessionHead
@@ -2177,18 +2287,18 @@ async def test_session_replacement_recovers_from_durable_head(
             required_methods=frozenset(),
             expected_boundary=None,
         )
-        original_close = EIPSession.close
+        original_request = SessionRequester.request
         attempted = []
 
-        async def uncertain_close(session):
-            attempted.append(session.session_id)
-            if failure == "close_after":
-                await original_close(session)
-            raise TimeoutError("Injected lost close response")
+        async def uncertain_close(requester, method, params, **kwargs):
+            if method is SESSION_CLOSE:
+                attempted.append(requester.session_id)
+                raise TimeoutError("Injected lost close response")
+            return await original_request(requester, method, params, **kwargs)
 
         with monkeypatch.context() as patch:
-            if failure != "open_rejected":
-                patch.setattr(EIPSession, "close", uncertain_close)
+            if failure == "close_before":
+                patch.setattr(SessionRequester, "request", uncertain_close)
             with pytest.raises(EIPMethodError if failure == "open_rejected" else TimeoutError):
                 async with borrower.borrow(device, **arguments):
                     pytest.fail("A failed replacement must not publish a successor")
@@ -2215,7 +2325,7 @@ async def test_session_replacement_recovers_from_durable_head(
         assert recovered.session.descriptor.session_id == successor.session_id
         with pytest.raises(EIPMethodError) as gone:
             await device.attach_session(first.session.descriptor, owner_epoch=100)
-        assert gone.value.error.data.error_type.value == "not_initialized"
+        assert gone.value.error.data.error_type.value == "session_not_found"
 
 
 @pytest.mark.parametrize("abort", [False, True])

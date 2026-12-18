@@ -403,12 +403,12 @@ mod tests {
     }
 
     #[test]
-    fn rust_error_rejects_removed_retention_fields_and_identity() {
+    fn rust_error_ignores_additive_fields_but_rejects_removed_discriminator() {
         let removed_identity = r#"{"code":-32022,"message":"gap","data":{"error_type":"retention_gap","retry_hint":"never","dispatch_stage":"completed"}}"#;
         assert!(decode::<EIPError>(removed_identity).is_err());
 
         let removed_bounds = r#"{"code":-32603,"message":"wrong","data":{"error_type":"internal_error","retry_hint":"never","dispatch_stage":"completed","available_start":0,"available_end":1}}"#;
-        assert!(decode::<EIPError>(removed_bounds).is_err());
+        assert!(decode::<EIPError>(removed_bounds).is_ok());
     }
 
     #[test]
@@ -427,10 +427,10 @@ mod tests {
                 content_complete: true,
                 produced_bytes: 2,
                 retained_bytes: 1,
-                preview: EncodedBytes {
+                preview: Some(EncodedBytes {
                     encoding: "base64".to_owned(),
                     data: "YQ".to_owned(),
-                },
+                }),
             })
             .is_err()
         );
@@ -465,7 +465,7 @@ mod tests {
         let incomplete_claim = r#"{"reference":"output-1","producer_complete":true,"content_complete":true,"produced_bytes":2,"retained_bytes":1,"preview":{"encoding":"base64","data":"YQ"}}"#;
         assert!(decode::<OutputInfo>(incomplete_claim).is_err());
         let removed_capture_field = r#"{"reference":"output-1","producer_complete":true,"content_complete":true,"produced_bytes":1,"retained_bytes":1,"captured_bytes":1,"preview":{"encoding":"base64","data":"YQ"}}"#;
-        assert!(decode::<OutputInfo>(removed_capture_field).is_err());
+        assert!(decode::<OutputInfo>(removed_capture_field).is_ok());
 
         let missing_position = r#"{"context":{"operation_id":"op"},"reference":"output-1"}"#;
         assert!(decode::<OutputReadParams>(missing_position).is_err());

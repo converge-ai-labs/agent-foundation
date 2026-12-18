@@ -22,6 +22,30 @@ class HttpTransferLifecycle(Protocol):
     def unregister_transfer(self, session_id: str, handle: str) -> None: ...
 
 
+MIN_RESPONSE_BYTES = 4096
+MIN_TRANSFER_FRAME_BYTES = 128 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class EffectiveLimits:
+    max_request_bytes: int
+    max_response_bytes: int
+    max_transfer_frame_bytes: int
+
+    def narrow(self, limits: EffectiveLimits) -> EffectiveLimits:
+        return EffectiveLimits(
+            min(self.max_request_bytes, limits.max_request_bytes),
+            min(self.max_response_bytes, limits.max_response_bytes),
+            min(self.max_transfer_frame_bytes, limits.max_transfer_frame_bytes),
+        )
+
+
+@runtime_checkable
+class TransferFrameLimit(Protocol):
+    @property
+    def max_transfer_frame_bytes(self) -> int: ...
+
+
 @runtime_checkable
 class ControlRequestLimit(Protocol):
     @property

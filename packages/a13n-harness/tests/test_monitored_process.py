@@ -1003,7 +1003,7 @@ async def test_stale_running_snapshot_cannot_replace_terminal_status(tmp_path: P
         assert entry.latest.status.phase in {"exited", "signaled", "timed_out", "cancelled", "failed"}
         terminal = entry.latest
 
-        controller._adopt_info(entry, running, baseline=running)
+        controller._adopt_info(entry, running)
         assert entry.latest is terminal
         await controller.close()
 

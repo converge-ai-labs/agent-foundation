@@ -35,6 +35,7 @@ from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.trees import encoded_path_prefix_bytes
 from a13n_harness.environment.trees import list_tree as list_tree_from_operations
 from a13n_harness.providers.environment.eip._common import (
+    RESPONSE_ENVELOPE_RESERVE_BYTES,
     convert_receipt,
     invoke,
     new_context,
@@ -100,7 +101,7 @@ class EIPFileOperator:
                     include_hidden=request.include_hidden,
                     metadata_byte_limit=request.max_bytes,
                     path_prefix_bytes=prefix_bytes,
-                    result_byte_limit=max(1, self._session.max_response_bytes - 4096),
+                    result_byte_limit=max(1, self._session.max_response_bytes - RESPONSE_ENVELOPE_RESERVE_BYTES),
                 )
             )
         )
@@ -223,7 +224,7 @@ class EIPFileOperator:
         params = eip.FileWriteTextParams(
             context=new_context(), path=self.to_eip_path(path), mode=eip.FileWriteMode(mode), text=text
         )
-        if mode in {"create", "replace"} and "file.open_writer" in self._session.descriptor.available_methods:
+        if "file.open_writer" in self._session.descriptor.available_methods:
             # Keep large edits off the control plane. Measure the serialized params for
             # small candidates so JSON escaping and UTF-8 both count against the limit.
             budget = min(_INLINE_TEXT_LIMIT, self._session.max_request_bytes) - _CONTROL_ENVELOPE_RESERVE

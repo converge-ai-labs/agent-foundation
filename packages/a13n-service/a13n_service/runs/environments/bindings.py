@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from a13n_harness.environment.session_recovery import EnvdSessionState
+from a13n_harness.environment.session_recovery import SessionRecoveryRecord
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,7 +29,7 @@ class SessionHead(BaseModel):
     version: int
     configuration: SessionConfiguration
     session_version: int | None = None
-    session: EnvdSessionState | None = None
+    session: SessionRecoveryRecord | None = None
     egress_sync: SyncState | None = Field(default=None, exclude_if=lambda value: value is None)
 
 

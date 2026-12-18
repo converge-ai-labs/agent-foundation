@@ -46,6 +46,8 @@ pub(crate) enum StopReason {
     Cancelled,
     Timeout,
     OutputLimit,
+    SessionClosed,
+    SessionExpired,
     Shutdown,
 }
 
@@ -497,6 +499,9 @@ async fn supervise_payload<R: AsyncBufRead + Unpin>(
                         queue_event(&events, SupervisorEvent::SignalResult { accepted })?;
                     }
                     Some(SupervisorRequest::Kill { reason }) => {
+                        if let Some(status) = child.try_wait()? {
+                            break status;
+                        }
                         stop_reason = Some(reason);
                         abort_stdin_delivery(&mut stdin_delivery).await;
                         close_payload_stdin(&mut payload_stdin).await;

@@ -136,7 +136,7 @@ class EIPEnvironmentSession:
         self._session = session
         self._provider_key = provider_key
         self._environment_id = environment_id
-        self._descriptor = _convert_descriptor(session.descriptor).model_copy(
+        self._descriptor = _convert_descriptor(session).model_copy(
             update={"working_directory": working_directory or session.descriptor.working_directory}
         )
         self._generation = self._descriptor.generation
@@ -243,7 +243,8 @@ class EIPEnvironmentSession:
             raise first_error
 
 
-def _convert_descriptor(descriptor: eip.SessionDescriptor) -> EnvironmentDescriptor:
+def _convert_descriptor(session: EIPSession) -> EnvironmentDescriptor:
+    descriptor = session.descriptor
     methods = set(descriptor.available_methods)
     actions = {action for method in methods for action in EIP_METHOD_ACTIONS.get(method, ())}
     if "process.inspect" in methods and "output.read" in methods:
@@ -265,6 +266,7 @@ def _convert_descriptor(descriptor: eip.SessionDescriptor) -> EnvironmentDescrip
     if any(method.startswith("output.") for method in methods):
         families.add("outputs")
     limits = descriptor.limits
+    framing = session.effective_limits
     return EnvironmentDescriptor(
         generation=f"{descriptor.generation}:{descriptor.session_id}",
         execution_boundary=descriptor.boundary.model_dump(mode="json"),
@@ -273,14 +275,14 @@ def _convert_descriptor(descriptor: eip.SessionDescriptor) -> EnvironmentDescrip
         operation_families=frozenset(families),
         permissions=EnvironmentPermissionSet(operations=frozenset(actions)),
         limits={
-            "max_request_bytes": limits.max_request_bytes,
-            "max_response_bytes": limits.max_response_bytes,
+            "max_request_bytes": framing.max_request_bytes,
+            "max_response_bytes": framing.max_response_bytes,
             "max_concurrent_operations": limits.max_concurrent_operations,
             "max_processes": limits.max_processes,
             "max_operation_duration_ms": limits.max_operation_duration_ms,
             "max_output_preview_bytes": limits.max_output_preview_bytes,
             "max_output_bytes_per_stream": limits.max_output_bytes_per_stream,
-            "max_transfer_frame_bytes": limits.max_transfer_frame_bytes,
+            "max_transfer_frame_bytes": framing.max_transfer_frame_bytes,
             "max_concurrent_file_transfers": limits.max_concurrent_file_transfers,
             "max_file_transfer_bytes": limits.max_file_transfer_bytes,
         },

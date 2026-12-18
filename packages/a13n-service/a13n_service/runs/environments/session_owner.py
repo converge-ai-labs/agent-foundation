@@ -11,7 +11,11 @@ from a13n_envd_client.eip.v1 import AllowlistDestinations, EgressMode, EgressPol
 from a13n_envd_client.errors import EIPMethodError
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
 from a13n_harness.environment.models import EnvironmentError
-from a13n_harness.environment.session_recovery import EnvdSessionRecovery, EnvdSessionState, SessionConfigurationSource
+from a13n_harness.environment.session_recovery import (
+    EnvdSessionRecovery,
+    SessionConfigurationSource,
+    SessionRecoveryRecord,
+)
 from a13n_logging import get_logger
 from anyio import CancelScope
 from sqlalchemy import select
@@ -95,7 +99,7 @@ class SessionOwner:
                 ):
                     raise LeaseLost()
                 binding = await session.get(ThreadSessionBindingRow, (self.thread_id, *self.key))
-                if binding is None or binding.head != self._head.model_dump(mode="json"):
+                if binding is None or binding.head is None or SessionHead.model_validate(binding.head) != self._head:
                     raise LeaseLost()
                 previous = self._head.session
                 current = replacement.session
@@ -116,18 +120,8 @@ class SessionOwner:
                 binding.head = replacement.model_dump(mode="json")
             self._head = replacement
 
-    async def _checkpoint(self, state: EnvdSessionState) -> None:
+    async def _checkpoint(self, state: SessionRecoveryRecord) -> None:
         assert self._head is not None
-        if state.descriptor.egress is not None:
-            state = state.model_copy(
-                update={
-                    "descriptor": state.descriptor.model_copy(
-                        update={
-                            "egress": state.descriptor.egress.model_copy(update={"secrets": ()}),
-                        }
-                    )
-                }
-            )
         sync = self._head.egress_sync
         if sync is not None and (
             state.status != "active"
