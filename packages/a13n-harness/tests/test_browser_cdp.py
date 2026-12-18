@@ -788,11 +788,12 @@ async def test_detach_preserves_scope_downloads_and_ignores_superseded_session_e
 
     new = await browser.attach(page.target)
     new.frame_sessions[child.identity] = "new-frame"
+    new.frame_parents[child.identity] = page.target
     browser._detached({"sessionId": page.session, "targetId": page.target}, None)
     browser._detached({"sessionId": child.session, "targetId": child.identity}, None)
     assert scope.page is new and new.frame_sessions[child.identity] == "new-frame"
     browser._detached({"sessionId": "new-frame"}, None)
-    assert scope.page is new and not new.frame_sessions
+    assert scope.page is new and not new.frame_sessions and child.identity not in new.frame_parents
     browser._detached({"sessionId": new.session}, None)
     assert not browser.pages and scope.selected_target == page.target
 
@@ -838,3 +839,26 @@ async def test_attach_enable_timeout_scopes_to_page_enable_and_surfaces_detach_f
     with pytest.raises(BrowserError):
         await browser.attach("broken", enable_timeout=0.01)
     assert "broken" not in browser.pages
+    assert browser.orphaned_sessions == {"broken": {"leaked-session"}}
+
+    browser.client.send_raw.reset_mock()
+    browser.client.send_raw.side_effect = None
+    browser.client.send_raw.return_value = {}
+    await browser.detach_all_pages()
+    browser.client.send_raw.assert_awaited_once_with("Target.detachFromTarget", {"sessionId": "leaked-session"}, None)
+    assert not browser.orphaned_sessions
+
+
+async def test_selected_page_reattach_timeout_reports_dialog_guidance(browser, monkeypatch):
+    page = Page("one", "session-1")
+    browser.pages[page.target] = page
+    scope = CdpBrowserBackend(browser, page)
+    browser.pages.clear()
+
+    async def timeout_attach(target, url="about:blank", *, enable_timeout=None):
+        assert enable_timeout is not None and enable_timeout > 0
+        raise TimeoutError
+
+    monkeypatch.setattr(browser, "attach", timeout_attach)
+    with pytest.raises(BrowserError, match="modal JavaScript dialog"):
+        await scope._selected_page()

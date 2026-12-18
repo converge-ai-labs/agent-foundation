@@ -1662,3 +1662,56 @@ async def test_handback_preserves_dialog_blocked_selection_when_sibling_is_visib
     }
     await browsers.control("thread-a", identity, human=False)
     assert browsers.bindings["thread-a"].selected_target == "sibling-a"
+
+
+async def test_handback_restore_settles_sibling_tasks_before_failing(browsers):
+    identity = browsers.state("thread-a").session_id
+    await browsers.control("thread-a", identity, human=True)
+    runtime = browsers.runtime
+    send = runtime.send.side_effect
+    sibling_started = asyncio.Event()
+    sibling_done = False
+
+    async def fail_a_slow_b(method, params=None, **kwargs):
+        nonlocal sibling_done
+        if method == "Page.enable" and kwargs["page"].target == "thread-b":
+            sibling_started.set()
+            await asyncio.sleep(0.03)
+            result = await send(method, params, **kwargs)
+            sibling_done = True
+            return result
+        if method == "Page.enable" and kwargs["page"].target == "thread-a":
+            await sibling_started.wait()
+            raise BrowserError("attach failed on a")
+        return await send(method, params, **kwargs)
+
+    runtime.send.side_effect = fail_a_slow_b
+    with pytest.raises(BrowserError, match="attach failed on a"):
+        await browsers.control("thread-a", identity, human=False)
+    assert sibling_done
+    assert browsers.runtime_failed
+
+
+async def test_wayland_takeover_succeeds_when_dialog_blocks_window_title_lookup(browsers, monkeypatch):
+    from a13n_harness_ui import browser as module
+
+    desktop = browsers.desktop = VncDesktop(
+        VncExecutable(kind="wayvnc", path="/usr/bin/wayvnc", source="custom", display_server="/usr/bin/sway")
+    )
+    desktop.wayland_output = "HEADLESS-1"
+    desktop.settle_input = AsyncMock()
+    desktop.close = AsyncMock()
+    desktop.resize = AsyncMock()
+    desktop.measure = AsyncMock(side_effect=lambda: desktop.size)
+    browsers.focus = HostBrowsers.focus.__get__(browsers, HostBrowsers)
+    browsers.native_windows = {}
+    monkeypatch.setattr(module, "sway_windows", AsyncMock(return_value={101: "A", 202: "B"}))
+    monkeypatch.setattr(module, "sway_command", AsyncMock())
+
+    browsers.bindings["thread-a"].page.dialog = {"type": "alert", "message": "Blocking"}
+    identity = browsers.state("thread-a").session_id
+    result = await browsers.control("thread-a", identity, human=True)
+    assert result.state.control == "human"
+    assert not browsers.runtime.pages
+    browsers.runtime.activate.assert_awaited_once()
+    browsers.clear_lease()

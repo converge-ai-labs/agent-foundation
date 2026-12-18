@@ -808,7 +808,10 @@ class HostBrowsers:
                 windows = await sway_windows(self.desktop.env)
                 candidates = set(windows) - set(self.native_windows.values())
                 if len(candidates) > 1:
-                    title = await self.runtime.evaluate(page, "document.title")
+                    if page.dialog is not None:
+                        raise TimeoutError("The selected window is blocked by a dialog.")
+                    async with asyncio.timeout(1):
+                        title = await self.runtime.evaluate(page, "document.title")
                     candidates = {
                         key for key in candidates if windows[key] == title or windows[key].startswith(title + " - ")
                     }
@@ -1355,6 +1358,9 @@ class HostBrowsers:
         try:
             async with self.runtime.presentation_page(target) as page:
                 await self.focus(page)
+        except TimeoutError:
+            if not (self.desktop and self.desktop.wayland):
+                raise
         except BrowserError:
             if target in await self.local_targets():
                 raise
@@ -1367,7 +1373,11 @@ class HostBrowsers:
     async def prepare_local_takeover(self, thread: str, item: Binding) -> None:
         async def prepare() -> None:
             if page := item.page:
-                await self.focus(page)
+                try:
+                    await self.focus(page)
+                except TimeoutError:
+                    if not (self.desktop and self.desktop.wayland):
+                        raise
                 if not page.dialog:
                     await self.release_keys(thread)
             elif (target := item.selected_target) is not None:
@@ -1513,9 +1523,23 @@ class HostBrowsers:
             if page is None:
                 closed.add(target)
 
-        await asyncio.gather(
-            *(restore(target) for _, item in restoring if item.scope is not None for target in item.scope.targets)
-        )
+        tasks = [
+            asyncio.create_task(restore(target))
+            for _, item in restoring
+            if item.scope is not None
+            for target in item.scope.targets
+        ]
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        except asyncio.CancelledError:
+            for task in tasks:
+                task.cancel()
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
         for thread, item in restoring:
             assert item.scope is not None
             if closed:

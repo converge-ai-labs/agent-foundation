@@ -167,7 +167,13 @@ class CdpBrowserBackend:
         if self._selected is None:
             raise BrowserError("No tabs remain. Open a tab with browser_tabs.")
         if self._selected not in self.browser.pages:
-            page = await self.browser.attach(self._selected)
+            try:
+                page = await self.browser.attach(self._selected, enable_timeout=2)
+            except TimeoutError as error:
+                raise BrowserError(
+                    "The selected tab did not respond while reattaching. "
+                    "A modal JavaScript dialog may be open; use human takeover to dismiss it."
+                ) from error
             page.requires_observation = True
         return self.page
 

@@ -194,6 +194,7 @@ class Chromium:
         self.owners: dict[str, CdpBrowserBackend] = {}
         self.scopes: set[CdpBrowserBackend] = set()
         self.pages: dict[str, Page] = {}
+        self.orphaned_sessions: dict[str, set[str]] = {}
         self.attach_locks: dict[str, asyncio.Lock] = {}
         self.download_directory: str | None = None
         self.download_records: dict[str, dict] = {}
@@ -271,6 +272,7 @@ class Chromium:
             scope._removed(target)
         if removed := self.pages.get(target):
             self._forget_page(removed)
+        self.orphaned_sessions.pop(target, None)
         self.attach_locks.pop(target, None)
         for page in self.pages.values():
             if target in page.frame_sessions:
@@ -294,6 +296,11 @@ class Chromium:
 
     def _detached(self, event: dict, _: str | None) -> None:
         session = event["sessionId"]
+        for target, sessions in tuple(self.orphaned_sessions.items()):
+            if session in sessions:
+                sessions.discard(session)
+                if not sessions:
+                    self.orphaned_sessions.pop(target, None)
         if not (page := self._page(session)):
             return
         if page.session == session:
@@ -308,6 +315,7 @@ class Chromium:
                 affected = page.descendants(frame)
                 for identity in affected:
                     page.frames.pop(identity, None)
+                    page.frame_parents.pop(identity, None)
                 page.invalidate(affected)
                 if page.dialog and page.dialog.get("session") == session:
                     page.dialog = None
@@ -500,7 +508,11 @@ class Chromium:
                 return page
             except BaseException:
                 self._forget_page(page)
-                await self._detach_session(page.session)
+                try:
+                    await self._detach_session(page.session)
+                except BaseException:
+                    self.orphaned_sessions.setdefault(target, set()).add(page.session)
+                    raise
                 raise
 
     @asynccontextmanager
@@ -515,7 +527,11 @@ class Chromium:
             try:
                 yield page
             finally:
-                await self._detach_session(page.session)
+                try:
+                    await self._detach_session(page.session)
+                except BaseException:
+                    self.orphaned_sessions.setdefault(target, set()).add(page.session)
+                    raise
 
     async def _detach_session(self, session: str) -> None:
         try:
@@ -532,21 +548,26 @@ class Chromium:
 
     async def detach_page(self, target: str) -> None:
         """Drop this connection's sessions while keeping the target and its ownership."""
-        if target not in self.pages:
+        if target not in self.pages and target not in self.orphaned_sessions:
             return
         async with self.attach_locks.setdefault(target, asyncio.Lock()):
-            if not (page := self.pages.get(target)):
-                return
-            async with page.lock:
-                for session in tuple(page.frame_sessions.values()):
-                    await self._detach_session(session)
-                    self._detached({"sessionId": session}, None)
-                await self._detach_session(page.session)
-                self._forget_page(page)
+            if page := self.pages.get(target):
+                async with page.lock:
+                    for session in tuple(page.frame_sessions.values()):
+                        await self._detach_session(session)
+                        self._detached({"sessionId": session}, None)
+                    await self._detach_session(page.session)
+                    self._forget_page(page)
+            for session in tuple(self.orphaned_sessions.get(target, ())):
+                await self._detach_session(session)
+                if sessions := self.orphaned_sessions.get(target):
+                    sessions.discard(session)
+                    if not sessions:
+                        self.orphaned_sessions.pop(target, None)
 
     async def detach_all_pages(self) -> None:
         """Detach after the Host has drained page calls and stopped new admission."""
-        for target in tuple(self.pages):
+        for target in tuple(self.pages.keys() | self.orphaned_sessions.keys()):
             await self.detach_page(target)
 
     async def create(self, *, new_window: bool = False) -> Page:
@@ -1383,5 +1404,6 @@ class Chromium:
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.tasks.clear()
         self.pages.clear()
+        self.orphaned_sessions.clear()
         self.attach_locks.clear()
         await self.client.stop()
