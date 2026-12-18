@@ -833,6 +833,22 @@ impl TransferRegistry {
         })
     }
 
+    /// A handle whose open response never fit the envelope has no consumer.
+    /// Drop its source or staging candidate and its permits without sending RESET.
+    pub(crate) fn discard_unpublished(&self, handle: &str) {
+        let record = {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            state.detached_handles.remove(handle);
+            state.terminal_access.remove(handle);
+            state.records.remove(handle)
+        };
+        drop(record);
+    }
+
     pub(crate) async fn handle_frame(&self, frame: DataFrame) -> Result<(), TransferError> {
         if frame.session_id != self.inner.session_id {
             return Err(TransferError::Protocol);

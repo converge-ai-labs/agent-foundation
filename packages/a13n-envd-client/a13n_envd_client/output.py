@@ -136,13 +136,18 @@ async def read_output_page(
             raise ValueError("requested output offset or reference did not match the observed stream")
         if observed.producer_complete and start_offset == observed.retained_bytes:
             return EIPOutputPage(start_offset, start_offset, b"", observed, True)
-    timeout_ms = wait_ms if max_wait_ms is None else min(wait_ms, max_wait_ms)
+    effective_wait_ms = wait_ms if max_wait_ms is None else min(wait_ms, max_wait_ms)
+    # The poll window excludes admission, I/O, and worker relay. The daemon
+    # clamps the operation deadline to its negotiated ceiling independently.
+    timeout_ms = min(effective_wait_ms + 1_000, 2**64 - 1) if effective_wait_ms else None
     result = await client.output_read(
         OutputReadParams(
-            context=EIPCallContext(operation_id=_operation_id(), timeout_ms=timeout_ms or None),
+            context=EIPCallContext(
+                operation_id=_operation_id(), timeout_ms=timeout_ms if timeout_ms != effective_wait_ms else None
+            ),
             reference=reference,
             start_offset=start_offset,
-            wait_ms=wait_ms,
+            wait_ms=effective_wait_ms,
             max_bytes=max_bytes,
         )
     )

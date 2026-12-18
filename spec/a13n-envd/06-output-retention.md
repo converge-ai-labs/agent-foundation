@@ -99,7 +99,7 @@ A spool write failure after payload start follows the same safe drain and cleanu
 - If the producer completes while waiting, the response can be empty with `producer_complete=true`.
 - If `start_offset > retained_bytes`, the request is invalid; envd never skips forward or fabricates zero-filled data.
 
-`wait_ms` is a non-negative long-poll bound narrowed by the call's relative timeout and daemon ceiling. Reads are non-draining within the owning Session. Explicit access updates terminal history's last-use time under [Resource Lifetime](09-resource-lifetime-and-reclamation.md). An admitted read prevents deletion during that bounded observation.
+`wait_ms` is a non-negative long-poll bound narrowed by the call's relative timeout and daemon ceiling. The daemon leaves time to return an empty page after a silent poll. The operation deadline still bounds admission, locks, and I/O. Reads are non-draining within the owning Session. Explicit access updates terminal history's last-use time under [Resource Lifetime](09-resource-lifetime-and-reclamation.md). An admitted read prevents deletion during that bounded observation.
 
 ## Lifetime and Release
 

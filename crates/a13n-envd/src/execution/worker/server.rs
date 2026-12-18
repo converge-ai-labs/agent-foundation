@@ -127,7 +127,7 @@ where
                                     let request = super::ENVIRONMENT.scope(environment, async {
                                         let request = daemon.handle_payload_for_carrier(&carrier, &payload);
                                         if let Some(deadline) = deadline {
-                                            crate::daemon::REQUEST_DEADLINE.scope(deadline, request).await
+                                            crate::daemon::RELAY_DEADLINE.scope(deadline, request).await
                                         } else {
                                             request.await
                                         }

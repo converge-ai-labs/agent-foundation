@@ -50,6 +50,7 @@ from a13n_envd_client.eip.v1 import (
     OperationCancelParams,
     OperationCancelStatus,
     OutputReadParams,
+    OutputReadResult,
     OutputReleaseParams,
     PortAddress,
     PortInspectParams,
@@ -942,6 +943,89 @@ def test_configured_daemon_command_process_and_output_plane(tmp_path: Path) -> N
         )
         await session.close()
         await device.close()
+        await wait_for_exit(process)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("worker", [False, True], ids=["local", "worker"])
+def test_output_iterator_survives_silent_native_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: bool
+) -> None:
+    if worker and sys.platform != "linux":
+        pytest.skip("the native worker test uses a Linux execution identity")
+    binary = a13n_envd_binary()
+    python = Path(sys.executable).resolve()
+    config: dict[str, object] = {
+        "default_working_directory": str(tmp_path),
+        "trusted_executable_roots": [str(python.parent)],
+    }
+    if worker:
+        config["execution"] = {"allow_sudo": False}
+    config_path = tmp_path / "a13n-envd.json"
+    config_path.write_text(json.dumps(config))
+
+    async def scenario() -> None:
+        process = await start_daemon(binary, config_path=config_path)
+        async with await EIPDeviceConnection.initialize(
+            StdioTransport.from_process(process), expected_device_id="env-e2e", request_timeout=5
+        ) as device:
+            session = await device.open_session(required_methods=("process.start", "output.read"))
+            assert session.descriptor.boundary.privilege_gain_blocked == worker
+            started = await session.client.process_start(
+                ProcessStartParams(
+                    context=EIPCallContext(operation_id="silent-process"),
+                    request=CommandRequest(
+                        command=ArgvCommand(
+                            kind="argv",
+                            executable_spec=ExecutableName(kind="name", name=python.name),
+                            arguments=("-c", "import sys; sys.stdin.buffer.read(1); sys.stdout.buffer.write(b'done')"),
+                        ),
+                        keep_stdin_open=True,
+                    ),
+                )
+            )
+            reference = started.process.output.stdout.reference
+            for wait_ms in (200, 400):
+                page = await session.client.output_read(
+                    OutputReadParams(
+                        context=EIPCallContext(operation_id=f"silent-rpc-{wait_ms}", timeout_ms=200),
+                        reference=reference,
+                        start_offset=0,
+                        wait_ms=wait_ms,
+                        max_bytes=20,
+                    )
+                )
+                assert page.data.data == "" and page.next_offset == 0 and not page.output.producer_complete
+
+            silent_page = asyncio.Event()
+            output_read = session.client.output_read
+
+            async def observe_page(params: OutputReadParams) -> OutputReadResult:
+                page = await output_read(params)
+                if not page.data.data and not page.output.producer_complete:
+                    silent_page.set()
+                return page
+
+            monkeypatch.setattr(session.client, "output_read", observe_page)
+
+            async def collect() -> bytes:
+                return b"".join([chunk async for chunk in session.open_output(reference)])
+
+            # The command stays silent until the real iterator has received an
+            # empty poll. The stdin byte then lets the same iterator reach EOF.
+            async with asyncio.timeout(8), asyncio.TaskGroup() as group:
+                output = group.create_task(collect())
+                await silent_page.wait()
+                await session.client.process_write_stdin(
+                    ProcessWriteStdinParams(
+                        context=EIPCallContext(operation_id="signal-silent-process"),
+                        handle=started.process.handle,
+                        data=EncodedBytes(encoding="base64", data="eA"),
+                        close_after_write=True,
+                    )
+                )
+            assert output.result() == b"done"
         await wait_for_exit(process)
 
     asyncio.run(scenario())

@@ -280,6 +280,7 @@ def test_real_text_byte_budget_and_continuation(tmp_path: Path, carrier: str):
                 params = params.model_copy(update={"text_byte_limit": 8})
                 pages = []
                 while True:
+                    params = params.model_copy(update={"context": EIPCallContext(operation_id=f"op-page-{len(pages)}")})
                     page = await session.client.file_read_text(params)
                     assert len(page.text.encode()) <= 8 and page.lines_read > 0
                     pages.append(page.text)
@@ -287,7 +288,13 @@ def test_real_text_byte_budget_and_continuation(tmp_path: Path, carrier: str):
                         break
                     params = params.model_copy(update={"line_offset": page.line_offset + page.lines_read})
                 assert "".join(pages) == path.read_bytes().decode()
-                params = params.model_copy(update={"line_offset": 0, "text_byte_limit": 1})
+                params = params.model_copy(
+                    update={
+                        "line_offset": 0,
+                        "text_byte_limit": 1,
+                        "context": EIPCallContext(operation_id="op-byte-limit-exceeded"),
+                    }
+                )
                 with pytest.raises(EIPMethodError) as caught:
                     await session.client.file_read_text(params)
                 assert caught.value.error.data.error_type == ErrorType.OUTPUT_LIMIT_EXCEEDED

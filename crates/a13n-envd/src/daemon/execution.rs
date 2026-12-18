@@ -340,6 +340,7 @@ impl Session {
             protocol_error(ErrorType::InternalError, "request serialization failed")
         })?;
         Self::check_deadline(deadline)?;
+        // Relay the hard deadline; the worker shortens only the silent poll.
         let relayed = remote
             .client
             .request_with_budget(payload, environment, Some(deadline));

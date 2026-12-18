@@ -8,6 +8,7 @@ import argparse
 import os
 import shlex
 import tempfile
+import time
 from pathlib import Path
 
 from egress_linux import Device
@@ -240,7 +241,18 @@ os.execv({binary!r},[{binary!r},*sys.argv[1:]])
             try:
                 policy = {"mode": "filesystem", "grants": [{"path": str(device.workspace), "access": "read_write"}]}
                 device.call("session.open", request(device, policy), error="unsupported")
-                assert f"Landlock {stage} failed" in Path(device.log.name).read_text()
+                # The broker can reply before the worker flushes its diagnostic.
+                expected = f"Landlock {stage} failed"
+                log_path = Path(device.log.name)
+                deadline = time.monotonic() + 5
+                while True:
+                    log = log_path.read_text()
+                    if expected in log:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise AssertionError(f"Missing {expected!r} in worker stderr. Log tail:\n{log[-4096:]}")
+                    time.sleep(min(0.01, remaining))
                 device.open()
                 assert device.success("printf native-still-works") == "native-still-works"
                 device.close()

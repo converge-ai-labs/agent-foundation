@@ -43,7 +43,8 @@ use crate::{
 
 tokio::task_local! {
     static RESPONSE_BUDGET: u64;
-    pub(crate) static REQUEST_DEADLINE: Instant;
+    pub(crate) static RELAY_DEADLINE: Instant;
+    static REQUEST_DEADLINE: Instant;
     static TRANSFER_ROUTE_GENERATION: u64;
     static PROCESS_WAIT_PIN: RefCell<Option<crate::process::ProcessWaitPin>>;
     static DEFERRED_HISTORY: RefCell<Option<OwnedRwLockReadGuard<()>>>;
@@ -589,7 +590,7 @@ impl Daemon {
             .map_err(map_ledger_error)?;
         // A worker also receives the budget left at the broker. The public
         // context is unchanged so replay uses the original operation identity.
-        if let Ok(inherited) = REQUEST_DEADLINE.try_with(|deadline| *deadline) {
+        if let Ok(inherited) = RELAY_DEADLINE.try_with(|deadline| *deadline) {
             deadline = deadline.min(inherited);
         }
         Session::check_deadline(deadline)?;
@@ -1268,6 +1269,20 @@ impl Daemon {
                 && session.close(Duration::from_secs(10)).await
             {
                 self.sessions().remove(id);
+            } else if creates_transfer(&request.method)
+                && let Some(handle) = value
+                    .pointer(if request.method == "file.open_writer" {
+                        "/result/writer"
+                    } else {
+                        "/result/reader"
+                    })
+                    .and_then(serde_json::Value::as_str)
+                && let Some(id) = request.eip_session.as_deref()
+                && let Ok(session) = self.lookup(id)
+            {
+                // Isolated workers run the same response budget check before
+                // relaying to the broker, where the transfer is not registered.
+                session.transfers.discard_unpublished(handle);
             }
         }
         let mut error = if let Some(error) = original.take() {
@@ -4331,11 +4346,18 @@ impl EipSessionHandler for Session {
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
+        // The worker also needs time to relay an empty page back to the broker.
+        let response_headroom = if RELAY_DEADLINE.try_with(|_| ()).is_ok() {
+            50
+        } else {
+            25
+        };
         let result = self
             .retention
             .read(
                 &params,
                 operation.deadline(),
+                Duration::from_millis(response_headroom),
                 RESPONSE_BUDGET.try_with(|limit| *limit).ok(),
             )
             .await
@@ -6460,14 +6482,21 @@ mod tests {
             );
         }
         drop(gate);
-        let empty = fixture
-            .call(
-                "output.read",
-                json!({"context":{"operation_id":"short-output-wait","timeout_ms":1000},
-            "reference":reference,"start_offset":0,"wait_ms":1,"max_bytes":20}),
-            )
-            .await;
-        assert!(empty.get("result").is_some(), "{empty}");
+        for wait_ms in [1, 120, 240] {
+            let empty = fixture
+                .call(
+                    "output.read",
+                    json!({"context":{"operation_id":format!("empty-poll-{wait_ms}"),"timeout_ms":120},
+                    "reference":reference,"start_offset":0,"wait_ms":wait_ms,"max_bytes":20}),
+                )
+                .await;
+            assert_eq!(empty["result"]["data"]["data"], "", "{empty}");
+            assert_eq!(empty["result"]["next_offset"], 0, "{empty}");
+            assert_eq!(
+                empty["result"]["output"]["producer_complete"], false,
+                "{empty}"
+            );
+        }
         stdout.append(b"data").await;
         let (locked, held) = tokio::sync::oneshot::channel();
         let (release, unlock) = tokio::sync::oneshot::channel();
@@ -7455,7 +7484,8 @@ mod tests {
                         max_bytes: 65536,
                     },
                     super::Instant::now() + Duration::from_secs(1),
-                    None
+                    Duration::from_millis(25),
+                    None,
                 )
                 .await
                 .is_ok()
@@ -7967,6 +7997,51 @@ mod tests {
 
         assert_eq!(response["error"]["code"], -32601);
         assert_eq!(response["error"]["data"]["error_type"], "method_not_found");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn oversized_reader_open_response_releases_transfer_capacity() {
+        let tree = TempTree::new();
+        let native = tree.child("native");
+        let mut nested = native.clone();
+        fs::create_dir(&native).unwrap();
+        for _ in 0..16 {
+            nested.push("d".repeat(230));
+            fs::create_dir(&nested).unwrap();
+        }
+        let long = nested.join("f".repeat(160));
+        let short = native.join("short.txt");
+        fs::write(&long, "long").unwrap();
+        fs::write(&short, "short").unwrap();
+        let mut config = Config::for_test("env-test");
+        config.default_working_directory = crate::device_path::from_native(&native).unwrap();
+        config.limits.max_concurrent_file_transfers = 1;
+        let daemon = Fixture::new(&config, 12);
+        initialize(&daemon).await;
+
+        let params = |id: &str, path: &std::path::Path| {
+            json!({"context": {"operation_id": id},
+                "path": {"path": crate::device_path::from_native(path).unwrap()}})
+        };
+        let mut request: Value = serde_json::from_str(&request(
+            json!("\u{0001}".repeat(120)),
+            "file.open_reader",
+            params("oversize", &long),
+        ))
+        .unwrap();
+        request["eip_max_response_bytes"] = json!(4096);
+        let failed: Value =
+            serde_json::from_slice(&daemon.handle_payload(&request.to_string()).await).unwrap();
+        assert_eq!(
+            failed["error"]["message"], "method response exceeds requested byte budget",
+            "{failed}"
+        );
+
+        let opened = daemon
+            .call("file.open_reader", params("next-open", &short))
+            .await;
+        assert!(opened["result"]["reader"].is_string(), "{opened}");
     }
 
     #[tokio::test]

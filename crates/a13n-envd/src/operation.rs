@@ -15,9 +15,9 @@ use crate::eip::{
     ReceiptOutcome, ReceiptStage,
 };
 
-// Ordinary operation evidence cannot consume this slot. Reconciliation operations
-// may use both unused ordinary capacity and this reserve.
-const RECONCILIATION_RECORD_RESERVE: usize = 1;
+// Keep one slot for the next reconciliation while the preceding response is
+// still handing off. Ordinary operation evidence cannot consume the reserve.
+const RECONCILIATION_RECORD_RESERVE: usize = 2;
 
 tokio::task_local! {
     static CARRIER_ATTEMPT: u64;
@@ -1832,7 +1832,7 @@ mod tests {
     }
 
     #[test]
-    fn reconciliation_requests_share_unused_ordinary_capacity_and_one_reserve() {
+    fn reconciliation_requests_share_unused_ordinary_capacity_and_the_reserve() {
         let ledger = OperationLedger::new(
             "env".to_owned(),
             7,
@@ -1843,7 +1843,7 @@ mod tests {
             std::sync::Arc::new(tokio::sync::Semaphore::new(4096)),
         );
         let mut leases = Vec::new();
-        for index in 0..4 {
+        for index in 0..5 {
             let operation_id = format!("inspect-{index}");
             let params = serde_json::json!({
                 "context": {"operation_id": operation_id},
@@ -1874,82 +1874,8 @@ mod tests {
             ledger.begin("process.inspect", &overflow_context, &overflow_params),
             Err(LedgerError::Capacity)
         ));
-        assert_eq!(ledger.record_stats().1, 4);
+        assert_eq!(ledger.record_stats().1, 5);
         drop(leases);
-    }
-
-    #[test]
-    fn next_reconciliation_request_overlaps_response_handoff_without_capacity_failure() {
-        let ledger = OperationLedger::new(
-            "env".to_owned(),
-            7,
-            "session-test".to_owned(),
-            1,
-            std::time::Duration::from_secs(60),
-            std::time::Duration::from_secs(60),
-            std::sync::Arc::new(tokio::sync::Semaphore::new(4096)),
-        );
-        let first_params = serde_json::json!({
-            "context": {"operation_id": "first-page"},
-            "reference": "output-1",
-            "start_offset": 0
-        });
-        let first_context = EIPCallContext {
-            operation_id: "first-page".to_owned(),
-            timeout_ms: None,
-        };
-        let BeginOutcome::New(first) = ledger
-            .begin("output.read", &first_context, &first_params)
-            .expect("first reconciliation operation begins")
-        else {
-            panic!("new operation expected")
-        };
-        first
-            .finish(&serde_json::json!({"next_offset": 1}), None)
-            .expect("first reconciliation operation completes handler work");
-        let first_handoff = ledger
-            .active_response_handoff("output.read", &first_params)
-            .expect("first response has a handoff");
-
-        let second_params = serde_json::json!({
-            "context": {"operation_id": "second-page"},
-            "reference": "output-1",
-            "start_offset": 1
-        });
-        let second_context = EIPCallContext {
-            operation_id: "second-page".to_owned(),
-            timeout_ms: None,
-        };
-        let BeginOutcome::New(second) = ledger
-            .begin("output.read", &second_context, &second_params)
-            .expect("next sequential reconciliation request uses the handoff overlap")
-        else {
-            panic!("new operation expected")
-        };
-
-        let third_params = serde_json::json!({
-            "context": {"operation_id": "third-page"},
-            "reference": "output-1",
-            "start_offset": 2
-        });
-        let third_context = EIPCallContext {
-            operation_id: "third-page".to_owned(),
-            timeout_ms: None,
-        };
-        assert!(matches!(
-            ledger.begin("output.read", &third_context, &third_params),
-            Err(LedgerError::Capacity)
-        ));
-
-        first_handoff.complete();
-        second
-            .finish(&serde_json::json!({"next_offset": 2}), None)
-            .expect("second reconciliation operation completes handler work");
-        ledger
-            .active_response_handoff("output.read", &second_params)
-            .expect("second response has a handoff")
-            .complete();
-        assert_eq!(ledger.record_stats().1, 0);
     }
 
     #[test]
@@ -2045,26 +1971,48 @@ mod tests {
             Err(LedgerError::Capacity)
         ));
 
-        let reconcile_params = serde_json::json!({
-            "context": {"operation_id": "inspect"},
-            "handle": "process-1"
+        let resolve_params = serde_json::json!({
+            "context": {"operation_id": "resolve"},
+            "start_operation_id": "start"
         });
-        let reconcile_context = EIPCallContext {
-            operation_id: "inspect".to_owned(),
+        let resolve_context = EIPCallContext {
+            operation_id: "resolve".to_owned(),
             timeout_ms: None,
         };
-        let BeginOutcome::New(inspect) = ledger
-            .begin("process.inspect", &reconcile_context, &reconcile_params)
+        let BeginOutcome::New(resolve) = ledger
+            .begin("process.resolve_start", &resolve_context, &resolve_params)
             .expect("reconciliation reserve remains available")
         else {
             panic!("new reconciliation operation expected")
         };
+        resolve
+            .finish(&serde_json::json!({"status": "started"}), None)
+            .expect("reconciliation handler completes");
+        let resolve_handoff = ledger
+            .active_response_handoff("process.resolve_start", &resolve_params)
+            .expect("reconciliation response has a handoff");
+
+        let inspect_params = serde_json::json!({
+            "context": {"operation_id": "inspect"},
+            "handle": "process-1"
+        });
+        let inspect_context = EIPCallContext {
+            operation_id: "inspect".to_owned(),
+            timeout_ms: None,
+        };
+        let BeginOutcome::New(inspect) = ledger
+            .begin("process.inspect", &inspect_context, &inspect_params)
+            .expect("next reconciliation can enter before the previous response handoff completes")
+        else {
+            panic!("new reconciliation operation expected")
+        };
+        resolve_handoff.complete();
         inspect
             .finish(&serde_json::json!({"process": {}}), None)
-            .expect("reconciliation handler completes");
+            .expect("inspection completes");
         ledger
-            .active_response_handoff("process.inspect", &reconcile_params)
-            .expect("reconciliation response has a handoff")
+            .active_response_handoff("process.inspect", &inspect_params)
+            .expect("inspection response has a handoff")
             .complete();
 
         ledger.release_selector("process", "process-1");
