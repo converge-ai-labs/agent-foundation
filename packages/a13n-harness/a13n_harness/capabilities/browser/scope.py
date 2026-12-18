@@ -78,6 +78,11 @@ class CdpBrowserBackend:
         return frozenset(self._targets)
 
     @property
+    def selected_target(self) -> str | None:
+        """The logical selection, which may not have an attached page session."""
+        return self._selected
+
+    @property
     def page(self) -> Page:
         """The selected attached page, for trusted Host presentation operations."""
         page = self.browser.pages.get(self._selected or "")
@@ -92,6 +97,20 @@ class CdpBrowserBackend:
         self.browser.owners[target] = self
         self._targets[target] = None
         self._download_targets.add(target)
+
+    def claim_host_target(self, target: str, *, select: bool = False) -> None:
+        """Reconcile an exact live target validated by the Host, even while paused."""
+        self._claim(target)
+        if select and self._selected != target:
+            self._selected = target
+            self.invalidate()
+
+    def reconcile_targets(self, live: set[str]) -> None:
+        """Prune closed targets from the Host's live browser inventory."""
+        for target in self._targets.keys() - live:
+            self._removed(target)
+        if self._selected is not None and self._selected not in live:
+            self._removed(self._selected)
 
     def _removed(self, target: str) -> None:
         self._targets.pop(target, None)
@@ -191,11 +210,7 @@ class CdpBrowserBackend:
             if not added:
                 break
         live = {info["targetId"] for info in pending}
-        for target in tuple(self._targets):
-            if target not in live:
-                self._removed(target)
-        if self._selected is not None and self._selected not in live:
-            self._removed(self._selected)
+        self.reconcile_targets(live)
         return [info for info in pending if self.tab_access == "global" or info["targetId"] in self._targets]
 
     async def pause(self) -> None:

@@ -11,6 +11,7 @@ import stat
 import struct
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from queue import SimpleQueue
 from threading import Thread
 from unittest.mock import AsyncMock
 
@@ -31,7 +32,12 @@ pytestmark = [
 
 
 @pytest.fixture
-async def site():
+def native_events():
+    return SimpleQueue()
+
+
+@pytest.fixture
+async def site(native_events):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             body = b"""<!doctype html><title>Native VNC fixture</title>
@@ -44,7 +50,12 @@ async def site():
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *args):
+        def do_POST(self):
+            native_events.put(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, format, *args):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -137,7 +148,9 @@ async def wait_input_paint(reader, writer, point):
                     return
 
 
-async def test_native_viewing_control_lifecycle_and_profile(tmp_path, site, browser_configuration, request):
+async def test_native_viewing_control_lifecycle_and_profile(
+    tmp_path, site, native_events, browser_configuration, request
+):
     browsers = HostBrowsers(
         root=tmp_path / "browser",
         available=True,
@@ -174,13 +187,15 @@ async def test_native_viewing_control_lifecycle_and_profile(tmp_path, site, brow
         await browsers.disconnect(
             next(connection for connection in browsers.connections if connection.writer is readonly)
         )
-        control = await browsers.control("thread-a", state.session_id, human=True)
-        old_password = browsers.desktop.password
-        input_reader, writable, _ = await rfb(browsers, "thread-a", state.session_id, control.control_token)
         point = await runtime.evaluate(
             page,
             """(()=>{const r=document.querySelector('input').getBoundingClientRect();
-            window.nativePointer=false;addEventListener('pointerdown',()=>window.nativePointer=true,{once:true});
+            const report=body=>fetch('/native-event',{method:'POST',body});
+            document.querySelector('input').onpointerup=event=>report('pointer:'+event.isTrusted);
+            document.querySelector('input').oninput=event=>report(event.target.value);
+            addEventListener('keydown',event=>{
+                if(event.key==='F8'){event.preventDefault();report('opening dialog');alert('Native VNC alert');report('closed dialog');}
+            });
             return {x:screenX+r.x+r.width/2,y:screenY+outerHeight-innerHeight+r.y+r.height/2}})()""",
         )
         if browsers.desktop.desktop.kind == "wayvnc":
@@ -199,19 +214,35 @@ async def test_native_viewing_control_lifecycle_and_profile(tmp_path, site, brow
             left, top, outer_height = await runtime.evaluate(page, "[screenX,screenY,outerHeight]")
             point["x"] += bounds["x"] - left
             point["y"] += bounds["y"] + bounds["height"] - top - outer_height
+        control = await browsers.control("thread-a", state.session_id, human=True)
+        old_password = browsers.desktop.password
+        input_reader, writable, _ = await rfb(browsers, "thread-a", state.session_id, control.control_token)
+        assert not runtime.pages
+        info = await runtime.send("Target.getTargetInfo", {"targetId": page.target})
+        assert not info["targetInfo"]["attached"]
+        assert control.state.viewport_resize_available and control.state.url == site
         await wait_input_paint(input_reader, writable, point)
         writable.write(
             struct.pack(">BBHH", 5, 1, round(point["x"]), round(point["y"]))
             + struct.pack(">BBHH", 5, 0, round(point["x"]), round(point["y"]))
         )
         await writable.drain()
-        await wait_value(runtime, page, "window.nativePointer", True)
-        await wait_value(runtime, page, "document.activeElement.name", "username")
+        assert await asyncio.to_thread(native_events.get, True, 5) == "pointer:true"
         key(writable, ord("a"))
         await writable.drain()
-        # The authorized key reaches the same focused input after the read-only attempt.
-        await wait_value(runtime, page, "document.querySelector('input').value.endsWith('a')", True)
-        assert await runtime.evaluate(page, "document.querySelector('input').value") == "a"
+        assert await asyncio.to_thread(native_events.get, True, 5) == "a"
+        # Drop only the isolated browser's WebSocket while VNC owns input.
+        await runtime.client.ws.close()
+        async with asyncio.timeout(5):
+            while browsers.runtime is runtime or not browsers.runtime_ready:
+                assert not browsers.runtime_failed
+                await asyncio.sleep(0.025)
+        runtime = browsers.runtime
+        assert runtime is not None and not runtime.pages
+        info = await runtime.send("Target.getTargetInfo", {"targetId": page.target})
+        assert not info["targetInfo"]["attached"]
+        assert browsers.bindings["thread-a"].selected_target == page.target
+        assert browsers.control_token == control.control_token
         with pytest.raises(HarnessUiError, match="user controls"):
             await backend.observe()
         # Transfer an active controller without releasing the automation pause.
@@ -230,11 +261,28 @@ async def test_native_viewing_control_lifecycle_and_profile(tmp_path, site, brow
         _, writable, _ = await rfb(browsers, "thread-a", state.session_id, renewed.control_token)
         key(writable, ord("b"))
         await writable.drain()
-        await wait_value(runtime, page, "document.querySelector('input').value", "ab")
+        assert await asyncio.to_thread(native_events.get, True, 5) == "ab"
+        key(writable, 0xFFC5)  # F8 opens a fixture dialog without CDP.
+        await writable.drain()
+        assert await asyncio.to_thread(native_events.get, True, 5) == "opening dialog"
         with pytest.raises(HarnessUiError, match="user controls"):
             await backend.observe()
         await browsers.control("thread-a", state.session_id, human=False)
         assert writable.is_closing()
+        assert browsers.released.is_set() and not browsers.runtime_failed
+        assert browsers.bindings["thread-a"].selected_target == page.target
+        # The renderer's dialog predates the CDP session. Take control again to
+        # dismiss it natively, then verify a fresh session instead of restarting.
+        resumed = await browsers.control("thread-a", state.session_id, human=True)
+        _, writable, _ = await rfb(browsers, "thread-a", state.session_id, resumed.control_token)
+        key(writable, 0xFF1B)  # Escape closes the native dialog.
+        await writable.drain()
+        assert await asyncio.to_thread(native_events.get, True, 5) == "closed dialog"
+        await browsers.control("thread-a", state.session_id, human=False)
+        reattached = browsers.bindings["thread-a"].page
+        assert reattached and reattached.target == page.target and reattached.session != page.session
+        page = reattached
+        assert await runtime.evaluate(page, "document.querySelector('input').value") == "ab"
         if old_password:
             with pytest.raises(PermissionError):
                 await rfb(browsers, "thread-a", state.session_id, native_password=old_password)
@@ -265,14 +313,16 @@ async def test_native_viewing_control_lifecycle_and_profile(tmp_path, site, brow
         sized = await browsers.change_geometry("thread-a", requested)
         if reset.resize_available:
             assert sized.result.actual == BrowserSize(width=768, height=1024)
-            await wait_value(runtime, browsers.bindings["thread-a"].page, "[innerWidth,innerHeight]", [768, 1024])
+            assert sized.state.page_viewport == sized.result.actual
         else:
             assert sized.result.status in {"cannot_fit", "clamped"}
             assert sized.state.display_size == reset.display_size
         await browsers.control("thread-a", reset.session_id, human=False)
         stopped = await browsers.stop("thread-a", reset.session_id)
         assert stopped.status == "stopped" and browsers.runtime is runtime
-        assert await runtime.evaluate(second, "document.title") == "Native VNC fixture"
+        fresh_second = browsers.bindings["thread-b"].page
+        assert fresh_second and fresh_second.target == second.target and fresh_second.session != second.session
+        assert await runtime.evaluate(fresh_second, "document.title") == "Native VNC fixture"
         await browsers.close()
         fresh = await browsers.enable("after-restart")
         await browsers.backend("after-restart", fresh.session_id).navigate(site)
@@ -359,6 +409,7 @@ async def test_native_resize_measures_clamps_and_shrinks_shared_desktop(tmp_path
             return
         assert resized.result.status == "ok"
         assert resized.result.actual == BrowserSize(width=800, height=600)
+        assert not host.runtime.pages and resized.state.page_viewport is None
         assert page.requires_observation
         assert host.state("b").display_size == resized.result.actual
         fitted = await host.change_geometry(
@@ -374,6 +425,7 @@ async def test_native_resize_measures_clamps_and_shrinks_shared_desktop(tmp_path
         assert fitted.result.actual is not None and fitted.result.actual.width > 390
         assert fitted.result.actual.height == 650
         assert fitted.result.display is not None and fitted.result.display.width < 800
+        assert not host.runtime.pages
         await host.control("a", state.session_id, human=False)
         grown = await host.agent_resize("a", state.session_id, ViewportSize(width=980, height=710))
         assert grown.status == "ok" and grown.actual == BrowserSize(width=980, height=710)
@@ -420,7 +472,7 @@ async def test_repeated_geometry_with_another_maximized_thread(tmp_path, browser
         for cycle in range(6):
             for preset in ("desktop", "desktop", "tablet", "desktop", "phone", "laptop"):
                 mode, (width, height) = geometries[preset]
-                await host.change_geometry(
+                resized = await host.change_geometry(
                     "a",
                     BrowserGeometryRequest(
                         session_id=state.session_id,
@@ -440,8 +492,8 @@ async def test_repeated_geometry_with_another_maximized_thread(tmp_path, browser
                 else:
                     assert dimensions == screens[preset], (cycle, preset, screens, dimensions)
                 if preset == "tablet":
-                    assert await runtime.evaluate(page, "[innerWidth,innerHeight]") == [768, 1024]
-                assert other.target in runtime.pages
+                    assert resized.result.actual == BrowserSize(width=768, height=1024)
+                assert not runtime.pages and host.bindings["b"].selected_target == other.target
     finally:
         await host.close()
 
@@ -464,9 +516,8 @@ async def test_saved_password_autofill_after_restart_without_model_secret_values
         runtime = host.runtime
         page = host.bindings["seed"].page
         assert runtime and page
-        await host.control("seed", state.session_id, human=True)
-        # Prepare only fictional credentials in the disposable profile. Raw CDP
-        # drives the human-owned browser settings here, never a model-visible tool.
+        # Prepare only fictional credentials in the disposable profile using the
+        # trusted browser runtime, without giving model tools any secret values.
         await runtime.navigate(page, "chrome://password-manager/passwords")
 
         async def named(words):
@@ -524,7 +575,6 @@ async def test_saved_password_autofill_after_restart_without_model_secret_values
             await runtime.send("Input.insertText", {"text": text}, page)
         target, revision = await named(("save", "保存"))
         await runtime.element(page, target, revision)
-        await host.control("seed", state.session_id, human=False)
         await host.close()
         import sqlite3
 

@@ -253,7 +253,7 @@ async def test_failed_attach_rolls_back_its_partial_page_and_detaches_session(br
     async def send(method, params, session):
         if method == "Target.attachToTarget":
             return {"sessionId": "partial"}
-        if method == "Runtime.enable":
+        if method == "Page.enable":
             raise RuntimeError("target disappeared")
         return {}
 
@@ -742,3 +742,56 @@ async def test_native_chord_retains_uncertainty_after_an_accepted_modifier(brows
         ("keyUp", "A"),
         ("keyUp", "Control"),
     ]
+
+
+async def test_detach_preserves_scope_downloads_and_ignores_superseded_session_events(browser):
+    from unittest.mock import call
+
+    from a13n_harness.capabilities.browser.cdp import Frame, Node
+
+    page = Page("one", "first", revision="observed")
+    browser.pages[page.target] = page
+    browser.attach_locks[page.target] = asyncio.Lock()
+    scope = CdpBrowserBackend(browser, page)
+    child = Frame("iframe", "old-frame", parent="one")
+    page.frames[child.identity] = child
+    page.frame_parents[child.identity] = page.target
+    page.frame_sessions[child.identity] = child.session
+    page.elements["ref"] = Node(1, child.identity, child.session)
+    page.dialog = {"session": child.session}
+    page.dialog_opened.set()
+    page.deferred_objects.append((child, "object"))
+    browser.download_records["file"] = {"page": page.target, "state": "completed"}
+    browser.download_omitted[page.target] = 2
+
+    async def send(method, params, session):
+        if method == "Target.attachToTarget":
+            return {"sessionId": "replacement"}
+        if method == "Target.detachFromTarget" and params["sessionId"] == child.session:
+            raise RuntimeError({"code": -32602, "message": "No session with given id"})
+        return {}
+
+    browser.client.send_raw.side_effect = send
+    await browser.detach_all_pages()
+    assert browser.client.send_raw.await_args_list == [
+        call("Target.detachFromTarget", {"sessionId": child.session}, None),
+        call("Target.detachFromTarget", {"sessionId": page.session}, None),
+    ]
+    assert not browser.pages
+    assert page.requires_observation and not page.elements and not page.revision and not page.dialog
+    assert not page.dialog_opened.is_set() and not page.deferred_objects
+    assert not page.frames and not page.frame_sessions and not page.frame_parents
+    assert scope in browser.scopes and browser.owners == {page.target: scope}
+    assert scope.selected_target == page.target and scope.targets == {page.target}
+    assert browser.download_records["file"]["page"] == page.target
+    assert browser.download_omitted[page.target] == 2 and page.target in scope._download_targets
+
+    new = await browser.attach(page.target)
+    new.frame_sessions[child.identity] = "new-frame"
+    browser._detached({"sessionId": page.session, "targetId": page.target}, None)
+    browser._detached({"sessionId": child.session, "targetId": child.identity}, None)
+    assert scope.page is new and new.frame_sessions[child.identity] == "new-frame"
+    browser._detached({"sessionId": "new-frame"}, None)
+    assert scope.page is new and not new.frame_sessions
+    browser._detached({"sessionId": new.session}, None)
+    assert not browser.pages and scope.selected_target == page.target

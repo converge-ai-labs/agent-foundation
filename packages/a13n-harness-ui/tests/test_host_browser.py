@@ -30,14 +30,39 @@ def browsers(tmp_path):
     runtime.client.ws.wait_closed = asyncio.Event().wait
     host.runtime_ready = True
     host.runtime_generation = "runtime-fixture"
-    runtime.closed = host.page_closed
-    runtime.opened = host.opened
+    live: set[str] = set()
+    sessions = 0
+
+    def opened(info):
+        if info["type"] == "page":
+            live.add(info["targetId"])
+        host.opened(info)
+
+    def closed(target):
+        live.discard(target)
+        host.page_closed(target)
+
+    runtime.closed = closed
+    runtime.opened = opened
 
     async def send(method, params=None, **kwargs):
-        assert method == "Target.getTargets"
-        return {"targetInfos": [{"type": "page", "targetId": target} for target in runtime.pages]}
+        nonlocal sessions
+        if method == "Target.getTargets":
+            return {"targetInfos": [{"type": "page", "targetId": target} for target in live | runtime.pages.keys()]}
+        if method == "Target.attachToTarget":
+            assert params is not None and params["targetId"] in live
+            sessions += 1
+            return {"sessionId": f"reattached-{sessions}"}
+        if method == "Target.detachFromTarget":
+            assert params is not None
+            if page := runtime._page(params["sessionId"]):
+                live.add(page.target)
+            return {}
+        assert method == "Page.enable", method
+        return {}
 
     async def close_target(target):
+        live.discard(target)
         runtime._destroyed({"targetId": target}, None)
 
     runtime.send = AsyncMock(side_effect=send)
@@ -51,11 +76,13 @@ def browsers(tmp_path):
     runtime.evaluate = AsyncMock(return_value={})
     runtime.release_keys = AsyncMock()
     runtime.activate = AsyncMock()
-    host.desktop = VncDesktop(VncExecutable(path="/usr/bin/Xvnc", source="custom", xrandr="/usr/bin/xrandr"))
+    runtime.window_for_target = AsyncMock(return_value={"windowId": 7})
+    runtime.window_bounds = AsyncMock()
+    desktop = host.desktop = VncDesktop(VncExecutable(path="/usr/bin/Xvnc", source="custom", xrandr="/usr/bin/xrandr"))
     host.desktop.settle_input = AsyncMock()
     host.desktop.close = AsyncMock()
     host.desktop.resize = AsyncMock()
-    host.desktop.measure = AsyncMock(side_effect=lambda: host.desktop.size)
+    host.desktop.measure = AsyncMock(side_effect=lambda: desktop.size)
     host.desktop.control_socket = "/private/desktop.sock"
     host.desktop.readonly_socket = "/private/readonly.sock"
     host.desktop.password = "control-password"
@@ -65,6 +92,7 @@ def browsers(tmp_path):
     for name in ("thread-a", "thread-b"):
         page = Page(name, "session-" + name)
         runtime.pages[page.target] = page
+        runtime.attach_locks[page.target] = asyncio.Lock()
         host.bindings[name] = Binding(status="ready", scope=CdpBrowserBackend(runtime, page))
     return host
 
@@ -222,7 +250,8 @@ async def test_transfer_settles_old_controller_before_issuing_authority(browsers
     settled.set()
     second = await asyncio.wait_for(transfer, 1)
     assert browsers.human_thread == destination
-    browsers.focus.assert_awaited_with(browsers.bindings[destination].page)
+    assert browsers.focus.await_args.args[0].target == browsers.bindings[destination].selected_target
+    assert not browsers.runtime.pages
     assert second.control_token and second.control_token != first.control_token
     with pytest.raises(HarnessUiError, match="revoked"):
         await browsers.access("thread-a", BrowserAccessRequest(session_id=identity, control_token=first.control_token))
@@ -298,6 +327,11 @@ async def test_handback_allows_enabling_another_thread_during_scope_sync(browser
     handback = asyncio.create_task(browsers.control("thread-a", identity, human=False))
     try:
         await asyncio.wait_for(entered.wait(), 1)
+        for thread in ("thread-a", "thread-b"):
+            item = browsers.bindings[thread]
+            assert item.page and item.page.requires_observation and item.scope._paused
+            with pytest.raises(HarnessUiError, match="user controls"):
+                await browsers.backend(thread, item.identity).observe()
         await browsers.enable("thread-c")
     finally:
         proceed.set()
@@ -307,6 +341,27 @@ async def test_handback_allows_enabling_another_thread_during_scope_sync(browser
     assert browsers.state("thread-c").control == "agent"
     assert all(browsers.bindings[thread].status == "ready" for thread in ("thread-a", "thread-b"))
     assert browsers.sync_selected_tab.await_count == 2
+
+
+async def test_handback_prunes_a_tab_closed_during_page_attach(browsers):
+    identity = browsers.state("thread-a").session_id
+    await browsers.control("thread-a", identity, human=True)
+    runtime = browsers.runtime
+    send = runtime.send.side_effect
+
+    async def close_during_enable(method, params=None, **kwargs):
+        if method == "Page.enable" and kwargs["page"].target == "thread-a":
+            await runtime.close_target("thread-a")
+        return await send(method, params, **kwargs)
+
+    runtime.send.side_effect = close_during_enable
+    await browsers.control("thread-a", identity, human=False)
+    assert browsers.bindings["thread-a"].selected_target is None
+    assert browsers.bindings["thread-a"].scope.targets == frozenset()
+    assert set(runtime.pages) == set(runtime.owners) == {"thread-b"}
+    assert browsers.released.is_set() and not browsers.runtime_failed
+    other = browsers.bindings["thread-b"]
+    await browsers.backend("thread-b", other.identity).observe()
 
 
 async def test_browser_failure_discards_pending_handback_notices(browsers):
@@ -564,30 +619,26 @@ async def test_handback_admits_exact_human_tabs_without_stealing_other_scopes(br
     unowned = Page("preexisting", "preexisting-session")
     runtime.pages[unowned.target] = unowned
     await browsers.control("thread-a", binding.identity, human=True)
-    manual = Page("manual", "manual-session")
-    runtime.pages[manual.target] = manual
-    runtime._created({"targetInfo": {"type": "page", "targetId": manual.target}}, None)
-    popup = Page("popup-b", "popup-session")
-    runtime.pages[popup.target] = popup
-    runtime._created({"targetInfo": {"type": "page", "targetId": popup.target, "openerId": "thread-b"}}, None)
-    runtime.attach = AsyncMock(side_effect=lambda target: runtime.pages[target])
-    runtime.evaluate.side_effect = lambda page, expression: {"visible": page is manual, "focused": page is manual}
+    runtime._created({"targetInfo": {"type": "page", "targetId": "manual"}}, None)
+    runtime._created({"targetInfo": {"type": "page", "targetId": "popup-b", "openerId": "thread-b"}}, None)
+    runtime.evaluate.side_effect = lambda page, expression: {
+        "visible": page.target == "manual",
+        "focused": page.target == "manual",
+    }
     if close_original:
-        runtime._destroyed({"targetId": original.target}, None)
+        await runtime.close_target(original.target)
         assert binding.status == "ready"
     if transfer:
         await browsers.control("thread-b", browsers.state("thread-b").session_id, human=True)
-        later = Page("manual-b", "manual-b-session")
-        runtime.pages[later.target] = later
-        runtime._created({"targetInfo": {"type": "page", "targetId": later.target}}, None)
+        runtime._created({"targetInfo": {"type": "page", "targetId": "manual-b"}}, None)
     await browsers.control("thread-b", browsers.state("thread-b").session_id, human=False)
     if transfer:
-        assert browsers.owners[later.target] == "thread-b"
-    assert browsers.owners[manual.target] == "thread-a"
-    assert browsers.owners[popup.target] == "thread-b"
+        assert browsers.owners["manual-b"] == "thread-b"
+    assert browsers.owners["manual"] == "thread-a"
+    assert browsers.owners["popup-b"] == "thread-b"
     assert unowned.target not in browsers.owners
-    assert binding.page is manual
-    assert manual.requires_observation
+    assert binding.page is runtime.pages["manual"]
+    assert binding.page.requires_observation
     assert not browsers.human_tabs
 
 
@@ -854,11 +905,11 @@ async def test_pause_failure_waits_for_other_scope_before_retiring(browsers):
 
 @pytest.mark.parametrize("measure_available", [True, False])
 async def test_unconfirmed_geometry_preserves_runtime_and_active_control(browsers, measure_available):
-    request = await take_geometry(browsers)
-    ready = browsers.geometry_changed
     runtime = browsers.runtime
     first = browsers.bindings["thread-a"].page
     second = browsers.bindings["thread-b"].page
+    request = await take_geometry(browsers)
+    ready = browsers.geometry_changed
     browsers.desktop.resize.side_effect = TimeoutError
     if not measure_available:
         browsers.desktop.measure.side_effect = TimeoutError
@@ -873,7 +924,8 @@ async def test_unconfirmed_geometry_preserves_runtime_and_active_control(browser
     assert first.requires_observation and second.requires_observation
     state = browsers.state("thread-a")
     assert (state.display_size is not None) == measure_available
-    assert (state.page_viewport is not None) == measure_available
+    assert state.page_viewport is None
+    runtime.viewport.assert_not_awaited()
     if not measure_available:
         browsers.desktop.measure.side_effect = None
         browsers.desktop.measure.return_value = (800, 600)
@@ -905,8 +957,6 @@ async def test_desktop_geometry_shrinks_shared_display_and_invalidates_other_thr
         browsers.desktop.size = (width, height)
 
     browsers.desktop.resize.side_effect = set_display
-    runtime.window = AsyncMock(return_value={"windowId": 7, "bounds": {"width": 1600, "height": 1200}})
-    runtime.window_bounds = AsyncMock()
     resize = await take_geometry(browsers)
     for change in (
         {"control_episode": resize.control_episode + 1},
@@ -919,7 +969,8 @@ async def test_desktop_geometry_shrinks_shared_display_and_invalidates_other_thr
     revision = browsers.geometry_revision
     change = await browsers.change_geometry("thread-a", resize)
     assert change.result.status == "ok" and change.result.actual == BrowserSize(width=640, height=480)
-    runtime.window.assert_awaited_once_with(first)
+    runtime.window_for_target.assert_awaited_once_with(first.target)
+    assert not runtime.pages and change.state.page_viewport is None
     assert first.requires_observation and second.requires_observation
     assert browsers.state("thread-b").display_size == change.result.actual
     assert browsers.geometry_revision > revision
@@ -928,7 +979,6 @@ async def test_desktop_geometry_shrinks_shared_display_and_invalidates_other_thr
 
 async def test_geometry_expiry_closes_input_before_the_geometry_gate_and_refuses_pending_native_write(browsers):
     resize = await take_geometry(browsers)
-    browsers.runtime.window = AsyncMock()
     input_transport = Mock()
     disconnected = asyncio.Event()
     input_transport.close.side_effect = disconnected.set
@@ -957,7 +1007,7 @@ async def test_geometry_expiry_closes_input_before_the_geometry_gate_and_refuses
         await resize_task
     await lease_task
     assert writes == [] and browsers.released.is_set()
-    browsers.runtime.window.assert_not_awaited()
+    browsers.runtime.window_bounds.assert_not_awaited()
 
 
 async def test_sway_resize_checks_the_lease_after_connecting(monkeypatch):
