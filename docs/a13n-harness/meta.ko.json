@@ -1,0 +1,21 @@
+{
+  "title": "Harness",
+  "description": "애플리케이션에 내장하는 Python 에이전트 SDK",
+  "root": true,
+  "icon": "harness",
+  "pages": [
+    "index",
+    "---빠른 시작---",
+    "getting-started",
+    "---도구 및 기능---",
+    "environments",
+    "skills",
+    "mcp",
+    "---상태, 컨텍스트 및 오케스트레이션---",
+    "memory",
+    "---프로덕션 및 호스팅---",
+    "architecture",
+    "---Stream Protocol---",
+    "...../a13n-stream-protocol"
+  ]
+}

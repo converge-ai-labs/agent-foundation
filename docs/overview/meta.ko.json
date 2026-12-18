@@ -1,0 +1,13 @@
+{
+  "title": "개요",
+  "root": true,
+  "icon": "overview",
+  "pages": [
+    "choose-your-path",
+    "---참고 자료---",
+    "core-concepts",
+    "architecture",
+    "packages",
+    "../a13n-logging/index"
+  ]
+}

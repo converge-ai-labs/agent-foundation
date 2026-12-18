@@ -1,0 +1,17 @@
+{
+  "title": "Harness UI",
+  "description": "터미널과 브라우저에서 사용하는 대화형 작업 환경",
+  "root": true,
+  "icon": "harness-ui",
+  "pages": [
+    "index",
+    "---작업 시작---",
+    "setup",
+    "---작업 환경 맞춤 설정---",
+    "agents-and-subagents",
+    "---스킬, 플러그인 및 도구 만들기---",
+    "mcp",
+    "---운영 및 내장---",
+    "architecture"
+  ]
+}

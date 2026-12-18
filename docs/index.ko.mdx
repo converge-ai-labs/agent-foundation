@@ -1,0 +1,63 @@
+---
+title: Agent Foundation (a13n)
+description: Harness로 프로덕션용 Python AI 에이전트를 만들고, Harness UI에서 저장소 작업을 함께하거나 Service로 셀프 호스팅 팀 플랫폼을 운영합니다.
+---
+
+<Intro title="Agent Foundation (a13n)" action={{ text: "시작 방법 선택", href: "/overview/choose-your-path/" }}>
+
+자체 인프라에서 AI 에이전트를 만들고 실행하고 운영합니다. Python 애플리케이션에 에이전트 실행을 내장하거나, 터미널과 브라우저에서 대화형 에이전트와 작업할 수 있습니다. 팀이 Console에서 에이전트를 구성하고 SDK나 HTTP API로 호출할 수 있도록 공유 플랫폼을 배포할 수도 있습니다.
+
+</Intro>
+
+<RuntimeMap alt="Console과 SDK 또는 HTTP 클라이언트는 Service API에 연결합니다. 컨트롤 역할은 작업을 PostgreSQL에 저장합니다. 워커는 실행 리스를 획득해 Harness로 실행하고 체크포인트를 객체 스토리지에 저장합니다. 리스가 만료되면 이후 시도가 저장된 체크포인트에서 재개할 수 있습니다. Harness UI와 Python 애플리케이션에도 Harness를 직접 내장할 수 있습니다." />
+
+<Section title="목표에 맞게 시작하기">
+<Rows>
+<Row title="공유 에이전트 플랫폼 배포" href="/a13n-service/get-started/">Docker Compose로 Service를 띄우고, 모델을 연결해 Console에서 첫 에이전트를 실행합니다</Row>
+<Row title="Console에서 팀 에이전트 사용" href="/a13n-service/use-platform/">배포된 Service에서 대화하고, 도구 실행 승인 요청을 검토하고, 스레드를 분기합니다</Row>
+<Row title="애플리케이션을 Service에 연결" href="/a13n-service/connect-application/">워크스페이스 API 키로 인증하고, SDK나 HTTP로 실시간 출력을 받고, 스레드를 재개합니다</Row>
+<Row title="Python으로 에이전트 만들기" href="/a13n-harness/getting-started/">Python 프로세스 안에서 지침, 타입이 지정된 도구, 영속 상태를 결합합니다</Row>
+<Row title="저장소에서 대화형으로 작업" href="/a13n-harness-ui/setup/">터미널이나 브라우저에서 Harness UI를 띄우고, 모델을 연결하고, 스킬과 서브에이전트를 설정합니다</Row>
+</Rows>
+</Section>
+
+<Section title="제품">
+<Products>
+<Product icon="service" title="Service" audience="플랫폼 엔지니어와 팀 관리자" href="/a13n-service/" start="/a13n-service/get-started/">
+
+셀프 호스팅 멀티테넌트 에이전트 플랫폼입니다. 화면에서 직접 또는 Agent Composer로 에이전트를 만들고, 워크스페이스 역할과 자격 증명을 관리합니다. 반복 실행을 예약하고 공유 Memory Space를 정리할 수 있으며, 클라이언트 연결이 끊겨도 이미 접수한 작업은 계속 실행됩니다.
+
+</Product>
+<Product icon="harness" title="Harness" audience="Python 개발자" href="/a13n-harness/" start="/a13n-harness/getting-started/">
+
+애플리케이션에 내장하는 Python 에이전트 SDK입니다. 지침, 타입이 지정된 Python 도구, MCP 서버, 서브에이전트, CodeAct를 조합해 에이전트를 구성합니다. 스토리지와 접근 정책, 결과 전달 방식은 애플리케이션에서 결정합니다.
+
+</Product>
+<Product icon="harness-ui" title="Harness UI" audience="개발자와 직접 도구를 구성하는 사용자" href="/a13n-harness-ui/" start="/a13n-harness-ui/setup/">
+
+터미널과 브라우저에서 코드베이스를 다루는 대화형 작업 환경입니다. 파일을 살펴보고, 진행 중인 작업의 방향을 바꾸거나 Live 음성 모드로 논의합니다. Markdown 서브에이전트, 스킬, Content Plugin으로 워크플로를 확장할 수 있습니다.
+
+</Product>
+</Products>
+</Section>
+
+<Section id="providers-and-integrations" title="공급자 및 연동">
+<ProviderMap alt="원하는 스택을 사용하세요. 사용할 모델, 실행 환경, 웹 데이터 공급자, 앱 연결을 선택해 a13n을 셀프 호스팅할 수 있습니다." />
+</Section>
+
+<Section title="기반 구성 요소">
+<Rows>
+<Row title="실행 환경" href="/environments/">로컬 디렉터리, Docker, 클라우드 샌드박스에서 같은 방식으로 파일, 명령, 프로세스, 데스크톱을 다룹니다</Row>
+<Row title="Envd" href="/a13n-envd/">EIP를 통해 OS 샌드박스, 이그레스 정책, Computer Use, 장치 지표를 제공하는 네이티브 실행 데몬입니다</Row>
+<Row title="Stream Protocol" href="/a13n-stream-protocol/">Harness 실행 스트림을 타입이 지정된 AG-UI 이벤트로 변환하고, 체크포인트를 같은 결과로 재생합니다</Row>
+<Row title="로깅" href="/a13n-logging/">Python 라이브러리와 실행 프로그램에 구조화된 JSON 로그와 콘솔 로그를 제공합니다</Row>
+</Rows>
+</Section>
+
+<Note>
+
+이 문서는 저장소의 `main` 브랜치를 기준으로 작성합니다. 배포를 업그레이드할 때는 설치한 버전의 릴리스 노트를 확인하세요.
+
+설치할 수 있는 배포 패키지는 [패키지 목록](overview/packages.md)에서 확인할 수 있습니다. 코드에 기여하려면 [기여 가이드](https://github.com/converge-ai-labs/agent-foundation/blob/main/CONTRIBUTING.md)와 아키텍처 [명세](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec)를 참고하세요.
+
+</Note>
