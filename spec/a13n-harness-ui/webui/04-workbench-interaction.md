@@ -8,9 +8,9 @@ The UI calls a human-facing conversation a **Chat** across navigation, actions, 
 
 ### Localization
 
-Harness WebUI owns its i18next runtime and catalogs; shared UI receives application-owned strings. All application-owned chrome—login/setup, navigation, Projects, Inbox, composer, Model/Thinking/Speed/Reasoning controls, transcript disclosures, usage analytics, sharing, files, terminals, Browser, voice, and settings—provides English, Simplified Chinese (`简体中文`), and Hindi (`हिन्दी`, keeping product terms Agent, Run, Thread, Session, and Skill in English).
+Harness WebUI owns its i18next runtime and catalogs; shared UI receives application-owned strings. All application-owned chrome—login/setup, navigation, Projects, Inbox, composer, Model/Thinking/Speed/Reasoning controls, transcript disclosures, usage analytics, sharing, files, terminals, Browser, voice, and settings—supports English (`en`), Simplified Chinese (`zh-CN`), Hindi (`hi`), Japanese (`ja`), Korean (`ko`), Spanish (`es`), Brazilian Portuguese (`pt-BR`), German (`de`), and French (`fr`). Hindi keeps the product terms Agent, Run, Thread, Session, and Skill in English.
 
-- **Preference:** Viewers choose System, English, 简体中文, or हिन्दी at login/setup or in Preferences (browser-local, independent of server config and Console). System maps `en*` → English, `zh*` → Simplified Chinese, `hi*` → Hindi, falling back to English.
+- **Preference:** Viewers choose System or a supported display language at login/setup or in Preferences. This browser-local choice is independent of server config and Console. System uses the first matching preferred browser language by tag or primary language subtag, with `zh` mapped to Simplified Chinese and `pt` to Brazilian Portuguese. English is the fallback.
 - **Live switching:** Switching updates UI text and document `lang` immediately without reloading, refetching, mutating config, or losing drafts, undo history, attachments, open panels/dialogs, Browser leases, or pending/uncertain receipts. Embedded MCP Apps receive the resolved locale via Host-context updates without remounting.
 - **Verbatim values:** User/model content, authored titles, Project/resource names, identifiers, paths, commands, logs, currency codes, recorded amounts, and unknown backend/provider diagnostics stay verbatim.
 

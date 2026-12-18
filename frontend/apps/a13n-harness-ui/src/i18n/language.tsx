@@ -82,7 +82,6 @@ export function LanguageChoice({
         select(value);
       }}
       options={[{ value: "system", label: t("System") }, ...languageOptions]}
-      popupClassName="max-h-[min(18rem,var(--available-height))]"
     />
   );
   return settingsRow ? (

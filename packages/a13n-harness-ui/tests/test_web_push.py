@@ -64,6 +64,14 @@ def test_subscription_rejects_non_browser_destinations(endpoint: str) -> None:
         subscription(endpoint=endpoint)
 
 
+@pytest.mark.parametrize("language", ["en", "zh-CN", "hi", "ja", "ko", "es", "pt-BR", "de", "fr"])
+def test_subscription_accepts_languages_with_complete_notification_text(language: str) -> None:
+    _, valid = subscription()
+    device = PushSubscriptionInput.model_validate({**valid.model_dump(), "language": language})
+    assert device.language == language
+    assert web_push._TEXT[language].keys() == web_push._TEXT["en"].keys()
+
+
 def test_subscription_validates_keys_and_origin() -> None:
     _, valid = subscription()
     for keys in ({"p256dh": "bad", "auth": valid.keys.auth}, {"p256dh": valid.keys.p256dh, "auth": "bad"}):
@@ -99,7 +107,7 @@ async def test_webui_push_crud_enforces_auth_origin_and_validation(tmp_path: Pat
         assert response.status_code == 200
         assert len(decode_key(response.json()["public_key"])) == 65
         _, subscription_input = subscription()
-        body = {**subscription_input.model_dump(mode="json"), "origin": PUBLIC}
+        body = {**subscription_input.model_dump(mode="json"), "origin": PUBLIC, "language": "pt-BR"}
         url = "/api/push/subscription"
         wrong_origin = {**AUTH, "Origin": "https://other.example"}
         assert (await client.put(url, json=body)).status_code == 401

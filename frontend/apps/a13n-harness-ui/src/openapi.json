@@ -38947,7 +38947,13 @@
             "enum": [
               "en",
               "zh-CN",
-              "hi"
+              "hi",
+              "ja",
+              "ko",
+              "es",
+              "pt-BR",
+              "de",
+              "fr"
             ],
             "title": "Language",
             "default": "en"

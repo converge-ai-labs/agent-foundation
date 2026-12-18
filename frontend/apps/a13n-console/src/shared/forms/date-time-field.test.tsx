@@ -62,6 +62,15 @@ it("keeps selection as a draft until Apply and preserves the chosen time", async
     screen.getByRole("button", { name: "Expiration date" }),
   );
 });
+it("localizes the calendar's day labels to the display language", () => {
+  setup("fr");
+  fireEvent.click(screen.getByRole("button", { name: "Expiration date" }));
+  const picker = within(
+    screen.getByRole("dialog", { name: "Expiration date" }),
+  );
+  expect(picker.getByRole("button", { name: /10 septembre/ })).toBeTruthy();
+});
+
 it("discards an escaped draft and supports clearing an optional date", async () => {
   const { user, change } = setup();
   fireEvent.click(screen.getByRole("button", { name: "Expiration date" }));
