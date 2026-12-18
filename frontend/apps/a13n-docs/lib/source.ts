@@ -14,7 +14,13 @@ import { z } from "zod";
 import { codeThemes } from "a13n-ui/code-theme";
 import { transformerLanguageTitle } from "./code-blocks";
 import { icon } from "./icons";
-import { i18n } from "./i18n";
+import {
+  activeLocales,
+  defaultLocale,
+  i18n,
+  localeUrl,
+  type Locale,
+} from "./i18n";
 import openapiChinese from "./locales/openapi.zh-CN.json";
 import { translateOpenAPI } from "./translate-openapi";
 import { remarkTranslationHeadings } from "./remark-translation-headings";
@@ -66,8 +72,11 @@ const serviceDocument = {
 
 export const openapi = createOpenAPI({ input: { service: serviceDocument } });
 
+export const serviceApiReference = "/a13n-service/api-reference";
+export const localizedApiLocale = "zh-CN";
+
 const apiSource = await openapi.staticSource({
-  baseDir: "a13n-service/api-reference",
+  baseDir: serviceApiReference.slice(1),
   per: "operation",
   // Untagged operations are the process probes (`/healthz`, `/readyz`).
   groupBy: (entry) =>
@@ -127,7 +136,7 @@ const apiFolderNames: Record<string, string> = {
 };
 
 const chineseApiFiles: typeof apiSource.files = apiSource.files.map((file) => {
-  const path = file.path.replace(/(\.[^/.]+)$/, ".zh-CN$1");
+  const path = file.path.replace(/(\.[^/.]+)$/, `.${localizedApiLocale}$1`);
   if (file.type === "meta")
     return {
       ...file,
@@ -235,6 +244,52 @@ export type DocsPage = InferPageType<typeof source>;
  */
 export function indexable(page: DocsPage, locale: string) {
   return page.type !== "openapi" || locale === i18n.defaultLanguage;
+}
+
+/** Real routes only; partial locales never publish English fallback copies. */
+export function publishedPages(slug: string[]) {
+  return activeLocales.flatMap((locale) => {
+    const page = source.getPage(slug, locale);
+    return page ? [{ locale, page }] : [];
+  });
+}
+
+/** Share navigation across slug changes without shipping a route matrix for the whole site. */
+export function navigationLocales(locale: Locale) {
+  const groups = new Map<string, { locales: Locale[]; paths: string[] }>();
+  for (const page of source.getPages(locale)) {
+    const locales = publishedPages(page.slugs).map((entry) => entry.locale);
+    const key = locales.join(",");
+    const group = groups.get(key) ?? { locales, paths: [] };
+    group.paths.push(localeUrl(page.url, defaultLocale));
+    groups.set(key, group);
+  }
+  const [common, ...exceptions] = [...groups.values()].sort(
+    (a, b) => b.paths.length - a.paths.length,
+  );
+  return {
+    common: common?.locales ?? [],
+    exceptions: Object.fromEntries(
+      exceptions.flatMap(({ paths, locales }) =>
+        paths.map((path) => [path, locales]),
+      ),
+    ),
+  };
+}
+
+/** Localize an internal URL only when that translation will actually be exported. */
+export function publishedUrl(url: string, locale: Locale) {
+  if (
+    !activeLocales.includes(locale) ||
+    !url.startsWith("/") ||
+    url.startsWith("//")
+  )
+    return url;
+  const localized = localeUrl(url, locale);
+  const path = localized.split(/[?#]/, 1)[0].replace(/\/$/, "") || "/";
+  return source.getPageByUrl(path, locale)
+    ? localized
+    : localeUrl(url, defaultLocale);
 }
 
 export const docsLlms = llms(source, {

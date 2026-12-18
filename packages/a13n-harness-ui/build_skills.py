@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 import shutil
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
@@ -132,6 +133,18 @@ def _build_operations(package_root: Path, repository_root: Path) -> Path:
     return output
 
 
+# Localized siblings use a language subtag and optional script/region subtags.
+_LOCALIZED_DOC = re.compile(r"\.[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2}|-[0-9]{3})?\.mdx?$")
+
+
+def _ignore_localized_docs(_folder: str, names: list[str]) -> set[str]:
+    return {
+        name
+        for name in names
+        if _LOCALIZED_DOC.search(name) or name == "meta.json" or (name.startswith("meta.") and name.endswith(".json"))
+    }
+
+
 def build_skills(package_root: Path, repository_root: Path) -> Path:
     """Generate release-owned configuration and operation Skills from their content owners."""
     docs_root = repository_root / "docs"
@@ -143,7 +156,7 @@ def build_skills(package_root: Path, repository_root: Path) -> Path:
     pages.extend(
         (("Additional documentation",), _label(path), path.relative_to(docs_root).as_posix())
         for path in sorted(source_root.rglob("*.md"))
-        if path.relative_to(docs_root).as_posix() not in listed and ".zh-CN." not in path.name
+        if path.relative_to(docs_root).as_posix() not in listed and not _LOCALIZED_DOC.search(path.name)
     )
     template = (package_root / "a13n_harness_ui/assets/configuration_skill.md").read_text(encoding="utf-8")
     overview = [template.rstrip(), "", "## Documentation map", ""]
@@ -210,7 +223,7 @@ def build_skills(package_root: Path, repository_root: Path) -> Path:
     if output.exists():
         shutil.rmtree(output)
     output.mkdir(parents=True)
-    shutil.copytree(source_root, output / "docs", ignore=shutil.ignore_patterns("meta.json", "*.zh-CN.*"))
+    shutil.copytree(source_root, output / "docs", ignore=_ignore_localized_docs)
     (output / "references").mkdir()
     (output / "SKILL.md").write_text("\n".join(overview).rstrip() + "\n", encoding="utf-8")
     (output / "references/navigation.md").write_text("\n".join(detail), encoding="utf-8")

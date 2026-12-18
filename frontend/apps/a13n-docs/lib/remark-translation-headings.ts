@@ -3,6 +3,7 @@ import type { Heading, Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import Slugger from "github-slugger";
 import { visit } from "unist-util-visit";
+import { defaultLocale, fileLocale } from "./i18n.ts";
 
 function text(node: RootContent): string {
   if ("children" in node)
@@ -31,9 +32,10 @@ export function headingIds(markdown: string) {
 /** Keep section links and language switches stable while translating heading labels. */
 export function remarkTranslationHeadings() {
   return async (root: Root, file: { path: string }) => {
-    if (!/\.zh-CN\.mdx?$/.test(file.path)) return;
+    const locale = fileLocale(file.path);
+    if (locale === defaultLocale) return;
     const english = await readFile(
-      file.path.replace(/\.zh-CN(?=\.mdx?$)/, ""),
+      file.path.replace(new RegExp(`\\.${locale}(?=\\.mdx?$)`), ""),
       "utf8",
     );
     const originals = headingIds(english);

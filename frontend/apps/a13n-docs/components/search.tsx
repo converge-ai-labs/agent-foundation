@@ -19,7 +19,7 @@ import {
 export default function DocsSearchDialog(props: SharedProps) {
   const locale = useLocale();
   const client = useMemo(
-    () => staticClient({ from: `${basePath}/api/search`, locale }),
+    () => staticClient({ from: `${basePath}/api/search/${locale}` }),
     [locale],
   );
   const { search, setSearch, query } = useDocsSearch({ client });

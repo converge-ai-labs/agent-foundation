@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { test } from "node:test";
+import { createSearchAPI } from "fumadocs-core/search/server";
 import { staticClient } from "fumadocs-core/search/client/orama-static";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { visit } from "unist-util-visit";
+import {
+  activeLocales,
+  ALL_SUPPORTED_LOCALES,
+  defaultLocale,
+  fileLocale,
+  languages,
+  localeUrl,
+} from "../lib/i18n.ts";
 
 const output = new URL("../out/", import.meta.url);
 const docs = new URL("../../../../docs/", import.meta.url);
@@ -21,68 +29,90 @@ async function files(folder, prefix = "") {
   }
   return result;
 }
-const canonicalPages = (await files(docs)).filter(
-  (path) => /\.mdx?$/.test(path) && !path.includes(".zh-CN."),
+const site = "https://a13n.dev/docs/";
+const sourcePages = (await files(docs)).filter((path) => /\.mdx?$/.test(path));
+const canonicalPages = sourcePages.filter(
+  (path) => fileLocale(path) === defaultLocale,
 );
+const publishedSources = sourcePages.filter((path) =>
+  activeLocales.includes(fileLocale(path)),
+);
+const bySlug = new Map();
+
 /** Output directory of a document: `a13n-harness/sandbox/`, or `` for the home page. */
 function pageDirectory(path) {
-  const url = path.replace(/\.mdx?$/, "").replace(/(?:^|\/)index$/, "");
+  const locale = fileLocale(path);
+  const suffix =
+    locale === defaultLocale ? /\.mdx?$/ : new RegExp(`\\.${locale}\\.mdx?$`);
+  const url = path.replace(suffix, "").replace(/(?:^|\/)index$/, "");
   return url ? `${url}/` : "";
 }
 
-test("every human document has a Chinese static page with matching section anchors", async () => {
-  for (const path of canonicalPages) {
-    const pagePath = `${pageDirectory(path)}index.html`;
-    const english = await readFile(new URL(pagePath, output), "utf8");
-    const chinese = await readFile(
-      new URL(`zh-CN/${pagePath}`, output),
-      "utf8",
-    );
-    assert.match(english, /<html lang="en"/);
-    assert.match(chinese, /<html lang="zh-CN"/);
-    for (const html of [english, chinese])
-      assert.match(html, /<title>[^<]+<\/title>/, path);
+function exportPath(path) {
+  const locale = fileLocale(path);
+  const prefix = locale === defaultLocale ? "" : `${locale}/`;
+  return `${prefix}${pageDirectory(path)}index.html`;
+}
+
+for (const path of publishedSources) {
+  const slug = pageDirectory(path);
+  if (!bySlug.has(slug)) bySlug.set(slug, []);
+  bySlug.get(slug).push(path);
+}
+
+test("published translations share reciprocal hreflang sets and canonical section anchors", async () => {
+  for (const paths of bySlug.values()) {
+    const alternates = {};
+    const canonical = paths.find((path) => fileLocale(path) === defaultLocale);
+    for (const path of paths) {
+      alternates[languages[fileLocale(path)].hreflang] =
+        site + exportPath(path).replace(/index\.html$/, "");
+    }
+    if (canonical) alternates["x-default"] = alternates.en;
     const headings = (html) =>
       [...html.matchAll(/<h[2-6]\s[^>]*id="([^"]+)"/g)].map(
         (match) => match[1],
       );
-    assert.deepEqual(headings(chinese), headings(english), path);
-    assert.match(chinese, /rel="alternate" hrefLang="en"/);
-    assert.ok(
-      chinese.includes(
-        `rel="alternate" hrefLang="zh-Hans" href="https://a13n.dev/docs/zh-CN/${pageDirectory(path)}"`,
-      ),
-      path,
-    );
+    const english =
+      canonical &&
+      headings(await readFile(new URL(exportPath(canonical), output), "utf8"));
+    for (const path of paths) {
+      const locale = fileLocale(path);
+      const html = await readFile(new URL(exportPath(path), output), "utf8");
+      assert.ok(html.includes(`<html lang="${locale}"`), path);
+      assert.match(html, /<title>[^<]+<\/title>/, path);
+      assert.deepEqual(
+        Object.fromEntries(
+          [
+            ...html.matchAll(
+              /rel="alternate" hrefLang="([^"]+)" href="([^"]+)"/g,
+            ),
+          ].map(([, lang, href]) => [lang, href]),
+        ),
+        alternates,
+        path,
+      );
+      if (english) assert.deepEqual(headings(html), english, path);
+    }
   }
 });
 
-test("explicit empty span anchors remain in exported English and Chinese pages", async () => {
+test("explicit empty span anchors remain in every exported document", async () => {
   let checked = 0;
-  for (const path of canonicalPages) {
-    for (const locale of ["", "zh-CN/"]) {
-      const source = path.replace(/\.mdx?$/, (suffix) =>
-        locale ? `.zh-CN${suffix}` : suffix,
-      );
-      const markdown = await readFile(new URL(source, docs), "utf8");
-      const ids = [];
-      visit(fromMarkdown(markdown), "html", (node, index, parent) => {
-        const match = /^<span id="([A-Za-z][A-Za-z0-9_.:-]*)">$/.exec(
-          node.value,
-        );
-        const close = parent?.children[index + 1];
-        if (match && close?.type === "html" && close.value === "</span>")
-          ids.push(match[1]);
-      });
-      if (ids.length === 0) continue;
-      const html = await readFile(
-        new URL(`${locale}${pageDirectory(path)}index.html`, output),
-        "utf8",
-      );
-      for (const id of ids) {
-        assert.ok(html.includes(`<span id="${id}"></span>`), `${source}#${id}`);
-        checked++;
-      }
+  for (const path of publishedSources) {
+    const markdown = await readFile(new URL(path, docs), "utf8");
+    const ids = [];
+    visit(fromMarkdown(markdown), "html", (node, index, parent) => {
+      const match = /^<span id="([A-Za-z][A-Za-z0-9_.:-]*)">$/.exec(node.value);
+      const close = parent?.children[index + 1];
+      if (match && close?.type === "html" && close.value === "</span>")
+        ids.push(match[1]);
+    });
+    if (ids.length === 0) continue;
+    const html = await readFile(new URL(exportPath(path), output), "utf8");
+    for (const id of ids) {
+      assert.ok(html.includes(`<span id="${id}"></span>`), `${path}#${id}`);
+      checked++;
     }
   }
   assert.ok(
@@ -91,18 +121,17 @@ test("explicit empty span anchors remain in exported English and Chinese pages",
   );
 });
 
-test("the sitemap lists every page in both languages at its canonical URL", async () => {
-  const site = "https://a13n.dev/docs/";
+test("the sitemap lists every published page at its canonical URL, with breadcrumbs", async () => {
   const sitemap = await readFile(new URL("sitemap.xml", output), "utf8");
   const urls = [...sitemap.matchAll(/<loc>(.+?)<\/loc>/g)].map(
     (match) => match[1],
   );
-  for (const path of canonicalPages)
-    for (const locale of ["", "zh-CN/"])
-      assert.ok(
-        urls.includes(`${site}${locale}${pageDirectory(path)}`),
-        `${locale}${path}`,
-      );
+  for (const path of publishedSources) {
+    assert.ok(
+      urls.includes(site + exportPath(path).replace(/index\.html$/, "")),
+      path,
+    );
+  }
   for (const url of urls) {
     assert.ok(url.startsWith(site), url);
     const html = await readFile(
@@ -110,6 +139,40 @@ test("the sitemap lists every page in both languages at its canonical URL", asyn
       "utf8",
     );
     assert.ok(html.includes(`<link rel="canonical" href="${url}"/>`), url);
+    const breadcrumbs = [
+      ...html.matchAll(/<script type="application\/ld\+json">(.+?)<\/script>/g),
+    ]
+      .map((match) => JSON.parse(match[1]))
+      .find((entry) => entry["@type"] === "BreadcrumbList");
+    assert.equal(breadcrumbs?.["@context"], "https://schema.org", url);
+    const trail = breadcrumbs.itemListElement;
+    assert.ok(trail.length >= 2, url);
+    assert.equal(trail.at(-1).item, url);
+    trail.forEach((entry, index) => {
+      assert.equal(entry["@type"], "ListItem", url);
+      assert.equal(entry.position, index + 1, url);
+      assert.ok(entry.name, url);
+      if (entry.item === "https://a13n.dev/") return;
+      assert.ok(entry.item.startsWith(site), entry.item);
+      const canonicalPath = (href) =>
+        localeUrl(`/${href.slice(site.length)}`, defaultLocale);
+      assert.ok(canonicalPath(url).startsWith(canonicalPath(entry.item)), url);
+    });
+  }
+});
+
+test("unpublished locales have no export; partial locales have no translated API operations", async () => {
+  const operation = "a13n-service/api-reference/agents/create-agent/index.html";
+  const entries = await readdir(output);
+  for (const locale of ALL_SUPPORTED_LOCALES) {
+    if (locale === defaultLocale) continue;
+    if (!activeLocales.includes(locale))
+      assert.ok(!entries.includes(locale), locale);
+    if (locale !== "zh-CN") {
+      await assert.rejects(stat(new URL(`${locale}/${operation}`, output)), {
+        code: "ENOENT",
+      });
+    }
   }
 });
 
@@ -161,7 +224,7 @@ test("every page describes itself to search results under a title of its own", a
     const html = await readFile(new URL(`${path}index.html`, output), "utf8");
     assert.match(html, /<meta name="description" content="[^"]+"\/>/, url);
     // A translation may keep its English title; the pair is one page in two languages.
-    const title = `${path.startsWith("zh-CN/") ? "zh-CN" : "en"} ${html.match(/<title>([^<]+)<\/title>/)[1]}`;
+    const title = `${html.match(/<html lang="([^"]+)"/)[1]} ${html.match(/<title>([^<]+)<\/title>/)[1]}`;
     assert.ok(!titles.has(title), `${url} repeats ${titles.get(title)}`);
     titles.set(title, url);
   }
@@ -191,14 +254,22 @@ test("machine-readable resources keep canonical English paths and untouched sche
   );
   assert.ok(
     !(await files(new URL("md/", output))).some((path) =>
-      path.includes("zh-CN"),
+      ALL_SUPPORTED_LOCALES.some(
+        (locale) => locale !== defaultLocale && path.startsWith(`${locale}/`),
+      ),
     ),
   );
   for (const path of ["llms.txt", "llms-full.txt"])
-    assert.ok(
-      !(await readFile(new URL(path, output), "utf8")).includes("/zh-CN/"),
-      path,
-    );
+    for (const locale of ALL_SUPPORTED_LOCALES.filter(
+      (locale) => locale !== defaultLocale,
+    )) {
+      assert.ok(
+        !(await readFile(new URL(path, output), "utf8")).includes(
+          `/docs/${locale}/`,
+        ),
+        path,
+      );
+    }
   const contract = new URL(
     "../../../../proto/a13n-service/openapi.json",
     import.meta.url,
@@ -209,18 +280,25 @@ test("machine-readable resources keep canonical English paths and untouched sche
   );
 });
 
-test("static search returns Chinese and technical queries within the selected language", async () => {
-  const data = JSON.parse(
-    await readFile(new URL("api/search", output), "utf8"),
+test("static search fetches only the selected published locale", async () => {
+  const searchPath = new URL("api/search/", output);
+  assert.deepEqual(
+    (await readdir(searchPath)).sort(),
+    [...activeLocales].sort(),
   );
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => Response.json(data);
+  const downloads = [];
+  globalThis.fetch = async (url) => {
+    downloads.push(url);
+    return new Response(await readFile(new URL(url)));
+  };
   try {
     for (const [locale, queries] of [
       ["zh-CN", ["工作空间", "环境", "agent", "MCP", "API key"]],
       ["en", ["workspace", "environment", "MCP"]],
     ]) {
-      const client = staticClient({ from: fileURLToPath(output), locale });
+      const from = new URL(locale, searchPath).href;
+      const client = staticClient({ from });
       for (const query of queries) {
         const results = await client.search(query);
         assert.ok(results.length > 0, `${locale}: ${query}`);
@@ -232,6 +310,50 @@ test("static search returns Chinese and technical queries within the selected la
           `${locale}: ${query} leaked another language`,
         );
       }
+      assert.equal(downloads.filter((url) => url === from).length, 1, locale);
+    }
+    assert.equal(downloads.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("the static search engine segments CJK text and matches accented European words", async () => {
+  const examples = [
+    ["ja", "実行環境を設定する", "実行環境"],
+    ["ko", "실행 환경을 구성합니다", "실행 환경"],
+    ["es", "Configuración del entorno de ejecución", "ejecución"],
+    ["pt-BR", "Configuração do ambiente de execução", "execução"],
+    [
+      "de",
+      "Agenten in einer Ausführungsumgebung ausführen",
+      "Ausführungsumgebung",
+    ],
+    // Word segmentation retains an elision such as `d’exécution` as one token.
+    ["fr", "Configurer un environnement d’exécution", "d’exécution"],
+    ["fr", "L’exécution durable : exécution et reprise", "exécution"],
+  ];
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const [locale, title, query] of examples) {
+      const url = `/${locale}/test`;
+      const search = createSearchAPI("advanced", {
+        indexes: [
+          {
+            id: url,
+            url,
+            title,
+            structuredData: { headings: [], contents: [] },
+          },
+        ],
+        sort: { enabled: false },
+      });
+      globalThis.fetch = () => search.staticGET();
+      const client = staticClient({ from: `fixture:${locale}:${query}` });
+      assert.ok(
+        (await client.search(query)).some((result) => result.url === url),
+        `${locale}: ${query}`,
+      );
     }
   } finally {
     globalThis.fetch = originalFetch;

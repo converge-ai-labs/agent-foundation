@@ -8,16 +8,22 @@ import {
 import { getLayoutTabs } from "fumadocs-ui/layouts/shared";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { Breadcrumbs } from "@/components/breadcrumbs";
 import { APIPage } from "@/components/api-page";
 import { baseMetadata } from "@/components/document-layout";
 import { getMDXComponents } from "@/components/mdx";
 import { OpenMenu } from "@/components/page-actions";
 import { PageFooter } from "@/components/page-footer";
 import { withPageDocument } from "@/lib/openapi-page";
-import { markdownUrl, site, sourceUrl } from "@/lib/site";
+import { canonicalUrl, markdownUrl, site, sourceUrl } from "@/lib/site";
 import { relativeLink } from "@/lib/relative-link";
-import { type Locale, localeUrl } from "@/lib/i18n";
-import { type DocsPage as SourcePage, indexable, source } from "@/lib/source";
+import { defaultLocale, languages, type Locale } from "@/lib/i18n";
+import {
+  type DocsPage as SourcePage,
+  indexable,
+  publishedPages,
+  source,
+} from "@/lib/source";
 
 const slots = { footer: PageFooter };
 
@@ -31,6 +37,21 @@ export function DocumentationPage({
   const page = source.getPage(slug, locale);
   if (!page) notFound();
 
+  return (
+    <>
+      <Breadcrumbs page={page} locale={locale} />
+      <DocumentationContent page={page} locale={locale} />
+    </>
+  );
+}
+
+function DocumentationContent({
+  page,
+  locale,
+}: {
+  page: SourcePage;
+  locale: Locale;
+}) {
   if (page.type === "openapi") {
     return (
       <DocsPage full slots={slots} className="pb-16">
@@ -48,7 +69,7 @@ export function DocumentationPage({
   const actionsBesideToc = !page.data.full && page.data.toc.length > 0;
   const actions = (className: string) => (
     <div
-      className={`flex items-center gap-2 [&>button]:h-7 [&>button]:rounded-lg [&>button]:border-(--a13n-input-border) [&>button]:bg-transparent ${className}`}
+      className={`flex flex-wrap items-center gap-2 [&>button]:h-7 [&>button]:whitespace-nowrap [&>button]:rounded-lg [&>button]:border-(--a13n-input-border) [&>button]:bg-transparent ${className}`}
     >
       <MarkdownCopyButton markdownUrl={markdown} />
       <OpenMenu
@@ -119,20 +140,22 @@ export function pageMetadata(slug: string[], locale: Locale): Metadata {
   if (!page) notFound();
   const title = metadataTitle(page, locale);
   const description = metadataDescription(page, locale);
-  const reference = page.type === "openapi";
+  // Localized API operation pages are noindex and have no hreflang cluster.
+  const alternates = page.type === "openapi" ? [] : publishedPages(slug);
+  const english = alternates.find((entry) => entry.locale === defaultLocale);
+  const hreflang = Object.fromEntries(
+    alternates.map(({ locale, page }) => [
+      languages[locale].hreflang,
+      canonicalUrl(page.url),
+    ]),
+  );
+  if (english) hreflang["x-default"] = canonicalUrl(english.page.url);
   return {
     title,
     description,
     alternates: {
-      canonical: page.url,
-      languages: reference
-        ? undefined
-        : {
-            en: localeUrl(page.url, "en"),
-            // Simplified Chinese for readers in every region, not only mainland China.
-            "zh-Hans": localeUrl(page.url, "zh-CN"),
-            "x-default": localeUrl(page.url, "en"),
-          },
+      canonical: canonicalUrl(page.url),
+      languages: alternates.length ? hreflang : undefined,
     },
     robots: indexable(page, locale)
       ? undefined
@@ -143,8 +166,10 @@ export function pageMetadata(slug: string[], locale: Locale): Metadata {
       title: `${title} | ${site.name}`,
       description,
       url: page.url,
-      locale: locale === "zh-CN" ? "zh_CN" : "en_US",
-      alternateLocale: locale === "zh-CN" ? "en_US" : "zh_CN",
+      locale: languages[locale].openGraph,
+      alternateLocale: alternates
+        .filter((entry) => entry.locale !== locale)
+        .map((entry) => languages[entry.locale].openGraph),
     },
     twitter: {
       ...baseMetadata.twitter,

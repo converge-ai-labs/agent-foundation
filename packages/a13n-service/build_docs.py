@@ -1,6 +1,7 @@
 """Generate the installed Service documentation index from canonical Markdown, without website tooling."""
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,14 @@ import yaml
 from markdown_it import MarkdownIt
 
 BUNDLE = Path("a13n_service/documentation.json")
+# The installed search API supports English and Simplified Chinese.
+BUNDLED_TRANSLATION_LANGUAGES = {"zh-CN"}
+_LOCALIZED_DOC = re.compile(r"\.([a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2}|-[0-9]{3})?)\.mdx?$")
+
+
+def document_locale(path: str) -> str | None:
+    match = _LOCALIZED_DOC.search(path)
+    return match[1] if match else None
 
 
 def sections(source: str, path: str) -> list[dict[str, Any]]:
@@ -39,7 +48,7 @@ def sections(source: str, path: str) -> list[dict[str, Any]]:
         result.append(
             {
                 "source": path,
-                "language": "zh-CN" if path.endswith(".zh-CN.md") else "en",
+                "language": document_locale(path) or "en",
                 "title": title,
                 "headings": [name for _, name in trail],
                 "line_start": line + 1,
@@ -57,7 +66,7 @@ def validate_bundle(path: Path) -> None:
     for section in bundle["sections"]:
         if not (
             section["source"].startswith("docs/a13n-service/")
-            and section["language"] in {"en", "zh-CN"}
+            and section["language"] in {"en", *BUNDLED_TRANSLATION_LANGUAGES}
             and isinstance(section["title"], str)
             and isinstance(section["text"], str)
             and isinstance(section["headings"], list)
@@ -73,6 +82,9 @@ def prepare_docs(package_root: Path) -> Path:
     if (source_root / "meta.json").is_file():
         records = []
         for path in sorted(source_root.rglob("*.md")):
+            locale = document_locale(path.name)
+            if locale is not None and locale not in BUNDLED_TRANSLATION_LANGUAGES:
+                continue
             records.extend(sections(path.read_text(encoding="utf-8"), path.relative_to(repository).as_posix()))
         output.write_text(
             json.dumps({"format": 1, "sections": records}, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8"

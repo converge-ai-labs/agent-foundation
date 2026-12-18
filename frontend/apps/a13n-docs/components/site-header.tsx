@@ -8,10 +8,11 @@ import {
 import { useTheme } from "next-themes";
 import type { ComponentProps, ReactNode } from "react";
 import { useLocale } from "./provider";
-import { localeUrl, messages } from "@/lib/i18n";
+import { messages } from "@/lib/i18n";
+import { docsLabel } from "@/lib/ui-translations";
 import { site } from "@/lib/site";
 import { NavTitle } from "./brand";
-import { LanguageSwitch } from "./language-switch";
+import { LanguageSwitch, usePageLanguages } from "./language-switch";
 
 export interface SiteTab {
   title: ReactNode;
@@ -34,6 +35,7 @@ export function SiteHeader({
   ...props
 }: ComponentProps<"header"> & { tabs: SiteTab[]; menu?: ReactNode }) {
   const locale = useLocale();
+  const { home } = usePageLanguages();
   const t = messages[locale];
   return (
     <header
@@ -51,11 +53,11 @@ export function SiteHeader({
           </a>
           <span aria-hidden="true" className="h-4 w-px bg-fd-border" />
           <Link
-            href={localeUrl("/", locale)}
+            href={home}
             aria-label={t.home}
             className="inline-flex h-11 min-w-11 items-center justify-center rounded-md px-1 text-[15px] text-fd-muted-foreground transition-colors hover:bg-fd-accent hover:text-fd-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring"
           >
-            Docs
+            {docsLabel(locale, "Docs")}
           </Link>
         </div>
         <nav className="flex h-full gap-6 max-lg:hidden">
