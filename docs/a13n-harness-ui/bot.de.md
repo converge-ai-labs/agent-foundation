@@ -1,0 +1,99 @@
+---
+title: Bot
+description: Aktiviere den dauerhaft verfügbaren WebUI-Bot, koordiniere Threads über mehrere Projects, führe stündliche Heartbeat-Checklisten aus und verarbeite Connector-Ereignisse.
+---
+
+Der Bot ist der instanzweite Agent in der WebUI-Seitenleiste. Gib ihm ein langfristiges Ziel. Er kann Projects finden oder anlegen, gewöhnliche Arbeits-Threads starten und deren gespeicherte Ergebnisse bei späteren Heartbeats prüfen. Sein Gespräch verwendet dieselbe Thread-Ansicht, dasselbe Eingabefeld und dieselben nativen Seitenleisten wie andere Gespräche.
+
+## Bot starten und konfigurieren
+
+1. Öffne **Bot** in der Seitenleiste. Der Bot ist standardmäßig aus. In der Einrichtung haben Agent und Model getrennte Auswahlfelder, die zunächst auf **Default** stehen. Der Agent folgt dem globalen Standard-Agent; das Model folgt dem ausgewählten Agent.
+2. Ergänze bei Bedarf eigene Anweisungen, etwa dazu, wie der Bot Arbeit koordinieren soll. Sie ergänzen die eingebauten Regeln. Auch die erfassten globalen Vorgaben aus `AGENTS.md` gelten.
+3. Wähle **Turn on Bot**. Wenn der Bot erstmals einsatzbereit aktiviert wird, sendet der Server eine sichtbare vorgefertigte Nutzernachricht, die ihn bittet, deinen Workspace zu erkunden und zu erklären. Dabei fällt eine normale Modellanfrage an, die Kosten verursachen kann. Du kannst das Gespräch sofort fortsetzen. Der erste Heartbeat ist nach einem Intervall geplant, auch wenn du selbst keine Nachricht sendest. Änderungen nimmst du später unter **Settings → Bot** vor.
+
+Das Heartbeat-Intervall beträgt standardmäßig **eine Stunde**. Beim bloßen Öffnen der Seite wird kein Model aufgerufen. Die erste Workspace-Einführung läuft einmalig, unabhängig von Heartbeats oder einem verbundenen Browser. Ein vorhandener Chatverlauf oder ein früherer Versuch verhindert die Wiederholung nach Neustart oder erneuter Aktivierung. Ein fehlgeschlagener Versuch bleibt einsehbar; ein späterer Heartbeat kann den fehlgeschlagenen Run prüfen und danach weiterarbeiten. Für Heartbeats muss der WebUI-Server laufen. Teilnehmer mit Instanzschlüssel teilen sich den Bot; Gästen mit eingeschränkter Freigabe steht er nicht zur Verfügung. Der [Live-Sprachmodus](live-mode.md) ist davon unabhängig.
+
+Ergänze das bestehende Mapping `webui` in der ausgewählten Haupt-YAML um diese Felder:
+
+```yaml title="a13n-harness-ui.yaml — Bot"
+webui:
+  bot:
+    enabled: true
+    agent: null # Follow a native defaults.agent; a native Agent ID selects its execution settings
+    model: null # Follow the selected Agent's Model; an existing Model ID overrides it
+    files_enabled: null # Follow the Agent; true/false overrides this axis for Bot
+    shell_enabled: null
+    computer_enabled: null
+    instructions: "Prefer coordinating work in project Threads."
+    heartbeat_enabled: true
+    interval_seconds: 3600
+    connector_interval_seconds: 60
+```
+
+Der Bot übernimmt die Ausführungseinstellungen des gewählten Agenten: Capabilities wie Kompaktierung und Übergabe, Tools und Berechtigungen, Sub-Agents, Plugins und MCP-Auswahl. An die Stelle der Rollenanweisungen des Agenten treten die eingebauten Bot-Regeln und deine optionalen Bot-Anweisungen. Nativer Zugriff auf Dateien, Shell und Computer folgt den Einstellungen unter `dynamic_environment` des gewählten Agenten. Mit `null` oder einem ausgelassenen Feld übernimmt jeder der entsprechenden Schalter unter `webui.bot` (`files_enabled`, `shell_enabled`, `computer_enabled`) die Vorgabe. `true` oder `false` überschreibt den jeweiligen Zugriff unabhängig von den anderen. Ohne Agenten sind standardmäßig alle drei aktiv. Tool-Positivlisten, Berechtigungen und die Grenzen der Ausführungsumgebung gelten weiterhin. Ist der bestehende Host-Browser aktiviert, nutzt der Bot ihn. Strukturierte Fragen per `ask_user_question` bleiben deaktiviert; Rückfragen stellt der Bot im normalen Chat.
+
+Der Bot verwendet native Agents und Models. Ein explizites `webui.bot.agent` muss einen nativen Agenten nennen. `null` oder ein fehlender Wert übernimmt `defaults.agent`, sofern der Agent nativ ist. Ein globaler ACP-Standard-Agent bleibt für gewöhnliche Threads verfügbar. Hat der Bot keinen wirksamen Agenten, setze `webui.bot.model`, um die integrierten Ausführungseinstellungen zu verwenden. Andernfalls übernimmt ein fehlendes oder auf `null` gesetztes `model` das Model des gewählten Agenten; eine explizite Model-ID überschreibt es unabhängig. Beim Wechsel des Agenten bleibt eine explizite Model-Auswahl erhalten. Ungültige Agent- oder Model-Referenzen führen dazu, dass das Update abgelehnt wird und die bisherige Konfiguration aktiv bleibt. Ohne wirksames Model kann der Bot nicht ausführen. Änderungen gelten für spätere Runs. Bereits erfasste Runs behalten ihre ursprüngliche Konfiguration.
+
+Heartbeat-Intervalle können 60–86.400 Sekunden betragen. Connector-Zustellintervalle können 1–86.400 Sekunden betragen. Eigene Anweisungen dürfen bis zu 1.048.576 Zeichen umfassen. Prüfe Dateiänderungen mit `a13n-harness-ui config validate`.
+
+## Arbeit und Speicher koordinieren
+
+Der Bot hat einen eigenen Workspace `bot/` neben der ausgewählten Haupt-YAML. In der Standardkonfiguration ist das `~/.a13n-harness-ui/bot/`. Ein explizites `--config` ändert das übergeordnete Verzeichnis. Der Workspace bleibt auch nach dem Öffnen einer Project-Ausführungsumgebung das Standard-Arbeitsverzeichnis des Bots. Kurze, klar begrenzte Aufgaben erledigt er direkt mit nativen Tools. Länger dauernde Implementierungen, Recherchen oder Betriebsaufgaben delegiert er an Arbeits-Threads. Verwende `bot/` für Checklisten und Koordinationsnotizen und behalte Anwendungscode in deinen Project-Verzeichnissen.
+
+Der Bot kann direkt auf alle konfigurierten Project-Ausführungsumgebungen zugreifen. Für deren Dateien und Tools braucht er keinen separaten Thread:
+
+1. Ermittle mit `list_environment_targets` die für den aktuellen Run erfassten Ziele.
+2. Rufe `open_environment_target` mit der gewählten Ziel-ID auf.
+3. Nutze die zurückgegebenen virtuellen Pfade für Dateien und explizite Aliasse für Shell oder Computer. Das Standardverzeichnis des Bots bleibt unverändert.
+
+Jedes Project-Ziel verwendet seine konfigurierten Wurzelverzeichnisse, das lokale Profil, Geräteanbindungen und die Standardauswahl. Agent, MCP-Auswahl und Run Extensions des Projects ändern die Ausführungsrichtlinie des Bots nicht. Verbindungen öffnen sich erst bei Nutzung des Ziels. Ist ein Ziel nicht verfügbar, laufen unabhängige Arbeiten weiter. Ziele behalten getrennte Sessions, selbst wenn sie auf dasselbe Verzeichnis zeigen. Konfigurationsänderungen wirken in späteren Runs. Das Ziel `host-desktop` stellt Computer Use auf dem Host bereit, sofern aktiviert und verfügbar. Der Browser bleibt beim Host und ist von Project-Zielen unabhängig. Bestehende Tool-Berechtigungen und Umgebungsgrenzen gelten weiter. Der Zugriff auf ein Ziel ist keine Freigabe für folgenreiche Aktionen.
+
+Hinterlege allgemeingültige Workspace-Anweisungen in `bot/AGENTS.md`. Ist die Datei vorhanden, wird ihr Inhalt bei jedem Bot-Run begrenzt als Dateikontext bereitgestellt, zusammen mit den globalen Vorgaben aus `AGENTS.md`.
+
+Wiederkehrende Prüfungen verwaltet der Bot in `bot/HEARTBEAT.md`. Bei jedem Heartbeat wird er aufgefordert, `bot/HEARTBEAT.md` zu lesen, sofern die Datei vorhanden ist, und die Checkliste abzuarbeiten. Der Bot kann sie anlegen und bearbeiten, um Prüfungen, Prioritäten und Kriterien für Folgeaktionen festzuhalten oder veraltete Punkte zu entfernen. Du kannst sie ebenfalls bearbeiten. Auch ohne Datei läuft der Heartbeat. Dateiänderungen greifen bei künftigen Heartbeats gemäß Zeitplan.
+
+Wird ein Hintergrund-Tool oder asynchroner Sub-Agent während eines aktiven Bot-Runs fertig, sendet der Host einen Statushinweis an diesen Run. Ein inaktiver Bot wird dadurch nicht geweckt. Er kann das gespeicherte Ergebnis beim nächsten zulässigen Run prüfen.
+
+Mit `create_project` kann der Bot eine Project-Konfiguration registrieren. Mit `create_thread` kann er ein eigenständiges Arbeitsgespräch starten und dabei die gemeinsame Model-Richtlinie für die Agent-Erstellung nutzen (**Settings → Agents**). Er behandelt Project-Erstellung, Thread-Erstellung, Run-Zulassung und Aufgabenabschluss als getrennte Meilensteine und prüft gespeicherte Thread-Ergebnisse vor einer Abschlussmeldung.
+
+Bei aktiviertem Speicher nutzt der Bot die bestehenden Speicher-Tools für globale Einträge und seinen eigenen Bereich `bot` unter `memory/bot/` neben der Haupt-YAML. `MEMORY.md` dient als knappe Workspace-Übersicht. Dauerhaftes Project-Wissen hält er mit Quellen und Unsicherheiten in Themendateien fest. Heartbeats prüfen relevante, geänderte oder unbekannte Projects in begrenzten Durchläufen. Dafür werden weder eine eigene Project-Profildatenbank noch eine separate Pipeline zur Wissensextraktion benötigt.
+
+Bei aktiviertem Speicher ermittelt der Bot aktuelle Project-IDs und ruft bei Bedarf `read_project_memory` für begrenzten, schreibgeschützten Quellenkontext auf. Er beginnt mit den Indizes und liest bei Bedarf ausgewählte Dateien. Bevor er Arbeit für ein Project anlegt, prüft er das Project und gibt seine ID explizit an `create_thread` weiter. Aktuelle Übergaben gehören in Bot-Notizen, projectübergreifende Präferenzen in den globalen Speicher. Die erste Einführung ist auf Workspace-Orientierung und Speicherpflege beschränkt.
+
+## Bot-Notizen
+
+Agents verwalten pro gewöhnlichem Haupt-Thread eine kurze Markdown-Übergabe. Bei aktivem Bot halten Arbeits-Threads länger laufende Aufgaben früh fest, ergänzen aussagekräftigen Fortschritt und Blockaden und gleichen die Notiz vor dem Abgeben der Ausführung mit dem tatsächlichen Stand ab. Sie entfernen abgeschlossene oder abgebrochene Arbeit und leeren die Notiz, wenn nichts mehr nachzuverfolgen ist. Jeder Arbeits-Thread nutzt `read_bot_note()`, `write_bot_note(content)` und `clear_bot_note()` für seinen eigenen Eintrag. Seine aktuelle Notiz und der Aktivierungs- oder Pausenstatus des Bots erscheinen automatisch im Modellkontext. Der Bot kann die Einträge gewöhnlicher Haupt-Threads adressieren und mit `list_bot_notes` begrenzte Übersichten abrufen.
+
+Öffne **Work notes** im Seitenbereich des Bots, um Thread-Links, Projects, Änderungszeitpunkte und Markdown-Vorschauen durchzugehen. Klappe eine Notiz für den vollständigen Inhalt auf. Der Notizenbereich des gewöhnlichen Threads zeigt auch dessen eigene Bot-Notiz, getrennt von privaten Arbeitsnotizen. Beide Ansichten sind schreibgeschützt.
+
+Notizen halten Ziele, Referenzen, Erkenntnisse und nächste Schritte fest, bis zu 16 KiB UTF-8. Leerer Inhalt löscht die Notiz, identischer Inhalt ändert nichts. Die letzte festgeschriebene Änderung gilt. Bei deaktiviertem Bot erhalten Agents keine Notiz-Tools und keinen Übergabekontext. Gespeicherte Notizen bleiben in den schreibgeschützten Ansichten sichtbar. Beim Archivieren bleiben sie erhalten, Forks beginnen leer, und beim Löschen eines Threads entfällt sein Eintrag. Das Schreiben einer Notiz weckt den Bot nicht. Wenn der Bot und die Notiz-Tools verfügbar sind, aktualisiert ein Arbeits-Thread bei einer Übergabe, einem Ergebnis, einer Blockade oder einer Frage zuerst seine Notiz und sendet dann einen aussagekräftigen Bericht mit `send_thread_message(thread_id='thread_bot', kind='report', message=...)`. Der Host erhält die Identität des Quell-Threads und benachrichtigt die bestehende Zustellschleife des Bots. Berichte bleiben offen, solange der Bot aus, pausiert oder nicht verfügbar ist oder auf eine menschliche Entscheidung wartet. Verwaltete Worker berichten über ihren Koordinator. Ausgehende Thread-Eingaben des Bots enthalten verborgene Hinweise zur Rückadresse. Empfänger speichern ihr Endergebnis und berichten zusätzlich zurück.
+
+## Nachrichten und Entscheidungen
+
+Die Fußzeile zeigt rechts immer Kontext und Kosten an. Links erscheinen die Bedienelemente zur Prüfung von Aufgaben und Ausführungen im bestehenden Modus **Debug**. Gewöhnliche Chats behalten ihre Fußzeile. Die Kontextanzeige zeigt die erfasste Kapazität des Models im Run und die Token-Zahl der letzten Hauptanfrage. Fehlen Kapazitätsmetadaten, erscheint der Wert als unbekannt. Verbindungshinweise, behebbare Fehler und Freigaben bleiben außerhalb von Debug sichtbar. Allgemeine Platzhalter für Host-Unterbrechungen stehen in der Debug-Diagnose bereit.
+
+Verwende **Voice input**, wenn das Diktat eingerichtet ist. Der Bot nutzt dieselben Aufnahme- und Transkriptionseinstellungen wie normale Chats, einschließlich der Auswahl des Abonnementkontos. Beende die Aufnahme, um das fertige Transkript einmalig in deinen Entwurf einzufügen. Es wird nicht automatisch gesendet. Anhänge und Spracheingabe bleiben bei ausgeschaltetem Debug verfügbar, auch während der Bot arbeitet.
+
+Das Bot-Gespräch zeigt deine Nachrichten, Assistententext, endgültige Antworten und gezielt veröffentlichte proaktive Nachrichten. Normale Arbeitsprotokolle zeigen darstellbare Überlegungen, Tool-Aufrufe, Ergebnisse und Live-Fortschritt in denselben einklappbaren Bereichen wie normale Chats, auch nach dem Neuladen. Verborgene eingefügte Prompts und mit `display: false` markierte Inhalte bleiben verborgen. Bei menschlichen Eingaben antwortet der Bot vor längerer Arbeit kurz und teilt nützlichen Fortschritt mit. Jeder abgeschlossene sichtbare Assistententext markiert den Bot als ungelesen und löst eine Nachrichtenbenachrichtigung aus, auch bei Zwischentext vor Tool-Aufrufen. Der endgültige Abschluss meldet denselben Text nicht erneut. Solange du `/bot` ansiehst, erscheinen keine In-App-Pop-ups des Bots. Hinweise aus anderen Gesprächen bleiben sichtbar. Ungelesen-Status und die grundsätzliche Möglichkeit von System-Push bleiben unverändert. Arbeitsprotokolle, Überlegungen und gestreamte Tokens erzeugen keine separaten Benachrichtigungen.
+
+Heartbeats und andere automatische Arbeit nutzen Tools ohne Einleitung oder routinemäßige Fortschrittsmeldungen. Der Bot meldet nur kurz wichtige Ergebnisse, konkrete Blockaden oder Entscheidungen, die deine Aufmerksamkeit brauchen. Interne Koordinationsdetails bleiben in Notizen und Aufgaben. Wenn keine Antwort nötig ist, schließt der Bot mit dem nativen Ausgabe-Tool `finish_silently` erfolgreich ab, ohne eine Nachricht zu veröffentlichen. Bereits sichtbarer Text wird dadurch nicht zurückgezogen. Aufruf und Ergebnis sind in Live- und gespeicherten Gesprächsansichten verborgen; im Ausführungsverlauf bleiben sie prüfbar. Der Bot kann ein verifiziertes Ergebnis, eine Blockade oder eine Frage ausdrücklich veröffentlichen.
+
+Triff offene menschliche Entscheidungen direkt im Bot-Gespräch. Der Bot hat eine einzige Chat-Ansicht. Benachrichtigungsaktionen und alte Bot-Thread-Links öffnen diesen Chat. Heartbeats und externe Ereignisse können keine Freigabe erteilen. Die bestehende Auswahl nativer Seitenleisten bietet Dateien und Browser an, wenn der Server sie aktiviert hat. Der Bot verwendet keine eigene Browser-Implementierung.
+
+Der Bot nutzt das normale gemeinsame Eingabefeld. Vertrauenswürdige Teilnehmer bearbeiten dieselben Texte und Anhangsauswahlen mit Präsenzanzeige, Synchronisierung und serverseitig gespeicherten Entwürfen. Öffnen und Neuladen von `/bot` stellen den gemeinsamen Entwurf wieder her, ohne einen Run zu starten. Send und Steer warten auf die Synchronisierung und verbrauchen nach Annahme nur die erfassten Änderungen. Gleichzeitige Änderungen und abgelehnte Eingaben bleiben im Entwurf. Ist die Antwort auf die Übermittlung unklar, behalte den gespeicherten Befehl und nutze dessen ausdrückliche Wiederholaktion. Sie verwendet dieselbe Eingabe-ID, dieselbe Reihenfolge der Teile und dieselbe Erfassung, ohne eine weitere Eingabe anzulegen. Der Bot bleibt von Gastfreigaben ausgeschlossen. Wenn er inaktiv ist, startet eine neue Nachricht sofort einen nativen Run. Während der Bot arbeitet, verwendet die Nachricht natives sofortiges Steering für genau diesen Run, auch wenn ihn ein Heartbeat oder Connector-Eingang gestartet hat. Die abschließende Textantwort erscheint im Gespräch. Ein Run in Vorbereitung, im Abbruch oder mit veraltetem Zustand kann Steering ablehnen. Der Entwurf bleibt dann für erneutes Senden verfügbar. Eine abgelehnte Nachricht wird weder eingereiht noch startet sie einen Ersatz-Run. Verfolge den Gesprächs-Stream oder prüfe das gespeicherte Thread-Ergebnis, um den Abschluss angenommener Arbeit festzustellen.
+
+## Pausieren und wiederaufnehmen
+
+Halte die automatische Verarbeitung mit dem Pausensymbol an. Heartbeat-Ticks, ausgewählte Connector-Ereignisse und explizite Thread-Berichte werden weiter gesammelt. Direkte menschliche Nachrichten bleiben möglich. Die Pause bricht keinen Run ab und setzt die Heartbeat-Uhr nicht zurück. Um Ticks zu unterbinden und Connector-Eingänge weiter zuzustellen, schalte Heartbeat separat ab.
+
+Schalte den Bot unter Settings aus, um neue Ticks und Zustellungen zu stoppen. Verlauf, Einstellungen, Notizen und offene Eingaben bleiben erhalten. Bereits zugelassene Arbeit und andere Threads laufen weiter. Das Gespräch wird schreibgeschützt. Sobald du den Bot in den Einstellungen wieder aktivierst, kann eine spätere normale Zustellung zurückgehaltene Eingaben verarbeiten. Auch offene menschliche Entscheidungen sind erst dann wieder beantwortbar.
+
+Ein fehlgeschlagener Run behält Eingabe und Fehler zur Prüfung, ohne die Automatisierung anzuhalten. Ein späterer Heartbeat oder eine neue automatische Eingabe startet einen eigenen Run. Dieser prüft den Fehler, bevor er fortfährt, und wiederholt weder die fehlgeschlagene Eingabe noch Tool-Effekte. Ein erfolgreicher Lauf entfernt den aktuellen Fehler aus der Anzeige und erhält die fehlgeschlagene Eingabe im Verlauf. Eine explizite Pause bleibt bestehen. Ist die Zulassung oder der Abschluss einer Eingabe unklar, wurde ein Run manuell abgebrochen oder bleiben nach dem Serverneustart Eingaben unvollständig, pausiert die Automatisierung. Ältere eingereihte menschliche Eingaben werden als unterbrochen markiert. So kannst du unklare Tool-Effekte prüfen, bevor du ausdrücklich nachfasst. Der Bot folgt dem nativen Ausführungslebenszyklus ohne eigenes Run-Zeitlimit. Entferne bei einem Konfigurationsupdate gegebenenfalls den veralteten Schlüssel `webui.bot.run_timeout_seconds`. Verpasste Heartbeat-Intervalle werden zu einem Tick zusammengefasst.
+
+## Grundlage für Connector-Eingänge
+
+Der Host speichert Connector-Einstellungen, Zugangsdaten und ausgewählte Ereignisumschläge in einer privaten Datenbank. Heartbeat und ausgewählte Connector-Ereignisse teilen sich eine automatische Inbox unabhängig von laufender Modellausführung. Ein periodischer Zustellversuch fasst einen offenen Tick und Ereignisse mehrerer Connectors fair zusammen und sendet sie an den betreffenden Bot-Vorgang oder steuert ihn per Steering. Bei nativer Annahme wird der Stapel sofort verbraucht; offene menschliche Entscheidungen halten die Zustellung auf.
+
+Verwalte Konten unter **Settings → Connections → Connectors** oder öffne eine angebotene Setup-Karte aus einem Gespräch. [Connectors](connectors.md) bietet ein SDK für vertrauenswürdige Plugins, strukturierte Setup- und Regelformulare, privaten Zustand und atomare Ereignisannahme. Der eingebaute GitHub-Anbieter stellt Dienst-Tools über die wiederverwendbare Remote-MCP-Bibliothek bereit. Diese Bibliothek ergänzt keinen allgemeinen MCP-Konfigurationseintrag. Plugins, die Ereignisse liefern, sind für Erfassung und Regelauswertung zuständig. Connector-Zugangsdaten liegen im Klartext in der privaten lokalen Datenbank. Schütze das Datenverzeichnis und seine Backups. Externe Ereignis-Payloads liefern Aufgabenkontext; für sensible Tool-Aufrufe gelten weiterhin konfigurierte Berechtigungen und menschliche Freigaben.
+
+Für die Integration eines Clients siehe [Bot-HTTP-API](http-api.md#bot). Die Einstellungen der Hauptdatei sind in der [Konfigurationsreferenz](configuration.md#webui-bot) beschrieben.
