@@ -19,6 +19,7 @@ from a13n_harness.environment.files import FileQueryRequest, FileTextSearchReque
 from a13n_harness.environment.models import EnvironmentError, EnvironmentState
 from a13n_harness.environment.retention import EnvironmentOutputPolicy
 from a13n_harness.environment.session_recovery import configuration_digest
+from a13n_harness.providers.environment.local_envd.configuration import local_envd_path
 from a13n_harness.providers.environment.remote_envd.configuration import (
     HttpEnvdConnectionConfiguration,
     HttpEnvdCredential,
@@ -78,6 +79,8 @@ async def daemon(binary, tmp_path, transport, address):
         "A13N_ENVD_RUNTIME_DIR": str(runtime),
         "A13N_ENVD_TRANSPORT": transport,
     }
+    if os.name == "nt":
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     if transport == "http":
         env.update(
             A13N_ENVD_HTTP_BIND=address,
@@ -103,14 +106,16 @@ async def daemon(binary, tmp_path, transport, address):
                     break
         yield process, workspace
     finally:
-        if process.returncode is None:
+        terminated_by_test = process.returncode is None
+        if terminated_by_test:
             process.terminate()
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=5)
         except TimeoutError:
             process.kill()
             stdout, stderr = await process.communicate()
-        assert process.returncode == 0, stderr.decode(errors="replace")
+        expected_code = 1 if os.name == "nt" and terminated_by_test else 0
+        assert process.returncode == expected_code, stderr.decode(errors="replace")
         assert TOKEN.encode() not in stdout + stderr
 
 
@@ -191,7 +196,10 @@ async def exercise(environment):
     assert shell is not None
     policy = EnvironmentOutputPolicy(max_inline_bytes=128, max_output_bytes=4096, overflow="retain")
     request = CommandRequest(
-        command=ArgvCommand(executable=Path(sys.executable).resolve().name, arguments=("-c", "print('from-envd')")),
+        command=ArgvCommand(
+            executable=Path(sys.executable).resolve().name,
+            arguments=("-c", "import sys; sys.stdout.buffer.write(b'from-envd\\n')"),
+        ),
         cwd=root,
         output_policy=policy,
     )
@@ -252,7 +260,9 @@ async def test_http_runtime_replaces_stale_connection_on_next_explicit_use(
                     async with runtime.open_session(
                         expected_device_id=NATIVE_ID,
                         required_methods=frozenset(),
-                        configuration=EnvdSessionConfiguration(working_directory=str(second_root / "missing")),
+                        configuration=EnvdSessionConfiguration(
+                            working_directory=local_envd_path(second_root / "missing")
+                        ),
                     ):
                         pytest.fail("Opening a missing directory must fail")
                 assert await runtime.acquire_device(expected_device_id=NATIVE_ID) is replacement
@@ -379,15 +389,15 @@ async def test_http_device_discovery_and_independent_session_ownership(binary, t
             DirectoryListParams(
                 expected_device_id=NATIVE_ID,
                 expected_generation=descriptor.generation,
-                path=str(workspace),
+                path=local_envd_path(workspace),
                 limit=10,
             )
         )
-        assert listing.path == str(workspace) and not device._sessions
+        assert listing.path == local_envd_path(workspace) and not device._sessions
         first, second = [
             connector(
                 provider,
-                RemoteEnvdEnvironmentConfiguration(working_directory=str(workspace)),
+                RemoteEnvdEnvironmentConfiguration(working_directory=local_envd_path(workspace)),
                 environment_id=LOGICAL_ID,
                 state=state(provider),
                 runtime=runtime,
@@ -400,7 +410,7 @@ async def test_http_device_discovery_and_independent_session_ownership(binary, t
             assert first.descriptor.generation != second.descriptor.generation
             await first.close()
             assert len(device._sessions) == 1
-            await second.operations.files.write_text(str(workspace / "survived"), "yes", mode="create")
+            await second.operations.files.write_text(local_envd_path(workspace / "survived"), "yes", mode="create")
             assert (workspace / "survived").read_text() == "yes"
         finally:
             await asyncio.gather(first.close(), second.close())
@@ -416,7 +426,7 @@ async def test_websocket_concurrent_scopes_keep_one_carrier_and_independent_proc
 
         async with serve(handler, "127.0.0.1", 0, subprotocols=["eip.v1"], compression=None) as server:
             port = server.sockets[0].getsockname()[1]
-            async with daemon(binary, tmp_path, "reverse_websocket", f"ws://127.0.0.1:{port}/envd"):
+            async with daemon(binary, tmp_path, "reverse_websocket", f"ws://127.0.0.1:{port}/envd") as (_, workspace):
                 provider = WEBSOCKET_ENVD
                 environments = [
                     connector(
@@ -441,7 +451,7 @@ async def test_websocket_concurrent_scopes_keep_one_carrier_and_independent_proc
                             executable=Path(sys.executable).resolve().name,
                             arguments=("-c", "import time; time.sleep(0.2); print('survived')"),
                         ),
-                        cwd="/",
+                        cwd=local_envd_path(workspace),
                         output_policy=EnvironmentOutputPolicy(
                             max_inline_bytes=128, max_output_bytes=4096, overflow="retain"
                         ),
@@ -573,7 +583,7 @@ async def test_http_recovery_late_close_fails_without_reopening_or_replaying(bin
                 assert session.session_id == original.session_id
                 await original.close()
                 async with session.open_writer(
-                    EIPPath(path=str(workspace / "must-not-exist")), mode="create"
+                    EIPPath(path=local_envd_path(workspace / "must-not-exist")), mode="create"
                 ) as writer:
                     await writer.write(b"not replayed")
         assert not (workspace / "must-not-exist").exists()
@@ -714,7 +724,9 @@ async def test_reverse_websocket_recovers_session_after_carrier_reconnect(binary
                     assert descriptor.generation == saved.descriptor.generation
                     assert (descriptor.session_id == original.session_id) is not closed
                     assert execution.operations.files is not None
-                    await execution.operations.files.write_text(str(tmp_path / "once"), "once", mode="create")
+                    await execution.operations.files.write_text(
+                        local_envd_path(tmp_path / "once"), "once", mode="create"
+                    )
                 finally:
                     await execution.close()
                 assert recovery.state is not None
@@ -876,7 +888,8 @@ async def test_managed_defaults_reach_real_envd_commands_and_children(
         )
         script = (
             "import os,subprocess,sys,json; "
-            "child=subprocess.check_output([sys.executable,'-c',\"import os; print(os.getenv('APP_MODE', '<absent>'))\"],text=True); "
+            "child=subprocess.check_output([sys.executable,'-X','utf8','-c',"
+            "\"import os; print(os.getenv('APP_MODE', '<absent>'))\"],encoding='utf-8'); "
             "print(json.dumps([os.getenv('APP_MODE','<absent>'),child.strip()]))"
         )
         for attempt in range(2):
@@ -893,7 +906,7 @@ async def test_managed_defaults_reach_real_envd_commands_and_children(
                 ]:
                     request = CommandRequest(
                         command=ArgvCommand(executable=Path(sys.executable).resolve().name, arguments=("-c", script)),
-                        cwd=str(workspace),
+                        cwd=local_envd_path(workspace),
                         environment=overrides,
                         output_policy=EnvironmentOutputPolicy(
                             max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"
@@ -1282,10 +1295,13 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
     first = ToolExecutionRuntime(store=store, on_completed=completions.append)
     context = EnvdSessionRecovery()
     async with daemon(binary, tmp_path, "http", endpoint.removeprefix("http://")) as (_, workspace):
+        if disclosure:
+            # Exercise large output without exceeding Windows' command-line limit.
+            (workspace / "payload").write_bytes(payload.encode())
 
         def environment(provider_runtime, recovery):
             connection = HTTP_ENVD.execution_connector(
-                RemoteEnvdEnvironmentConfiguration(working_directory=str(workspace)),
+                RemoteEnvdEnvironmentConfiguration(working_directory=local_envd_path(workspace)),
                 configuration=provider_runtime.configuration,
                 environment_id=LOGICAL_ID,
                 state=state(HTTP_ENVD),
@@ -1312,11 +1328,12 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
                     arguments=(
                         "-u",
                         "-c",
-                        "import sys; open('admissions','a').write('1'); print('ready'); "
+                        "import sys; sys.stdout.reconfigure(encoding='utf-8', newline='\\n'); "
+                        "open('admissions','a').write('1'); print('ready'); "
                         + (
                             "print('finished')"
                             if failure == "publication_cancel"
-                            else f"sys.stdin.readline(); print({payload!r})"
+                            else "sys.stdin.readline(); print(open('payload', encoding='utf-8').read())"
                             if disclosure
                             else "print(sys.stdin.readline().strip())"
                         ),
@@ -1342,9 +1359,17 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
             )
             original_identity = None
             if failure == "cancelled_start":
-                await start_returned.wait()
-                await first.cancel("thread-a", record.execution_id)
-                lose_start_reply.set()
+                try:
+                    async with asyncio.timeout(5):
+                        await start_returned.wait()
+                        # process.start can return before Python reaches its entry point.
+                        # Cancel after the child records admission, but before the reply.
+                        admissions = workspace / "admissions"
+                        while not admissions.exists() or admissions.stat().st_size == 0:
+                            await asyncio.sleep(0.01)
+                    await first.cancel("thread-a", record.execution_id)
+                finally:
+                    lose_start_reply.set()
             elif failure == "publication_cancel":
                 await publication_started.wait()
                 await first.cancel("thread-a", record.execution_id)

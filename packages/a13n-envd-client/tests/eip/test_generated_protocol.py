@@ -200,6 +200,7 @@ def test_accessibility_states_are_boolean_or_string(value: object):
         (wire.UIAStringValueValueSet, "value", "a" * 65536),
         (wire.AccessibilityRangeFind, "text", "a\x00b"),
     ],
+    ids=["empty", "utf8-byte-limit", "selected-text-nul", "utf8-over-limit", "ascii-byte-limit", "range-nul"],
 )
 def test_accessibility_text_uses_utf8_bytes_without_nul(model: type[BaseModel], field: str, text: str):
     payload = {field: text}

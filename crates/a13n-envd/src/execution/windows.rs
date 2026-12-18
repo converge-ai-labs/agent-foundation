@@ -9,10 +9,7 @@ use mxc_sdk::mxc_common::{
     },
     sandbox_process::{SandboxBackend, StdioMode},
 };
-use mxc_sdk::process_container_common::{
-    PROCESS_SECURITY_ENVIRONMENT_FLAG_NONE, ProcessSecurityEnvironmentApi,
-    SecurityEnvironmentStartupInfo, base_container_runner::BaseContainerRunner,
-};
+use mxc_sdk::process_container_common::base_container_runner::BaseContainerRunner;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
@@ -88,40 +85,32 @@ fn base_policy(egress: Egress) -> io::Result<ContainerPolicy> {
 }
 
 pub(crate) fn probe(egress: Egress) -> io::Result<()> {
-    use mxc_sdk::process_security_environment_spec::process_security_environment_layout::{
-        EndpointPolicyT, FilterAction, NetworkPolicyT, ProcessSecurityEnvironmentT, SchemaVersionT,
-        finish_process_security_environment_buffer,
-    };
-    let policy = base_policy(egress)?;
-    let mut builder = flatbuffers::FlatBufferBuilder::new();
-    let mut endpoint = EndpointPolicyT::default();
-    endpoint.default_action = if policy.default_network_policy == NetworkPolicy::Allow {
-        FilterAction::allow
-    } else {
-        FilterAction::deny
-    };
-    let mut network = NetworkPolicyT::default();
-    network.egress = Some(Box::new(endpoint));
-    network.allowed_appcontainer_peer = policy.allowed_proxy_peer;
-    let mut spec = ProcessSecurityEnvironmentT::default();
-    spec.version = SchemaVersionT { major: 1, minor: 0 };
-    spec.capabilities = Some(policy.capabilities.join(","));
-    spec.network_policy = Some(Box::new(network));
-    let spec = spec.pack(&mut builder);
-    finish_process_security_environment_buffer(&mut builder, spec);
-    let environment = ProcessSecurityEnvironmentApi::load()
-        .and_then(|api| {
-            api.create(
-                builder.finished_data(),
-                PROCESS_SECURITY_ENVIRONMENT_FLAG_NONE,
-            )
-        })
-        .map_err(io::Error::other)?;
-    let startup = SecurityEnvironmentStartupInfo::new(Default::default(), environment.raw(), &[])
-        .map_err(io::Error::other)?;
-    drop(startup);
-    environment.close();
-    Ok(())
+    let state = tempfile::Builder::new()
+        .prefix("a13n-mxc-probe-")
+        .tempdir()?;
+    std::fs::create_dir(state.path().join("home"))?;
+    std::fs::create_dir(state.path().join("tmp"))?;
+    let mut request = worker_request(&std::env::current_exe()?, "--version", state.path(), egress)?;
+    request.script_timeout = 5_000;
+    // Creating a PSEC object does not start the executable. On Windows 11
+    // build 26300 in Session 0, PSEC accepted the policy but User32/GDI failed
+    // DLL initialization before the Envd worker could reach its entry point.
+    // Exercise the actual binary with the worker's policy and private environment.
+    let mut child = BaseContainerRunner::new()
+        .spawn(&request, &mut Logger::new(Mode::Buffer), StdioMode::Pipes)
+        .map_err(|error| {
+            io::Error::other(format!("native MXC worker probe: {}", error.error_message))
+        })?;
+    match child.wait()? as u32 {
+        0 => Ok(()),
+        0xC000_0142 => Err(io::Error::other(
+            "native MXC worker probe failed: Win32 DLL initialization failed (0xC0000142); \
+             this can occur in a non-interactive Windows session",
+        )),
+        exit_code => Err(io::Error::other(format!(
+            "native MXC worker probe exited with 0x{exit_code:08X}"
+        ))),
+    }
 }
 
 pub(crate) fn open_directory(path: &Path) -> io::Result<File> {
@@ -338,7 +327,6 @@ pub(crate) async fn spawn(
     target: Target,
     mut reservation: Option<crate::daemon::execution::Reservation>,
 ) -> io::Result<Worker> {
-    probe(egress)?;
     let launch = Launch {
         sandbox: sandbox.clone(),
         sources: sources.to_vec(),
@@ -397,7 +385,6 @@ pub(crate) fn run_launcher() -> io::Result<i32> {
     }
     let handle = unsafe { BorrowedHandle::borrow_raw(handle) }.try_clone_to_owned()?;
     let launch: Launch = super::worker::read_bootstrap(&mut File::from(handle))?;
-    probe(launch.egress)?;
     let Sandbox::Restricted {
         grants,
         full_disk_read,
@@ -408,13 +395,27 @@ pub(crate) fn run_launcher() -> io::Result<i32> {
     if grants.len() != launch.sources.len() || launch.egress.controlled() {
         return Err(io::Error::other("invalid MXC boundary"));
     }
-    let mut retained = Vec::new();
-    let mut read = platform_roots()?;
-    let system_root = ordinary_unicode(&read[0])?;
+    let target = match launch.target {
+        Target::Session => "--internal-session-worker",
+        Target::Directory => "--internal-directory-worker",
+    };
+    let mut request = worker_request(
+        &std::env::current_exe()?,
+        target,
+        &launch.state,
+        launch.egress,
+    )?;
     if *full_disk_read {
-        read.extend(full_disk_read_roots()?);
+        for path in full_disk_read_roots()? {
+            request.policy.readonly_paths.push(unicode(&path)?);
+        }
     }
-    let mut write = vec![std::fs::canonicalize(&launch.state)?];
+    request.policy.denied_paths = launch
+        .protected
+        .iter()
+        .map(|path| unicode(path))
+        .collect::<io::Result<_>>()?;
+    let mut retained = Vec::new();
     for (grant, source) in grants.iter().zip(&launch.sources) {
         let file = open_directory(&grant.path)?;
         if directory_identity(&file)? != *source {
@@ -422,56 +423,10 @@ pub(crate) fn run_launcher() -> io::Result<i32> {
         }
         retained.push(file);
         match grant.access {
-            Access::ReadOnly => read.push(grant.path.clone()),
-            Access::ReadWrite => write.push(grant.path.clone()),
+            Access::ReadOnly => request.policy.readonly_paths.push(unicode(&grant.path)?),
+            Access::ReadWrite => request.policy.readwrite_paths.push(unicode(&grant.path)?),
         }
     }
-    let executable = std::env::current_exe()?;
-    read.push(executable.clone());
-    let target = match launch.target {
-        Target::Session => "--internal-session-worker",
-        Target::Directory => "--internal-directory-worker",
-    };
-    let request = ExecutionRequest {
-        script_code: cmdline_from_argv_for_context(
-            &[unicode(&executable)?, target.to_owned()],
-            CommandLineContext::WindowsCreateProcess,
-        )
-        .map_err(io::Error::other)?,
-        working_directory: ordinary_unicode(&launch.state)?,
-        // Explicit private environment; never synthesize or inherit Host defaults.
-        inherit_default_env: false,
-        env: Some(vec![
-            format!("SystemRoot={system_root}"),
-            format!("WINDIR={system_root}"),
-            format!("HOME={}", ordinary_unicode(&launch.state.join("home"))?),
-            format!(
-                "USERPROFILE={}",
-                ordinary_unicode(&launch.state.join("home"))?
-            ),
-            format!("APPDATA={}", ordinary_unicode(&launch.state.join("home"))?),
-            format!(
-                "LOCALAPPDATA={}",
-                ordinary_unicode(&launch.state.join("home"))?
-            ),
-            format!("TEMP={}", ordinary_unicode(&launch.state.join("tmp"))?),
-            format!("TMP={}", ordinary_unicode(&launch.state.join("tmp"))?),
-        ]),
-        policy: ContainerPolicy {
-            denied_paths: launch
-                .protected
-                .iter()
-                .map(|p| unicode(p))
-                .collect::<io::Result<_>>()?,
-            readonly_paths: read.iter().map(|p| unicode(p)).collect::<io::Result<_>>()?,
-            readwrite_paths: write
-                .iter()
-                .map(|p| unicode(p))
-                .collect::<io::Result<_>>()?,
-            ..base_policy(launch.egress)?
-        },
-        ..Default::default()
-    };
     let mut logger = Logger::new(Mode::Buffer);
     let mut child = BaseContainerRunner::new()
         .spawn(&request, &mut logger, StdioMode::Inherit)
@@ -481,6 +436,49 @@ pub(crate) fn run_launcher() -> io::Result<i32> {
     let result = child.wait().map_err(io::Error::other);
     drop(retained);
     result
+}
+
+fn worker_request(
+    executable: &Path,
+    argument: &str,
+    state: &Path,
+    egress: Egress,
+) -> io::Result<ExecutionRequest> {
+    let state = std::fs::canonicalize(state)?;
+    let home = ordinary_unicode(&state.join("home"))?;
+    let tmp = ordinary_unicode(&state.join("tmp"))?;
+    let mut read = platform_roots()?;
+    let system_root = ordinary_unicode(&read[0])?;
+    read.push(executable.to_owned());
+    Ok(ExecutionRequest {
+        script_code: cmdline_from_argv_for_context(
+            &[unicode(executable)?, argument.to_owned()],
+            CommandLineContext::WindowsCreateProcess,
+        )
+        .map_err(io::Error::other)?,
+        working_directory: ordinary_unicode(&state)?,
+        // Explicit private environment; never synthesize or inherit Host defaults.
+        inherit_default_env: false,
+        env: Some(vec![
+            format!("SystemRoot={system_root}"),
+            format!("WINDIR={system_root}"),
+            format!("HOME={home}"),
+            format!("USERPROFILE={home}"),
+            format!("APPDATA={home}"),
+            format!("LOCALAPPDATA={home}"),
+            format!("TEMP={tmp}"),
+            format!("TMP={tmp}"),
+        ]),
+        policy: ContainerPolicy {
+            readonly_paths: read
+                .iter()
+                .map(|path| unicode(path))
+                .collect::<io::Result<_>>()?,
+            readwrite_paths: vec![unicode(&state)?],
+            ..base_policy(egress)?
+        },
+        ..Default::default()
+    })
 }
 
 fn ordinary_unicode(path: &Path) -> io::Result<String> {
@@ -514,18 +512,6 @@ mod tests {
             "unexpected failure"
         )));
         assert!(!inaccessible_volume(&io::Error::from_raw_os_error(87)));
-    }
-
-    #[test]
-    #[ignore = "requires native MXC/PSEC support on the Windows host"]
-    fn native_mxc_probe() {
-        probe(Egress::Deny {}).expect("native MXC create/startup-info/close probe must succeed");
-    }
-
-    #[test]
-    #[ignore = "requires native MXC/PSEC loopback capability and peer support"]
-    fn native_mxc_probe_inherit() {
-        probe(Egress::Inherit {}).expect("native MXC inherit probe must succeed");
     }
 
     #[test]
@@ -657,7 +643,6 @@ mod tests {
             (Egress::Deny {}, false),
             (Egress::Inherit {}, true),
         ] {
-            probe(egress).unwrap();
             let mut read = read.clone();
             if broad_read {
                 read.extend(full_disk_read_roots().unwrap());
