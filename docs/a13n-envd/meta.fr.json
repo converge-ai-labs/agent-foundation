@@ -2,8 +2,16 @@
   "title": "Envd",
   "pages": [
     "index",
+    "installation",
+    "sandbox",
+    "configuration",
+    "monitoring",
     "egress",
+    "egress-validation",
+    "operations",
     "computer-use",
+    "python-client",
+    "isolation",
     "architecture"
   ]
 }
