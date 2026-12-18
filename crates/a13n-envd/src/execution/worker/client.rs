@@ -14,14 +14,48 @@ use std::{
     },
 };
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     task::JoinSet,
 };
 
-type Pending = BTreeMap<u64, oneshot::Sender<Response>>;
+struct PendingReply {
+    sender: oneshot::Sender<Response>,
+    finish: Option<OwnedSemaphorePermit>,
+}
+
+type Pending = BTreeMap<u64, PendingReply>;
+
+struct OutboundControl {
+    command: Command,
+    deadline: Option<std::time::Instant>,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl OutboundControl {
+    fn into_frame(self) -> ControlResponse {
+        self.into_frame_at(std::time::Instant::now())
+    }
+
+    fn into_frame_at(mut self, now: std::time::Instant) -> ControlResponse {
+        if let Command::Request { remaining, .. } = &mut self.command {
+            *remaining = self
+                .deadline
+                .map(|deadline| deadline.saturating_duration_since(now));
+        }
+        ControlResponse {
+            payload: serde_json::to_vec(&self.command)
+                .expect("private protocol consists of JSON values"),
+            handoff: None,
+        }
+    }
+}
 
 struct Shared {
-    controls: mpsc::Sender<ControlResponse>,
+    // Both lanes enter this FIFO so Finish never overtakes its request, and
+    // route transitions are sent in order. Each entry owns its lane's permit.
+    controls: mpsc::UnboundedSender<OutboundControl>,
+    command_slots: Arc<Semaphore>,
+    finish_slots: Arc<Semaphore>,
     pending: Mutex<Pending>,
     closed: watch::Sender<bool>,
 }
@@ -34,11 +68,14 @@ impl Shared {
         }
     }
 
-    fn finish(&self, ticket: u64, delivered: bool) {
-        let command = encode(&Command::Finish { ticket, delivered });
-        if self.controls.try_send(command).is_err() {
-            self.fail();
-        }
+    fn finish(&self, ticket: u64, delivered: bool, slot: OwnedSemaphorePermit) {
+        // Capacity was reserved before the corresponding command was sent.
+        // A closed writer already owns connection failure and cleanup.
+        let _ = self.controls.send(OutboundControl {
+            command: Command::Finish { ticket, delivered },
+            deadline: None,
+            _slot: slot,
+        });
     }
 }
 
@@ -60,7 +97,7 @@ pub(crate) struct Handoff {
     shared: Arc<Shared>,
     ticket: u64,
     delivered: bool,
-    requires_finish: bool,
+    finish: Option<OwnedSemaphorePermit>,
 }
 
 impl Handoff {
@@ -70,27 +107,26 @@ impl Handoff {
 }
 impl Drop for Handoff {
     fn drop(&mut self) {
-        if self.requires_finish {
-            self.shared.finish(self.ticket, self.delivered);
+        if let Some(slot) = self.finish.take() {
+            self.shared.finish(self.ticket, self.delivered, slot);
         }
     }
 }
 
-struct PendingCall {
-    shared: Arc<Shared>,
+struct PendingCall<'a> {
+    shared: &'a Shared,
     ticket: u64,
-    requires_finish: bool,
 }
-impl Drop for PendingCall {
+impl Drop for PendingCall<'_> {
     fn drop(&mut self) {
-        if self
+        let removed = self
             .shared
             .pending
             .lock()
-            .is_ok_and(|mut pending| pending.remove(&self.ticket).is_some())
-            && self.requires_finish
-        {
-            self.shared.finish(self.ticket, false);
+            .ok()
+            .and_then(|mut pending| pending.remove(&self.ticket));
+        if let Some(slot) = removed.and_then(|entry| entry.finish) {
+            self.shared.finish(self.ticket, false, slot);
         }
     }
 }
@@ -102,15 +138,24 @@ impl Client {
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let capacity = limits.max_concurrent_operations as usize;
-        let (controls, responses) = mpsc::channel(capacity * 4 + 16);
+        let queue_capacity = capacity * 4 + 16;
+        let (controls, responses) = mpsc::unbounded_channel();
         let (data, frames) = mpsc::channel(limits.max_concurrent_file_transfers as usize * 2);
         let (route, routes) = watch::channel(None);
         let (closed, _) = watch::channel(false);
         let (ready, booted) = oneshot::channel();
         let shared = Arc::new(Shared {
             controls,
+            command_slots: Arc::new(Semaphore::new(queue_capacity)),
+            finish_slots: Arc::new(Semaphore::new(queue_capacity)),
             closed,
-            pending: Mutex::new(BTreeMap::from([(0, ready)])),
+            pending: Mutex::new(BTreeMap::from([(
+                0,
+                PendingReply {
+                    sender: ready,
+                    finish: None,
+                },
+            )])),
         });
         let max_request = limits.max_request_bytes as usize + ENVELOPE_BYTES;
         let max_response = limits.max_response_bytes as usize + ENVELOPE_BYTES;
@@ -120,8 +165,15 @@ impl Client {
         // JoinSet owns startup tasks even if readiness fails or connect is cancelled.
         let mut tasks = JoinSet::new();
         tasks.spawn(async move {
+            let controls = futures_util::stream::unfold(responses, |mut receiver| async move {
+                receiver
+                    .recv()
+                    .await
+                    .map(|control| (control.into_frame(), receiver))
+            });
+            let controls = std::pin::pin!(controls);
             tokio::select! {
-                _ = stdio::writer_loop(writer, responses, frames, max_request, max_data) => {},
+                _ = stdio::write_stream(writer, controls, frames, max_request, max_data) => {},
                 _ = output_closed.changed() => {},
             }
             output_state.fail();
@@ -160,23 +212,35 @@ impl Client {
         self.route.send_replace(Some(route));
     }
 
+    #[cfg(test)]
     pub async fn request(
         &self,
         payload: serde_json::Value,
         environment: std::collections::BTreeMap<String, String>,
+    ) -> io::Result<Response> {
+        self.request_with_budget(payload, environment, None).await
+    }
+
+    pub async fn request_with_budget(
+        &self,
+        payload: serde_json::Value,
+        environment: std::collections::BTreeMap<String, String>,
+        deadline: Option<std::time::Instant>,
     ) -> io::Result<Response> {
         // Credential-bearing control never crosses the isolation boundary.
         if payload.get("method").and_then(serde_json::Value::as_str) == Some("egress.update") {
             return Err(io::Error::other("egress control belongs to the broker"));
         }
         let ticket = self.ticket()?;
-        self.call(
+        self.call_until(
             ticket,
             Command::Request {
                 ticket,
                 payload,
                 environment,
+                remaining: None,
             },
+            deadline,
         )
         .await
     }
@@ -231,31 +295,73 @@ impl Client {
     }
 
     async fn call(&self, ticket: u64, command: Command) -> io::Result<Response> {
-        let (sender, receiver) = oneshot::channel();
+        self.call_until(ticket, command, None).await
+    }
+
+    async fn call_until(
+        &self,
+        ticket: u64,
+        command: Command,
+        deadline: Option<std::time::Instant>,
+    ) -> io::Result<Response> {
         let mut closed = self.shared.closed.subscribe();
-        {
-            let mut pending = self.shared.pending.lock().map_err(|_| broken())?;
-            if *closed.borrow() {
-                return Err(broken());
-            }
-            pending.insert(ticket, sender);
+        if *closed.borrow() {
+            return Err(broken());
         }
-        let _pending = PendingCall {
-            shared: self.shared.clone(),
-            ticket,
-            requires_finish: matches!(
-                command,
-                Command::Request { .. } | Command::Close { .. } | Command::Detach { .. }
-            ),
-        };
         tokio::select! {
-            result = async {
-                self.shared.controls.send(encode(&command)).await.map_err(|_| broken())?;
-                receiver.await.map_err(|_| broken())
-            } => result,
+            result = call_queued(&self.shared, ticket, command, deadline) => result,
             _ = closed.changed() => Err(broken()),
         }
     }
+}
+
+async fn call_queued(
+    shared: &Shared,
+    ticket: u64,
+    command: Command,
+    deadline: Option<std::time::Instant>,
+) -> io::Result<Response> {
+    let finish = if matches!(
+        command,
+        Command::Request { .. } | Command::Close { .. } | Command::Detach { .. }
+    ) {
+        Some(
+            shared
+                .finish_slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| broken())?,
+        )
+    } else {
+        None
+    };
+    let slot = shared
+        .command_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| broken())?;
+    let (sender, receiver) = oneshot::channel();
+    {
+        let mut pending = shared.pending.lock().map_err(|_| broken())?;
+        if *shared.closed.borrow() {
+            return Err(broken());
+        }
+        // The reply reader takes this same lock before claiming settlement.
+        // There is no armed PendingCall until the command has been enqueued.
+        shared
+            .controls
+            .send(OutboundControl {
+                command,
+                deadline,
+                _slot: slot,
+            })
+            .map_err(|_| broken())?;
+        pending.insert(ticket, PendingReply { sender, finish });
+    }
+    let _pending = PendingCall { shared, ticket };
+    receiver.await.map_err(|_| broken())
 }
 
 impl Drop for Client {
@@ -423,13 +529,16 @@ async fn read_replies(
                             shared: shared.clone(),
                             ticket: reply.ticket,
                             delivered: false,
-                            requires_finish: reply.requires_finish,
+                            finish: if reply.requires_finish {
+                                pending.finish
+                            } else {
+                                None
+                            },
                         },
                     };
-                    let _ = pending.send(response);
-                } else if reply.requires_finish {
-                    shared.finish(reply.ticket, false);
+                    let _ = pending.sender.send(response);
                 }
+                // If its waiter vanished, PendingCall already ordered Finish.
             }
             Some(InboundFrame::Data(frame)) => {
                 if let Some(destination) = &destination {
@@ -440,12 +549,6 @@ async fn read_replies(
     }
 }
 
-fn encode(command: &Command) -> ControlResponse {
-    ControlResponse {
-        payload: serde_json::to_vec(command).expect("private protocol consists of JSON values"),
-        handoff: None,
-    }
-}
 fn broken() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "isolated worker disconnected")
 }
@@ -502,60 +605,114 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resource_snapshot_cancellation_never_requires_delivery_acknowledgement() {
-        let (controls, _receiver) = mpsc::channel(1);
-        controls
-            .try_send(encode(&Command::Resources { ticket: 1 }))
-            .unwrap();
+    async fn cancelling_request_waiters_does_not_consume_the_command_queue_or_disconnect() {
+        let (controls, mut outbound) = mpsc::unbounded_channel();
         let (closed, _) = watch::channel(false);
-        let (sender, _response) = oneshot::channel();
-        let shared = Arc::new(Shared {
+        let shared = Shared {
             controls,
             closed,
-            pending: Mutex::new(BTreeMap::from([(1, sender)])),
-        });
-        drop(PendingCall {
-            shared: shared.clone(),
-            ticket: 1,
-            requires_finish: false,
-        });
+            command_slots: Arc::new(Semaphore::new(1)),
+            finish_slots: Arc::new(Semaphore::new(2)),
+            pending: Mutex::default(),
+        };
+        let request = |ticket| Command::Request {
+            ticket,
+            payload: serde_json::Value::Null,
+            environment: BTreeMap::new(),
+            remaining: None,
+        };
+        // First request is queued; the second cannot enter the one-slot command lane.
+        let mut first = Box::pin(call_queued(&shared, 1, request(1), None));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        let mut second = Box::pin(call_queued(&shared, 2, request(2), None));
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(second);
+        assert!(!shared.pending.lock().unwrap().contains_key(&2));
+        assert!(!*shared.closed.borrow());
+        // Cancelling an enqueued request still needs settlement even though its
+        // command is occupying the only command slot.
+        drop(first);
+        assert!(matches!(
+            outbound.try_recv().unwrap().command,
+            Command::Request { ticket: 1, .. }
+        ));
+        assert!(matches!(
+            outbound.try_recv().unwrap().command,
+            Command::Finish {
+                ticket: 1,
+                delivered: false
+            }
+        ));
+        assert!(outbound.try_recv().is_err());
+        let mut resource = Box::pin(call_queued(
+            &shared,
+            3,
+            Command::Resources { ticket: 3 },
+            None,
+        ));
+        assert!(futures_util::poll!(&mut resource).is_pending());
+        drop(resource);
+        assert!(matches!(
+            outbound.try_recv().unwrap().command,
+            Command::Resources { ticket: 3 }
+        ));
+        assert!(outbound.try_recv().is_err());
         assert!(shared.pending.lock().unwrap().is_empty());
         assert!(!*shared.closed.borrow());
-        drop(Handoff {
-            shared: shared.clone(),
-            ticket: 1,
-            delivered: true,
-            requires_finish: false,
-        });
-        assert!(!*shared.closed.borrow());
-        // A late snapshot reply is discarded without filling the public delivery lane.
-        let (mut writer, reader) = tokio::io::duplex(1024);
-        let body = serde_json::to_vec(&Reply {
-            ticket: 1,
-            payload: serde_json::Value::Null,
-            requires_finish: false,
-        })
-        .unwrap();
-        writer
-            .write_all(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes())
-            .await
-            .unwrap();
-        writer.write_all(&body).await.unwrap();
-        drop(writer);
-        let (_route, routes) = watch::channel(None);
-        assert!(
-            read_replies(
-                reader,
-                shared.clone(),
-                routes,
-                FileForwarder::new(mpsc::channel(1).0, &DaemonLimits::default()),
-                1024,
-                1024
-            )
-            .await
-            .is_err()
-        );
-        assert!(!*shared.closed.borrow());
+    }
+
+    #[tokio::test]
+    async fn queued_worker_request_serializes_its_budget_at_dequeue() {
+        use std::time::{Duration, Instant};
+        let (controls, mut outbound) = mpsc::unbounded_channel();
+        let (closed, _) = watch::channel(false);
+        let shared = Shared {
+            controls,
+            closed,
+            command_slots: Arc::new(Semaphore::new(1)),
+            finish_slots: Arc::new(Semaphore::new(1)),
+            pending: Mutex::default(),
+        };
+        let admitted = Instant::now();
+        let deadline = admitted + Duration::from_secs(5);
+        for (dequeue_at, expected) in [
+            (admitted + Duration::from_secs(4), Duration::from_secs(1)),
+            (
+                admitted + Duration::from_micros(4_999_100),
+                Duration::from_micros(900),
+            ),
+            (deadline, Duration::ZERO),
+            (deadline + Duration::from_micros(1), Duration::ZERO),
+        ] {
+            let command = Command::Request {
+                ticket: 1,
+                payload: serde_json::Value::Null,
+                environment: BTreeMap::new(),
+                remaining: None,
+            };
+            let mut request = Box::pin(call_queued(&shared, 1, command, Some(deadline)));
+            assert!(futures_util::poll!(&mut request).is_pending());
+            let frame = outbound.try_recv().unwrap().into_frame_at(dequeue_at);
+            let Command::Request {
+                remaining: Some(remaining),
+                ..
+            } = serde_json::from_slice(&frame.payload).unwrap()
+            else {
+                panic!("expected request with budget");
+            };
+            let worker_now = Instant::now();
+            let worker_deadline = super::super::wire::local_deadline(remaining, worker_now);
+            assert_eq!(worker_deadline - worker_now, expected);
+            // Dropping the caller returns dedicated Finish capacity after dequeue.
+            drop(request);
+            assert!(matches!(
+                outbound.try_recv().unwrap().command,
+                Command::Finish {
+                    ticket: 1,
+                    delivered: false
+                }
+            ));
+        }
     }
 
     #[test]

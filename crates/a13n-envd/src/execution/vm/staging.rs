@@ -1,7 +1,7 @@
 //! Registered shared staging directories, reclaimed only after VM termination.
 use super::{GrantSource, Mount};
 use crate::filesystem::StagingDirectory;
-use cap_std::fs::Dir;
+use cap_std::fs::{Dir, MetadataExt, OpenOptions, OpenOptionsExt as _};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -15,7 +15,7 @@ struct Record {
     root: PathBuf,
     root_identity: GrantSource,
     name: String,
-    identity: GrantSource,
+    identity: Option<GrantSource>,
 }
 
 pub(super) fn register(
@@ -23,6 +23,16 @@ pub(super) fn register(
     journal: &Path,
     index: usize,
 ) -> io::Result<StagingDirectory> {
+    register_with(mount, journal, index, prepare)
+}
+
+fn register_with(
+    mount: &Mount,
+    journal: &Path,
+    index: usize,
+    prepare: impl FnOnce(&Dir, &str, &GrantSource) -> io::Result<()>,
+) -> io::Result<StagingDirectory> {
+    let root_identity = GrantSource::from_metadata(&mount.directory.metadata()?);
     let root = Dir::from_std_file(mount.directory.try_clone()?);
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(io::Error::other)?;
@@ -34,22 +44,112 @@ pub(super) fn register(
             .collect::<String>()
     );
     root.create_dir(&name)?;
-    let stage = root.open(&name)?.into_std();
-    // Shared workspace state, writable by the independently selected guest UID.
-    stage.set_permissions(fs::Permissions::from_mode(0o777))?;
-    stage.sync_all()?;
-    root.open(".")?.sync_all()?;
+    let record_name = format!("staging-{index}.json");
+    let identity = named_identity(&root, &name);
     let record = Record {
         root: mount.source.clone(),
-        root_identity: GrantSource::from_metadata(&mount.directory.metadata()?),
+        root_identity,
         name: name.clone(),
-        identity: GrantSource::from_metadata(&stage.metadata()?),
+        identity: identity.as_ref().ok().cloned(),
     };
-    super::persist_record(journal, &format!("staging-{index}.json"), &record)?;
+    let identity = match identity {
+        Ok(identity) => identity,
+        Err(error) => {
+            // A failed no-follow stat leaves no identity we can safely unlink.
+            // Preserve its exact name for recovery to report, never guess it.
+            super::persist_record(journal, &format!("staging-unverified-{name}.json"), &record)
+                .map_err(|record_error| rollback_error(&error, &record_error))?;
+            return Err(error);
+        }
+    };
+    if let Err(error) = super::publish_record(journal, &record_name, &record) {
+        if let Err(cleanup) = remove_empty(&root, &name, &identity) {
+            let saved =
+                super::persist_record(journal, &format!("staging-rollback-{name}.json"), &record);
+            let failure = rollback_error(&error, &cleanup);
+            return Err(match saved {
+                Ok(()) => failure,
+                Err(journal_error) => rollback_error(&failure, &journal_error),
+            });
+        }
+        return Err(error);
+    }
+    // Publish recoverable ownership before opening or chmod'ing the directory.
+    super::sync_record_directory(journal)?;
+    if let Err(error) = prepare(&root, &name, &identity) {
+        let entry = journal.join(record_name);
+        let done = entry.with_extension("empty");
+        let rollback = (|| {
+            let stage = root.open_dir(&name)?;
+            identity.check(&stage.try_clone()?.into_std_file())?;
+            if stage.entries()?.next().transpose()?.is_some() {
+                return Err(io::Error::other(
+                    "VM staging rollback found a nonempty directory",
+                ));
+            }
+            // Persist the empty-directory proof before unlinking. If cleanup
+            // stops here, recovery still checks the registered identity.
+            super::persist_record(journal, done.file_name().unwrap().to_str().unwrap(), &())?;
+            remove_empty(&root, &name, &identity)?;
+            clear_record(journal, &entry, &done)
+        })();
+        return Err(match rollback {
+            Ok(()) => error,
+            Err(cleanup) => rollback_error(&error, &cleanup),
+        });
+    }
     Ok(StagingDirectory {
         root: mount.target.clone().into(),
         directory: Path::new(&mount.target).join(name),
     })
+}
+
+fn named_identity(root: &Dir, name: &str) -> io::Result<GrantSource> {
+    let metadata = root.symlink_metadata(name)?;
+    if !metadata.is_dir() {
+        return Err(io::Error::other("VM staging entry is not a directory"));
+    }
+    Ok(GrantSource {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    })
+}
+
+fn prepare(root: &Dir, name: &str, identity: &GrantSource) -> io::Result<()> {
+    let stage = root
+        .open_with(
+            name,
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW),
+        )?
+        .into_std();
+    identity.check(&stage)?;
+    // The independently selected guest UID needs to write shared staging.
+    stage.set_permissions(fs::Permissions::from_mode(0o777))?;
+    stage.sync_all()?;
+    root.open(".")?.sync_all()
+}
+
+fn remove_empty(root: &Dir, name: &str, identity: &GrantSource) -> io::Result<()> {
+    if named_identity(root, name)? != *identity {
+        return Err(io::Error::other("VM staging directory was replaced"));
+    }
+    root.remove_dir(name)?;
+    root.open(".")?.sync_all()
+}
+
+fn rollback_error(initial: &io::Error, cleanup: &io::Error) -> io::Error {
+    io::Error::new(
+        initial.kind(),
+        format!("{initial}; VM staging rollback: {cleanup}"),
+    )
+}
+
+fn clear_record(journal: &Path, entry: &Path, done: &Path) -> io::Result<()> {
+    fs::remove_file(entry)?;
+    fs::File::open(journal)?.sync_all()?;
+    fs::remove_file(done)
 }
 
 pub(crate) fn reclaim(journal: &Path) -> io::Result<()> {
@@ -67,6 +167,9 @@ pub(crate) fn reclaim(journal: &Path) -> io::Result<()> {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(&record.root)?;
         record.root_identity.check(&root)?;
+        let identity = record.identity.as_ref().ok_or_else(|| {
+            io::Error::other("VM staging rollback has no verified directory identity")
+        })?;
         let root = Dir::from_std_file(root);
         let done = entry.path().with_extension("empty");
         let metadata = match root.symlink_metadata(&record.name) {
@@ -79,7 +182,7 @@ pub(crate) fn reclaim(journal: &Path) -> io::Result<()> {
                 return Err(io::Error::other("VM staging directory was replaced"));
             }
             let stage = root.open_dir(&record.name)?;
-            record.identity.check(&stage.try_clone()?.into_std_file())?;
+            identity.check(&stage.try_clone()?.into_std_file())?;
             for child in stage.entries()? {
                 let child = child?;
                 if child.file_type()?.is_dir() {
@@ -95,18 +198,16 @@ pub(crate) fn reclaim(journal: &Path) -> io::Result<()> {
                 super::persist_record(journal, done.file_name().unwrap().to_str().unwrap(), &())?;
             }
             let named = root.open_dir(&record.name)?.into_std_file();
-            record.identity.check(&named)?;
+            identity.check(&named)?;
             root.remove_dir(&record.name)?;
             root.open(".")?.sync_all()?;
         }
-        fs::remove_file(entry.path())?;
-        fs::File::open(journal)?.sync_all()?;
-        fs::remove_file(done)?;
+        clear_record(journal, &entry.path(), &done)?;
     }
     Ok(())
 }
 
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::OpenOptionsExt as _;
 
 #[cfg(test)]
 mod tests {
@@ -121,6 +222,77 @@ mod tests {
         };
         let mapping = register(&mount, journal, 0).unwrap();
         root.join(mapping.directory.file_name().unwrap())
+    }
+
+    #[test]
+    fn register_rolls_back_only_the_unpublished_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = tempfile::tempdir().unwrap();
+        let mount = Mount {
+            source: root.path().into(),
+            target: "/workspace".into(),
+            read_only: false,
+            directory: fs::File::open(root.path()).unwrap(),
+        };
+        let keep = root.path().join(".eip-stage-vm-unrelated");
+        fs::create_dir(&keep).unwrap();
+        fs::write(journal.path().join("staging-0.json"), b"existing").unwrap();
+        assert_eq!(
+            register(&mount, journal.path(), 0).err().unwrap().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert!(keep.is_dir());
+        assert_eq!(
+            fs::read(journal.path().join("staging-0.json")).unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn first_stage_open_failure_rolls_back_or_keeps_exact_recovery_ownership() {
+        for obstructed in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let journal = tempfile::tempdir().unwrap();
+            let mount = Mount {
+                source: root.path().into(),
+                target: "/workspace".into(),
+                read_only: false,
+                directory: fs::File::open(root.path()).unwrap(),
+            };
+            let keep = root.path().join(".eip-stage-vm-unrelated");
+            fs::create_dir(&keep).unwrap();
+            let error = register_with(&mount, journal.path(), 0, |_, name, identity| {
+                let entry = journal.path().join("staging-0.json");
+                let record: Record = serde_json::from_slice(&fs::read(entry).unwrap()).unwrap();
+                assert_eq!(record.identity.as_ref(), Some(identity));
+                if obstructed {
+                    fs::write(
+                        root.path().join(name).join("occupied"),
+                        b"keep until reclaim",
+                    )
+                    .unwrap();
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "injected initial stage open failure",
+                ))
+            })
+            .err()
+            .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(
+                root.path().read_dir().unwrap().count(),
+                if obstructed { 2 } else { 1 }
+            );
+            assert_eq!(journal.path().join("staging-0.json").is_file(), obstructed);
+            if obstructed {
+                assert!(error.to_string().contains("rollback"));
+            }
+            reclaim(journal.path()).unwrap();
+            assert_eq!(root.path().read_dir().unwrap().count(), 1);
+            assert!(keep.exists());
+        }
     }
 
     #[test]

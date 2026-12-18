@@ -43,8 +43,9 @@ use crate::{
 
 tokio::task_local! {
     static RESPONSE_BUDGET: u64;
-    static REQUEST_DEADLINE: Instant;
-    static SCREEN_ROUTE_GENERATION: u64;
+    pub(crate) static REQUEST_DEADLINE: Instant;
+    static TRANSFER_ROUTE_GENERATION: u64;
+    static PROCESS_WAIT_PIN: RefCell<Option<crate::process::ProcessWaitPin>>;
     static DEFERRED_HISTORY: RefCell<Option<OwnedRwLockReadGuard<()>>>;
 }
 
@@ -110,7 +111,8 @@ pub(crate) struct CarrierResponse {
 pub(crate) enum ResponseHandoff {
     Local {
         operation: Option<OperationDelivery>,
-        _history: OwnedRwLockReadGuard<()>,
+        _history: Option<OwnedRwLockReadGuard<()>>,
+        _process: Option<crate::process::ProcessWaitPin>,
     },
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     Remote(crate::execution::worker::client::Handoff),
@@ -145,6 +147,19 @@ impl CarrierResponse {
 
 type SessionRegistry = Mutex<BTreeMap<String, Arc<Session>>>;
 
+/// An unpublished Session or its cleanup owner holds this until it settles.
+pub(crate) struct OpeningSession {
+    permit: Option<OwnedSemaphorePermit>,
+    finished: Arc<Notify>,
+}
+
+impl Drop for OpeningSession {
+    fn drop(&mut self) {
+        self.permit.take();
+        self.finished.notify_waiters();
+    }
+}
+
 /// The Device owns aggregate capacity and a registry, never a current Session.
 pub(crate) struct Daemon {
     config: Config,
@@ -156,6 +171,8 @@ pub(crate) struct Daemon {
     request_capacity: Arc<Semaphore>,
     sessions: Arc<SessionRegistry>,
     opening_sessions: Arc<Semaphore>,
+    opening_finished: Arc<Notify>,
+    drain_started: Notify,
     ids: ShortIdAllocator,
     next_carrier: AtomicU64,
     connections: Arc<AtomicU64>,
@@ -235,7 +252,8 @@ enum HistoryResource {
 struct SelectedSession {
     session: Arc<Session>,
     authority: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
-    screen_route_generation: Option<u64>,
+    transfer_route_generation: Option<u64>,
+    deadline: Instant,
 }
 
 struct DeviceRequest<'a> {
@@ -353,6 +371,8 @@ impl Daemon {
             },
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
             opening_sessions: Arc::new(Semaphore::new(config.limits.max_sessions)),
+            opening_finished: Arc::new(Notify::new()),
+            drain_started: Notify::new(),
             ids: ShortIdAllocator::for_generation(generation),
             next_carrier: AtomicU64::new(1),
             connections: Arc::new(AtomicU64::new(0)),
@@ -553,10 +573,26 @@ impl Daemon {
         &self,
         carrier: &Carrier,
         request: &JsonRpcRequest,
+        admitted_at: Instant,
     ) -> Result<SelectedSession, EIPError> {
         let session = self.lookup(request.eip_session.as_deref().ok_or_else(|| {
             protocol_error(ErrorType::InvalidRequest, "session selector is required")
         })?)?;
+        let timeout_ms = request
+            .params
+            .get("context")
+            .and_then(|context| context.get("timeout_ms"))
+            .and_then(serde_json::Value::as_u64);
+        let mut deadline = session
+            .operations
+            .deadline_for(timeout_ms, admitted_at)
+            .map_err(map_ledger_error)?;
+        // A worker also receives the budget left at the broker. The public
+        // context is unchanged so replay uses the original operation identity.
+        if let Ok(inherited) = REQUEST_DEADLINE.try_with(|deadline| *deadline) {
+            deadline = deadline.min(inherited);
+        }
+        Session::check_deadline(deadline)?;
         if request.method == "session.attach" {
             eip::decode::<eip::SessionAttachParams>(
                 &serde_json::to_string(&request.params).expect("JSON params are serializable"),
@@ -580,7 +616,12 @@ impl Daemon {
         let _admission = if transition {
             None
         } else {
-            Some(session.authority.clone().read_owned().await)
+            let guard =
+                tokio::time::timeout_at(deadline.into(), session.authority.clone().read_owned())
+                    .await
+                    .map_err(|_| map_ledger_error(LedgerError::DeadlineExpired))?;
+            Session::check_deadline(deadline)?;
+            Some(guard)
         };
         let epoch = request
             .eip_owner_epoch
@@ -619,7 +660,12 @@ impl Daemon {
                 ));
             }
             let attaching = request.method == "session.attach";
-            if carrier.authority == CarrierAuthority::Public
+            // The broker's public epoch also fences queued transfer opens inside
+            // an isolated worker, where the private carrier itself never changes.
+            let route_bound = carrier.authority == CarrierAuthority::Public
+                || attaching
+                || creates_transfer(&request.method);
+            if route_bound
                 && ((attaching && epoch <= state.owner_epoch)
                     || (!attaching && epoch != state.owner_epoch))
             {
@@ -628,10 +674,7 @@ impl Daemon {
                     "Session owner epoch is stale",
                 ));
             }
-            if carrier.authority == CarrierAuthority::Public
-                && !attaching
-                && state.owner != Some(carrier.id)
-            {
+            if route_bound && !attaching && state.owner != Some(carrier.id) {
                 return Err(protocol_error(
                     ErrorType::NotReady,
                     "session is not attached to this carrier",
@@ -664,18 +707,25 @@ impl Daemon {
             state.owner = Some(carrier.id);
         }
         session.preflight(&request.method)?;
-        let screen_route_generation = (request.method == "computer.open_screen_stream")
+        // A broker Session has no local transfer route. Its worker checks the
+        // forwarded owner epoch and snapshots the route it actually owns.
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let local = session.remote.is_none();
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let local = true;
+        let transfer_route_generation = (local && creates_transfer(&request.method))
             .then(|| {
                 session
                     .transfers
-                    .screen_route_generation()
+                    .route_generation()
                     .map_err(map_transfer_error)
             })
             .transpose()?;
         Ok(SelectedSession {
             session,
             authority,
-            screen_route_generation,
+            transfer_route_generation,
+            deadline,
         })
     }
 
@@ -879,9 +929,24 @@ impl Daemon {
         eprintln!("{record}");
     }
 
-    pub(crate) async fn drain(&self, budget: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + budget;
+    pub(crate) fn stop_admission(&self) {
         self.draining.store(true, Ordering::Release);
+        self.drain_started.notify_waiters();
+    }
+
+    async fn admission_stopped(&self) {
+        let started = self.drain_started.notified();
+        if !self.draining.load(Ordering::Acquire) {
+            started.await;
+        }
+    }
+
+    pub(crate) async fn drain(&self, budget: Duration) -> bool {
+        self.drain_until(tokio::time::Instant::now() + budget).await
+    }
+
+    pub(crate) async fn drain_until(&self, deadline: tokio::time::Instant) -> bool {
+        self.stop_admission();
         let sessions: Vec<_> = self.sessions().values().cloned().collect();
         let mut closing = tokio::task::JoinSet::new();
         for session in sessions {
@@ -899,7 +964,17 @@ impl Daemon {
                 _ => complete = false,
             }
         }
-        complete
+        // A dropped startup receiver is not proof the VM SDK has released the
+        // guest, staging, or recovery journal. Observe the actual owner slot.
+        loop {
+            let settled = self.opening_finished.notified();
+            if self.opening_sessions.available_permits() == self.config.limits.max_sessions {
+                return complete;
+            }
+            if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                return false;
+            }
+        }
     }
 
     pub(crate) async fn handle_payload_for_carrier(
@@ -961,6 +1036,7 @@ impl Daemon {
         carrier: &Carrier,
         request: &JsonRpcRequest,
     ) -> CarrierResponse {
+        let admitted_at = Instant::now();
         let selector = request.eip_session.clone();
         let error_response = |error| {
             CarrierResponse::plain(self.error_response(
@@ -994,7 +1070,8 @@ impl Daemon {
             ));
         };
         let mut _authority = None;
-        let mut screen_route_generation = None;
+        let mut transfer_route_generation = None;
+        let mut deadline = None;
         let session = if method.device_scoped {
             if selector.is_some() || request.eip_owner_epoch.is_some() {
                 return error_response(protocol_error(
@@ -1004,10 +1081,11 @@ impl Daemon {
             }
             None
         } else {
-            match self.select_session(carrier, request).await {
+            match self.select_session(carrier, request, admitted_at).await {
                 Ok(selected) => {
                     _authority = selected.authority;
-                    screen_route_generation = selected.screen_route_generation;
+                    transfer_route_generation = selected.transfer_route_generation;
+                    deadline = Some(selected.deadline);
                     Some(selected.session)
                 }
                 Err(error) => return error_response(error),
@@ -1021,36 +1099,30 @@ impl Daemon {
                 "egress.update" | "session.close" | "session.detach"
             )
         {
-            return match session.relay(carrier, request).await {
+            return match session
+                .relay(
+                    carrier,
+                    request,
+                    deadline.expect("Session request deadline"),
+                )
+                .await
+            {
                 Ok(response) => response,
                 Err(error) => error_response(error),
             };
         }
         // The resource-creating handlers check typed parameters and reclaim before
         // taking the history read guard. Other methods can protect history immediately.
-        let deferred = matches!(
-            request.method.as_str(),
-            "process.start"
-                | "shell.exec"
-                | "file.open_reader"
-                | "file.open_writer"
-                | "computer.open_screen_stream"
-        );
+        let deferred = matches!(request.method.as_str(), "process.start" | "shell.exec")
+            || creates_transfer(&request.method);
+        let independent_wait = matches!(request.method.as_str(), "process.wait" | "port.wait");
         let mut history = None;
+        let mut process_pin = None;
         let params = serde_json::to_string(&request.params).expect("JSON params are serializable");
         let result = match &session {
             Some(session) => {
-                let timeout_ms = request
-                    .params
-                    .get("context")
-                    .and_then(|context| context.get("timeout_ms"))
-                    .and_then(serde_json::Value::as_u64);
-                // Capture the Session admission budget before either history gate.
-                let deadline = match session.operations.deadline_for(timeout_ms, Instant::now()) {
-                    Ok(deadline) => deadline,
-                    Err(error) => return error_response(map_ledger_error(error)),
-                };
-                if !deferred {
+                let deadline = deadline.expect("Session request deadline");
+                if !deferred && !independent_wait {
                     match session.read_history_until(deadline).await {
                         Ok(guard) => history = Some(guard),
                         Err(error) => return error_response(error),
@@ -1058,9 +1130,9 @@ impl Daemon {
                 }
                 let dispatch = eip::dispatch_session(session.as_ref(), &request.method, &params);
                 let dispatch = async {
-                    match screen_route_generation {
+                    match transfer_route_generation {
                         Some(generation) => {
-                            SCREEN_ROUTE_GENERATION.scope(generation, dispatch).await
+                            TRANSFER_ROUTE_GENERATION.scope(generation, dispatch).await
                         }
                         None => dispatch.await,
                     }
@@ -1076,6 +1148,15 @@ impl Daemon {
                         })
                         .await;
                     history = guard;
+                    result
+                } else if request.method == "process.wait" {
+                    let (result, pin) = PROCESS_WAIT_PIN
+                        .scope(RefCell::new(None), async {
+                            let result = dispatch.await;
+                            (result, PROCESS_WAIT_PIN.with(|pin| pin.borrow_mut().take()))
+                        })
+                        .await;
+                    process_pin = pin;
                     result
                 } else {
                     dispatch.await
@@ -1135,10 +1216,13 @@ impl Daemon {
         };
         CarrierResponse {
             payload,
-            handoff: history.map(|history| ResponseHandoff::Local {
-                operation: handoff,
-                _history: history,
-            }),
+            handoff: (history.is_some() || process_pin.is_some() || handoff.is_some()).then_some(
+                ResponseHandoff::Local {
+                    operation: handoff,
+                    _history: history,
+                    _process: process_pin,
+                },
+            ),
         }
     }
 
@@ -1400,6 +1484,20 @@ impl EipDeviceHandler for DeviceRequest<'_> {
         &self,
         params: eip::SessionOpenParams,
     ) -> Result<eip::SessionOpenResult, EIPError> {
+        tokio::select! {
+            biased;
+            () = self.daemon.admission_stopped() => Err(protocol_error(ErrorType::NotReady, "device is draining")),
+            result = self.open_session(params) => result,
+        }
+    }
+}
+
+impl DeviceRequest<'_> {
+    #[allow(clippy::result_large_err)]
+    async fn open_session(
+        &self,
+        params: eip::SessionOpenParams,
+    ) -> Result<eip::SessionOpenResult, EIPError> {
         self.daemon
             .check_device(&params.expected_device_id, params.expected_generation)?;
         let launch = self.daemon.config.clone();
@@ -1521,10 +1619,7 @@ impl Daemon {
     }
 
     #[allow(clippy::result_large_err, reason = "generated EIP error contract")]
-    async fn reserve_session_slot(
-        &self,
-        carrier: &Carrier,
-    ) -> Result<OwnedSemaphorePermit, EIPError> {
+    async fn reserve_session_slot(&self, carrier: &Carrier) -> Result<OpeningSession, EIPError> {
         if self.session_slots_full(self.sessions().len()) {
             self.maintenance().await;
         }
@@ -1536,10 +1631,15 @@ impl Daemon {
                 "session capacity is exhausted",
             ));
         }
-        self.opening_sessions
+        let permit = self
+            .opening_sessions
             .clone()
             .try_acquire_owned()
-            .map_err(|_| protocol_error(ErrorType::Busy, "session capacity is exhausted"))
+            .map_err(|_| protocol_error(ErrorType::Busy, "session capacity is exhausted"))?;
+        Ok(OpeningSession {
+            permit: Some(permit),
+            finished: self.opening_finished.clone(),
+        })
     }
 
     fn session_factory(&self) -> SessionFactory {
@@ -1560,8 +1660,8 @@ impl Daemon {
         owner: u64,
         cwd: String,
         lifecycle: eip::SessionLifecyclePolicy,
-        slot: OwnedSemaphorePermit,
-    ) -> Result<(Session, OwnedSemaphorePermit), EIPError> {
+        slot: OpeningSession,
+    ) -> Result<(Session, OpeningSession), EIPError> {
         let id = self.ids.next("session").map_err(map_ledger_error)?;
         let factory = self.session_factory();
         spawn_session_construction(slot, move || {
@@ -1614,7 +1714,6 @@ pub(crate) struct Session {
     closed: watch::Sender<bool>,
     transfer_route_changed: watch::Sender<()>,
     session: Arc<SessionAdmission>,
-    max_operation_duration: Duration,
     history_ttl: Duration,
     operations: OperationLedger,
     resources: ResourceRegistry,
@@ -1653,9 +1752,9 @@ impl Session {
 // Blocking construction outlives an aborted waiter. The result or the blocking
 // task keeps the reservation alive until construction has actually settled.
 fn spawn_session_construction<T: Send + 'static, E: Send + 'static>(
-    slot: OwnedSemaphorePermit,
+    slot: OpeningSession,
     build: impl FnOnce() -> Result<T, E> + Send + 'static,
-) -> tokio::task::JoinHandle<Result<(T, OwnedSemaphorePermit), E>> {
+) -> tokio::task::JoinHandle<Result<(T, OpeningSession), E>> {
     tokio::task::spawn_blocking(move || build().map(|session| (session, slot)))
 }
 
@@ -1830,7 +1929,6 @@ impl Session {
                 }),
                 idle: Notify::new(),
             }),
-            max_operation_duration: Duration::from_millis(config.limits.max_operation_duration_ms),
             history_ttl: Duration::from_millis(config.limits.operation_record_ttl_ms),
             resources: ResourceRegistry::new(config, operations.clone()),
             operations,
@@ -2075,7 +2173,7 @@ impl Session {
                         return Err(map_process_error(ProcessError::Busy));
                     }
                 }
-                "file.open_reader" | "file.open_writer" | "computer.open_screen_stream" => {
+                method if creates_transfer(method) => {
                     self.check_ordinary_capacity()?;
                     self.transfers.expire().await;
                     self.reclaim_expired_device_history(deadline, &|| {
@@ -3266,13 +3364,14 @@ impl EipSessionHandler for Session {
         &self,
         params: eip::ComputerObserveParams,
     ) -> Result<eip::ComputerObserveResult, EIPError> {
-        self.observe_computer(params).await
+        let generation = TRANSFER_ROUTE_GENERATION.with(|generation| *generation);
+        self.observe_computer(generation, params).await
     }
     async fn computer_open_screen_stream(
         &self,
         params: eip::ComputerOpenScreenStreamParams,
     ) -> Result<eip::ComputerOpenScreenStreamResult, EIPError> {
-        let generation = SCREEN_ROUTE_GENERATION.with(|generation| *generation);
+        let generation = TRANSFER_ROUTE_GENERATION.with(|generation| *generation);
         self.open_screen_stream(generation, params).await
     }
     async fn computer_close_screen_stream(
@@ -3285,7 +3384,8 @@ impl EipSessionHandler for Session {
         &self,
         params: eip::ComputerZoomParams,
     ) -> Result<eip::ComputerZoomResult, EIPError> {
-        self.zoom_computer(params).await
+        let generation = TRANSFER_ROUTE_GENERATION.with(|generation| *generation);
+        self.zoom_computer(generation, params).await
     }
     async fn computer_close_observation(
         &self,
@@ -3513,10 +3613,10 @@ impl EipSessionHandler for Session {
             BeginOutcome::New(operation) => operation,
         };
         let filesystem = self.filesystem.clone();
+        let generation = TRANSFER_ROUTE_GENERATION.with(|generation| *generation);
         let result = self
             .transfers
-            .open_reader(&filesystem, &params)
-            .await
+            .open_reader_for(&filesystem, &params, generation)
             .map_err(map_transfer_error)?;
         operation.finish(&result, None).map_err(map_ledger_error)?;
         Ok(result)
@@ -3563,9 +3663,10 @@ impl EipSessionHandler for Session {
             BeginOutcome::New(operation) => operation,
         };
         let filesystem = self.filesystem.clone();
+        let generation = TRANSFER_ROUTE_GENERATION.with(|generation| *generation);
         let result = self
             .transfers
-            .open_writer(&filesystem, &params)
+            .open_writer_for(&filesystem, &params, generation, operation.deadline())
             .await
             .map_err(map_transfer_error)?;
         operation.finish(&result, None).map_err(map_ledger_error)?;
@@ -4149,7 +4250,6 @@ impl EipSessionHandler for Session {
         params: eip::OperationCancelParams,
     ) -> Result<eip::OperationCancelResult, EIPError> {
         self.ensure_ready()?;
-        let deadline = effective_deadline(params.context.timeout_ms, self.max_operation_duration)?;
         let operation = match self
             .begin_record("operation.cancel", &params.context, &params)
             .await?
@@ -4158,6 +4258,8 @@ impl EipSessionHandler for Session {
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
+        let deadline = operation.deadline();
+        Self::check_deadline(deadline)?;
         let mut status = self.operations.cancel(&params.target_operation_id);
         if status == eip::OperationCancelStatus::NotFound {
             match self
@@ -4170,6 +4272,7 @@ impl EipSessionHandler for Session {
                 .await
             {
                 PendingAdmissionWait::Admitted => {
+                    Self::check_deadline(deadline)?;
                     status = self.operations.cancel(&params.target_operation_id);
                 }
                 PendingAdmissionWait::Removed => {}
@@ -4228,12 +4331,11 @@ impl EipSessionHandler for Session {
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let deadline = effective_deadline(params.context.timeout_ms, self.max_operation_duration)?;
         let result = self
             .retention
             .read(
                 &params,
-                deadline,
+                operation.deadline(),
                 RESPONSE_BUDGET.try_with(|limit| *limit).ok(),
             )
             .await
@@ -4293,8 +4395,10 @@ impl EipSessionHandler for Session {
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let deadline = effective_deadline(params.context.timeout_ms, self.max_operation_duration)?;
+        let deadline = operation.deadline();
+        Self::check_deadline(deadline)?;
         let observation = inspect_port(&params.target, deadline).await;
+        Self::check_deadline(deadline)?;
         let result = eip::PortInspectResult { observation };
         operation.finish(&result, None).map_err(map_ledger_error)?;
         Ok(result)
@@ -4305,7 +4409,7 @@ impl EipSessionHandler for Session {
         params: eip::PortWaitParams,
     ) -> Result<eip::PortWaitResult, EIPError> {
         self.ensure_ready()?;
-        let requested_deadline = params.context.timeout_ms.ok_or_else(|| {
+        params.context.timeout_ms.ok_or_else(|| {
             protocol_error(
                 ErrorType::InvalidParams,
                 "port.wait requires a finite context deadline",
@@ -4319,36 +4423,30 @@ impl EipSessionHandler for Session {
             BeginOutcome::ReplayFailure(error) => return Err(*error),
             BeginOutcome::New(operation) => operation,
         };
-        let deadline = effective_deadline(Some(requested_deadline), self.max_operation_duration)?;
-        loop {
-            if self
-                .operations
-                .cancellation_requested(&params.context.operation_id)
-            {
-                return Err(protocol_error(
-                    ErrorType::Cancelled,
-                    "port wait was cancelled",
-                ));
+        let deadline = operation.deadline();
+        let wait = async {
+            loop {
+                Self::check_deadline(deadline)?;
+                let observation = inspect_port(&params.target, deadline).await;
+                Self::check_deadline(deadline)?;
+                let desired = match params.desired_status {
+                    eip::DesiredPortStatus::Listening => eip::PortStatus::Listening,
+                    eip::DesiredPortStatus::NotListening => eip::PortStatus::NotListening,
+                };
+                if observation.status == desired {
+                    break Ok(eip::PortWaitResult { observation });
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
             }
-            let observation = inspect_port(&params.target, deadline).await;
-            let desired = match params.desired_status {
-                eip::DesiredPortStatus::Listening => eip::PortStatus::Listening,
-                eip::DesiredPortStatus::NotListening => eip::PortStatus::NotListening,
-            };
-            if observation.status == desired {
-                let result = eip::PortWaitResult { observation };
-                operation.finish(&result, None).map_err(map_ledger_error)?;
-                return Ok(result);
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(protocol_error(
-                    ErrorType::Timeout,
-                    "port wait deadline has expired",
-                ));
-            }
-            tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
-        }
+        };
+        let result = tokio::select! {
+            biased;
+            () = operation.cancelled() => return Err(protocol_error(ErrorType::Cancelled, "port wait was cancelled")),
+            result = wait => result?,
+        };
+        operation.finish(&result, None).map_err(map_ledger_error)?;
+        Ok(result)
     }
 
     async fn process_start(
@@ -4528,13 +4626,17 @@ impl EipSessionHandler for Session {
             BeginOutcome::New(operation) => operation,
         };
         let execution = self.execution_manager()?;
+        let pinned = execution
+            .pin_wait(&params.handle)
+            .map_err(map_process_error)?;
         let process = tokio::select! {
             biased;
             () = operation.cancelled() => return Err(protocol_error(ErrorType::Cancelled, "process wait was cancelled")),
-            result = execution.wait(&params.handle, params.condition, operation.deadline()) => result.map_err(map_process_error)?,
+            result = execution.wait_started(&pinned.started, params.condition, operation.deadline()) => result.map_err(map_process_error)?,
         };
         let result = eip::ProcessWaitResult { process };
         operation.finish(&result, None).map_err(map_ledger_error)?;
+        PROCESS_WAIT_PIN.with(|pin| *pin.borrow_mut() = Some(pinned));
         Ok(result)
     }
 
@@ -5017,21 +5119,15 @@ pub(crate) fn unknown_mutation_error(receipt: &eip::OperationReceipt, message: &
 }
 
 #[allow(clippy::result_large_err)]
-fn effective_deadline(
-    requested_ms: Option<u64>,
-    hard_duration: Duration,
-) -> Result<Instant, EIPError> {
-    let now = Instant::now();
-    let requested = requested_ms
-        .map(Duration::from_millis)
-        .unwrap_or(hard_duration);
-    if requested.is_zero() {
-        return Err(protocol_error(
-            ErrorType::Timeout,
-            "operation timeout has expired",
-        ));
-    }
-    Ok(now + requested.min(hard_duration))
+fn creates_transfer(method: &str) -> bool {
+    matches!(
+        method,
+        "file.open_reader"
+            | "file.open_writer"
+            | "computer.observe"
+            | "computer.zoom"
+            | "computer.open_screen_stream"
+    )
 }
 
 fn port_connect_error(ip: IpAddr, error: &io::Error) -> eip::PortStatus {
@@ -5449,6 +5545,7 @@ fn map_retention_error(error: RetentionError) -> EIPError {
             "output start_offset exceeds retained bytes",
             RetryHint::Never,
         ),
+        RetentionError::Timeout => return map_ledger_error(LedgerError::DeadlineExpired),
         RetentionError::Busy => (
             ErrorType::Busy,
             "output spool capacity is exhausted",
@@ -5897,7 +5994,7 @@ mod tests {
         device: Daemon,
         carrier: Arc<super::Carrier>,
         opened: std::sync::OnceLock<Arc<super::Session>>,
-        _outbound: Mutex<tokio::sync::mpsc::Receiver<crate::eip::DataFrame>>,
+        _outbound: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<crate::eip::DataFrame>>,
     }
 
     impl std::ops::Deref for Fixture {
@@ -5916,7 +6013,7 @@ mod tests {
                 device,
                 carrier,
                 opened: std::sync::OnceLock::new(),
-                _outbound: Mutex::new(receiver),
+                _outbound: tokio::sync::Mutex::new(receiver),
             }
         }
 
@@ -5994,7 +6091,7 @@ mod tests {
             .await;
         let id = opened["result"]["descriptor"]["session_id"]
             .as_str()
-            .expect("opened Session");
+            .unwrap_or_else(|| panic!("opening Session: {opened}"));
         assert!(daemon.opened.set(daemon.device.lookup(id).unwrap()).is_ok());
         initialized
     }
@@ -6088,32 +6185,51 @@ mod tests {
         any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     #[tokio::test]
-    async fn screen_open_waiting_for_history_cannot_publish_into_a_new_owner_route() {
+    async fn transfer_opens_waiting_for_history_cannot_publish_into_a_new_owner_route() {
         let mut config = Config::for_test("env-test");
         config.computer_use = true;
         let fixture = Fixture::new(&config, 7);
         initialize(&fixture).await;
         fixture.test_screen_capture.store(true, Ordering::Relaxed);
         let gate = fixture.history.write().await;
-        let mut open: Value = serde_json::from_str(&fixture.scoped_payload(&request(
-            json!(12),
-            "computer.open_screen_stream",
-            json!({
-                "context":{"operation_id":"old-screen"}, "max_dimension":1024,
-                "min_interval_ms":100, "diff_skip":false,
-            }),
-        )))
-        .unwrap();
-        let payload = open.to_string();
-        let mut old_open = std::pin::pin!(
-            fixture
-                .device
-                .handle_payload_for_carrier(&fixture.carrier, &payload)
-        );
-        assert!(
-            futures_util::poll!(&mut old_open).is_pending(),
-            "old open waits at the history gate"
-        );
+        let path = json!({"path": fixture.descriptor.working_directory});
+        let requests = [
+            (
+                "computer.open_screen_stream",
+                json!({"min_interval_ms":100}),
+            ),
+            ("file.open_reader", json!({"path":path})),
+            ("file.open_writer", json!({"path":path, "mode":"create"})),
+            ("computer.observe", json!({})),
+            (
+                "computer.zoom",
+                json!({"observation_id":"old", "region":{"left":0,"top":0,"right":1,"bottom":1}}),
+            ),
+        ];
+        let payloads: Vec<_> = requests
+            .into_iter()
+            .enumerate()
+            .map(|(i, (method, mut params))| {
+                params["context"] = json!({"operation_id": format!("old-{i}")});
+                fixture.scoped_payload(&request(json!(12 + i), method, params))
+            })
+            .collect();
+        let mut old_opens: Vec<_> = payloads
+            .iter()
+            .map(|payload| {
+                Box::pin(
+                    fixture
+                        .device
+                        .handle_payload_for_carrier(&fixture.carrier, payload),
+                )
+            })
+            .collect();
+        for open in &mut old_opens {
+            assert!(
+                futures_util::poll!(open).is_pending(),
+                "old open waits at the history gate"
+            );
+        }
 
         fixture.device.detach(&fixture.carrier).await;
         let (sender, _outbound) = tokio::sync::mpsc::channel(16);
@@ -6142,17 +6258,20 @@ mod tests {
         );
         drop(gate);
 
-        let response: Value = serde_json::from_slice(&old_open.await.payload).unwrap();
-        assert_eq!(
-            response["error"]["data"]["error_type"], "not_ready",
-            "{response}"
-        );
+        for open in old_opens {
+            let response: Value = serde_json::from_slice(&open.await.payload).unwrap();
+            assert_eq!(
+                response["error"]["data"]["error_type"], "not_ready",
+                "{response}"
+            );
+        }
         let (payload, handoff) = attaching.await.into_parts();
         handoff.unwrap().complete();
         assert_eq!(
             serde_json::from_slice::<Value>(&payload).unwrap()["result"]["descriptor"]["owner_epoch"],
             2
         );
+        let mut open: Value = serde_json::from_str(&payloads[0]).unwrap();
         open["eip_owner_epoch"] = json!(2);
         open["params"]["context"]["operation_id"] = json!("new-screen");
         let response = fixture
@@ -6161,6 +6280,399 @@ mod tests {
             .await;
         let response: Value = serde_json::from_slice(&response.payload).unwrap();
         assert!(response["result"]["reader"].is_string(), "{response}");
+    }
+
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[tokio::test]
+    #[ignore = "requires a native X11 display (run under Xvfb)"]
+    async fn closed_observations_and_zooms_do_not_exhaust_transfer_history() {
+        use crate::eip::{DataFrame, DataFrameKind};
+        let mut config = Config::for_test("env-test");
+        config.computer_use = true;
+        config.session_idle_timeout = Duration::from_secs(30);
+        config.limits.max_concurrent_file_transfers = 1;
+        config.limits.max_file_transfer_records = 1;
+        let fixture = Fixture::new(&config, 7);
+        initialize(&fixture).await;
+        let mut observation = Value::Null;
+        for (n, method) in [
+            "computer.observe",
+            "computer.zoom",
+            "computer.observe",
+            "computer.zoom",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let context = json!({"operation_id":format!("capture-{n}")});
+            let params = if method == "computer.observe" {
+                json!({"context":context, "max_dimension":256})
+            } else {
+                json!({"context":context, "observation_id":observation, "max_dimension":256,
+                    "region":{"left":0,"top":0,"right":64,"bottom":64}})
+            };
+            let opened = fixture.call(method, params).await;
+            let reader = opened["result"]["reader"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{opened}"));
+            if method == "computer.observe" {
+                observation = opened["result"]["observation"]["observation_id"].clone();
+            }
+            let frame = |kind, offset| DataFrame {
+                session_id: fixture.descriptor.session_id.clone(),
+                kind,
+                handle: reader.to_owned(),
+                offset,
+                payload: Vec::new(),
+                reset_status: None,
+            };
+            fixture
+                .transfers
+                .handle_frame(frame(DataFrameKind::Attach, 0))
+                .await
+                .unwrap();
+            loop {
+                let output = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    fixture._outbound.lock().await.recv(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                match output.kind {
+                    DataFrameKind::Attached => {}
+                    DataFrameKind::Chunk => fixture
+                        .transfers
+                        .handle_frame(frame(
+                            DataFrameKind::Credit,
+                            output.offset + output.payload.len() as u64,
+                        ))
+                        .await
+                        .unwrap(),
+                    DataFrameKind::End => break,
+                    other => panic!("unexpected image frame: {other:?}"),
+                }
+            }
+            let closed = fixture
+                .call(
+                    "file.close_reader",
+                    json!({
+                        "context":{"operation_id":format!("close-capture-{n}")}, "reader": reader,
+                    }),
+                )
+                .await;
+            assert!(closed.get("result").is_some(), "{closed}");
+        }
+    }
+
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[tokio::test]
+    #[ignore = "requires a native X11 display (run under Xvfb)"]
+    async fn observe_and_zoom_recheck_interruptions_at_publication() {
+        let mut config = Config::for_test("env-test");
+        config.computer_use = true;
+        config.session_idle_timeout = Duration::from_secs(30);
+        let fixture = Fixture::new(&config, 7);
+        initialize(&fixture).await;
+        let baseline = fixture
+            .call(
+                "computer.observe",
+                json!({"context":{"operation_id":"first-basis"},"max_dimension":256}),
+            )
+            .await;
+        let basis = baseline["result"]["observation"]["observation_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{baseline}"));
+        let quota_before = fixture.filesystem.staging_usage();
+        for method in ["computer.observe", "computer.zoom"] {
+            let id = format!("{method}-cancelled-at-publication");
+            let ledger = fixture.operations.clone();
+            let target = id.clone();
+            fixture.transfers.before_next_image_publication(move || {
+                assert_eq!(
+                    ledger.cancel(&target),
+                    crate::eip::OperationCancelStatus::CancellationRequested
+                );
+            });
+            let mut params = json!({"context":{"operation_id":id},"max_dimension":256});
+            if method == "computer.zoom" {
+                params["observation_id"] = json!(basis);
+                params["region"] = json!({"left":0,"top":0,"right":64,"bottom":64});
+            }
+            let cancelled = fixture.call(method, params).await;
+            assert_eq!(
+                cancelled["error"]["data"]["error_type"], "cancelled",
+                "{cancelled}"
+            );
+            assert_eq!(fixture.filesystem.staging_usage(), quota_before);
+        }
+        let zoomed = fixture.call("computer.zoom", json!({"context":{"operation_id":"zoom-with-original-basis"},
+            "observation_id":basis,"max_dimension":256,"region":{"left":0,"top":0,"right":64,"bottom":64},
+        })).await;
+        assert!(zoomed["result"]["reader"].is_string(), "{zoomed}");
+    }
+
+    #[tokio::test]
+    async fn request_deadlines_bound_history_and_output_io() {
+        let tree = TempTree::new();
+        let mut config = Config::for_test("env-test");
+        config.runtime =
+            Some(crate::runtime::RuntimeState::prepare(&tree.child("runtime")).unwrap());
+        config.command = Some(
+            serde_json::from_value(json!({
+                "full_control": false, "base_environment": {}, "trusted_executable_roots": [],
+                "shell_profiles": [], "max_arguments": 16, "max_argument_bytes": 4096,
+                "max_environment_entries": 16, "max_environment_bytes": 4096,
+            }))
+            .unwrap(),
+        );
+        config.computer_use = true;
+        let fixture = Fixture::new(&config, 7);
+        initialize(&fixture).await;
+        let (stdout, _stderr) = fixture.retention.create_live_pair().await.unwrap();
+        let reference = serde_json::to_value(stdout.reference()).unwrap();
+        let gate = fixture.history.write().await;
+        let mut cases = vec![
+            ("operation.cancel", json!({"target_operation_id":"missing"})),
+            (
+                "output.read",
+                json!({"reference":reference,"start_offset":0,"wait_ms":0,"max_bytes":20}),
+            ),
+        ];
+        if fixture
+            .descriptor
+            .available_methods
+            .iter()
+            .any(|method| method == "computer.describe")
+        {
+            cases.push(("computer.describe", json!({})));
+        }
+        for (i, (method, mut params)) in cases.into_iter().enumerate() {
+            params["context"] =
+                json!({"operation_id":format!("history-deadline-{i}"),"timeout_ms":15});
+            let response =
+                tokio::time::timeout(Duration::from_secs(2), fixture.call(method, params))
+                    .await
+                    .expect("history gate remains held");
+            assert_eq!(
+                response["error"]["data"]["error_type"], "timeout",
+                "{method}: {response}"
+            );
+        }
+        drop(gate);
+        let empty = fixture
+            .call(
+                "output.read",
+                json!({"context":{"operation_id":"short-output-wait","timeout_ms":1000},
+            "reference":reference,"start_offset":0,"wait_ms":1,"max_bytes":20}),
+            )
+            .await;
+        assert!(empty.get("result").is_some(), "{empty}");
+        stdout.append(b"data").await;
+        let (locked, held) = tokio::sync::oneshot::channel();
+        let (release, unlock) = tokio::sync::oneshot::channel();
+        let retention = fixture.retention.clone();
+        let output = stdout.reference().clone();
+        let hold =
+            tokio::spawn(async move { retention.hold_io_for_test(&output, locked, unlock).await });
+        held.await.unwrap();
+        let response = tokio::time::timeout(
+            Duration::from_secs(2),
+            fixture.call(
+                "output.read",
+                json!({
+                    "context":{"operation_id":"output-io-timeout","timeout_ms":15},
+                    "reference":reference,"start_offset":0,"wait_ms":100,"max_bytes":20,
+                }),
+            ),
+        )
+        .await
+        .expect("I/O gate remains held");
+        assert_eq!(
+            response["error"]["data"]["error_type"], "timeout",
+            "{response}"
+        );
+        release.send(()).unwrap();
+        hold.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_waits_for_unpublished_session_cleanup_without_aborting_its_owner() {
+        let config = Config::for_test("env-test");
+        let fixture = Fixture::new(&config, 7);
+        let slot = fixture
+            .device
+            .reserve_session_slot(&fixture.carrier)
+            .await
+            .unwrap();
+        let (release, cleanup) = tokio::sync::oneshot::channel::<()>();
+        let sandbox = tempfile::tempdir().unwrap();
+        let recovery = sandbox.path().join("recovery.json");
+        fs::write(&recovery, b"guest cleanup pending").unwrap();
+        let path = recovery.clone();
+        let owner = tokio::spawn(async move {
+            cleanup.await.unwrap();
+            fs::remove_file(path).unwrap();
+            drop(slot);
+        });
+
+        let mut draining = std::pin::pin!(fixture.device.drain(Duration::from_secs(1)));
+        assert!(futures_util::poll!(&mut draining).is_pending());
+        fixture.device.admission_stopped().await;
+        assert!(
+            fixture
+                .device
+                .reserve_session_slot(&fixture.carrier)
+                .await
+                .is_err()
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!draining.await);
+        assert!(recovery.is_file());
+        assert!(!owner.is_finished());
+
+        let mut draining = std::pin::pin!(fixture.device.drain(Duration::from_secs(1)));
+        assert!(futures_util::poll!(&mut draining).is_pending());
+        release.send(()).unwrap();
+        owner.await.unwrap();
+        assert!(draining.await);
+        assert!(!recovery.exists());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn process_wait_does_not_block_sibling_record_reclamation() {
+        let tree = TempTree::new();
+        let mut config = Config::for_test("env-test");
+        config.runtime =
+            Some(crate::runtime::RuntimeState::prepare(&tree.child("runtime")).unwrap());
+        config.command = Some(
+            serde_json::from_value(json!({
+                "full_control": false, "base_environment": {}, "trusted_executable_roots": [],
+                "shell_profiles": [], "max_arguments": 16, "max_argument_bytes": 4096,
+                "max_environment_entries": 16, "max_environment_bytes": 4096,
+            }))
+            .unwrap(),
+        );
+        config.limits.max_processes = 2;
+        config.limits.max_process_records = 2;
+        let fixture = Fixture::new(&config, 7);
+        initialize(&fixture).await;
+        let execution = fixture.execution.as_ref().unwrap();
+        let a = execution.test_completed_start(0, b"old").await;
+        let a_handle = a.info(execution).unwrap().handle;
+        drop(a);
+        let b = execution
+            .test_retained_process("proc-test-running", 0, b"", false)
+            .await;
+        let handle = b.info(execution).unwrap().handle;
+        drop(b);
+        let mut waiting =
+            std::pin::pin!(fixture.call("process.wait", json!({
+            "context":{"operation_id":"wait-on-b"}, "handle":handle, "condition":"tree_cleaned",
+        })));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert!(execution.needs_local_record());
+        let c = crate::eip::EIPCallContext {
+            operation_id: "start-c".into(),
+            timeout_ms: Some(1000),
+        };
+        super::DEFERRED_HISTORY
+            .scope(
+                std::cell::RefCell::new(None),
+                fixture.prepare_start_history("process.start", &c),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !execution.needs_local_record(),
+            "C must be able to reserve a record"
+        );
+        assert!(execution.pin_wait(&a_handle).is_err(), "A was reclaimed");
+        assert!(execution.pin_wait(&handle).is_ok());
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn waiting_response_pins_released_process_outputs_until_handoff() {
+        let tree = TempTree::new();
+        let mut config = Config::for_test("env-test");
+        config.runtime =
+            Some(crate::runtime::RuntimeState::prepare(&tree.child("runtime")).unwrap());
+        config.command = Some(serde_json::from_value(json!({
+            "full_control":false,"base_environment":{},"trusted_executable_roots":[],"shell_profiles":[],
+            "max_arguments":16,"max_argument_bytes":4096,"max_environment_entries":16,"max_environment_bytes":4096,
+        })).unwrap());
+        config.limits.max_spool_objects = 2;
+        let fixture = Fixture::new(&config, 7);
+        initialize(&fixture).await;
+        let execution = fixture.execution.as_ref().unwrap();
+        let process = execution
+            .test_completed_start(0, b"output awaiting delivery")
+            .await
+            .info(execution)
+            .unwrap();
+        let waited = fixture.handle_payload_for_carrier(&request(json!(20), "process.wait", json!({
+            "context":{"operation_id":"hold-wait-handoff"},"handle":process.handle,"condition":"tree_cleaned",
+        }))).await;
+        let (payload, handoff) = waited.into_parts();
+        let reply: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(
+            reply["result"]["process"]["handle"], process.handle.0,
+            "{reply}"
+        );
+        let released = fixture
+            .call(
+                "process.release",
+                json!({
+                    "context":{"operation_id":"release-before-handoff"},"handle":process.handle,
+                }),
+            )
+            .await;
+        assert_eq!(released["result"]["released"], true, "{released}");
+        assert!(execution.pin_wait(&process.handle).is_err());
+        let needed = || fixture.retention.pair_deficit().0;
+        let pressure = || fixture.reclaim_history(super::HistoryResource::Spool, &needed);
+        pressure().await;
+        assert_eq!(fixture.retention.quota().1, 2);
+        for output in [
+            &process.output.stdout.reference,
+            &process.output.stderr.reference,
+        ] {
+            let data = fixture
+                .call(
+                    "output.read",
+                    json!({"context":{"operation_id":format!("held-{}",output.0)},
+                "reference":output,"start_offset":0}),
+                )
+                .await;
+            assert!(data.get("result").is_some(), "{data}");
+        }
+        handoff.unwrap().complete();
+        pressure().await;
+        assert_eq!(fixture.retention.quota().1, 0);
+    }
+
+    #[tokio::test]
+    async fn authority_wait_is_bounded_by_the_request_deadline() {
+        let fixture = Fixture::new(&Config::for_test("env-test"), 7);
+        initialize(&fixture).await;
+        let gate = fixture.authority.write().await;
+        let response = tokio::time::timeout(
+            Duration::from_secs(2),
+            fixture.call(
+                "port.wait",
+                json!({"context":{"operation_id":"deadline-authority", "timeout_ms":10}, "port":9}),
+            ),
+        )
+        .await
+        .expect("request must time out before the authority gate is released");
+        assert_eq!(
+            response["error"]["data"]["error_type"], "timeout",
+            "{response}"
+        );
+        drop(gate);
     }
 
     #[tokio::test]
@@ -6741,7 +7253,10 @@ mod tests {
     #[tokio::test]
     async fn abandoned_session_construction_keeps_its_reserved_slot() {
         let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
-        let slot = slots.clone().try_acquire_owned().unwrap();
+        let slot = super::OpeningSession {
+            permit: Some(slots.clone().try_acquire_owned().unwrap()),
+            finished: Arc::new(tokio::sync::Notify::new()),
+        };
         let (started, wait_for_start) = tokio::sync::oneshot::channel();
         let (finish, continue_build) = std::sync::mpsc::channel();
         let waiter = super::spawn_session_construction(slot, move || {
@@ -7091,8 +7606,8 @@ mod tests {
                 "request": {"command": {"kind": "argv", "executable_spec": {"kind": "name", "name": "sh"}, "arguments": ["-c", "exit 0"]}},
             }));
             tokio::pin!(launch);
-            // stdout is already deleted, so dropping the collector now would
-            // leave a half-deleted group visible and its stderr quota charged.
+            // stdout is physically gone; the hidden stderr still has a charged
+            // owner until its I/O lock is released and unlink settles.
             tokio::select! {
                 response = &mut launch => panic!("request completed before reclamation started: {response}"),
                 () = async { while fixture.retention.quota() != (0, 1) { tokio::task::yield_now().await; } } => {}
@@ -7107,7 +7622,7 @@ mod tests {
             assert!(!fixture.operations.contains("expired-start"));
             assert!(
                 fixture.history.try_read().is_err(),
-                "half-deleted history must stay hidden"
+                "the cleanup owner must retain the history gate"
             );
             release.send(()).unwrap();
             blocking.await.unwrap();
@@ -7124,6 +7639,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn process_collection_hides_both_outputs_on_second_unlink_failure() {
+        let tree = TempTree::new();
+        let mut config = Config::for_test("env-test");
+        config.runtime =
+            Some(crate::runtime::RuntimeState::prepare(&tree.child("runtime")).unwrap());
+        config.command = Some(
+            serde_json::from_value(json!({
+                "full_control": false, "base_environment": {}, "trusted_executable_roots": [],
+                "shell_profiles": [], "max_arguments": 16, "max_argument_bytes": 4096,
+                "max_environment_entries": 16, "max_environment_bytes": 4096
+            }))
+            .unwrap(),
+        );
+        let fixture = Fixture::new(&config, 8);
+        initialize(&fixture).await;
+        let execution = fixture.execution.as_ref().unwrap();
+        let started = execution.test_completed_start(0, b"stdout").await;
+        let process = started.info(execution).unwrap();
+        drop(started);
+        let reference = process.output.stderr.reference.clone();
+        let path = config
+            .runtime
+            .as_ref()
+            .unwrap()
+            .spool()
+            .join(format!("{}.spool", reference.0));
+        #[cfg(windows)]
+        let locked = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }
+        let mut pins_released = false;
+        let history = fixture.history.write().await;
+        execution
+            .collect(Duration::ZERO, || false, |_| true, |_| pins_released = true)
+            .await;
+        drop(history);
+        assert!(pins_released);
+        assert!(execution.inspect(&process.handle).is_err());
+        assert!(path.exists());
+        assert_eq!(fixture.retention.quota(), (0, 1));
+        for output in [process.output.stdout, process.output.stderr] {
+            let read = fixture
+                .call(
+                    "output.read",
+                    json!({
+                        "context": {"operation_id": format!("read-{}", output.reference.0)},
+                        "reference": output.reference, "start_offset": 0, "max_bytes": 1
+                    }),
+                )
+                .await;
+            assert_eq!(
+                read["error"]["data"]["error_type"], "invalid_handle",
+                "{read}"
+            );
+        }
+        #[cfg(windows)]
+        drop(locked);
+        #[cfg(not(windows))]
+        std::fs::remove_dir(&path).unwrap();
+        fixture
+            .retention
+            .collect(Duration::MAX, || false, |_| panic!("already unpinned"))
+            .await;
+        assert_eq!(fixture.retention.quota(), (0, 0));
+        assert!(!path.exists());
     }
 
     #[tokio::test]

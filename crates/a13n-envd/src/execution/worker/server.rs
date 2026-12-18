@@ -97,9 +97,12 @@ where
                     }
                     Some(InboundFrame::Control(bytes)) => {
                         match serde_json::from_slice::<Command>(&bytes).map_err(io::Error::other)? {
-                            Command::Request {ticket, payload, environment} => {
+                            Command::Request {ticket, payload, environment, remaining} => {
+                                let deadline = remaining.map(|remaining| super::wire::local_deadline(remaining, std::time::Instant::now()));
                                 if deliveries.contains_key(&ticket) { return Err(io::Error::other("duplicate worker ticket")); }
-                                let abandonable = matches!(payload.get("method").and_then(serde_json::Value::as_str), Some("process.wait" | "port.wait"));
+                                let method = payload.get("method").and_then(serde_json::Value::as_str);
+                                let attaching = method == Some("session.attach");
+                                let abandonable = matches!(method, Some("process.wait" | "port.wait"));
                                 let payload = serde_json::to_string(&payload).map_err(io::Error::other)?;
                                 if payload.len() > config.limits.max_request_bytes as usize { return Err(io::Error::other("worker request exceeds limit")); }
                                 let permit = daemon.admit_payload(&payload);
@@ -119,9 +122,16 @@ where
                                 let pending = daemon.track_pending_payload(&payload);
                                 let daemon = daemon.clone();
                                 let carrier = carrier.clone();
-                                requests.spawn(async move {
+                                let dispatch = async move {
                                     let (_permit, _pending) = (permit, pending);
-                                    let request = super::ENVIRONMENT.scope(environment, daemon.handle_payload_for_carrier(&carrier, &payload));
+                                    let request = super::ENVIRONMENT.scope(environment, async {
+                                        let request = daemon.handle_payload_for_carrier(&carrier, &payload);
+                                        if let Some(deadline) = deadline {
+                                            crate::daemon::REQUEST_DEADLINE.scope(deadline, request).await
+                                        } else {
+                                            request.await
+                                        }
+                                    });
                                     let response = match abandoned {
                                         Some(abandoned) => tokio::select! {
                                             biased;
@@ -131,7 +141,15 @@ where
                                         None => Some(request.await),
                                     };
                                     (ticket, response)
-                                });
+                                };
+                                if attaching {
+                                    // Route transitions follow the private command stream order.
+                                    // Detach below cannot overtake a previously dequeued attach.
+                                    let (ticket, response) = dispatch.await;
+                                    request_finished(&controls, &mut deliveries, ticket, response).await?;
+                                } else {
+                                    requests.spawn(dispatch);
+                                }
                             }
                             Command::ResetTransfer {ticket, handle} => {
                                 if resets.len() >= config.limits.max_device_concurrent_operations as usize {
@@ -297,6 +315,7 @@ mod tests {
         frame(Command::Request {
             ticket,
             environment: Default::default(),
+            remaining: None,
             payload: json!({"jsonrpc":"2.0", "id":ticket, "eip_session":"session-framing-1", "eip_owner_epoch":1, "method":method, "params":params}),
         })
     }
@@ -451,6 +470,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delegated_attach_rejects_an_epoch_older_than_the_published_route() {
+        let config = Config::for_test("device-framing");
+        let (client, server) = tokio::io::duplex(65536);
+        let (mut reader, mut writer) = tokio::io::split(client);
+        let (input, output) = tokio::io::split(server);
+        let worker = tokio::spawn(serve(
+            input,
+            output,
+            config,
+            1,
+            "session-framing-1".into(),
+            &[],
+        ));
+        assert_eq!(received(&mut reader).await.ticket, 0);
+        let attach = |ticket, epoch| {
+            frame(Command::Request {
+                ticket,
+                environment: Default::default(),
+                remaining: None,
+                payload: json!({"jsonrpc":"2.0","id":ticket,"eip_session":"session-framing-1","eip_owner_epoch":epoch,"method":"session.attach","params":{}}),
+            })
+        };
+        writer
+            .write_all(&frame(Command::Detach { ticket: 1 }))
+            .await
+            .unwrap();
+        assert_eq!(received(&mut reader).await.ticket, 1);
+        writer.write_all(&attach(2, 3)).await.unwrap();
+        let current = received(&mut reader).await;
+        assert_eq!(
+            current.payload["result"]["descriptor"]["owner_epoch"], 3,
+            "{:?}",
+            current.payload
+        );
+        writer
+            .write_all(&frame(Command::Finish {
+                ticket: 2,
+                delivered: true,
+            }))
+            .await
+            .unwrap();
+        writer.write_all(&attach(3, 2)).await.unwrap();
+        let stale = received(&mut reader).await;
+        assert_eq!(
+            stale.payload["error"]["data"]["error_type"], "conflict",
+            "{:?}",
+            stale.payload
+        );
+        writer.write_all(&attach(4, 3)).await.unwrap();
+        let repeat = received(&mut reader).await;
+        assert_eq!(
+            repeat.payload["error"]["data"]["error_type"], "conflict",
+            "{:?}",
+            repeat.payload
+        );
+        drop(writer);
+        drop(reader);
+        worker.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn detached_worker_can_close_from_a_prefetched_frame() {
         let config = Config::for_test("device-framing");
         let (client, server) = tokio::io::duplex(4096);
@@ -547,6 +627,7 @@ mod tests {
             .write_all(&frame(Command::Request {
                 ticket: 5,
                 environment: Default::default(),
+                remaining: None,
                 payload: json!({"jsonrpc":"2.0", "id":5, "eip_session":"session-framing-1",
                 "eip_owner_epoch":2, "method":"session.attach", "params":{}}),
             }))

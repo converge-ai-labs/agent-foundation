@@ -655,10 +655,6 @@ impl OperationLedger {
         }
     }
 
-    pub(crate) fn cancellation_requested(&self, operation_id: &str) -> bool {
-        self.interruption(operation_id) == Some(OperationInterruption::Cancelled)
-    }
-
     pub(crate) fn receipt_by_operation(&self, operation_id: &str) -> Option<OperationReceipt> {
         let mut state = self
             .inner
@@ -1017,6 +1013,10 @@ impl OperationLease {
             .deadline
     }
 
+    pub(crate) fn interruption(&self) -> Option<OperationInterruption> {
+        self.ledger.interruption(&self.operation_id)
+    }
+
     pub(crate) async fn cancelled(&self) {
         let signal = {
             let mut state = self
@@ -1039,7 +1039,9 @@ impl OperationLease {
             )
         };
         let notified = signal.notified();
-        if !self.ledger.cancellation_requested(&self.operation_id) {
+        // This future signals explicit cancellation; callers handle deadline
+        // expiry separately to preserve distinct protocol errors.
+        if self.ledger.interruption(&self.operation_id) != Some(OperationInterruption::Cancelled) {
             notified.await;
         }
     }

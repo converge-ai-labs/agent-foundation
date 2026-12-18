@@ -446,12 +446,7 @@ async fn supervise_payload<R: AsyncBufRead + Unpin>(
                     complete: false,
                 });
                 let (request_id, _) = stdin_delivery.take().expect("completed stdin delivery");
-                payload_stdin = delivered.stdin;
-                queue_event(&events, SupervisorEvent::StdinResult {
-                    request_id, kind: StdinControlKind::Write,
-                    accepted_bytes: delivered.accepted_bytes,
-                    open: payload_stdin.is_some(),
-                })?;
+                payload_stdin = queue_stdin_write_result(&events, request_id, delivered)?;
             }
             _ = &mut timeout, if stop_reason.is_none() => {
                 stop_reason = Some(StopReason::Timeout);
@@ -510,19 +505,14 @@ async fn supervise_payload<R: AsyncBufRead + Unpin>(
             _ = queue_stream_event(&events, &mut stream_rx, &mut stream_closures), if !stream_closures.complete() => {}
         }
     };
-    abort_stdin_delivery(&mut stdin_delivery).await;
-    close_payload_stdin(&mut payload_stdin).await;
-
-    let (exit_code, signal, native_signaled) = portable_exit_status(status);
-    queue_event(
+    publish_terminal(
         &events,
-        SupervisorEvent::Terminal {
-            exit_code,
-            signal,
-            native_signaled,
-            stop_reason,
-        },
-    )?;
+        &mut stdin_delivery,
+        &mut payload_stdin,
+        status,
+        stop_reason,
+    )
+    .await?;
 
     let cleanup_complete = forced_cleanup_proven || cleanup_tree(tree, child).await;
     let drain_deadline = tokio::time::sleep(CLEANUP_GRACE);
@@ -666,13 +656,65 @@ async fn deliver_stdin(
     }
 }
 
+fn queue_stdin_write_result(
+    events: &mpsc::Sender<SupervisorEvent>,
+    request_id: u64,
+    delivered: StdinDeliveryResult,
+) -> io::Result<Option<ChildStdin>> {
+    queue_event(
+        events,
+        SupervisorEvent::StdinResult {
+            request_id,
+            kind: StdinControlKind::Write,
+            accepted_bytes: delivered.accepted_bytes,
+            open: delivered.stdin.is_some(),
+        },
+    )?;
+    Ok(delivered.stdin)
+}
+
+async fn publish_terminal(
+    events: &mpsc::Sender<SupervisorEvent>,
+    stdin_delivery: &mut Option<(u64, tokio::task::JoinHandle<StdinDeliveryResult>)>,
+    payload_stdin: &mut Option<ChildStdin>,
+    status: std::process::ExitStatus,
+    stop_reason: Option<StopReason>,
+) -> io::Result<()> {
+    if stop_reason.is_none() {
+        if let Some((request_id, delivered)) = take_stdin_delivery(stdin_delivery).await {
+            *payload_stdin = queue_stdin_write_result(events, request_id, delivered)?;
+        }
+    } else {
+        abort_stdin_delivery(stdin_delivery).await;
+    }
+    close_payload_stdin(payload_stdin).await;
+
+    let (exit_code, signal, native_signaled) = portable_exit_status(status);
+    queue_event(
+        events,
+        SupervisorEvent::Terminal {
+            exit_code,
+            signal,
+            native_signaled,
+            stop_reason,
+        },
+    )
+}
+
+async fn take_stdin_delivery(
+    delivery: &mut Option<(u64, tokio::task::JoinHandle<StdinDeliveryResult>)>,
+) -> Option<(u64, StdinDeliveryResult)> {
+    let (request_id, delivery) = delivery.take()?;
+    // Joining a completed task still returns its result after abort. A write
+    // that is still waiting on the child pipe is cancelled without blocking exit.
+    delivery.abort();
+    Some((request_id, delivery.await.ok()?))
+}
+
 async fn abort_stdin_delivery(
     delivery: &mut Option<(u64, tokio::task::JoinHandle<StdinDeliveryResult>)>,
 ) {
-    if let Some((_, delivery)) = delivery.take() {
-        delivery.abort();
-        let _ = delivery.await;
-    }
+    let _ = take_stdin_delivery(delivery).await;
 }
 
 async fn close_payload_stdin(stdin: &mut Option<ChildStdin>) {
@@ -1155,6 +1197,52 @@ mod tests {
         assert!(matches!(
             sink.recv().await,
             Some(SupervisorEvent::Cleaned { .. })
+        ));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn natural_exit_publishes_completed_stdin_before_terminal() {
+        #[cfg(unix)]
+        let (shell, args) = ("/bin/sh", ["-c", "IFS= read -r line"]);
+        #[cfg(windows)]
+        let (shell, args) = ("cmd.exe", ["/c", "set /p line="]);
+        let mut child = tokio::process::Command::new(shell)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let data = b"input\n".to_vec();
+        let size = data.len() as u64;
+        let writing = tokio::spawn(deliver_stdin(child.stdin.take(), data, true, None));
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        // Hold the join result unread until it and child.wait() are both ready.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !writing.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let (events, mut queued) = mpsc::channel(4);
+        publish_terminal(&events, &mut Some((17, writing)), &mut None, status, None)
+            .await
+            .unwrap();
+        assert!(
+            matches!(queued.try_recv(), Ok(SupervisorEvent::StdinResult {
+            request_id:17, accepted_bytes, ..
+        }) if accepted_bytes == size)
+        );
+        assert!(matches!(
+            queued.try_recv(),
+            Ok(SupervisorEvent::Terminal {
+                stop_reason: None,
+                ..
+            })
         ));
     }
 

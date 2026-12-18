@@ -17,7 +17,7 @@ use x11rb::{
 pub(super) struct Backend {
     // Never reconnect within a Session: old geometry must not authorize a new X server.
     desktop: OnceLock<Result<Desktop, EIPError>>,
-    clipboard_owner: Mutex<Option<super::x11_clipboard::Clipboard>>,
+    clipboard_writer: Mutex<super::x11_clipboard::Writer>,
     clipboard_reader: Mutex<Option<super::x11_clipboard::Clipboard>>,
 }
 
@@ -71,18 +71,25 @@ impl Backend {
         text: &str,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Effect, EIPError> {
-        Self::with_clipboard(&self.clipboard_owner, |clipboard| {
-            clipboard.write(text, interrupted)
-        })
+        check_display_type()?;
+        self.clipboard_writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write(text, interrupted)
     }
     pub(super) fn close_clipboard(&self) {
-        for worker in [&self.clipboard_reader, &self.clipboard_owner] {
-            let clipboard = worker
+        let reader = self
+            .clipboard_reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let writer = std::mem::take(
+            &mut *self
+                .clipboard_writer
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            drop(clipboard);
-        }
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        drop((reader, writer));
     }
 }
 

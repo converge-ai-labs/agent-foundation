@@ -82,6 +82,8 @@ struct OutputState {
     charge_full_allowance: bool,
     preview: Vec<u8>,
     attached: bool,
+    handoff_pins: usize,
+    hidden: bool,
     released: bool,
 }
 
@@ -102,6 +104,18 @@ pub(crate) struct LiveOutput {
     object: Arc<OutputObject>,
 }
 
+pub(crate) struct OutputHandoff(Arc<OutputObject>);
+
+impl Drop for OutputHandoff {
+    fn drop(&mut self) {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .handoff_pins -= 1;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AppendOutcome {
     Complete,
@@ -113,6 +127,7 @@ pub(crate) enum AppendOutcome {
 pub(crate) enum RetentionError {
     InvalidSelector,
     InvalidOffset,
+    Timeout,
     Busy,
     Conflict,
     CleanupFailed,
@@ -317,7 +332,9 @@ impl RetentionStore {
                     quota_bytes: 0,
                     charge_full_allowance: false,
                     preview: Vec::new(),
+                    handoff_pins: 0,
                     attached: true,
+                    hidden: false,
                     released: false,
                 }),
                 writer: AsyncMutex::new(Some(file)),
@@ -385,6 +402,24 @@ impl RetentionStore {
         deadline: Instant,
         response_limit: Option<u64>,
     ) -> Result<OutputReadResult, RetentionError> {
+        if Instant::now() >= deadline {
+            return Err(RetentionError::Timeout);
+        }
+        let result =
+            tokio::time::timeout_at(deadline.into(), self.read_page(params, response_limit))
+                .await
+                .map_err(|_| RetentionError::Timeout)?;
+        if Instant::now() >= deadline {
+            return Err(RetentionError::Timeout);
+        }
+        result
+    }
+
+    async fn read_page(
+        &self,
+        params: &OutputReadParams,
+        response_limit: Option<u64>,
+    ) -> Result<OutputReadResult, RetentionError> {
         let object = self
             .objects()
             .get(&params.reference.0)
@@ -400,10 +435,7 @@ impl RetentionStore {
             return Err(RetentionError::InvalidOffset);
         }
         if params.start_offset == retained_bytes && !producer_complete && params.wait_ms > 0 {
-            let now = Instant::now();
-            let wait_until = now
-                + Duration::from_millis(params.wait_ms)
-                    .min(deadline.saturating_duration_since(now));
+            let wait_until = Instant::now() + Duration::from_millis(params.wait_ms);
             loop {
                 let notified = object.changed.notified();
                 let (retained_bytes, producer_complete) = object.read_status()?;
@@ -457,6 +489,21 @@ impl RetentionStore {
         &self,
         reference: &OutputReference,
     ) -> Result<bool, RetentionError> {
+        self.unlink_reference(reference, false).await
+    }
+
+    pub(crate) async fn reclaim_reference(
+        &self,
+        reference: &OutputReference,
+    ) -> Result<bool, RetentionError> {
+        self.unlink_reference(reference, true).await
+    }
+
+    async fn unlink_reference(
+        &self,
+        reference: &OutputReference,
+        reclaim: bool,
+    ) -> Result<bool, RetentionError> {
         let object = self
             .objects()
             .get(&reference.0)
@@ -465,11 +512,11 @@ impl RetentionStore {
         let _io = object.io.lock().await;
         {
             let state = object.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if !state.producer_complete || state.attached {
-                return Err(RetentionError::Conflict);
-            }
-            if state.released {
+            if state.released || (state.hidden && !reclaim) {
                 return Err(RetentionError::InvalidSelector);
+            }
+            if !state.producer_complete || state.attached || state.handoff_pins != 0 {
+                return Err(RetentionError::Conflict);
             }
         }
         match fs::remove_file(&object.path).await {
@@ -527,16 +574,16 @@ impl RetentionStore {
             .values()
             .filter_map(|object| {
                 let state = object.state.lock().unwrap_or_else(PoisonError::into_inner);
-                (state.producer_complete && !state.attached)
-                    .then(|| (state.last_access, object.reference.clone()))
+                (state.producer_complete && !state.attached && state.handoff_pins == 0)
+                    .then(|| (!state.hidden, state.last_access, object.reference.clone()))
             })
             .collect();
-        candidates.sort_by_key(|(access, _)| *access);
-        for (access, reference) in candidates {
-            if access.elapsed() < ttl && !needed() {
+        candidates.sort_by_key(|(visible, access, _)| (*visible, *access));
+        for (visible, access, reference) in candidates {
+            if visible && access.elapsed() < ttl && !needed() {
                 break;
             }
-            if self.release_reference(&reference).await.is_ok() {
+            if self.reclaim_reference(&reference).await.is_ok() && visible {
                 release_pin(&reference.0);
             }
         }
@@ -555,7 +602,7 @@ impl RetentionStore {
                     false
                 }
             };
-            if !terminal || self.release_reference(&object.reference).await.is_err() {
+            if !terminal || self.reclaim_reference(&object.reference).await.is_err() {
                 complete = false;
             }
         }
@@ -577,7 +624,7 @@ impl RetentionStore {
         let _ = self.release_reference(output.reference()).await;
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) async fn hold_io_for_test(
         &self,
         reference: &OutputReference,
@@ -745,6 +792,25 @@ impl LiveOutput {
         (!state.preview.is_empty()).then(|| encoded(&state.preview))
     }
 
+    pub(crate) fn pin_handoff(&self) -> OutputHandoff {
+        self.object
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .handoff_pins += 1;
+        OutputHandoff(self.object.clone())
+    }
+
+    pub(crate) fn hide(&self) {
+        let mut state = self
+            .object
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.attached = false;
+        state.hidden = true;
+    }
+
     pub(crate) fn detach(&self) {
         self.object
             .state
@@ -757,7 +823,7 @@ impl LiveOutput {
 impl OutputObject {
     fn read_status(&self) -> Result<(u64, bool), RetentionError> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.released {
+        if state.released || state.hidden {
             return Err(RetentionError::InvalidSelector);
         }
         Ok((state.retained_bytes, state.producer_complete))
@@ -765,7 +831,7 @@ impl OutputObject {
 
     fn snapshot(&self) -> Result<OutputInfo, RetentionError> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.released {
+        if state.released || state.hidden {
             return Err(RetentionError::InvalidSelector);
         }
         Ok(OutputInfo {

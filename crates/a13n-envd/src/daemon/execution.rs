@@ -28,7 +28,7 @@ pub(crate) struct Reservation {
     staging: crate::filesystem::SessionStagingReservation,
     pub clean: Arc<AtomicBool>,
     pub started: bool,
-    pub opening_slot: Option<Arc<Mutex<Option<OwnedSemaphorePermit>>>>,
+    pub opening_slot: Option<Arc<Mutex<Option<OpeningSession>>>>,
 }
 impl Drop for Reservation {
     fn drop(&mut self) {
@@ -91,7 +91,7 @@ impl Daemon {
         lifecycle: eip::SessionLifecyclePolicy,
         required_methods: &[String],
         vm: Option<eip::VmIsolation>,
-        slot: OwnedSemaphorePermit,
+        slot: OpeningSession,
     ) -> Result<eip::SessionOpenResult, EIPError> {
         #[cfg(not(target_os = "linux"))]
         let _ = policy;
@@ -323,6 +323,7 @@ impl Session {
         &self,
         carrier: &Carrier,
         request: &JsonRpcRequest,
+        deadline: Instant,
     ) -> Result<CarrierResponse, EIPError> {
         let remote = self.remote.as_ref().expect("Session worker");
         if request.method == "session.attach" {
@@ -338,31 +339,41 @@ impl Session {
         let payload = serde_json::to_value(request).map_err(|_| {
             protocol_error(ErrorType::InternalError, "request serialization failed")
         })?;
-        let response = remote
+        Self::check_deadline(deadline)?;
+        let relayed = remote
             .client
-            .request(payload, environment)
-            .await
-            .map_err(|_| {
-                let mut state = self.session.state();
-                if state.lifecycle != SessionState::Closed {
-                    state.lifecycle = SessionState::NotReady;
-                }
-                if response_read_only(&request.method) {
-                    protocol_error(ErrorType::NotReady, "isolated worker disconnected")
-                } else {
-                    let mut error =
-                        protocol_error(ErrorType::UnknownOutcome, "isolated worker disconnected");
-                    error.data.dispatch_stage = DispatchStage::Unknown;
-                    error.data.retry_hint = RetryHint::ReconcileFirst;
-                    error.data.operation_id = request
-                        .params
-                        .get("context")
-                        .and_then(|v| v.get("operation_id"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned);
-                    error
-                }
-            })?;
+            .request_with_budget(payload, environment, Some(deadline));
+        let read_only = response_read_only(&request.method);
+        let response = if read_only {
+            let response = tokio::time::timeout_at(deadline.into(), relayed)
+                .await
+                .map_err(|_| map_ledger_error(LedgerError::DeadlineExpired))?;
+            Self::check_deadline(deadline)?;
+            response
+        } else {
+            relayed.await
+        }
+        .map_err(|_| {
+            let mut state = self.session.state();
+            if state.lifecycle != SessionState::Closed {
+                state.lifecycle = SessionState::NotReady;
+            }
+            if read_only {
+                protocol_error(ErrorType::NotReady, "isolated worker disconnected")
+            } else {
+                let mut error =
+                    protocol_error(ErrorType::UnknownOutcome, "isolated worker disconnected");
+                error.data.dispatch_stage = DispatchStage::Unknown;
+                error.data.retry_hint = RetryHint::ReconcileFirst;
+                error.data.operation_id = request
+                    .params
+                    .get("context")
+                    .and_then(|v| v.get("operation_id"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                error
+            }
+        })?;
         if !matches!(
             request.method.as_str(),
             "environment.readiness" | "environment.describe" | "session.attach"

@@ -121,7 +121,7 @@ struct Capture {
 }
 
 #[derive(Clone)]
-struct Basis {
+pub(crate) struct Basis {
     observation: ComputerObservation,
     geometry: Geometry,
     created: Instant,
@@ -501,7 +501,7 @@ impl Computer {
     pub(crate) fn observe(
         &self,
         params: &ComputerObserveParams,
-    ) -> Result<(ComputerObservation, Vec<u8>), EIPError> {
+    ) -> Result<(Basis, Vec<u8>), EIPError> {
         let capture =
             self.native
                 .capture(params.target_id.as_deref(), params.max_dimension, None)?;
@@ -524,6 +524,18 @@ impl Computer {
             mime_type: "image/jpeg".to_owned(),
             captured_at: chrono::Utc::now(),
         };
+        Ok((
+            Basis {
+                observation,
+                geometry: capture.geometry,
+                created: Instant::now(),
+            },
+            capture.bytes,
+        ))
+    }
+
+    pub(crate) fn publish_observation(&self, basis: Basis) -> ComputerObservation {
+        let observation = basis.observation.clone();
         let mut observations = self
             .observations
             .lock()
@@ -532,12 +544,8 @@ impl Computer {
         while observations.len() >= MAX_OBSERVATIONS {
             observations.pop_front();
         }
-        observations.push_back(Basis {
-            observation: observation.clone(),
-            geometry: capture.geometry,
-            created: Instant::now(),
-        });
-        Ok((observation, capture.bytes))
+        observations.push_back(basis);
+        observation
     }
 
     fn basis(&self, id: &str) -> Result<Basis, EIPError> {

@@ -419,12 +419,21 @@ pub(crate) fn persist_backend(directory: &Path, backend: eip::VmBackend) -> io::
 }
 
 fn persist_record(directory: &Path, name: &str, value: &impl serde::Serialize) -> io::Result<()> {
+    publish_record(directory, name, value)?;
+    sync_record_directory(directory)
+}
+
+fn publish_record(directory: &Path, name: &str, value: &impl serde::Serialize) -> io::Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(&mut temporary, value).map_err(io::Error::other)?;
     temporary.as_file().sync_all()?;
     temporary
         .persist_noclobber(directory.join(name))
         .map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn sync_record_directory(directory: &Path) -> io::Result<()> {
     fs::File::open(directory)?.sync_all()?;
     let parent = directory
         .parent()
