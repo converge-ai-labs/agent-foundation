@@ -23,7 +23,7 @@ path = "src/main.rs"
 default = ["desktop"]
 # Slim is the core daemon: cargo build --no-default-features.
 desktop = [
-    "dep:image", "dep:x11rb", "dep:atspi-proxies", "dep:zbus",
+    "dep:image", "dep:unicode-casefold", "dep:x11rb", "dep:atspi-proxies", "dep:zbus",
     "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit",
     "dep:objc2-core-foundation", "dep:objc2-application-services",
     "dep:objc2-core-graphics", "dep:xcap", "dep:windows",
@@ -33,8 +33,8 @@ desktop = [
     "windows-sys/Win32_UI_WindowsAndMessaging",
 ]
 vm = ["vm-boxlite", "vm-microsandbox"]
-vm-boxlite = ["desktop", "dep:boxlite"]
-vm-microsandbox = ["desktop", "dep:microsandbox", "dep:microsandbox-utils"]
+vm-boxlite = ["desktop", "dep:boxlite", "dep:flate2"]
+vm-microsandbox = ["desktop", "dep:microsandbox", "dep:microsandbox-utils", "dep:flate2"]
 
 [dependencies]
 base64 = "0.22.1"
@@ -67,7 +67,6 @@ tokio = { version = "1.47.1", features = ["fs", "io-std", "io-util", "macros", "
 tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 url = "2.5.7"
-unicode-casefold = "0.2.0"
 rcgen = "0.14"
 zeroize = "1.8"
 semver = "1"
@@ -84,6 +83,7 @@ sha2 = { version = "0.10.9", features = ["asm"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 image = { optional = true, version = "0.25.8", default-features = false, features = ["jpeg"] }
+unicode-casefold = { version = "0.2.0", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 boxlite = { version = "=0.14.1", optional = true, default-features = false, features = ["embedded-runtime"] }
@@ -105,7 +105,6 @@ xcap = { optional = true, version = "0.9.7", default-features = false }
 windows = { optional = true, version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"] }
 # Pin the published native PSEC runner; never dispatch to MXC's fallback backends.
 mxc-sdk = { version = "=1.0.0", default-features = false }
-flatbuffers = "25"
 # 1.2.4 imports OneCore_apiset, unavailable in the Windows GNU toolchain.
 tracelogging = "=1.2.3"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Memory", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_Performance", "Win32_System_IO", "Win32_System_Com", "Win32_System_Console", "Win32_UI_Shell", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_System_LibraryLoader", "Wdk_System_SystemServices", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
@@ -122,7 +121,7 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["m
 windows-sys = { version = "0.61.2", features = ["Win32_UI_Controls"] }
 
 [build-dependencies]
-flate2 = "1"
+flate2 = { version = "1", optional = true }
 # Reuse the SDK's pinned runtime release and download client, but own one static archive.
 microsandbox-utils = { version = "=0.8.4", optional = true, features = ["http-client"] }
 heck = "0.5.0"

@@ -1106,6 +1106,6 @@ def write_python_surface(
     paths: list[Path] = []
     for name, content in outputs.items():
         path = output_dir / name
-        path.write_text(content, encoding="utf-8")
+        path.write_text(content, encoding="utf-8", newline="\n")
         paths.append(path)
     return paths

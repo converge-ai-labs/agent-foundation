@@ -28,7 +28,49 @@ from a13n_envd_client.eip.v1 import (
 
 from .test_stdio_e2e import a13n_envd_binary, device_path, start_daemon, wait_for_exit
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="native Windows Job lifecycle")
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="native Windows execution")
+
+
+@pytest.mark.parametrize("egress", ["inherit", "deny"])
+def test_mxc_startup_only_advertises_a_launchable_worker(tmp_path: Path, egress: str) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config = tmp_path / "a13n-envd.json"
+    config.write_text(
+        json.dumps(
+            {
+                "default_working_directory": str(workspace),
+                "sandbox": {"mode": "restricted", "grants": [{"path": str(workspace), "access": "read_write"}]},
+                "egress": {"mode": egress},
+            }
+        )
+    )
+
+    async def scenario() -> None:
+        process = await start_daemon(a13n_envd_binary(), config_path=config)
+        try:
+            device = await EIPDeviceConnection.initialize(
+                StdioTransport.from_process(process), expected_device_id="env-e2e"
+            )
+        except EIPTransportClosedError:
+            # Session 0 on Windows 11 build 26300 creates the PSEC object but
+            # fails DLL initialization before Envd executes any worker code.
+            # An unavailable native backend must reject startup, not advertise
+            # a Windows MXC Device and defer the failure to session.open.
+            stderr = await wait_for_exit(process, expected_code=1)
+            assert b"native MXC worker probe" in stderr, stderr.decode(errors="replace")
+            return
+
+        try:
+            assert device.descriptor.boundary.backend == "windows_mxc"
+            assert device.descriptor.boundary.egress == egress
+            async with await device.open_session() as session:
+                assert session.descriptor.boundary == device.descriptor.boundary
+        finally:
+            await device.close()
+            await wait_for_exit(process)
+
+    asyncio.run(scenario())
 
 
 def _exited(pid: int) -> bool:

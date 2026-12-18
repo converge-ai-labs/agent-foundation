@@ -65,6 +65,8 @@ async def start_daemon(tmp_path: Path, port: int) -> tuple[asyncio.subprocess.Pr
         "A13N_ENVD_RUNTIME_DIR": str(runtime),
         "LANG": os.environ.get("LANG", "C.UTF-8"),
     }
+    if os.name == "nt":
+        environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     process = await asyncio.create_subprocess_exec(
         str(a13n_envd_binary()),
         "--config",
@@ -79,11 +81,14 @@ async def start_daemon(tmp_path: Path, port: int) -> tuple[asyncio.subprocess.Pr
 
 
 async def stop_daemon(process: asyncio.subprocess.Process) -> bytes:
-    process.terminate()
+    terminated_by_test = process.returncode is None
+    if terminated_by_test:
+        process.terminate()
     returncode = await asyncio.wait_for(process.wait(), timeout=5)
     assert process.stderr is not None
     stderr = await process.stderr.read()
-    assert returncode == 0, stderr.decode("utf-8", errors="replace")
+    expected_code = 1 if os.name == "nt" and terminated_by_test else 0
+    assert returncode == expected_code, stderr.decode("utf-8", errors="replace")
     return stderr
 
 
