@@ -155,9 +155,12 @@ def test_output_reader_iterator_waits_through_live_empty_page() -> None:
             ]
         )
 
-        assert b"".join([chunk async for chunk in reader(fake, reference)]) == b"done"
+        output = EIPOutputReader(fake, EIPClient(fake), reference, max_wait_ms=400)
+        assert b"".join([chunk async for chunk in output]) == b"done"
         assert len(fake.params) == 2
-        assert all(params.wait_ms == 1_000 for params in fake.params)
+        for params in fake.params:
+            assert params.wait_ms == 400
+            assert params.context.timeout_ms is not None and params.context.timeout_ms > params.wait_ms
 
     asyncio.run(scenario())
 

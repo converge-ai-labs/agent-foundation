@@ -21,7 +21,7 @@ from a13n_envd_client.eip.v1 import (
     EIPCallContext,
     EIPClient,
 )
-from a13n_envd_client.errors import EIPProtocolError
+from a13n_envd_client.errors import EIPProtocolError, EIPRequestTimeoutError
 from a13n_envd_client.file_transfer import _await_shared_cleanup, _expect_frame, _ignore_cleanup_failure, _peer_reset
 from a13n_envd_client.requester import SessionRequester, TransferChannel
 
@@ -155,7 +155,11 @@ async def _open_screen_stream(
         except Exception:
             # A control close can still work after HTTP transfer connection loss.
             pass
-        opened = await opening
+        try:
+            opened = await opening
+        except EIPRequestTimeoutError:
+            # The requester retires any handle from a reply that arrives late.
+            return
         await client.computer_close_screen_stream(
             ComputerCloseScreenStreamParams(
                 context=EIPCallContext(operation_id=f"op-{secrets.token_hex(8)}"), reader=opened.reader

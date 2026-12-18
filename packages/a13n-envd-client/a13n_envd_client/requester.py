@@ -13,7 +13,9 @@ from pydantic import BaseModel
 from a13n_envd_client._timeouts import response_timeout
 from a13n_envd_client.eip.v1 import (
     AdmissionClass,
+    ComputerCloseScreenStreamParams,
     ComputerObserveResult,
+    ComputerOpenScreenStreamResult,
     ComputerZoomResult,
     DataFrame,
     DataFrameKind,
@@ -39,6 +41,7 @@ from a13n_envd_client.eip.v1 import (
 )
 from a13n_envd_client.eip.v1.codec import decode_response_json, dump_model
 from a13n_envd_client.eip.v1.methods import (
+    COMPUTER_CLOSE_SCREEN_STREAM,
     FILE_ABORT_WRITER,
     FILE_CLOSE_READER,
     SESSION_ATTACH,
@@ -76,7 +79,13 @@ _MAX_JSONRPC_ID = 2**63 - 1
 TRANSFER_TEARDOWN_TIMEOUT = 5.0
 _SEND_TIMEOUT = 30.0
 
-type _TransferOpenResult = FileReaderOpenResult | FileWriterOpenResult | ComputerObserveResult | ComputerZoomResult
+type _TransferOpenResult = (
+    FileReaderOpenResult
+    | FileWriterOpenResult
+    | ComputerObserveResult
+    | ComputerZoomResult
+    | ComputerOpenScreenStreamResult
+)
 
 
 class _AdmissionLimiter:
@@ -548,7 +557,14 @@ class RequestCoordinator(EIPRequester):
         elif (
             pending.method.transfer_action == "open"
             and isinstance(
-                result, (FileReaderOpenResult, FileWriterOpenResult, ComputerObserveResult, ComputerZoomResult)
+                result,
+                (
+                    FileReaderOpenResult,
+                    FileWriterOpenResult,
+                    ComputerObserveResult,
+                    ComputerZoomResult,
+                    ComputerOpenScreenStreamResult,
+                ),
             )
             and error is None
         ):
@@ -575,9 +591,10 @@ class RequestCoordinator(EIPRequester):
             return
         writer = isinstance(result, FileWriterOpenResult)
         handle = result.writer.root if writer else result.reader.root
+        direction = "write" if writer else "screen" if isinstance(result, ComputerOpenScreenStreamResult) else "read"
         try:
             # A duplicate handle is not authority to discard an existing transfer.
-            channel = owner.register_transfer(handle, direction="write" if writer else "read")
+            channel = owner.register_transfer(handle, direction=direction)
         except EIPSessionStateError as error:
             owner.fail(error)
             return
@@ -780,6 +797,9 @@ class SessionRequester(EIPRequester):
                     reset_status=DataResetStatus.CANCELLED,
                 ),
             )
+            if isinstance(opened, ComputerOpenScreenStreamResult):
+                # Closing the unattached reader first would suppress the peer RESET.
+                await self.wait_transfer_retired(channel)
         with suppress(EIPClientError, TimeoutError):
             async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
                 context = EIPCallContext(operation_id=f"eip-{secrets.token_hex(16)}")
@@ -787,6 +807,11 @@ class SessionRequester(EIPRequester):
                     await self.request(FILE_ABORT_WRITER, FileWriterAbortParams(context=context, writer=opened.writer))
                 elif isinstance(opened, FileReaderOpenResult):
                     await self.request(FILE_CLOSE_READER, FileReaderCloseParams(context=context, reader=opened.reader))
+                elif isinstance(opened, ComputerOpenScreenStreamResult):
+                    await self.request(
+                        COMPUTER_CLOSE_SCREEN_STREAM,
+                        ComputerCloseScreenStreamParams(context=context, reader=opened.reader),
+                    )
 
     @property
     def effective_limits(self) -> EffectiveLimits:

@@ -127,9 +127,9 @@ def test_http_process_wait_receives_remote_timeout_with_response_allowance(opera
     ("wait_ms", "max_wait_ms", "operation_ms", "read_seconds"),
     [
         (0, 60_000, None, 30.0),
-        (45_000, 60_000, 45_000, 75.0),
-        (60_000, 60_000, 60_000, 90.0),
-        (60_000, 45_000, 45_000, 75.0),
+        (45_000, 60_000, 46_000, 76.0),
+        (60_000, 60_000, 61_000, 91.0),
+        (60_000, 45_000, 46_000, 76.0),
     ],
 )
 def test_http_output_long_poll_budgets_only_the_read_timeout(wait_ms, max_wait_ms, operation_ms, read_seconds):
@@ -152,7 +152,7 @@ def test_http_output_long_poll_budgets_only_the_read_timeout(wait_ms, max_wait_m
                     await reader.read_page(wait_ms=wait_ms)
                 assert len(received) == 1
                 params = received[0]["params"]
-                assert params.get("wait_ms", 0) == wait_ms
+                assert params.get("wait_ms", 0) == min(wait_ms, max_wait_ms)
                 assert "operation_id" in params["context"]
                 if operation_ms is None:
                     assert "timeout_ms" not in params["context"]

@@ -17,6 +17,7 @@ from a13n_envd_client import (
     EIPDeviceConnection,
     EIPMethodError,
     EIPProtocolError,
+    EIPRequestTimeoutError,
     HttpTransport,
     ScreenFrame,
     StdioTransport,
@@ -31,10 +32,12 @@ from a13n_envd_client.eip.v1 import (
     ComputerOpenScreenStreamResult,
     ComputerPoint,
     ComputerRegion,
+    DataFrameKind,
     EIPCallContext,
     ErrorType,
 )
 from a13n_envd_client.screen_stream import _FrameDecoder
+from a13n_envd_client.transport import ControlFrame, EIPTransportFrame
 
 from .test_http_e2e import reserve_port, wait_until_listening
 from .test_reverse_websocket_e2e import open_listener
@@ -318,6 +321,50 @@ def test_cancelling_screen_open_before_reply_keeps_stdio_session_alive(
                     deliver_reply.set()
                     with pytest.raises(asyncio.CancelledError):
                         await asyncio.wait_for(task, timeout=3)
+
+            async with session.open_screen_stream() as stream:
+                assert (await asyncio.wait_for(anext(stream), timeout=3)).sequence == 1
+
+    asyncio.run(scenario())
+
+
+def test_screen_open_timeout_retires_late_reply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = a13n_envd_binary()
+
+    async def scenario() -> None:
+        receive = StdioTransport.receive
+        reply_received = asyncio.Event()
+        deliver_reply = asyncio.Event()
+        reset_received = asyncio.Event()
+        close_received = asyncio.Event()
+
+        async def delay_reply(transport: StdioTransport) -> EIPTransportFrame:
+            frame = await receive(transport)
+            if isinstance(frame, ControlFrame):
+                result = json.loads(frame.payload).get("result", {})
+                if "reader" in result and not reply_received.is_set():
+                    reply_received.set()
+                    await deliver_reply.wait()
+                elif result.get("closed") is True:
+                    assert reset_received.is_set()
+                    close_received.set()
+            elif frame.kind is DataFrameKind.RESET:
+                reset_received.set()
+            return frame
+
+        monkeypatch.setattr(StdioTransport, "receive", delay_reply)
+        async with _virtual_display() as display, _screen_device(binary, tmp_path, display, "stdio") as device:
+            session = await device.open_session(required_methods=("computer.open_screen_stream",))
+            try:
+                with monkeypatch.context() as patch:
+                    patch.setattr(device._requester, "_request_timeout", 0.25)
+                    with pytest.raises(EIPRequestTimeoutError):
+                        async with session.open_screen_stream():
+                            pytest.fail("timed out screen context must not attach")
+            finally:
+                deliver_reply.set()
+            await asyncio.wait_for(reply_received.wait(), timeout=3)
+            await asyncio.wait_for(close_received.wait(), timeout=3)
 
             async with session.open_screen_stream() as stream:
                 assert (await asyncio.wait_for(anext(stream), timeout=3)).sequence == 1

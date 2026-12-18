@@ -400,15 +400,18 @@ impl RetentionStore {
         &self,
         params: &OutputReadParams,
         deadline: Instant,
+        response_headroom: Duration,
         response_limit: Option<u64>,
     ) -> Result<OutputReadResult, RetentionError> {
         if Instant::now() >= deadline {
             return Err(RetentionError::Timeout);
         }
-        let result =
-            tokio::time::timeout_at(deadline.into(), self.read_page(params, response_limit))
-                .await
-                .map_err(|_| RetentionError::Timeout)?;
+        let result = tokio::time::timeout_at(
+            deadline.into(),
+            self.read_page(params, deadline, response_headroom, response_limit),
+        )
+        .await
+        .map_err(|_| RetentionError::Timeout)?;
         if Instant::now() >= deadline {
             return Err(RetentionError::Timeout);
         }
@@ -418,6 +421,8 @@ impl RetentionStore {
     async fn read_page(
         &self,
         params: &OutputReadParams,
+        deadline: Instant,
+        response_headroom: Duration,
         response_limit: Option<u64>,
     ) -> Result<OutputReadResult, RetentionError> {
         let object = self
@@ -435,15 +440,23 @@ impl RetentionStore {
             return Err(RetentionError::InvalidOffset);
         }
         if params.start_offset == retained_bytes && !producer_complete && params.wait_ms > 0 {
-            let wait_until = Instant::now() + Duration::from_millis(params.wait_ms);
+            let now = Instant::now();
+            let remaining = deadline.saturating_duration_since(now);
+            // Keep I/O and response delivery inside the hard operation deadline.
+            let poll_budget = remaining - response_headroom.min(remaining / 2);
+            let wait = Duration::from_millis(params.wait_ms).min(poll_budget);
+            let wait_until = now + wait;
             loop {
                 let notified = object.changed.notified();
                 let (retained_bytes, producer_complete) = object.read_status()?;
                 if retained_bytes > params.start_offset || producer_complete {
                     break;
                 }
-                let remaining = wait_until.saturating_duration_since(Instant::now());
-                if remaining.is_zero() || tokio::time::timeout(remaining, notified).await.is_err() {
+                if Instant::now() >= wait_until
+                    || tokio::time::timeout_at(wait_until.into(), notified)
+                        .await
+                        .is_err()
+                {
                     break;
                 }
             }
@@ -1091,6 +1104,7 @@ mod tests {
             .read(
                 &read_params(stdout_info.reference.clone(), 0),
                 Instant::now() + Duration::from_secs(1),
+                Duration::from_millis(25),
                 None,
             )
             .await
@@ -1146,6 +1160,7 @@ mod tests {
             .read(
                 &read_params(stdout.reference().clone(), 0),
                 Instant::now() + ttl,
+                Duration::from_millis(25),
                 None,
             )
             .await
@@ -1185,7 +1200,12 @@ mod tests {
             let mut params = read_params(waiting_reference, 0);
             params.wait_ms = 1_000;
             waiting_store
-                .read(&params, Instant::now() + Duration::from_secs(2), None)
+                .read(
+                    &params,
+                    Instant::now() + Duration::from_secs(2),
+                    Duration::from_millis(25),
+                    None,
+                )
                 .await
         });
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1200,6 +1220,7 @@ mod tests {
             .read(
                 &read_params(reference, 4),
                 Instant::now() + Duration::from_secs(1),
+                Duration::from_millis(25),
                 None,
             )
             .await

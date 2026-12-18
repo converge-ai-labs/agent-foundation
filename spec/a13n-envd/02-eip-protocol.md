@@ -14,7 +14,7 @@ Clients correlate the validated response header by request ID and Session select
 
 Framing, JSON sizes and typed values are bounded. Validate required types, method availability, route ownership and native operation inputs at their owning boundary. There is no additional per-resource authorization lattice. Small inherent bytes such as stdin use `EncodedBytes(encoding="base64", data=...)` with canonical unpadded base64. Native file content uses the raw data plane.
 
-A request may supply `eip_max_response_bytes`, an integer of at least 4,096 bytes for the complete encoded response envelope. Omission selects the daemon limit. This is delivery metadata; it is excluded from the operation digest. The daemon first removes optional previews. An unpageable observation that still cannot fit returns `response_too_large`. A possibly dispatched mutation reports `unknown_outcome` with `reconcile_first` and the strongest fitting original evidence. A Session opened without a representable descriptor is reclaimed.
+A request may supply `eip_max_response_bytes`, an integer of at least 4,096 bytes for the complete encoded response envelope. Omission selects the daemon limit. This is delivery metadata; it is excluded from the operation digest. The daemon first removes optional previews. An unpageable observation that still cannot fit returns `response_too_large`. A possibly dispatched mutation reports `unknown_outcome` with `reconcile_first` and the strongest fitting original evidence. The daemon reclaims a newly opened Session or transfer whose successful response cannot fit the envelope.
 
 ## Initialization
 
