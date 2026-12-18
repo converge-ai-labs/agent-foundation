@@ -2902,6 +2902,7 @@ it.each([true, false])(
     text.insert(text.length, " next");
     resolve({ data: { receipt_id: "r", accepted: true } });
     expect(await attempt).toBe(true);
+    expect(draft.observedSteer).toBeUndefined();
     if (!early) {
       expect(draft.localInputs).toMatchObject([
         {

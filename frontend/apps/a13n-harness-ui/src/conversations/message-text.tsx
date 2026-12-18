@@ -4,6 +4,7 @@ import {
   memo,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useMemo,
@@ -249,14 +250,15 @@ export const MessageText = memo(function MessageText(next: MessageTextProps) {
   const behind =
     !!interval &&
     (visible?.text !== next.text || visible?.citations !== next.citations);
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = next;
   }, [next]);
+  // A concurrent chunk can keep us behind even as the visible text advances.
   useEffect(() => {
     if (!behind) return;
     const timer = setTimeout(() => setVisible(latest.current), interval);
     return () => clearTimeout(timer);
-  }, [behind, interval]);
+  }, [behind, interval, visible]);
   const continuing = visible && next.text.startsWith(visible.text);
   if (interval && !continuing) setVisible(next);
   else if (!interval && visible) setVisible(null);

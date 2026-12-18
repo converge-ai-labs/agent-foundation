@@ -659,6 +659,29 @@ it("keeps external citation links and leaves same-origin citations non-navigable
   expect(screen.getByText("Local citation").tagName).toBe("SPAN");
 });
 
+it("keeps streaming when a new chunk lands in the same batch as a scheduled render", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const prefix = "x".repeat(4096) + "\n\n";
+    const reply = (text: string) => (
+      <MessageText streaming text={prefix + text} />
+    );
+    const view = render(reply("one"));
+    view.rerender(reply("one two"));
+    act(() => {
+      vi.advanceTimersByTime(200);
+      view.rerender(reply("one two three"));
+    });
+    expect(screen.getByText("one two")).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(screen.getByText("one two three")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("coalesces large rich replies, flushes on settle and highlights only settled code", async () => {
   vi.useFakeTimers({
     toFake: [

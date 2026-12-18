@@ -867,7 +867,8 @@ function ConversationContent({
     draft.submission.kind === "pending" &&
     draft.submission.action === "steer" &&
     !!draft.submission.sourceId;
-  useLayoutEffect(() => {
+  useEffect(() => {
+    // Reconcile saved inputs above before retiring any unmatched previews.
     // Stop acceptance is not a terminal observation. Wait for current detail
     // and its corresponding history before retiring the old receipt.
     if (

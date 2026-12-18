@@ -390,6 +390,7 @@ export async function submitDraft(
       }
     }
     if (input && draft.observedSteer === input.id) {
+      draft.observedSteer = undefined;
       draft.confirmSubmission(new Set([input.id]));
     }
     draft.notify();
