@@ -33,7 +33,7 @@ use crate::{
     operation::{
         BeginOutcome, LedgerError, OperationDelivery, OperationInterruption, OperationLease,
         OperationLedger, OwnedOperationResult, PendingAdmissionWait, PendingOperationGuard,
-        ShortIdAllocator, scope_carrier_attempt, take_delivery_handoff,
+        ShortIdAllocator, canonical_request_digest, scope_carrier_attempt, take_delivery_handoff,
     },
     process::{ExecutionManager, ProcessError, StartFailure, StartedProcess},
     resource::{ResourceError, ResourceRegistry},
@@ -239,6 +239,8 @@ struct SessionFactory {
     retention_quota: RetentionQuota,
     filesystem: Arc<DeviceFilesystem>,
 }
+
+type ProcessHistoryEligibility<'a> = dyn Fn([(&str, &str); 3]) -> bool + Sync + 'a;
 
 #[derive(Clone, Copy)]
 enum HistoryResource {
@@ -1969,9 +1971,9 @@ impl Session {
         if self.session.state().lifecycle == SessionState::Closed {
             return;
         }
-        self.collect_process_history(self.history_ttl, || false, |_| true)
+        self.collect_process_history(self.history_ttl, &|| false, &|_| true)
             .await;
-        self.collect_output_history(self.history_ttl, || false)
+        self.collect_output_history(self.history_ttl, &|| false)
             .await;
         self.transfers.collect();
         self.operations.collect();
@@ -1998,7 +2000,11 @@ impl Session {
         state.close_cause
     }
 
-    async fn reclaim_expired_device_history(&self, deadline: Instant, needed: &impl Fn() -> bool) {
+    async fn reclaim_expired_device_history(
+        &self,
+        deadline: Instant,
+        needed: &(dyn Fn() -> bool + Sync),
+    ) {
         if !needed() {
             return;
         }
@@ -2138,11 +2144,11 @@ impl Session {
                                     session
                                         .collect_process_history(
                                             Duration::MAX,
-                                            || {
+                                            &|| {
                                                 Instant::now() < deadline
                                                     && !session.operations.can_admit_ordinary()
                                             },
-                                            |group| session.operations.ordinary_unpinned_by(group),
+                                            &|group| session.operations.ordinary_unpinned_by(group),
                                         )
                                         .await;
                                 }
@@ -2228,7 +2234,7 @@ impl Session {
         }
         self.collect_history_until(deadline, move |session| async move {
             session
-                .reclaim_history(resource, || {
+                .reclaim_history(resource, &|| {
                     let (local, device) = session.history_deficit(resource);
                     Instant::now() < deadline && (local || device)
                 })
@@ -2247,7 +2253,7 @@ impl Session {
             sibling
                 .collect_history_until(deadline, move |session| async move {
                     session
-                        .reclaim_history(resource, || {
+                        .reclaim_history(resource, &|| {
                             Instant::now() < deadline && session.history_deficit(resource).1
                         })
                         .await;
@@ -2256,7 +2262,7 @@ impl Session {
         }
     }
 
-    async fn reclaim_history(&self, resource: HistoryResource, needed: impl Fn() -> bool) {
+    async fn reclaim_history(&self, resource: HistoryResource, needed: &(dyn Fn() -> bool + Sync)) {
         if !needed() || self.session.state().lifecycle == SessionState::Closed {
             return;
         }
@@ -2265,13 +2271,13 @@ impl Session {
         };
         match resource {
             HistoryResource::ProcessRecord => {
-                self.collect_process_history(Duration::MAX, needed, |_| true)
+                self.collect_process_history(Duration::MAX, needed, &|_| true)
                     .await
             }
             HistoryResource::Spool => {
-                self.collect_output_history(Duration::MAX, &needed).await;
+                self.collect_output_history(Duration::MAX, needed).await;
                 if needed() {
-                    self.collect_process_history(Duration::MAX, needed, |_| true)
+                    self.collect_process_history(Duration::MAX, needed, &|_| true)
                         .await;
                 }
             }
@@ -2284,8 +2290,8 @@ impl Session {
     async fn collect_process_history(
         &self,
         ttl: Duration,
-        needed: impl Fn() -> bool,
-        eligible: impl Fn([(&str, &str); 3]) -> bool,
+        needed: &(dyn Fn() -> bool + Sync),
+        eligible: &ProcessHistoryEligibility<'_>,
     ) {
         if let Some(execution) = &self.execution {
             execution
@@ -2298,7 +2304,7 @@ impl Session {
         }
     }
 
-    async fn collect_output_history(&self, ttl: Duration, needed: impl Fn() -> bool) {
+    async fn collect_output_history(&self, ttl: Duration, needed: &(dyn Fn() -> bool + Sync)) {
         self.retention
             .collect(ttl, needed, |selector| {
                 self.operations.release_selector("output", selector);
@@ -2507,9 +2513,25 @@ impl Session {
         context: &eip::EIPCallContext,
         params: &P,
     ) -> Result<(SessionWorkGuard<'a>, BeginOutcome), EIPError> {
+        let deadline = self.request_deadline(context)?;
+        let digest = canonical_request_digest(method, params);
+        self.admit_owned_record_digest(method, context, deadline, digest)
+            .await
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn admit_owned_record_digest<'a>(
+        &'a self,
+        method: &str,
+        context: &eip::EIPCallContext,
+        deadline: Instant,
+        request_digest: Result<String, LedgerError>,
+    ) -> Result<(SessionWorkGuard<'a>, BeginOutcome), EIPError> {
         // Pressure admission can await another Session's close. Only take a
         // work guard once admitted, so sibling cleanup never waits on this retry.
-        let operation = self.begin_record(method, context, params).await?;
+        let operation = self
+            .begin_record_digest(method, context, deadline, request_digest)
+            .await?;
         let work = self
             .session
             .admit_work()
@@ -2525,6 +2547,20 @@ impl Session {
         params: &P,
     ) -> Result<BeginOutcome, EIPError> {
         let deadline = self.request_deadline(context)?;
+        let digest = canonical_request_digest(method, params);
+        self.begin_record_digest(method, context, deadline, digest)
+            .await
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn begin_record_digest(
+        &self,
+        method: &str,
+        context: &eip::EIPCallContext,
+        deadline: Instant,
+        request_digest: Result<String, LedgerError>,
+    ) -> Result<BeginOutcome, EIPError> {
+        // Hash the request once outside the session lock and reuse it on retries.
         let attempt = |allow_device_eviction| {
             let session = self.session.state();
             if session.lifecycle != SessionState::Ready {
@@ -2533,10 +2569,13 @@ impl Session {
                     "session readiness is not established",
                 ));
             }
+            let digest = request_digest
+                .as_deref()
+                .map_err(|&error| map_ledger_error(error))?;
             Ok(self.operations.begin_session_operation(
                 method,
                 context,
-                params,
+                digest,
                 deadline,
                 allow_device_eviction,
             ))

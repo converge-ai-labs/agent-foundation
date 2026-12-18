@@ -386,19 +386,26 @@ impl OperationLedger {
         params: &P,
     ) -> Result<BeginOutcome, LedgerError> {
         let deadline = self.deadline_for(context.timeout_ms, Instant::now())?;
-        self.begin_session_operation(method, context, params, deadline, true)
+        let digest = canonical_request_digest(method, params)?;
+        self.begin_session_operation(method, context, &digest, deadline, true)
     }
 
-    pub(crate) fn begin_session_operation<P: Serialize>(
+    pub(crate) fn begin_session_operation(
         &self,
         method: &str,
         context: &EIPCallContext,
-        params: &P,
+        request_digest: &str,
         deadline: Instant,
         allow_device_eviction: bool,
     ) -> Result<BeginOutcome, LedgerError> {
-        self.begin_with_drain_snapshot(method, context, params, deadline, allow_device_eviction)
-            .map(|(outcome, _)| outcome)
+        self.begin_with_drain_snapshot(
+            method,
+            context,
+            request_digest,
+            deadline,
+            allow_device_eviction,
+        )
+        .map(|(outcome, _)| outcome)
     }
 
     /// Read existing evidence without admitting or replaying the original effect.
@@ -443,14 +450,16 @@ impl OperationLedger {
         params: &P,
         deadline: Instant,
     ) -> Result<(BeginOutcome, bool), LedgerError> {
-        self.begin_with_drain_snapshot("environment.readiness", context, params, deadline, false)
+        let method = "environment.readiness";
+        let digest = canonical_request_digest(method, params)?;
+        self.begin_with_drain_snapshot(method, context, &digest, deadline, false)
     }
 
-    fn begin_with_drain_snapshot<P: Serialize>(
+    fn begin_with_drain_snapshot(
         &self,
         method: &str,
         context: &EIPCallContext,
-        params: &P,
+        request_digest: &str,
         deadline: Instant,
         allow_device_eviction: bool,
     ) -> Result<(BeginOutcome, bool), LedgerError> {
@@ -460,7 +469,6 @@ impl OperationLedger {
             .find(|spec| spec.name == method)
             .ok_or(LedgerError::Encoding)?
             .admission;
-        let request_digest = canonical_request_digest(method, params)?;
         let mut state = self
             .inner
             .state
@@ -568,7 +576,7 @@ impl OperationLedger {
                 _capacity: capacity,
                 last_access: now,
                 method: method.to_owned(),
-                request_digest,
+                request_digest: request_digest.to_owned(),
                 replay_class,
                 admission,
                 attempt,
@@ -714,15 +722,23 @@ impl OperationLedger {
         method: &str,
         params: &P,
     ) -> Option<OperationDelivery> {
-        let params_value = serde_json::to_value(params).ok()?;
-        let operation_id = operation_id_from_params(&params_value)?;
-        let request_digest = canonical_request_digest(method, params).ok()?;
+        self.active_response_handoff_value(method, serde_json::to_value(params).ok()?)
+    }
+
+    #[cfg(test)]
+    fn active_response_handoff_value(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Option<OperationDelivery> {
+        let operation_id = operation_id_from_params(&params)?.to_owned();
+        let request_digest = canonical_request_digest_value(method, params).ok()?;
         let state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let record = state.records.get(operation_id)?;
+        let record = state.records.get(&operation_id)?;
         if record.method != method
             || record.request_digest != request_digest
             || record.replay_class != ReplayClass::ActiveOnly
@@ -733,7 +749,7 @@ impl OperationLedger {
         }
         Some(OperationDelivery {
             ledger: self.clone(),
-            operation_id: operation_id.to_owned(),
+            operation_id,
             attempt: record.attempt,
             completed: false,
             legacy: true,
@@ -1069,16 +1085,29 @@ impl OperationLease {
     }
 
     pub(crate) fn finish<T: Serialize>(
-        mut self,
+        self,
         result: &T,
         receipt: Option<OperationReceipt>,
     ) -> Result<(), LedgerError> {
-        if self.replay_class == ReplayClass::ActiveOnly {
-            self.finish_active();
-            return Ok(());
+        let result = if self.replay_class == ReplayClass::ActiveOnly {
+            Ok(None)
+        } else {
+            serde_json::to_value(result)
+                .map(Some)
+                .map_err(|_| LedgerError::Encoding)
+        };
+        self.finish_success(result, receipt)
+    }
+
+    fn finish_success(
+        mut self,
+        result: Result<Option<serde_json::Value>, LedgerError>,
+        receipt: Option<OperationReceipt>,
+    ) -> Result<(), LedgerError> {
+        match result? {
+            Some(result) => self.finish_value(Some(result), None, receipt),
+            None => self.finish_active(),
         }
-        let result = serde_json::to_value(result).map_err(|_| LedgerError::Encoding)?;
-        self.finish_value(Some(result), None, receipt);
         Ok(())
     }
 
@@ -1417,7 +1446,14 @@ pub(crate) fn canonical_request_digest<P: Serialize>(
     method: &str,
     params: &P,
 ) -> Result<String, LedgerError> {
-    let mut value = serde_json::to_value(params).map_err(|_| LedgerError::Encoding)?;
+    let value = serde_json::to_value(params).map_err(|_| LedgerError::Encoding)?;
+    canonical_request_digest_value(method, value)
+}
+
+fn canonical_request_digest_value(
+    method: &str,
+    mut value: serde_json::Value,
+) -> Result<String, LedgerError> {
     let object = value.as_object_mut().ok_or(LedgerError::Encoding)?;
     if let Some(context) = object
         .get_mut("context")
@@ -2237,20 +2273,21 @@ mod tests {
             timeout_ms: Some(5000),
         };
         let params = serde_json::json!({"context": context});
+        let digest = canonical_request_digest("file.write_text", &params).unwrap();
         let started = std::time::Instant::now() - std::time::Duration::from_secs(2);
         let deadline = ledger.deadline_for(context.timeout_ms, started).unwrap();
         assert!(matches!(
-            ledger.begin_session_operation("file.write_text", &context, &params, deadline, false),
+            ledger.begin_session_operation("file.write_text", &context, &digest, deadline, false),
             Err(LedgerError::DeviceCapacity)
         ));
         drop(reserved);
         assert!(matches!(
-            ledger.begin_session_operation("file.write_text", &context, &params, started, true),
+            ledger.begin_session_operation("file.write_text", &context, &digest, started, true),
             Err(LedgerError::DeadlineExpired)
         ));
         assert!(!ledger.contains(&context.operation_id));
         let BeginOutcome::New(lease) = ledger
-            .begin_session_operation("file.write_text", &context, &params, deadline, true)
+            .begin_session_operation("file.write_text", &context, &digest, deadline, true)
             .unwrap()
         else {
             panic!("capacity is now available");
@@ -2259,7 +2296,7 @@ mod tests {
         let evidence = serde_json::json!({"saved": true});
         lease.finish(&evidence, None).unwrap();
         assert!(matches!(
-            ledger.begin_session_operation("file.write_text", &context, &params, started, true),
+            ledger.begin_session_operation("file.write_text", &context, &digest, started, true),
             Ok(BeginOutcome::Replay(value)) if value == evidence
         ));
     }
