@@ -40,7 +40,7 @@ CDP_EXCLUDED = frozenset(
         "DOM.getFileInfo",  # Service does not expose browser-Host filesystem paths.
         "Page.setDownloadBehavior",  # Runtime-owned browser-wide download tracking.
         "Page.disable",  # Navigation/frame/dialog events maintain native references.
-        "Runtime.disable",
+        "Runtime.disable",  # Runtime reporting is opt-in; keep the raw method boundary stable.
     }
 )
 CDP_DESCRIPTION = (

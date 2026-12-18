@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath, PureWindowsPath
@@ -194,6 +194,7 @@ class Chromium:
         self.owners: dict[str, CdpBrowserBackend] = {}
         self.scopes: set[CdpBrowserBackend] = set()
         self.pages: dict[str, Page] = {}
+        self.orphaned_sessions: dict[str, set[str]] = {}
         self.attach_locks: dict[str, asyncio.Lock] = {}
         self.download_directory: str | None = None
         self.download_records: dict[str, dict] = {}
@@ -207,6 +208,7 @@ class Chromium:
         client.register.Page.navigatedWithinDocument(self._within_document)
         client.register.Target.targetCreated(self._created)
         client.register.Target.targetDestroyed(self._destroyed)
+        client.register.Target.detachedFromTarget(self._detached)
         client.register.Page.frameAttached(self._frame_attached)
         client.register.Page.frameDetached(self._frame_detached)
         client.register.Page.javascriptDialogOpening(self._dialog_opened)
@@ -268,10 +270,9 @@ class Chromium:
         target = event["targetId"]
         for scope in self.scopes:
             scope._removed(target)
-        if removed := self.pages.pop(target, None):
-            removed.invalidate()
-            removed.requires_observation = True
-            removed.reference_owner = None
+        if removed := self.pages.get(target):
+            self._forget_page(removed)
+        self.orphaned_sessions.pop(target, None)
         self.attach_locks.pop(target, None)
         for page in self.pages.values():
             if target in page.frame_sessions:
@@ -279,6 +280,47 @@ class Chromium:
                 page.frames.pop(target, None)
                 page.invalidate(page.descendants(target))
         self.closed(target)
+
+    def _forget_page(self, page: Page) -> None:
+        if self.pages.get(page.target) is page:
+            self.pages.pop(page.target)
+        page.invalidate()
+        page.requires_observation = True
+        page.reference_owner = None
+        page.dialog = None
+        page.dialog_opened.clear()
+        page.deferred_objects.clear()
+        page.frames.clear()
+        page.frame_sessions.clear()
+        page.frame_parents.clear()
+
+    def _detached(self, event: dict, _: str | None) -> None:
+        session = event["sessionId"]
+        for target, sessions in tuple(self.orphaned_sessions.items()):
+            if session in sessions:
+                sessions.discard(session)
+                if not sessions:
+                    self.orphaned_sessions.pop(target, None)
+        if not (page := self._page(session)):
+            return
+        if page.session == session:
+            # Flat iframe sessions are attached independently at browser level.
+            for child in page.frame_sessions.values():
+                self.background(self._detach_session(child))
+            self._forget_page(page)
+            return
+        for frame, child in tuple(page.frame_sessions.items()):
+            if child == session:
+                page.frame_sessions.pop(frame)
+                affected = page.descendants(frame)
+                for identity in affected:
+                    page.frames.pop(identity, None)
+                    page.frame_parents.pop(identity, None)
+                page.invalidate(affected)
+                if page.dialog and page.dialog.get("session") == session:
+                    page.dialog = None
+                    page.dialog_opened.clear()
+                page.deferred_objects = [(f, obj) for f, obj in page.deferred_objects if f.session != session]
 
     def _frame_attached(self, event: dict, session: str | None) -> None:
         if page := self._page(session):
@@ -448,7 +490,7 @@ class Chromium:
             else:
                 page.invalidate(page.descendants(event["frameId"]))
 
-    async def attach(self, target: str, url: str = "about:blank") -> Page:
+    async def attach(self, target: str, url: str = "about:blank", *, enable_timeout: float | None = None) -> Page:
         async with self.attach_locks.setdefault(target, asyncio.Lock()):
             if target in self.pages:
                 return self.pages[target]
@@ -456,16 +498,77 @@ class Chromium:
             page = Page(target, attached["sessionId"], url)
             self.pages[target] = page
             try:
-                await self.send("Page.enable", page=page)
-                await self.send("Runtime.enable", page=page)
+                if enable_timeout is None:
+                    await self.send("Page.enable", page=page)
+                else:
+                    async with asyncio.timeout(enable_timeout):
+                        await self.send("Page.enable", page=page)
+                if self.pages.get(target) is not page:
+                    raise BrowserError("The browser page detached during attachment.")
                 return page
             except BaseException:
-                self.pages.pop(target, None)
+                self._forget_page(page)
                 try:
-                    await self.send("Target.detachFromTarget", {"sessionId": page.session})
-                except BrowserError:
-                    pass
+                    await self._detach_session(page.session)
+                except BaseException:
+                    self.orphaned_sessions.setdefault(target, set()).add(page.session)
+                    raise
                 raise
+
+    @asynccontextmanager
+    async def presentation_page(self, target: str) -> AsyncIterator[Page]:
+        """Provide a temporary session for Host window commands without enabling page events."""
+        async with self.attach_locks.setdefault(target, asyncio.Lock()):
+            if page := self.pages.get(target):
+                yield page
+                return
+            attached = await self.send("Target.attachToTarget", {"targetId": target, "flatten": True})
+            page = Page(target, attached["sessionId"])
+            try:
+                yield page
+            finally:
+                try:
+                    await self._detach_session(page.session)
+                except BaseException:
+                    self.orphaned_sessions.setdefault(target, set()).add(page.session)
+                    raise
+
+    async def _detach_session(self, session: str) -> None:
+        try:
+            await self.send("Target.detachFromTarget", {"sessionId": session})
+        except BrowserError as error:
+            cause = error.__cause__
+            if not (
+                isinstance(cause, RuntimeError)
+                and cause.args
+                and isinstance(reply := cause.args[0], dict)
+                and reply.get("message") in {"No session with given id", "Session with given id not found."}
+            ):
+                raise
+
+    async def detach_page(self, target: str) -> None:
+        """Drop this connection's sessions while keeping the target and its ownership."""
+        if target not in self.pages and target not in self.orphaned_sessions:
+            return
+        async with self.attach_locks.setdefault(target, asyncio.Lock()):
+            if page := self.pages.get(target):
+                async with page.lock:
+                    for session in tuple(page.frame_sessions.values()):
+                        await self._detach_session(session)
+                        self._detached({"sessionId": session}, None)
+                    await self._detach_session(page.session)
+                    self._forget_page(page)
+            for session in tuple(self.orphaned_sessions.get(target, ())):
+                await self._detach_session(session)
+                if sessions := self.orphaned_sessions.get(target):
+                    sessions.discard(session)
+                    if not sessions:
+                        self.orphaned_sessions.pop(target, None)
+
+    async def detach_all_pages(self) -> None:
+        """Detach after the Host has drained page calls and stopped new admission."""
+        for target in tuple(self.pages.keys() | self.orphaned_sessions.keys()):
+            await self.detach_page(target)
 
     async def create(self, *, new_window: bool = False) -> Page:
         target = await self.send("Target.createTarget", {"url": "about:blank", "newWindow": new_window})
@@ -479,7 +582,10 @@ class Chromium:
             raise
 
     async def window(self, page: Page) -> dict:
-        return await self.send("Browser.getWindowForTarget", {"targetId": page.target})
+        return await self.window_for_target(page.target)
+
+    async def window_for_target(self, target: str) -> dict:
+        return await self.send("Browser.getWindowForTarget", {"targetId": target})
 
     async def window_bounds(self, identity: int, bounds: dict) -> None:
         await self.send("Browser.setWindowBounds", {"windowId": identity, "bounds": bounds})
@@ -647,8 +753,9 @@ class Chromium:
             page.frame_sessions[identity] = attached["sessionId"]
             frame = Frame(identity, attached["sessionId"])
             await self.send("Page.enable", page=frame)
-            await self.send("Runtime.enable", page=frame)
-        return page.frame_sessions[identity]
+        if session := page.frame_sessions.get(identity):
+            return session
+        raise BrowserError("The browser frame detached during attachment.")
 
     async def documents(self, page: Page) -> tuple[Frame, ...]:
         self.require_document(page)
@@ -1297,5 +1404,6 @@ class Chromium:
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.tasks.clear()
         self.pages.clear()
+        self.orphaned_sessions.clear()
         self.attach_locks.clear()
         await self.client.stop()
