@@ -28,6 +28,7 @@ pub(crate) struct Reservation {
     staging: crate::filesystem::SessionStagingReservation,
     pub clean: Arc<AtomicBool>,
     pub started: bool,
+    pub opening_slot: Option<Arc<Mutex<Option<OwnedSemaphorePermit>>>>,
 }
 impl Drop for Reservation {
     fn drop(&mut self) {
@@ -73,6 +74,7 @@ impl Daemon {
                 .ok()?,
             clean: Arc::new(AtomicBool::new(false)),
             started: false,
+            opening_slot: None,
         })
     }
 
@@ -89,6 +91,7 @@ impl Daemon {
         lifecycle: eip::SessionLifecyclePolicy,
         required_methods: &[String],
         vm: Option<eip::VmIsolation>,
+        slot: OwnedSemaphorePermit,
     ) -> Result<eip::SessionOpenResult, EIPError> {
         #[cfg(not(target_os = "linux"))]
         let _ = policy;
@@ -99,25 +102,28 @@ impl Daemon {
             .map_err(policy_error)?;
         #[cfg(target_os = "linux")]
         let controlled = policy.is_some();
-        let reservation = self.reserve_worker().ok_or_else(|| {
+        let mut reservation = self.reserve_worker().ok_or_else(|| {
             protocol_error(ErrorType::Busy, "Session worker capacity is exhausted")
         })?;
-        let id = self.ids.next("session").map_err(map_ledger_error)?;
         // Parent records own routing and lifecycle only. Guest executable paths
         // must never be opened or validated against the Host filesystem.
         let mut parent_config = config.clone();
         if vm.is_some() {
             parent_config.command = None;
         }
-        let mut session = Session::new(
-            self,
-            &parent_config,
-            carrier.id,
-            id.clone(),
-            cwd.clone(),
-            lifecycle.clone(),
-        )
-        .map_err(|_| protocol_error(ErrorType::InternalError, "session initialization failed"))?;
+        let (mut session, slot) = self
+            .build_session(
+                parent_config,
+                carrier.id,
+                cwd.clone(),
+                lifecycle.clone(),
+                slot,
+            )
+            .await?;
+        // Remote bootstraps may also own work beyond the caller's await.
+        let opening_slot = Arc::new(Mutex::new(Some(slot)));
+        reservation.opening_slot = Some(opening_slot.clone());
+        let id = session.descriptor.session_id.clone();
         #[cfg(target_os = "linux")]
         let mut hide = self.config.bootstrap_files.clone();
         #[cfg(target_os = "linux")]
@@ -265,10 +271,7 @@ impl Daemon {
         let session = Arc::new(session);
         let admission = {
             let mut sessions = self.sessions();
-            if carrier.closed.load(Ordering::Acquire)
-                || self.draining.load(Ordering::Acquire)
-                || sessions.len() >= self.config.limits.max_sessions
-            {
+            if carrier.closed.load(Ordering::Acquire) || self.draining.load(Ordering::Acquire) {
                 Err(protocol_error(
                     ErrorType::Busy,
                     "Session admission changed while opening",
@@ -279,6 +282,10 @@ impl Daemon {
                     "Session maximum lifetime expired during startup",
                 ))
             } else {
+                opening_slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
                 sessions.insert(id, session.clone());
                 Ok(())
             }

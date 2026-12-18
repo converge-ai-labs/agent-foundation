@@ -36,7 +36,7 @@ impl Session {
         if let Some(object) = payload.as_object_mut() {
             object.remove("context");
         }
-        let (work, admitted) = self.admit_owned_record(method, context, params)?;
+        let (work, admitted) = self.admit_owned_record(method, context, params).await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -136,7 +136,7 @@ impl Session {
         if let Some(object) = payload.as_object_mut() {
             object.remove("context");
         }
-        let admission = self.admit_owned_record(method, context, params)?;
+        let admission = self.admit_owned_record(method, context, params).await?;
         self.run_accessibility_mutation(method, context, payload, deadline, admission)
             .await
     }
@@ -511,7 +511,7 @@ mod tests {
         let config = Config::for_test("accessibility-close");
         let daemon = Daemon::new(&config).unwrap();
         let session = Session::new(
-            &daemon,
+            &daemon.session_factory(),
             &config,
             1,
             "session-test".to_owned(),

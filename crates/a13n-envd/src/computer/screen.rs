@@ -38,6 +38,25 @@ pub(crate) struct ScreenRecord {
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 impl ScreenCapture {
+    #[cfg(test)]
+    pub(crate) fn test_fixture(computer: Arc<Computer>) -> (Self, ScreenDisplay) {
+        let target_id = "test-screen".to_owned();
+        (
+            Self {
+                computer,
+                target_id: target_id.clone(),
+                max_dimension: 100,
+                diff: None,
+                interval: Duration::from_millis(100),
+            },
+            ScreenDisplay {
+                target_id,
+                width: 100,
+                height: 100,
+            },
+        )
+    }
+
     pub(crate) fn open(
         computer: Arc<Computer>,
         params: &ComputerOpenScreenStreamParams,

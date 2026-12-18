@@ -78,7 +78,11 @@ impl ResourceCapacity {
         )
     }
 
-    pub(crate) fn under_pressure(&self) -> bool {
-        self.active.available_permits() == 0 || self.records.available_permits() == 0
+    pub(crate) fn has_active_slot(&self) -> bool {
+        self.active.available_permits() > 0
+    }
+
+    pub(crate) fn has_record_slot(&self) -> bool {
+        self.records.available_permits() > 0
     }
 }

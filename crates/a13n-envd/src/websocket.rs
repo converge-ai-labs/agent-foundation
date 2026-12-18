@@ -461,6 +461,7 @@ async fn serve_connection<
                     &mut inbound_data_task,
                     &carrier,
                     JoinSet::new(),
+                    shutdown.clone(),
                 )
                 .await;
                 return Ok(());
@@ -478,6 +479,7 @@ async fn serve_connection<
                 &mut inbound_data_task,
                 &carrier,
                 JoinSet::new(),
+                shutdown.clone(),
             )
             .await;
             return Err(failure);
@@ -503,6 +505,7 @@ async fn serve_connection<
             &mut inbound_data_task,
             &carrier,
             JoinSet::new(),
+            shutdown.clone(),
         )
         .await;
         return Err(failure);
@@ -515,6 +518,7 @@ async fn serve_connection<
             &mut inbound_data_task,
             &carrier,
             JoinSet::new(),
+            shutdown.clone(),
         )
         .await;
         return Err(ConnectionFailure::Transient);
@@ -684,6 +688,9 @@ async fn serve_connection<
         .expect("settled writer")
         .reunite(reader)
         .expect("halves of the same connection");
+    // Release queued response and output pins before draining the Session.
+    drop(control_rx);
+    drop(data_rx);
     cleanup_connection(
         &mut socket,
         &daemon,
@@ -691,6 +698,7 @@ async fn serve_connection<
         &mut inbound_data_task,
         &carrier,
         requests,
+        shutdown.clone(),
     )
     .await;
     outcome
@@ -703,18 +711,19 @@ async fn cleanup_connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Un
     inbound_data_task: &mut tokio::task::JoinHandle<()>,
     carrier: &Carrier,
     mut requests: JoinSet<()>,
+    mut shutdown: watch::Receiver<bool>,
 ) {
     carrier.close();
     drop(inbound_data_tx);
-    if timeout(SESSION_DRAIN_TIMEOUT, &mut *inbound_data_task)
+    let deadline = tokio::time::Instant::now() + SESSION_DRAIN_TIMEOUT;
+    if tokio::time::timeout_at(deadline, &mut *inbound_data_task)
         .await
         .is_err()
     {
         inbound_data_task.abort();
         let _ = inbound_data_task.await;
     }
-    daemon.detach(carrier).await;
-    if timeout(SESSION_DRAIN_TIMEOUT, async {
+    if tokio::time::timeout_at(deadline, async {
         while requests.join_next().await.is_some() {}
     })
     .await
@@ -723,7 +732,15 @@ async fn cleanup_connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Un
         requests.abort_all();
         while requests.join_next().await.is_some() {}
     }
-    let _ = timeout(SESSION_DRAIN_TIMEOUT, socket.close(None)).await;
+    // On generation shutdown the daemon drain closes the route and native work
+    // together. Avoid running a separate (reconnect-only) detach budget first.
+    if !*shutdown.borrow() {
+        tokio::select! {
+            () = daemon.detach(carrier) => {}
+            _ = shutdown.changed() => {}
+        }
+    }
+    let _ = tokio::time::timeout_at(deadline, socket.close(None)).await;
 }
 
 async fn send_control<S: Sink<Message, Error = WebSocketError> + Unpin>(

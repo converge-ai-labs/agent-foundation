@@ -662,7 +662,7 @@ async fn pinned_start_leaves_capacity_for_reconciliation_and_control() {
 #[tokio::test]
 async fn process_record_pressure_reclaims_completed_output_groups() {
     let mut device = Device::start(shell_config(json!({
-        "max_processes":1, "max_process_records":1,
+        "max_processes":1, "max_process_records":1, "max_operation_records":1,
         "max_device_processes":2, "max_device_process_records":2
     })))
     .await;
@@ -671,16 +671,27 @@ async fn process_record_pressure_reclaims_completed_output_groups() {
         .call(
             Some(&session),
             "process.start",
-            shell_params("first", "printf one"),
+            shell_params(
+                "first",
+                "printf one; while [ ! -f finish ]; do sleep .01; done",
+            ),
         )
         .await;
     let handle = first["process"]["handle"].clone();
-    let mut wait = context("wait");
-    wait["handle"] = handle.clone();
-    wait["condition"] = json!("tree_cleaned");
-    device.call(Some(&session), "process.wait", wait).await;
-    // `tree_cleaned` can precede release of the supervisor reader's last record reference.
-    // Retry only an explicit capacity rejection; a successful start ends the loop.
+    let saturated = device
+        .response(
+            Some(&session),
+            "process.start",
+            shell_params("while-live", "printf wrong"),
+        )
+        .await;
+    assert_eq!(
+        saturated["error"]["data"]["error_type"], "busy",
+        "{saturated}"
+    );
+    std::fs::write(device.root.join("alpha/finish"), b"").unwrap();
+    // Wait for native cleanup via admission; process.wait itself needs the only
+    // Ordinary ledger slot. Retry only explicit capacity rejections.
     tokio::time::timeout(Duration::from_secs(5), async {
         for attempt in 0_u64.. {
             let second = device
@@ -694,10 +705,6 @@ async fn process_record_pressure_reclaims_completed_output_groups() {
                 break;
             }
             assert_eq!(second["error"]["data"]["error_type"], "busy", "{second}");
-            assert_eq!(
-                second["error"]["message"], "process capacity is unavailable",
-                "{second}"
-            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -781,5 +788,219 @@ async fn sessions_select_independent_execution_configuration_on_one_device() {
         )
         .await;
     assert_eq!(observed["descriptor"], second);
+    device.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn active_transfer_exhaustion_does_not_evict_sibling_output_or_receipts() {
+    use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+    let mut device = Device::start(shell_config(json!({
+        "max_concurrent_file_transfers":1, "max_device_file_transfers":1,
+    })))
+    .await;
+    let alpha = device.open("alpha").await;
+    let beta = device.open("beta").await;
+    let command = shell_params("kept-command", "printf kept");
+    let kept = device
+        .call(Some(&beta), "shell.exec", command.clone())
+        .await;
+    let file = device.root.join("alpha/input");
+    std::fs::write(&file, b"source").unwrap();
+    let transfer = |id| json!({"context":{"operation_id":id}, "path":{"path":device_path(&file)}});
+    let opened = device
+        .call(Some(&alpha), "file.open_reader", transfer("open"))
+        .await;
+    assert!(opened["reader"].is_string(), "{opened}");
+    let busy = device
+        .response(Some(&alpha), "file.open_reader", transfer("capacity"))
+        .await;
+    assert_eq!(busy["error"]["data"]["error_type"], "busy");
+    let replay = device.call(Some(&beta), "shell.exec", command).await;
+    assert_eq!(
+        replay, kept,
+        "the original receipt and output must survive unrelated saturation"
+    );
+    let page = device.call(Some(&beta), "output.read", json!({
+        "context":{"operation_id":"read-kept"}, "reference":kept["output"]["stdout"]["reference"],
+        "start_offset":0, "max_bytes":4,
+    })).await;
+    assert_eq!(
+        STANDARD_NO_PAD
+            .decode(page["data"]["data"].as_str().unwrap())
+            .unwrap(),
+        b"kept"
+    );
+    device.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_admissible_typed_requests_can_reclaim_sibling_operation_records() {
+    let mut device = Device::start(shell_config(json!({
+        "max_operation_records": 1, "max_device_operation_records": 2,
+    })))
+    .await;
+    let alpha = device.open("alpha").await;
+    let beta = device.open("beta").await;
+    let gamma = device.open("alpha").await;
+    let mut command = shell_params("running", "read -r line");
+    command["request"]["keep_stdin_open"] = json!(true);
+    device.call(Some(&alpha), "process.start", command).await;
+    let path = json!({"path":device_path(&device.root.join("beta/kept"))});
+    let kept = device
+        .call(
+            Some(&beta),
+            "file.write_text",
+            json!({
+                "context":{"operation_id":"kept"}, "path":path, "mode":"create", "text":"kept",
+            }),
+        )
+        .await;
+    let malformed = device
+        .response(Some(&gamma), "file.stat", context("malformed"))
+        .await;
+    assert_eq!(malformed["error"]["data"]["error_type"], "invalid_params");
+    let stat = |id| json!({ "context":{"operation_id":id}, "path":path });
+    let saturated = device
+        .response(Some(&alpha), "file.stat", stat("saturated"))
+        .await;
+    assert_eq!(saturated["error"]["data"]["error_type"], "busy");
+    let query = json!({"context":{"operation_id":"receipt"}, "operation_id":"kept"});
+    let before = device.call(Some(&beta), "receipt.get", query.clone()).await;
+    assert_eq!(before["receipt"], kept["receipt"]);
+
+    device
+        .call(Some(&gamma), "file.stat", stat("admissible"))
+        .await;
+    let after = device.response(Some(&beta), "receipt.get", query).await;
+    assert_eq!(after["error"]["data"]["error_type"], "not_found_or_denied");
+    device.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn timed_out_stdin_keeps_its_ack_fence_and_kill_bypasses_it() {
+    use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+    const BYTES: usize = 300_000;
+    let mut device = Device::start(shell_config(json!({}))).await;
+    let session = device.open("alpha").await;
+    let mut command = shell_params(
+        "blocked-first",
+        "while [ ! -f read-now ]; do sleep .01; done; wc -c; while [ ! -f exit-now ]; do sleep .01; done",
+    );
+    command["request"]["keep_stdin_open"] = json!(true);
+    let initial = device
+        .call(Some(&session), "process.start", command.clone())
+        .await;
+    let handle = &initial["process"]["handle"];
+    let blocked = json!({
+        "context":{"operation_id":"blocked-write", "timeout_ms":200}, "handle":handle,
+        "data":{"encoding":"base64", "data":STANDARD_NO_PAD.encode(vec![b'x'; BYTES])},
+    });
+    let timed_out = device
+        .response(Some(&session), "process.write_stdin", blocked.clone())
+        .await;
+    assert_eq!(
+        timed_out["error"]["data"]["error_type"], "unknown_outcome",
+        "{timed_out}"
+    );
+    let second_id = device
+        .send(
+            Some(&session),
+            "process.write_stdin",
+            json!({
+                "context":{"operation_id":"second-write", "timeout_ms":5000}, "handle":handle,
+                "data":{"encoding":"base64", "data":"YWJj"},
+            }),
+        )
+        .await;
+    let inspect = device
+        .send(
+            Some(&session),
+            "process.inspect",
+            json!({
+                "context":{"operation_id":"inspect-with-outstanding-stdin"}, "handle":handle,
+            }),
+        )
+        .await;
+    let observed = device.receive().await;
+    assert_eq!(
+        observed["id"], inspect,
+        "the second write cannot settle before stdin is read: {observed}"
+    );
+    assert_eq!(observed["result"]["process"]["status"]["phase"], "running");
+    std::fs::write(device.root.join("alpha/read-now"), b"").unwrap();
+    let second = device.receive().await;
+    assert_eq!(second["id"], second_id);
+    assert_eq!(second["result"]["accepted_bytes"], 3, "{second}");
+    let recovered = device
+        .call(Some(&session), "process.write_stdin", blocked.clone())
+        .await;
+    assert_eq!(recovered["accepted_bytes"], BYTES);
+    let closed = device
+        .call(
+            Some(&session),
+            "process.close_stdin",
+            json!({
+                "context":{"operation_id":"after-late-ack"}, "handle":handle,
+            }),
+        )
+        .await;
+    assert_eq!(closed["stdin_open"], false);
+    std::fs::write(device.root.join("alpha/exit-now"), b"").unwrap();
+    let finished = device.call(Some(&session), "process.wait", json!({
+        "context":{"operation_id":"finished-late-ack"},"handle":handle,"condition":"tree_cleaned",
+    })).await;
+    let page = device.call(Some(&session), "output.read", json!({
+        "context":{"operation_id":"count-input"},
+        "reference":finished["process"]["output"]["stdout"]["reference"], "start_offset":0, "max_bytes":32,
+    })).await;
+    let count = STANDARD_NO_PAD
+        .decode(page["data"]["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        std::str::from_utf8(&count)
+            .unwrap()
+            .trim()
+            .parse::<usize>()
+            .unwrap(),
+        BYTES + 3
+    );
+
+    command["context"]["operation_id"] = json!("blocked-kill");
+    command["request"]["command"]["script"] = json!("sleep 30");
+    let stopped = device.call(Some(&session), "process.start", command).await;
+    let handle = &stopped["process"]["handle"];
+    let mut blocked = blocked;
+    blocked["context"]["operation_id"] = json!("outstanding-on-kill");
+    blocked["handle"] = handle.clone();
+    let deadline = device
+        .response(Some(&session), "process.write_stdin", blocked.clone())
+        .await;
+    assert_eq!(
+        deadline["error"]["data"]["error_type"], "unknown_outcome",
+        "{deadline}"
+    );
+    let killed = device.call(Some(&session), "process.kill", json!({
+        "context":{"operation_id":"kill-bypasses-stdin", "timeout_ms":2500}, "handle":handle,
+    })).await;
+    assert_eq!(killed["process"]["status"]["cleanup"], "complete");
+    // A killed payload cannot ACK the outstanding write. That exact operation
+    // must settle as unknown, not remain in progress or get the next ACK.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let evidence = device
+                .response(Some(&session), "process.write_stdin", blocked.clone())
+                .await;
+            match evidence["error"]["data"]["error_type"].as_str() {
+                Some("unknown_outcome") => break,
+                Some("operation_in_progress" | "conflict") => tokio::task::yield_now().await,
+                _ => panic!("unexpected stdin evidence: {evidence}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
     device.stop().await;
 }

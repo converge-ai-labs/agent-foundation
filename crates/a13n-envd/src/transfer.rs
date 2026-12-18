@@ -330,7 +330,6 @@ impl TransferRegistry {
         filesystem: &Arc<DeviceFilesystem>,
         params: &FileReaderOpenParams,
     ) -> Result<FileReaderOpenResult, TransferError> {
-        self.expire().await;
         let reservation = self.reserve_record()?;
         let filesystem = Arc::clone(filesystem);
         let opened = filesystem
@@ -447,7 +446,6 @@ impl TransferRegistry {
         capture: ScreenCapture,
         interruption: impl Fn() -> Option<OperationInterruption>,
     ) -> Result<FileReaderHandle, TransferError> {
-        self.expire().await;
         check_screen_interruption(interruption())?;
         let reservation = self.reserve_record_for(Some(route_generation))?;
         let session_slot = self
@@ -571,7 +569,6 @@ impl TransferRegistry {
         filesystem: &Arc<DeviceFilesystem>,
         params: &FileWriterOpenParams,
     ) -> Result<FileWriterOpenResult, TransferError> {
-        self.expire().await;
         let reservation = self.reserve_record()?;
         let filesystem = Arc::clone(filesystem);
         let destination = observe_destination(&filesystem, &params.path)?;
@@ -1566,33 +1563,47 @@ impl TransferRegistry {
         }
     }
 
-    pub(crate) fn under_pressure(&self) -> bool {
+    pub(crate) fn has_active_slot(&self, screen_stream: bool) -> bool {
         let state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        state.records.len().saturating_add(state.reservations) >= self.inner.max_records
-            || self.inner.capacity.under_pressure()
+        let active = state.records.len() - state.terminal_order.len() + state.reservations;
+        !state.session_closed
+            && active < self.inner.max_active
+            && self.inner.capacity.has_active_slot()
+            && (!screen_stream
+                || (self.inner.screen_stream_slot.available_permits() > 0
+                    && SCREEN_STREAM_SLOTS.available_permits() > 0))
+    }
+
+    pub(crate) fn needs_local_record(&self) -> bool {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.records.len() + state.reservations >= self.inner.max_records
     }
 
     /// Only the Session's exclusive history gate may remove terminal selectors.
-    pub(crate) fn collect(&self, pressure: bool) {
+    pub(crate) fn collect(&self) {
         let mut state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         state.prune(Instant::now(), self.inner.terminal_ttl);
-        if pressure {
-            while state.records.len().saturating_add(state.reservations) >= self.inner.max_records
-                || self.inner.capacity.under_pressure()
-            {
-                if !state.reclaim_terminal() {
-                    break;
-                }
-            }
-        }
+    }
+
+    pub(crate) fn reclaim_record(&self) -> bool {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.reclaim_terminal()
     }
 
     fn discard_writer_candidate(&self, writer: &mut WriterRecord) -> Result<(), TransferError> {
@@ -3737,7 +3748,7 @@ mod tests {
                 .1
                 < sentinel
         );
-        transfers.collect(false);
+        transfers.collect();
         assert!(
             transfers
                 .inner
@@ -3859,6 +3870,7 @@ mod tests {
             .await
             .expect("first writer opens");
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        transfers.expire().await;
         let second = transfers
             .open_writer(
                 &filesystem,

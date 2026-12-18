@@ -10,12 +10,15 @@ use crate::{
 use std::{collections::BTreeMap, io, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     task::JoinSet,
 };
 
 enum Delivery {
-    Running { discarded: bool },
+    Running {
+        discarded: bool,
+        abandon_wait: Option<oneshot::Sender<()>>,
+    },
     Pending(Option<ResponseHandoff>),
 }
 
@@ -55,7 +58,7 @@ where
         max_response,
         max_data,
     ));
-    let mut requests = JoinSet::<(u64, CarrierResponse)>::new();
+    let mut requests = JoinSet::<(u64, Option<CarrierResponse>)>::new();
     let mut deliveries = BTreeMap::new();
     let mut resets = JoinSet::new();
     reply(
@@ -81,14 +84,7 @@ where
                 }
                 finished = requests.join_next(), if !requests.is_empty() => {
                     let (ticket, response) = finished.ok_or_else(|| io::Error::other("worker request disappeared"))?.map_err(io::Error::other)?;
-                    let (payload, handoff) = response.into_parts();
-                    if matches!(deliveries.get(&ticket), Some(Delivery::Running { discarded: true })) {
-                        deliveries.remove(&ticket);
-                        drop(handoff);
-                        continue;
-                    }
-                    deliveries.insert(ticket, Delivery::Pending(handoff));
-                    reply(&controls, ticket, serde_json::from_slice(&payload).map_err(io::Error::other)?).await?;
+                    request_finished(&controls, &mut deliveries, ticket, response).await?;
                 }
                 (reader, frame) = &mut next => {
                     next = Box::pin(read_next(reader, max_control, max_data));
@@ -103,6 +99,7 @@ where
                         match serde_json::from_slice::<Command>(&bytes).map_err(io::Error::other)? {
                             Command::Request {ticket, payload, environment} => {
                                 if deliveries.contains_key(&ticket) { return Err(io::Error::other("duplicate worker ticket")); }
+                                let abandonable = matches!(payload.get("method").and_then(serde_json::Value::as_str), Some("process.wait" | "port.wait"));
                                 let payload = serde_json::to_string(&payload).map_err(io::Error::other)?;
                                 if payload.len() > config.limits.max_request_bytes as usize { return Err(io::Error::other("worker request exceeds limit")); }
                                 let permit = daemon.admit_payload(&payload);
@@ -110,13 +107,30 @@ where
                                     reply(&controls, ticket, serde_json::from_slice(&daemon.busy_response(&payload)).map_err(io::Error::other)?).await?;
                                     continue;
                                 }
-                                deliveries.insert(ticket, Delivery::Running {discarded: false});
+                                // These handlers own only an observation. Resource creation and
+                                // mutation handlers keep their independent native ownership.
+                                let (abandon_wait, abandoned) = if abandonable {
+                                    let (send, receive) = oneshot::channel();
+                                    (Some(send), Some(receive))
+                                } else {
+                                    (None, None)
+                                };
+                                deliveries.insert(ticket, Delivery::Running {discarded: false, abandon_wait});
                                 let pending = daemon.track_pending_payload(&payload);
                                 let daemon = daemon.clone();
                                 let carrier = carrier.clone();
                                 requests.spawn(async move {
                                     let (_permit, _pending) = (permit, pending);
-                                    (ticket, super::ENVIRONMENT.scope(environment, daemon.handle_payload_for_carrier(&carrier, &payload)).await)
+                                    let request = super::ENVIRONMENT.scope(environment, daemon.handle_payload_for_carrier(&carrier, &payload));
+                                    let response = match abandoned {
+                                        Some(abandoned) => tokio::select! {
+                                            biased;
+                                            _ = abandoned => None,
+                                            response = request => Some(response),
+                                        },
+                                        None => Some(request.await),
+                                    };
+                                    (ticket, response)
                                 });
                             }
                             Command::ResetTransfer {ticket, handle} => {
@@ -143,11 +157,29 @@ where
                                 reply(&controls, ticket, serde_json::Value::Null).await?;
                             }
                             Command::Finish {ticket, delivered} => {
-                                if let Some(delivery) = deliveries.remove(&ticket) {
-                                    match delivery {
-                                        Delivery::Running {..} => { deliveries.insert(ticket, Delivery::Running {discarded: true}); }
-                                        Delivery::Pending(handoff) => if delivered && let Some(handoff) = handoff { handoff.complete(); },
+                                match deliveries.get_mut(&ticket) {
+                                    Some(Delivery::Running {discarded, abandon_wait}) if !delivered => {
+                                        *discarded = true;
+                                        if let Some(abandon_wait) = abandon_wait.take() {
+                                            let _ = abandon_wait.send(());
+                                            // Retire this waiter and any response that won the race
+                                            // before a following detach or retry can reach dispatch.
+                                            while deliveries.contains_key(&ticket) {
+                                                let (finished, response) = requests.join_next().await
+                                                    .ok_or_else(|| io::Error::other("abandoned worker wait disappeared"))?
+                                                    .map_err(io::Error::other)?;
+                                                request_finished(&controls, &mut deliveries, finished, response).await?;
+                                            }
+                                        }
                                     }
+                                    Some(Delivery::Pending(_)) => {
+                                        if let Some(Delivery::Pending(Some(handoff))) = deliveries.remove(&ticket)
+                                            && delivered
+                                        {
+                                            handoff.complete();
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
@@ -183,6 +215,32 @@ where
         let _ = output.await;
     }
     result
+}
+
+async fn request_finished(
+    controls: &mpsc::Sender<ControlResponse>,
+    deliveries: &mut BTreeMap<u64, Delivery>,
+    ticket: u64,
+    response: Option<CarrierResponse>,
+) -> io::Result<()> {
+    if matches!(
+        deliveries.remove(&ticket),
+        Some(Delivery::Running {
+            discarded: false,
+            ..
+        })
+    ) && let Some(response) = response
+    {
+        let (payload, handoff) = response.into_parts();
+        deliveries.insert(ticket, Delivery::Pending(handoff));
+        reply(
+            controls,
+            ticket,
+            serde_json::from_slice(&payload).map_err(io::Error::other)?,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn reply(
@@ -459,11 +517,15 @@ mod tests {
             .await
             .unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        writer.write_all(&request(2, "port.wait", json!({
+        let mut wait = json!({
             "context":{"operation_id":"waiting", "timeout_ms":10000},
             "target":{"protocol":"tcp", "address":"loopback", "port":listener.local_addr().unwrap().port()},
             "desired_status":"not_listening"
-        }))).await.unwrap();
+        });
+        writer
+            .write_all(&request(2, "port.wait", wait.clone()))
+            .await
+            .unwrap();
         writer
             .write_all(&request(3, "session.keepalive", json!({})))
             .await
@@ -497,23 +559,19 @@ mod tests {
             "{:?}",
             attached.payload
         );
-        // The private pipe trusts outer admission, including an old-epoch
-        // operation already admitted before takeover. It owns no public fence.
+        // Reuse the abandoned ID with the already-listening socket, so the retry
+        // cannot depend on timing a refused connection. Its helper still uses epoch 1.
+        wait["desired_status"] = json!("listening");
         writer
-            .write_all(&request(
-                6,
-                "operation.cancel",
-                json!({
-                    "context":{"operation_id":"cancel"}, "target_operation_id":"waiting"
-                }),
-            ))
+            .write_all(&request(6, "port.wait", wait))
             .await
             .unwrap();
-        let cancelled = received(&mut reader).await;
-        assert_eq!(cancelled.ticket, 6);
-        assert_eq!(
-            cancelled.payload["result"]["status"],
-            "cancellation_requested"
+        let completed = received(&mut reader).await;
+        assert_eq!(completed.ticket, 6);
+        assert!(
+            completed.payload.get("result").is_some(),
+            "{:?}",
+            completed.payload
         );
         drop(writer);
         drop(reader);

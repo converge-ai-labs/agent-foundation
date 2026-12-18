@@ -26,7 +26,7 @@ impl Daemon {
             .authority = CarrierAuthority::Delegated;
         carrier.initialized.store(true, Ordering::Release);
         let session = Arc::new(Session::new(
-            &daemon,
+            &daemon.session_factory(),
             config,
             carrier.id,
             session_id.clone(),

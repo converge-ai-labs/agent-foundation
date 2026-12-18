@@ -15,8 +15,9 @@ impl Session {
         params: eip::ComputerReadClipboardParams,
     ) -> Result<eip::ComputerReadClipboardResult, EIPError> {
         self.ensure_ready()?;
-        let (work, admitted) =
-            self.admit_owned_record("computer.read_clipboard", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.read_clipboard", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -51,7 +52,9 @@ impl Session {
     ) -> Result<eip::ComputerWriteClipboardResult, EIPError> {
         const METHOD: &str = "computer.write_clipboard";
         self.ensure_ready()?;
-        let (work, admitted) = self.admit_owned_record(METHOD, &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record(METHOD, &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -118,8 +121,9 @@ impl Session {
         params: eip::ComputerDescribeParams,
     ) -> Result<eip::ComputerDescribeResult, EIPError> {
         self.ensure_ready()?;
-        let (work, admitted) =
-            self.admit_owned_record("computer.describe", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.describe", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -148,8 +152,9 @@ impl Session {
         params: eip::ComputerObserveParams,
     ) -> Result<eip::ComputerObserveResult, EIPError> {
         self.ensure_ready()?;
-        let (work, admitted) =
-            self.admit_owned_record("computer.observe", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.observe", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -207,14 +212,22 @@ impl Session {
 
     pub(super) async fn open_screen_stream(
         &self,
+        route_generation: u64,
         params: eip::ComputerOpenScreenStreamParams,
     ) -> Result<eip::ComputerOpenScreenStreamResult, EIPError> {
-        let route_generation = self
+        self.prepare_start_history("computer.open_screen_stream", &params.context)
+            .await?;
+        if self
             .transfers
             .screen_route_generation()
-            .map_err(map_transfer_error)?;
-        let (work, admitted) =
-            self.admit_owned_record("computer.open_screen_stream", &params.context, &params)?;
+            .map_err(map_transfer_error)?
+            != route_generation
+        {
+            return Err(map_transfer_error(TransferError::SessionClosed));
+        }
+        let (work, admitted) = self
+            .admit_owned_record("computer.open_screen_stream", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -225,13 +238,28 @@ impl Session {
         let transfers = self.transfers.clone();
         let ledger = self.operations.clone();
         let operation_id = id.clone();
+        #[cfg(all(
+            test,
+            feature = "desktop",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ))]
+        let fixture_capture = self.test_screen_capture.load(Ordering::Relaxed);
         let owned = self.operations.spawn_owned(id.clone(), async move {
-            let (capture, target) =
-                tokio::task::spawn_blocking(move || ScreenCapture::open(computer, &params))
-                    .await
-                    .map_err(|_| {
-                        protocol_error(ErrorType::InternalError, "screen stream worker failed")
-                    })??;
+            let (capture, target) = tokio::task::spawn_blocking(move || {
+                #[cfg(all(
+                    test,
+                    feature = "desktop",
+                    any(target_os = "linux", target_os = "macos", target_os = "windows")
+                ))]
+                if fixture_capture {
+                    return Ok(ScreenCapture::test_fixture(computer));
+                }
+                ScreenCapture::open(computer, &params)
+            })
+            .await
+            .map_err(|_| {
+                protocol_error(ErrorType::InternalError, "screen stream worker failed")
+            })??;
             let reader = transfers
                 .open_screen_stream(route_generation, capture, || {
                     ledger.interruption(&operation_id)
@@ -263,8 +291,9 @@ impl Session {
         &self,
         params: eip::ComputerCloseScreenStreamParams,
     ) -> Result<eip::ComputerCloseScreenStreamResult, EIPError> {
-        let (work, admitted) =
-            self.admit_owned_record("computer.close_screen_stream", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.close_screen_stream", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -290,8 +319,9 @@ impl Session {
         params: eip::ComputerZoomParams,
     ) -> Result<eip::ComputerZoomResult, EIPError> {
         self.ensure_ready()?;
-        let (work, admitted) =
-            self.admit_owned_record("computer.zoom", &params.context, &params)?;
+        let (work, admitted) = self
+            .admit_owned_record("computer.zoom", &params.context, &params)
+            .await?;
         let operation = match admitted {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),
@@ -354,12 +384,14 @@ impl Session {
                 "not a computer image reader",
             ));
         }
-        let operation =
-            match self.admit_record("computer.close_observation", &params.context, &params)? {
-                BeginOutcome::New(operation) => operation,
-                BeginOutcome::Replay(value) => return self.decode_replay(value),
-                BeginOutcome::ReplayFailure(error) => return Err(*error),
-            };
+        let operation = match self
+            .begin_record("computer.close_observation", &params.context, &params)
+            .await?
+        {
+            BeginOutcome::New(operation) => operation,
+            BeginOutcome::Replay(value) => return self.decode_replay(value),
+            BeginOutcome::ReplayFailure(error) => return Err(*error),
+        };
         let result = self
             .transfers
             .close_reader(&params.reader)
@@ -377,7 +409,7 @@ impl Session {
         action: Action,
     ) -> Result<eip::ComputerActionResult, EIPError> {
         self.ensure_ready()?;
-        let (work, operation) = self.admit_owned_record(method, context, params)?;
+        let (work, operation) = self.admit_owned_record(method, context, params).await?;
         let operation = match operation {
             BeginOutcome::New(operation) => operation,
             BeginOutcome::Replay(value) => return self.decode_replay(value),

@@ -60,16 +60,27 @@ pub(crate) enum SupervisorRequest {
     },
     Start,
     WriteStdin {
+        request_id: u64,
         data: String,
         close_after_write: bool,
     },
-    CloseStdin,
+    CloseStdin {
+        request_id: u64,
+    },
     Signal {
+        request_id: u64,
         signal: ControlSignal,
     },
     Kill {
         reason: StopReason,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StdinControlKind {
+    Write,
+    Close,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -81,7 +92,7 @@ pub(crate) enum SupervisorEvent {
     Prepared,
     Started {
         stdin_open: bool,
-        accepted_stdin_bytes: u64,
+        accepted_stdin_bytes: Option<u64>,
         initial_stdin_complete: bool,
     },
     StartFailed {
@@ -95,10 +106,13 @@ pub(crate) enum SupervisorEvent {
         stream: OutputStream,
     },
     StdinResult {
+        request_id: u64,
+        kind: StdinControlKind,
         accepted_bytes: u64,
         open: bool,
     },
     SignalResult {
+        request_id: u64,
         accepted: bool,
     },
     Terminal {
@@ -342,124 +356,99 @@ async fn supervise_payload<R: AsyncBufRead + Unpin>(
         .transpose()?
         .unwrap_or_default();
     let initial_stdin_bytes = initial_stdin.len() as u64;
+    let (cancel_initial, cancelled) = tokio::sync::oneshot::channel();
     let mut initial_delivery = tokio::spawn(deliver_stdin(
         payload_stdin.take(),
         initial_stdin,
         !plan.keep_stdin_open,
+        Some(cancelled),
     ));
     let mut stop_reason = None;
     let mut forced_cleanup_proven = false;
-    let mut start_allowed = true;
-    let initial_result = loop {
+    let delivered = loop {
         tokio::select! {
-            delivered = &mut initial_delivery => {
-                break delivered.unwrap_or(StdinDeliveryResult {
-                    stdin: None,
-                    accepted_bytes: 0,
-                    complete: false,
-                });
-            }
+            delivered = &mut initial_delivery => break Some(delivered),
             _ = queue_stream_event(&events, &mut stream_rx, &mut stream_closures), if !stream_closures.complete() => {}
             request = requests.next() => {
                 match request? {
-                    Some(SupervisorRequest::Signal { signal }) => {
+                    Some(SupervisorRequest::Signal { request_id, signal }) => {
                         let accepted = signal_tree(tree_id, signal, child).await;
-                        queue_event(&events, SupervisorEvent::SignalResult { accepted })?;
+                        queue_event(&events, SupervisorEvent::SignalResult { request_id, accepted })?;
                     }
                     Some(SupervisorRequest::Kill { reason }) => {
-                        initial_delivery.abort();
-                        let _ = initial_delivery.await;
                         stop_reason = Some(reason);
-                        start_allowed = false;
-                        forced_cleanup_proven |= force_tree(tree, child).await;
-                        break StdinDeliveryResult {
-                            stdin: None,
-                            accepted_bytes: 0,
-                            complete: false,
-                        };
+                        break None;
                     }
                     None => {
-                        initial_delivery.abort();
-                        let _ = initial_delivery.await;
                         stop_reason = Some(StopReason::Shutdown);
-                        start_allowed = false;
-                        forced_cleanup_proven |= force_tree(tree, child).await;
-                        break StdinDeliveryResult {
-                            stdin: None,
-                            accepted_bytes: 0,
-                            complete: false,
-                        };
+                        break None;
                     }
-                    Some(
-                        SupervisorRequest::Prepare { .. }
-                        | SupervisorRequest::Start
-                        | SupervisorRequest::WriteStdin { .. }
-                        | SupervisorRequest::CloseStdin,
-                    ) => {
-                        initial_delivery.abort();
-                        let _ = initial_delivery.await;
+                    Some(_) => {
                         stop_reason = Some(StopReason::Shutdown);
-                        start_allowed = false;
-                        forced_cleanup_proven |= force_tree(tree, child).await;
                         queue_event(&events, SupervisorEvent::ProtocolError {
                             message: "invalid request during initial stdin delivery".to_owned(),
                         })?;
-                        break StdinDeliveryResult {
-                            stdin: None,
-                            accepted_bytes: 0,
-                            complete: false,
-                        };
+                        break None;
                     }
                 }
             }
             _ = tokio::time::sleep_until(wall_deadline) => {
-                initial_delivery.abort();
-                let _ = initial_delivery.await;
                 stop_reason = Some(StopReason::Timeout);
-                start_allowed = false;
-                forced_cleanup_proven |= force_tree(tree, child).await;
-                break StdinDeliveryResult {
-                    stdin: None,
-                    accepted_bytes: 0,
-                    complete: false,
-                };
+                break None;
             }
         }
     };
-    payload_stdin = initial_result.stdin;
-    if start_allowed {
-        queue_event(
-            &events,
-            SupervisorEvent::Started {
-                stdin_open: payload_stdin.is_some(),
-                accepted_stdin_bytes: initial_result.accepted_bytes,
-                initial_stdin_complete: initial_result.complete
-                    && initial_result.accepted_bytes == initial_stdin_bytes,
-            },
-        )?;
-    }
+    let delivered = match delivered {
+        Some(result) => result,
+        None => {
+            let _ = cancel_initial.send(());
+            forced_cleanup_proven |= force_tree(tree, child).await;
+            initial_delivery.await
+        }
+    };
+    let (accepted_stdin_bytes, initial_stdin_complete) = match delivered {
+        Ok(result) => {
+            payload_stdin = result.stdin;
+            (
+                Some(result.accepted_bytes),
+                stop_reason.is_none()
+                    && result.complete
+                    && result.accepted_bytes == initial_stdin_bytes,
+            )
+        }
+        Err(_) => (None, false),
+    };
+    // The executable could already have run even if initial stdin failed.
+    queue_event(
+        &events,
+        SupervisorEvent::Started {
+            stdin_open: payload_stdin.is_some(),
+            accepted_stdin_bytes,
+            initial_stdin_complete,
+        },
+    )?;
 
     let timeout = tokio::time::sleep_until(wall_deadline);
     tokio::pin!(timeout);
-    let mut stdin_delivery: Option<tokio::task::JoinHandle<StdinDeliveryResult>> = None;
+    let mut stdin_delivery: Option<(u64, tokio::task::JoinHandle<StdinDeliveryResult>)> = None;
     let status = loop {
         tokio::select! {
             biased;
             status = child.wait() => break status?,
             delivered = async {
-                stdin_delivery
+                (&mut stdin_delivery
                     .as_mut()
-                    .expect("stdin delivery branch requires a task")
-                    .await
+                    .expect("stdin delivery branch requires a task").1).await
             }, if stdin_delivery.is_some() => {
                 let delivered = delivered.unwrap_or(StdinDeliveryResult {
                     stdin: None,
                     accepted_bytes: 0,
                     complete: false,
                 });
-                stdin_delivery = None;
+                let (request_id, _) = stdin_delivery.take().expect("completed stdin delivery");
                 payload_stdin = delivered.stdin;
                 queue_event(&events, SupervisorEvent::StdinResult {
+                    request_id, kind: StdinControlKind::Write,
                     accepted_bytes: delivered.accepted_bytes,
                     open: payload_stdin.is_some(),
                 })?;
@@ -472,31 +461,29 @@ async fn supervise_payload<R: AsyncBufRead + Unpin>(
             }
             request = requests.next(), if stop_reason.is_none() => {
                 match request? {
-                    Some(SupervisorRequest::WriteStdin { data, close_after_write }) => {
+                    Some(SupervisorRequest::WriteStdin { request_id, data, close_after_write }) => {
                         if stdin_delivery.is_some() {
                             queue_event(&events, SupervisorEvent::ProtocolError {
                                 message: "concurrent stdin delivery is invalid".to_owned(),
                             })?;
                         } else {
                             let bytes = decode_bytes(&data)?;
-                            stdin_delivery = Some(tokio::spawn(deliver_stdin(
-                                payload_stdin.take(),
-                                bytes,
-                                close_after_write,
-                            )));
+                            stdin_delivery = Some((request_id, tokio::spawn(deliver_stdin(
+                                payload_stdin.take(), bytes, close_after_write, None,
+                            ))));
                         }
                     }
-                    Some(SupervisorRequest::CloseStdin) => {
-                        abort_stdin_delivery(&mut stdin_delivery).await;
+                    Some(SupervisorRequest::CloseStdin { request_id }) => {
                         close_payload_stdin(&mut payload_stdin).await;
                         queue_event(&events, SupervisorEvent::StdinResult {
+                            request_id, kind: StdinControlKind::Close,
                             accepted_bytes: 0,
                             open: false,
                         })?;
                     }
-                    Some(SupervisorRequest::Signal { signal }) => {
+                    Some(SupervisorRequest::Signal { request_id, signal }) => {
                         let accepted = signal_tree(tree_id, signal, child).await;
-                        queue_event(&events, SupervisorEvent::SignalResult { accepted })?;
+                        queue_event(&events, SupervisorEvent::SignalResult { request_id, accepted })?;
                     }
                     Some(SupervisorRequest::Kill { reason }) => {
                         if let Some(status) = child.try_wait()? {
@@ -638,6 +625,7 @@ async fn deliver_stdin(
     mut stdin: Option<ChildStdin>,
     bytes: Vec<u8>,
     close_after_write: bool,
+    mut cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> StdinDeliveryResult {
     let mut accepted = 0_usize;
     let mut complete = true;
@@ -646,7 +634,20 @@ async fn deliver_stdin(
             complete = false;
             break;
         };
-        match open.write(&bytes[accepted..]).await {
+        let written = tokio::select! {
+            biased;
+            () = async {
+                match &mut cancelled {
+                    Some(cancelled) => { let _ = cancelled.await; }
+                    None => std::future::pending().await,
+                }
+            } => {
+                // write is cancellation-safe; this count includes only successful writes.
+                return StdinDeliveryResult { stdin: None, accepted_bytes: accepted as u64, complete: false };
+            }
+            written = open.write(&bytes[accepted..]) => written,
+        };
+        match written {
             Ok(0) | Err(_) => {
                 complete = false;
                 close_payload_stdin(&mut stdin).await;
@@ -665,8 +666,10 @@ async fn deliver_stdin(
     }
 }
 
-async fn abort_stdin_delivery(delivery: &mut Option<tokio::task::JoinHandle<StdinDeliveryResult>>) {
-    if let Some(delivery) = delivery.take() {
+async fn abort_stdin_delivery(
+    delivery: &mut Option<(u64, tokio::task::JoinHandle<StdinDeliveryResult>)>,
+) {
+    if let Some((_, delivery)) = delivery.take() {
         delivery.abort();
         let _ = delivery.await;
     }
@@ -1076,7 +1079,7 @@ mod tests {
             &events,
             SupervisorEvent::Started {
                 stdin_open: true,
-                accepted_stdin_bytes: 0,
+                accepted_stdin_bytes: Some(0),
                 initial_stdin_complete: true,
             },
         )
@@ -1098,8 +1101,13 @@ mod tests {
         }
         assert!(queued_output > 0);
         for event in [
-            SupervisorEvent::SignalResult { accepted: true },
+            SupervisorEvent::SignalResult {
+                request_id: 1,
+                accepted: true,
+            },
             SupervisorEvent::StdinResult {
+                request_id: 2,
+                kind: StdinControlKind::Close,
                 accepted_bytes: 0,
                 open: false,
             },
@@ -1128,7 +1136,10 @@ mod tests {
         }
         assert!(matches!(
             sink.recv().await,
-            Some(SupervisorEvent::SignalResult { accepted: true })
+            Some(SupervisorEvent::SignalResult {
+                request_id: 1,
+                accepted: true
+            })
         ));
         assert!(matches!(
             sink.recv().await,
