@@ -1,6 +1,6 @@
 ---
 title: Configurer le provisionnement des espaces de travail
-description: Provisionnez automatiquement des modèles de sandbox Docker ou Kubernetes et des ressources préconfigurées à la création d’un espace de travail dans Service.
+description: Configurez Service pour créer automatiquement les fournisseurs d’environnements et les modèles Local et Docker par défaut pour les nouveaux espaces de travail.
 ---
 
 Utilisez cette configuration de déploiement pour créer les ressources d’exécution Local ou Docker par défaut dans les espaces de travail. Le provisionnement automatique s’effectue uniquement avec le rôle `all`. Si vous déployez séparément le plan de contrôle et les workers, configurez ces ressources explicitement. Avant d’activer le provisionnement Docker, configurez l’accès au moteur, puis testez une instance une fois les ressources créées.

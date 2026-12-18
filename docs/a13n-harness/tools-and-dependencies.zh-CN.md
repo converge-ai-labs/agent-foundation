@@ -99,7 +99,7 @@ Harness 将 Pydantic AI 的依赖类型固定为 `AgentContext`，不支持自�
 | 跨多个请求复用同一可执行体 | 通过 `AbstractCapability[AgentContext].for_run(ctx)` 或 [Harness 插件](plugins.md#plugin-lifecycle)（`ctx.deps.plugins.require(...)`）按运行解析 |
 | 使用内置集成               | 通过 `RunBindings` 对应的类型化字段传入（如 `environment`、`web`、`document_converter`）                                                         |
 
-单次请求构建可执行体时，直接闭包捕获已鉴权服务，并将数据库事务收敛在单次查询内，切勿跨整个智能体循环持有事务：
+为单次请求构建可执行体时，在工具函数的闭包中捕获已获授权的服务，并将每个数据库事务限定在一次工具查询内：
 
 ```python
 from a13n_harness import AgentSpec, HarnessBuilder
@@ -130,4 +130,4 @@ async def inspect_inventory(inventory, model):
 | 挂起等待人工审批或前端执行       | [人机协同](human-in-the-loop.md)或[客户端工具](client-tools.md) |
 | 让智能体用 Python 编排多工具调用 | [子智能体委派与 CodeAct](delegation-and-codeact.md)             |
 
-参数校验失败会将结构化错误反馈给模型自纠（上限由 `AgentSpec.retries` 控制；包含外部副作用的操作在重试前应先确认状态）。超大工具返回结果会在写入模型消息历史前自动截断落盘。
+参数校验失败时，Harness 会向模型返回结构化的重试消息，重试上限由 `AgentSpec.retries` 控制。重试非幂等操作前，先检查外部状态。过大的工具结果会在进入模型历史前自动限制大小。

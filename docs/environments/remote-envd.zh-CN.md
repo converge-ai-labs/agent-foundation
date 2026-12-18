@@ -67,7 +67,7 @@ connector = websocket_envd.execution_connector(
 
 ## 会话出站与凭据引用
 
-在连接器配方的 `session` 字段中声明受控出站策略并注入宿主侧密钥占位符（也可通过 `session.isolation` 选择虚拟机隔离）：
+在连接器配方的 `session` 字段中声明策略。在兼容的 Linux Envd 上，可以控制出站访问，并通过占位符注入宿主侧密钥；也可通过 `session.isolation` 选择虚拟机隔离：
 
 ```python
 recipe = {
@@ -91,7 +91,7 @@ recipe = {
 ## 状态、并发与恢复
 
 - **`EnvironmentState`：** 保存可移植的 `device_id`（不含端点地址或凭据）。
-- **`EnvdSessionRecovery`**（`a13n_harness.environment.session_recovery`）：在宿主侧持久化私有的 `EnvdSessionState` 检查点，使同一逻辑作用域的后续 Run 可在同一守护进程世代内重新附着到原 Session，且不会重放结果未知的命令。
+- **`EnvdSessionRecovery`**（`a13n_harness.environment.session_recovery`）在宿主侧保存私有的 `EnvdSessionState` 检查点。在守护进程的同一代运行期间，后续 Run 可凭此重新连接到保留的 Session，无需重放结果不确定的命令。
 
 ## 接入 Harness UI 与 Service
 

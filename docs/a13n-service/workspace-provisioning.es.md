@@ -1,6 +1,6 @@
 ---
 title: Configura el aprovisionamiento de espacios de trabajo
-description: Aprovisiona automáticamente plantillas predeterminadas de sandbox de Docker o Kubernetes y recursos preconfigurados cada vez que se crea un espacio de trabajo en Service.
+description: Configura Service para crear automáticamente proveedores y plantillas de entorno predeterminados de tipo Local y Docker en los espacios de trabajo nuevos.
 ---
 
 Sigue esta guía de despliegue para crear recursos de ejecución predeterminados de tipo Local o Docker en los espacios de trabajo. El aprovisionamiento automático solo se ejecuta en el rol all; en los despliegues que separan el plano de control y los workers, configura los recursos de forma explícita. Configura el acceso a Docker Engine antes de habilitar el aprovisionamiento de Docker. Una vez creados los recursos, verifica que puedes iniciar un entorno.

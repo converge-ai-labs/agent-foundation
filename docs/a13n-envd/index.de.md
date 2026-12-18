@@ -1,7 +1,7 @@
 ---
 title: Envd
 sidebarTitle: Überblick
-description: Nativer Ausführungsdaemon in Rust mit Environment Interaction Protocol (EIP), Betriebssystem-Sandboxes, Filterung ausgehender Verbindungen, Computer Use und Telemetrie.
+description: Nativer Ausführungsdaemon in Rust, der das Environment Interaction Protocol (EIP) implementiert und Betriebssystem-Sandboxes, Filterung ausgehender Verbindungen, Computer Use und Telemetrie bietet.
 ---
 
 Envd führt Dateioperationen und Befehle auf einem lokalen Rechner, einem entfernten Rechner oder in einer Sandbox aus. Der Daemon kann außerdem Richtlinien für Betriebssystem-Sandboxes und ausgehenden Netzwerkzugriff durchsetzen, einen gemeinsam genutzten Desktop steuern und Metriken des Devices erfassen. Clients nutzen das **Environment Interaction Protocol (EIP)** über stdio, HTTP(S) oder eine ausgehend aufgebaute Reverse-WebSocket-Verbindung.

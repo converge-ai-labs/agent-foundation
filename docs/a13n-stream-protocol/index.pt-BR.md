@@ -10,16 +10,16 @@ O **Stream Protocol** converte observações internas da execução no Harness e
 
 Se você está criando uma interface de chat interativa, um painel em tempo real ou um cliente desktop personalizado, siga este fluxo de integração:
 
-1. [Início rápido do Stream Protocol](getting-started.md): conecte uma execução ativa do Harness a um `AgUiStreamObserver` e consuma os eventos AG-UI resultantes.
+1. [Início rápido do Stream Protocol](getting-started.md): associe um `HarnessAguiObserver` a uma execução do Harness e leia os eventos AG-UI resultantes.
 2. [Referência de eventos](events.md): conheça todos os tipos de eventos do fluxo, como trechos de texto, etapas de raciocínio, chamadas de ferramentas e transições de estado.
 3. [Reprodução e resiliência](replay.md): reproduza sequências de eventos anteriores a partir de checkpoints para atualizar clientes que se reconectam pelo navegador.
 4. [Referência da API](api-reference.md): consulte os modelos de eventos do Pydantic, as assinaturas dos serializadores e as restrições dos esquemas.
 
-| Etapa                             | O que você vai implementar        | Como verificar                                                        |
-| :-------------------------------- | :-------------------------------- | :-------------------------------------------------------------------- |
-| **Streaming básico**              | Fluxo do agente em um único turno | Confira o recebimento de `RUN_START`, `TEXT_DELTA` e `RUN_END`        |
-| **Linha do tempo de ferramentas** | Fluxo de chamadas de funções      | Observe `TOOL_CALL_START`, os deltas dos argumentos e `TOOL_CALL_END` |
-| **Reprodução do estado**          | Reconexão do cliente              | Retome o fluxo a partir de qualquer número de sequência de evento     |
+| Etapa                             | O que você vai implementar        | Como verificar                                                                  |
+| :-------------------------------- | :-------------------------------- | :------------------------------------------------------------------------------ |
+| **Streaming básico**              | Fluxo do agente em um único turno | Confira o recebimento de `RUN_STARTED`, `TEXT_MESSAGE_CONTENT` e `RUN_FINISHED` |
+| **Linha do tempo de ferramentas** | Fluxo de chamadas de funções      | Observe `TOOL_CALL_START`, os deltas dos argumentos e `TOOL_CALL_END`           |
+| **Reprodução do estado**          | Reconexão do cliente              | Retome o fluxo a partir de qualquer número de sequência de evento               |
 
 ## Instalação
 

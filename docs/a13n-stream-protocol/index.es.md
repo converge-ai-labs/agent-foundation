@@ -10,7 +10,7 @@ description: Convierte las observaciones de ejecución de Harness en eventos AG-
 
 Para crear una interfaz de chat, un panel con datos en directo o un cliente de escritorio personalizado, sigue este recorrido:
 
-1. [Inicio rápido de Stream Protocol](getting-started.md): conecta una ejecución de Harness a un `HarnessAguiObserver` y consume los eventos AG-UI resultantes.
+1. [Inicio rápido de Stream Protocol](getting-started.md): adjunta un `HarnessAguiObserver` a una ejecución de Harness y lee los eventos AG-UI resultantes.
 2. [Referencia de eventos](events.md): consulta todos los tipos de eventos, desde fragmentos de texto y de razonamiento hasta llamadas a herramientas y cambios de estado.
 3. [Reproducción y recuperación](replay.md): reproduce secuencias históricas de eventos desde puntos de control para poner al día a los navegadores que se reconectan.
 4. [Referencia de la API](api-reference.md): consulta los modelos de eventos de Pydantic, las firmas de los serializadores y las restricciones de los esquemas.

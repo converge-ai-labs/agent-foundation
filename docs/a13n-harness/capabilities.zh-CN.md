@@ -58,12 +58,12 @@ asyncio.run(main())
 
 ## 组合来源
 
-| 来源                  | 挂载方式                                          |
-| --------------------- | ------------------------------------------------- |
-| Python 应用代码       | `HarnessBuilder.build(..., capabilities=...)`     |
-| 可移植 `AgentSpec`    | `AgentSpec.capabilities`（内置可序列化能力定义）  |
-| 已启用的 Harness 插件 | 在 `plugin.get_capabilities()` 中返回实例         |
-| 单次运行策略 / MCP    | `RunBindings.capabilities`（调用策略与 MCP 组合） |
+| 来源                  | 挂载方式                                         |
+| --------------------- | ------------------------------------------------ |
+| Python 应用代码       | `HarnessBuilder.build(..., capabilities=...)`    |
+| 可移植 `AgentSpec`    | `AgentSpec.capabilities`（内置可序列化能力定义） |
+| 已启用的 Harness 插件 | 在 `plugin.get_capabilities()` 中返回实例        |
+| 单次运行的 MCP        | `RunBindings.capabilities`（组合 MCP 能力）      |
 
 功能客户端（如 `web`、`document_converter`、`skill_selection`、`task_state`）通过 `RunBindings` 上的对应具名类型化字段传入。
 

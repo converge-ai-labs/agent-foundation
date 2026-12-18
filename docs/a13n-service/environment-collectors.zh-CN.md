@@ -35,10 +35,10 @@ description: 在 Service 中配置指标数据源与采集器，为云端托管�
 
 凭据加密保存且只写，响应仅表示是否已配置。更新时省略凭据表示保留，传入 `null` 表示清除，传入对象表示替换。更改目的地时，必须明确替换或清除对应凭据。使用[条件更新](http.md#concurrency-control)。删除数据源前，先解除所有环境和 Device 的绑定。
 
-在后端将读取凭据限定到工作空间允许的数据。范围标签只过滤内置查询；任意 PromQL 需要工作空间管理权限，可以查询标签范围之外的数据。监控端点供用户和应用使用，不向 agent 工具和 MCP 开放。后端错误会直接显示，不会切换到 Local Cache。
+在指标后端将读取凭据的权限限定在该工作空间可访问的数据范围内。范围标签用于筛选内置查询；执行任意 PromQL 需要工作空间管理权限，且查询可超出这些标签的范围。监控端点供用户和应用使用，不向 agent 工具或 MCP 开放。查询失败时，Console 直接显示后端错误，不会回退到 Local Cache。
 
 > [!WARNING]
-> 原生导出会将写入凭据交付给目标进程。在目标上执行代码的用户和 agent 可以读取并复用它。请使用由接收端限定范围的只写凭据，并确保这些执行者在该摄取范围内可信。系统通过受认证的设备连接绑定来确认样本归属，指标标签仅用于聚合与筛选。如果接收端凭据必须保留在目标之外，请选择 pull 或 proxy。
+> 原生导出会把写入凭据交给目标进程。在目标上执行代码的用户和 agent 可以读取并复用凭据。请使用由接收端限定范围的只写凭据，并确认这些执行者在该写入范围内可信。指标标签仅用于关联和筛选，不能用来验证样本来源。若接收端凭据必须留在目标之外，请选择 pull 或 proxy。
 
 ## 确认部署预设
 
@@ -50,7 +50,7 @@ description: 在 Service 中配置指标数据源与采集器，为云端托管�
 
 加载失败时，重试或选择 **手动配置**。公开预设变化后，请重新打开表单。凭据继承会在服务器加密保存快照，令牌不会进入浏览器。后续部署轮换或移除预设不会更改已保存的数据源，需要明确替换其凭据。
 
-API 客户端先读取 `GET /api/v1/metrics-data-sources/deployment-preset`，再在创建时提交其 `deployment_preset_revision`，需要继承时加上 `use_deployment_query_credentials: true`。继承和显式查询凭据互斥。查询预设需要管理权限；监控未启用、采集器未配置或工作空间不符合条件时，返回 `null`。后端必须限定所有允许工作空间的数据访问范围；允许列表不能替代后端租户隔离。
+API 客户端先读取 `GET /api/v1/metrics-data-sources/deployment-preset`，创建数据源时提交返回的 `deployment_preset_revision`；如需继承查询凭据，再传入 `use_deployment_query_credentials: true`。继承凭据与显式提供查询凭据互斥。查询预设需要管理权限；监控未启用、采集器未配置或工作空间不符合条件时，返回 `null`。预设允许列表决定哪些工作空间能发现预设；请在指标后端实施查询隔离。
 
 运维通过 [Service 设置](configuration.md#environment-monitoring)或 [Helm 部署](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/kubernetes#environment-monitoring-collectors)配置预设。
 

@@ -48,7 +48,7 @@ transport:
 | `tool_prefix`            | `true` はサーバー ID からプレフィックスを生成し、文字列はプレフィックスを明示的に指定し、`false` は元のツール名を使います。                                                              |
 | `object_ref_tools`       | [Object Reference Transport](../a13n-harness/capabilities.md#object-reference-transport) を有効にするツールの一覧またはパターン（任意）                                                  |
 | `expose_roots`           | スレッドに保存されたローカルルートを共有します。デフォルトは stdio では `true`、HTTP では `false` です。                                                                                 |
-| `on_error`               | 起動に失敗した場合の動作（対応する場合は `fail` または `skip`）                                                                                                                          |
+| `on_error`               | MCP 接続の開始に失敗した場合、`skip`（既定値）はサーバーをスキップし、`raise` は起動エラーを送出します。                                                                                 |
 | `authority`              | サーバーの指示の適用方法：`operator`（デフォルト。直接接続ではシステム指示）、`user`（ユーザーコンテキスト）、`none`（参照データ）。リソースのシリアライズ時はデフォルト値を省略します。 |
 
 `authority` はリソースの直下か、`mcpServers` 内の名前付きエントリに設定します。WebUI で既存のサーバーを編集するには、**Settings → Connections** を開いてサーバーを選び、**Server instructions → Apply as** を変更します。エディターでは保存済みの認証情報は表示されず、ツールの権限も変わりません。

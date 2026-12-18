@@ -1,6 +1,6 @@
 ---
 title: Workspace-Bereitstellung konfigurieren
-description: Stelle beim Erstellen eines Service-Workspace automatisch Standardvorlagen für Docker- oder Kubernetes-Sandboxes und vorkonfigurierte Ressourcen bereit.
+description: Konfiguriere Service so, dass neue Workspaces automatisch Standard-Provider und Umgebungsvorlagen für Local und Docker erhalten.
 ---
 
 Mit dieser Konfiguration legst du Standardressourcen für die Ausführung mit Local oder Docker in Workspaces an. Die automatische Bereitstellung läuft nur in der Rolle `all`. Wenn du Steuerungsebene und Worker getrennt betreibst, konfigurierst du die Ressourcen explizit. Richte vor der Docker-Bereitstellung den Zugriff auf die Docker Engine ein und prüfe nach dem Anlegen der Ressourcen eine tatsächlich gestartete Ausführungsumgebung.
