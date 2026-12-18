@@ -1411,7 +1411,8 @@ class HostBrowsers:
         ]
         focused = next((page for page, state in live_states if state.get("focused")), None)
         visible = [page for page, state in live_states if state.get("visible")]
-        selected = focused or (visible[-1] if item.page not in visible and visible else None)
+        detached_selected = item.selected_target is not None and item.page is None
+        selected = focused or (visible[-1] if not detached_selected and item.page not in visible and visible else None)
         if selected and item.scope:
             if self.driver is None:
                 item.scope.select_host_target(selected.target)

@@ -1623,3 +1623,42 @@ async def test_local_handback_releases_keys_only_for_reattached_non_dialog_pages
     assert "thread-a" in runtime.pages and "thread-b" not in runtime.pages
     runtime.release_keys.assert_awaited_once_with(runtime.pages["thread-a"])
     assert browsers.released.is_set() and not browsers.runtime_failed
+
+
+async def test_handback_preserves_dialog_blocked_selection_when_sibling_is_visible_but_unfocused(browsers, monkeypatch):
+    runtime = browsers.runtime
+    scope_a = browsers.bindings["thread-a"].scope
+    sibling = Page("sibling-a", "session-sibling-a")
+    runtime.pages[sibling.target] = sibling
+    runtime.attach_locks[sibling.target] = asyncio.Lock()
+    scope_a.claim_host_target(sibling.target, select=False)
+    identity = browsers.state("thread-a").session_id
+    await browsers.control("thread-a", identity, human=True)
+
+    send = runtime.send.side_effect
+    original_attach = runtime.attach
+
+    async def short_timeout_attach(target, url="about:blank", *, enable_timeout=None):
+        return await original_attach(target, url, enable_timeout=0.02 if enable_timeout else None)
+
+    async def block_selected(method, params=None, **kwargs):
+        if method == "Page.enable" and kwargs["page"].target == "thread-a":
+            await asyncio.Future()
+        return await send(method, params, **kwargs)
+
+    monkeypatch.setattr(runtime, "attach", short_timeout_attach)
+    runtime.send.side_effect = block_selected
+    runtime.evaluate.side_effect = lambda page, expression: {"visible": True, "focused": False}
+
+    await browsers.control("thread-a", identity, human=False)
+    assert browsers.bindings["thread-a"].selected_target == "thread-a"
+    assert "thread-a" not in runtime.pages and "sibling-a" in runtime.pages
+
+    # Positive focus evidence on the sibling still updates selection.
+    await browsers.control("thread-a", identity, human=True)
+    runtime.evaluate.side_effect = lambda page, expression: {
+        "visible": True,
+        "focused": page.target == "sibling-a",
+    }
+    await browsers.control("thread-a", identity, human=False)
+    assert browsers.bindings["thread-a"].selected_target == "sibling-a"
