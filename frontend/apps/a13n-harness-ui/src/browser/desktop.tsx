@@ -124,6 +124,8 @@ export function Desktop({
   activity = "",
   onReconnectControl,
   onControlActivity,
+  leaseStatus,
+  leaseNotice,
   scale = "fit",
   panel,
   onControlPainted,
@@ -136,6 +138,8 @@ export function Desktop({
   activity?: "take-control" | "handback" | "updating" | "";
   onReconnectControl?: () => void;
   onControlActivity?: () => void;
+  leaseStatus?: string;
+  leaseNotice?: ReactNode;
   scale?: BrowserScale;
   panel?: { current: HTMLDivElement | null };
   onControlPainted?: (painted: boolean) => void;
@@ -259,7 +263,12 @@ export function Desktop({
     const root = host.current;
     if (!root) return;
     const activity = (event: Event) => {
-      if (event.isTrusted && inputAllowed.current && !editing.current) {
+      if (
+        event.isTrusted &&
+        inputAllowed.current &&
+        !editing.current &&
+        (event.type !== "pointermove" || (event as PointerEvent).buttons !== 0)
+      ) {
         activityCallback.current?.();
       }
     };
@@ -613,8 +622,12 @@ export function Desktop({
   return (
     <>
       <div className={styles.toolbar}>
-        <span className={styles.connectionState} role="status">
+        <span
+          className={styles.connectionState}
+          role={!message && leaseStatus ? "timer" : "status"}
+        >
           {message ||
+            leaseStatus ||
             (interactive
               ? t("You have control")
               : session.control === "human"
@@ -667,25 +680,40 @@ export function Desktop({
         }
         aria-busy={!connected || busy}
       >
-        <div
-          className={styles.desktopSurface}
-          style={
-            scale === "fit"
-              ? undefined
-              : { width: size.width * zoom, height: size.height * zoom }
-          }
-        >
+        <div className={styles.desktopViewport}>
           <div
-            ref={host}
-            data-browser-screen
-            className={styles.screen}
+            className={styles.desktopSurface}
             style={
               scale === "fit"
                 ? undefined
                 : { width: size.width * zoom, height: size.height * zoom }
             }
-            inert={!interactive}
-          />
+          >
+            <div
+              ref={host}
+              data-browser-screen
+              className={styles.screen}
+              style={
+                scale === "fit"
+                  ? undefined
+                  : { width: size.width * zoom, height: size.height * zoom }
+              }
+              inert={!interactive}
+            />
+            {!nativePreview && !interactive && (
+              <button
+                type="button"
+                className={styles.readOnlyGuard}
+                aria-label={t("Read-only browser")}
+                onPointerDown={showHint}
+                onClick={showHint}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  showHint();
+                }}
+              />
+            )}
+          </div>
         </div>
         <canvas
           ref={snapshot}
@@ -694,19 +722,6 @@ export function Desktop({
           aria-hidden="true"
           hidden
         />
-        {!nativePreview && !interactive && (
-          <button
-            type="button"
-            className={styles.readOnlyGuard}
-            aria-label={t("Read-only browser")}
-            onPointerDown={showHint}
-            onClick={showHint}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              showHint();
-            }}
-          />
-        )}
         {!nativePreview && showControlHint && !interactive && !message && (
           <div className={styles.controlOverlay}>
             <div className={styles.controlHint} role="status">
@@ -770,25 +785,28 @@ export function Desktop({
             </div>
           </div>
         )}
-        {!!clipboardError.message &&
-          (interactive || !clipboardError.canCopyRemote) && (
-            <div className={styles.inputNotice}>
-              <span role="status">
-                {clipboardError.external
-                  ? clipboardError.message
-                  : t(clipboardError.message)}
-              </span>
-              {clipboardError.canCopyRemote && (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void clipboard.current?.copyRemote()}
-                >
-                  {t("Copy remote text")}
-                </Button>
-              )}
-            </div>
-          )}
+        <div className={styles.bottomNotices}>
+          {leaseNotice}
+          {!!clipboardError.message &&
+            (interactive || !clipboardError.canCopyRemote) && (
+              <div className={styles.inputNotice}>
+                <span role="status">
+                  {clipboardError.external
+                    ? clipboardError.message
+                    : t(clipboardError.message)}
+                </span>
+                {clipboardError.canCopyRemote && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void clipboard.current?.copyRemote()}
+                  >
+                    {t("Copy remote text")}
+                  </Button>
+                )}
+              </div>
+            )}
+        </div>
       </div>
     </>
   );

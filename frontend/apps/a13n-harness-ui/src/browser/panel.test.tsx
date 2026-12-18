@@ -26,6 +26,8 @@ vi.mock("./desktop", () => ({
     onReconnectControl,
     onControlActivity,
     onControlPainted,
+    leaseStatus,
+    leaseNotice,
     panel,
   }: {
     threadId: string;
@@ -36,6 +38,8 @@ vi.mock("./desktop", () => ({
     onReconnectControl: () => void;
     onControlActivity: () => void;
     onControlPainted: (painted: boolean) => void;
+    leaseStatus?: string;
+    leaseNotice?: React.ReactNode;
     panel: React.RefObject<HTMLDivElement | null>;
   }) => {
     useEffect(() => {
@@ -48,7 +52,10 @@ vi.mock("./desktop", () => ({
     }, [controlToken, onControlPainted]);
     return (
       <>
-        {actions}
+        <div data-testid="toolbar">
+          {leaseStatus && <span role="timer">{leaseStatus}</span>}
+          {actions}
+        </div>
         <button onClick={onReconnectControl}>Reconnect control</button>
         <button onClick={onControlActivity}>Control activity</button>
         <div
@@ -59,12 +66,15 @@ vi.mock("./desktop", () => ({
         >
           {threadId}:{controlToken || "readonly"}
         </div>
+        {leaseNotice}
       </>
     );
   },
 }));
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 function show({
@@ -76,6 +86,7 @@ function show({
   threadId = "thread-a",
   fullControl = true,
   controlsOnly = false,
+  remaining = 300,
 } = {}) {
   let state = {
     platform,
@@ -105,7 +116,7 @@ function show({
     page_count: status === "ready" ? pageCount : 0,
     control,
     control_episode: 7,
-    control_remaining_seconds: 300,
+    control_remaining_seconds: remaining,
     url: "https://example.com",
     runtime_generation: "runtime-a",
     geometry_revision: 1,
@@ -131,8 +142,18 @@ function show({
         },
       ) => {
         if (url.endsWith("take-control")) {
-          state = { ...state, control: "human" };
-          return { data: { state, control_token: "controller-a" } };
+          state = {
+            ...state,
+            control: "human",
+            control_remaining_seconds: 300,
+          };
+          return {
+            data: { state, control_token: controlsOnly ? "" : "controller-a" },
+          };
+        }
+        if (url.endsWith("renew-control")) {
+          state = { ...state, control_remaining_seconds: 300 };
+          return { data: state };
         }
         if (url.endsWith("handback")) {
           state = { ...state, control: "agent" };
@@ -212,6 +233,17 @@ function show({
     client,
     queries,
     realtime,
+    delayNextPost: () => {
+      const post = client.POST.getMockImplementation()!;
+      let finish!: () => void;
+      const delay = new Promise<void>((resolve) => (finish = resolve));
+      client.POST.mockImplementationOnce(async (...args) => {
+        const response = await post(...args);
+        await delay;
+        return response;
+      });
+      return finish;
+    },
     push: (changes: Partial<typeof state>) => {
       state = { ...state, ...changes };
       receive({ kind: "browser_state", state });
@@ -586,37 +618,218 @@ it("renews control directly on explicit reconnect without a handback gap", async
   ]);
 });
 
-it("renews on controller activity and sends the observed episode on handback", async () => {
-  const { client } = show();
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Take control" }),
-  );
-  await waitFor(() =>
-    expect(screen.getByTestId("stream").textContent).toContain("controller-a"),
-  );
-  await userEvent.click(
-    screen.getByRole("button", { name: "Control activity" }),
-  );
-  await userEvent.click(
-    screen.getByRole("button", { name: "Control activity" }),
-  );
-  await waitFor(() =>
-    expect(
-      client.POST.mock.calls.filter(([url]) => url.endsWith("renew-control")),
-    ).toHaveLength(1),
-  );
-  await userEvent.click(
-    screen.getByRole("button", { name: "Hand back to Agent" }),
-  );
-  await waitFor(() =>
-    expect(client.POST).toHaveBeenCalledWith(
-      expect.stringMatching(/handback$/),
-      expect.objectContaining({
-        body: { session_id: "binding-a", control_episode: 7 },
-      }),
-    ),
-  );
+const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const input = () =>
+  fireEvent.click(screen.getByRole("button", { name: "Control activity" }));
+
+it("wakes at the warning boundary and stops ticking at handback", async () => {
+  vi.useFakeTimers();
+  const intervals = vi.spyOn(globalThis, "setInterval");
+  const { push } = show({ remaining: 62 });
+  await advance(1);
+  expect(screen.queryByRole("timer")).toBeNull();
+  expect(intervals).not.toHaveBeenCalled();
+  act(() => push({ control: "human" }));
+  await advance(1_999);
+  expect(screen.queryByRole("timer")).toBeNull();
+  expect(intervals).not.toHaveBeenCalled();
+  await advance(1);
+  expect(screen.getByRole("timer").textContent).toBe("Auto handback in 1:00");
+  expect(intervals).toHaveBeenCalledTimes(1);
+  await advance(59_000);
+  expect(screen.getByRole("timer").textContent).toBe("Auto handback in 0:01");
+  expect(screen.queryByRole("button", { name: "Keep control" })).toBeNull();
+  await advance(1_000);
+  expect(screen.getByRole("timer").textContent).toBe("Returning control…");
+  expect(
+    screen.queryByRole("button", { name: "Dismiss countdown" }),
+  ).toBeNull();
+  act(() => push({ control: "agent" }));
+  await advance(1);
+  expect(screen.queryByRole("timer")).toBeNull();
 });
+
+it("throttles quiet renewal after takeover and updates the cache without another GET", async () => {
+  vi.useFakeTimers();
+  const { client, queries } = show();
+  await advance(1);
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+  await advance(1);
+  const queryKey = ["browser", "thread-a"];
+  const acquiredAt = queries.getQueryState(queryKey)!.dataUpdatedAt;
+  input();
+  await advance(29_998);
+  input();
+  expect(client.POST).toHaveBeenCalledTimes(1);
+  await advance(1);
+  input();
+  await advance(1);
+  expect(client.POST).toHaveBeenCalledTimes(2);
+  expect(client.POST).toHaveBeenLastCalledWith(
+    expect.stringMatching(/renew-control$/),
+    expect.objectContaining({
+      body: { session_id: "binding-a", control_token: "controller-a" },
+    }),
+  );
+  expect(queries.getQueryState(queryKey)!.dataUpdatedAt).toBeGreaterThan(
+    acquiredAt,
+  );
+  expect(client.GET).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("timer")).toBeNull();
+});
+
+it("renews warning-window input immediately and deduplicates an input burst", async () => {
+  const { client, push, delayNextPost } = show();
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByText("thread-a:controller-a");
+  act(() => push({ control_remaining_seconds: 42 }));
+  expect((await screen.findByRole("timer")).textContent).toBe(
+    "Auto handback in 0:42",
+  );
+
+  const finish = delayNextPost();
+  input();
+  input();
+  fireEvent.click(screen.getByRole("button", { name: "Keep control" }));
+  expect(client.POST).toHaveBeenCalledTimes(2);
+  expect(client.POST.mock.calls.at(-1)?.[0]).toMatch(/renew-control$/);
+  await act(async () => finish());
+  await waitFor(() => expect(screen.queryByRole("timer")).toBeNull());
+  expect(client.GET).toHaveBeenCalledOnce();
+});
+
+it("does not replace newer geometry with a late renewal snapshot", async () => {
+  const { client, push, queries, delayNextPost } = show();
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByText("thread-a:controller-a");
+  const queryKey = ["browser", "thread-a"];
+  act(() => push({ control_remaining_seconds: 42 }));
+  await screen.findByRole("timer");
+  const finish = delayNextPost();
+  input();
+  expect(client.POST.mock.calls.at(-1)?.[0]).toMatch(/renew-control$/);
+  act(() => push({ geometry_revision: 2, control_remaining_seconds: 298 }));
+  const updatedAt = queries.getQueryState(queryKey)!.dataUpdatedAt;
+  await act(async () => finish());
+  expect(queries.getQueryData(queryKey)).toMatchObject({
+    geometry_revision: 2,
+    control_remaining_seconds: 298,
+  });
+  expect(queries.getQueryState(queryKey)!.dataUpdatedAt).toBe(updatedAt);
+});
+
+it("keeps the renewed lease when a resize response arrives last", async () => {
+  const { client, push, queries, delayNextPost } = show();
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByText("thread-a:controller-a");
+  act(() => push({ control_remaining_seconds: 42 }));
+  await screen.findByRole("timer");
+  fireEvent(document, new Event("test:paint-control"));
+  await userEvent.click(screen.getByRole("button", { name: "Display" }));
+  const phone = await screen.findByRole("button", { name: /Phone 390 × 844/ });
+  const finish = delayNextPost();
+  fireEvent.click(phone);
+  expect(client.POST.mock.calls.at(-1)?.[0]).toMatch(/geometry$/);
+  input();
+  await waitFor(() => expect(screen.queryByRole("timer")).toBeNull());
+  const queryKey = ["browser", "thread-a"];
+  const renewedAt = queries.getQueryState(queryKey)!.dataUpdatedAt;
+  await act(async () => finish());
+  expect(queries.getQueryData(queryKey)).toMatchObject({
+    geometry_revision: 2,
+    page_viewport: { width: 500, height: 844 },
+    control_remaining_seconds: 300,
+  });
+  expect(queries.getQueryState(queryKey)!.dataUpdatedAt).toBe(renewedAt);
+  expect(screen.queryByRole("timer")).toBeNull();
+});
+
+it.each(["renewal", "episode"])(
+  "moves a dismissed countdown to the toolbar and restores the overlay after %s",
+  async (reset) => {
+    const { push } = show();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Take control" }),
+    );
+    await screen.findByText("thread-a:controller-a");
+    act(() => push({ control_remaining_seconds: 45 }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Dismiss countdown" }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Dismiss countdown" }),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("toolbar").contains(screen.getByRole("timer")),
+    ).toBe(true);
+    if (reset === "renewal") {
+      input();
+      await waitFor(() => expect(screen.queryByRole("timer")).toBeNull());
+      act(() => push({ control_remaining_seconds: 45 }));
+    } else {
+      act(() => push({ control_episode: 8 }));
+    }
+    await screen.findByRole("button", { name: "Dismiss countdown" });
+    expect(
+      screen.getByTestId("toolbar").contains(screen.getByRole("timer")),
+    ).toBe(false);
+  },
+);
+
+it.each([
+  {
+    platform: "linux",
+    name: "Keep control",
+    acquire: "Take control",
+    endpoint: "renew-control",
+    pageCount: 1,
+  },
+  {
+    platform: "macos",
+    name: "Keep paused",
+    acquire: "Pause automation",
+    endpoint: "renew-control",
+    pageCount: 1,
+  },
+  {
+    platform: "macos",
+    name: "Keep paused",
+    acquire: "Pause automation",
+    endpoint: "renew-control",
+    pageCount: 0,
+  },
+  {
+    platform: "linux",
+    name: "Keep paused",
+    acquire: "Pause automation",
+    endpoint: "take-control",
+    pageCount: 0,
+    controlsOnly: true,
+  },
+])(
+  "renews $name for $platform ($pageCount tabs, $endpoint)",
+  async ({ name, acquire, endpoint, ...options }) => {
+    const { client, push } = show({
+      ...options,
+      pageCount: options.controlsOnly ? 0 : 1,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: acquire }));
+    await screen.findByRole("button", {
+      name:
+        acquire === "Take control" ? "Hand back to Agent" : "Resume automation",
+    });
+    act(() =>
+      push({ control_remaining_seconds: 45, page_count: options.pageCount }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name }));
+    await waitFor(() => expect(screen.queryByRole("timer")).toBeNull());
+    expect(client.POST).toHaveBeenCalledTimes(2);
+    expect(client.POST.mock.calls.at(-1)?.[0]).toBe(
+      `/api/threads/{thread_id}/browser/${endpoint}`,
+    );
+    expect(client.GET).toHaveBeenCalledOnce();
+  },
+);
 
 it("clears cached control on hide and reconnects as a viewer without handing back", async () => {
   const state = vi

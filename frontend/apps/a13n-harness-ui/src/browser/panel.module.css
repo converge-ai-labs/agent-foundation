@@ -86,22 +86,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin-right: auto;
+  flex: 1;
   padding-inline: 4px;
   color: var(--a13n-secondary);
   font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-variant-numeric: tabular-nums;
 }
 .desktop {
   flex: 1;
   min-height: 0;
   position: relative;
-  overflow: auto;
+  overflow: hidden;
   background: #171a21;
 }
-.desktopFit {
+.desktopViewport {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+.desktopFit .desktopViewport {
   overflow: hidden;
 }
 .desktopSurface {
+  position: relative;
   width: 100%;
   height: 100%;
   min-width: 100%;
@@ -175,31 +182,57 @@
   overflow-wrap: anywhere;
 }
 
-.inputNotice {
+.bottomNotices {
   position: absolute;
-  bottom: 12px;
-  left: 12px;
-  right: 12px;
+  inset: auto 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.inputNotice,
+.leaseNotice,
+.leaseActions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 4px 8px;
+}
+
+.inputNotice,
+.leaseNotice {
   justify-content: space-between;
-  gap: 4px 12px;
   padding: 8px 12px;
   border-radius: 8px;
   background: var(--a13n-elevated);
   color: var(--a13n-text);
   box-shadow: var(--a13n-shadow);
   font-size: calc(var(--a13n-text-body) * 12 / 14);
-  pointer-events: none;
 }
 
-.inputNotice button {
+.leaseNotice {
+  align-self: flex-end;
+  padding: 4px 6px 4px 10px;
+}
+
+.leaseActions {
+  justify-content: center;
+  gap: 4px;
+}
+
+.leaseTime {
+  font-variant-numeric: tabular-nums;
+}
+
+.bottomNotices button:not(:disabled) {
   pointer-events: auto;
 }
 
 @media (pointer: coarse) {
-  .inputNotice button {
+  .bottomNotices button,
+  .leaseActions button {
+    min-width: 44px;
     min-height: 44px;
   }
 }
