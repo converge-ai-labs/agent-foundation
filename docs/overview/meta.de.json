@@ -1,0 +1,13 @@
+{
+  "title": "Übersicht",
+  "root": true,
+  "icon": "overview",
+  "pages": [
+    "choose-your-path",
+    "---Referenz---",
+    "core-concepts",
+    "architecture",
+    "packages",
+    "../a13n-logging/index"
+  ]
+}
