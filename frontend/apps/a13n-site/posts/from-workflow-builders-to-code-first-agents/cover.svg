@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 450" role="img" aria-label="A workflow keeps its trigger and notification while one middle step expands into a loop that tests a hypothesis and inspects the result.">
+  <path class="pf" d="M32 40H688M32 410H688"/>
+  <text class="pt ink" x="99" y="83" text-anchor="middle">trigger</text>
+  <text class="pt acc" x="360" y="83" text-anchor="middle">investigate</text>
+  <text class="pt ink" x="621" y="83" text-anchor="middle">notify</text>
+  <path class="pl" d="M141 138H313M303 130L313 138L303 146M405 138H579M569 130L579 138L569 146"/>
+  <rect class="pl" x="57" y="104" width="84" height="68" rx="5"/>
+  <path class="pl" d="M72 138H85L92 151L104 123L112 138H126"/>
+  <rect class="pl" x="579" y="104" width="84" height="68" rx="5"/>
+  <path class="pl" d="M599 124H643V152H599ZM599 124L621 140L643 124"/>
+  <rect class="band" x="315" y="104" width="90" height="68" rx="5"/>
+  <rect class="pa" x="315" y="104" width="90" height="68" rx="5"/>
+  <path class="pa" d="M342 127L353 138L342 149M362 149H379"/>
+  <path class="pf dash" d="M315 172L111 234M405 172L609 234"/>
+  <rect class="pf" x="111" y="234" width="498" height="145" rx="5"/>
+  <rect class="band" x="124" y="247" width="472" height="119" rx="3"/>
+  <circle class="pl" cx="188" cy="291" r="23"/>
+  <circle class="pl" cx="185" cy="288" r="8"/>
+  <path class="pl" d="M191 294L199 302M211 291H326M316 283L326 291L316 299"/>
+  <rect class="pl" x="328" y="268" width="64" height="46" rx="3"/>
+  <path class="pl" d="M328 280H392M343 292H377M343 301H364M392 291H501M491 283L501 291L491 299"/>
+  <path class="pa" d="M532 261L562 291L532 321L502 291ZM532 321V333Q532 347 518 347H202Q188 347 188 333V317M180 327L188 317L196 327"/>
+  <circle class="fa" cx="532" cy="291" r="5"/>
+  <circle class="fa" cx="360" cy="347" r="5"/>
+</svg>

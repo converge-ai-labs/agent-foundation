@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 450" role="img" aria-label="A host sends a prompt to a coding agent over ACP. The agent calls one of three host tools over MCP.">
+  <path class="pf" d="M32 40H688M32 410H688"/>
+  <text class="pt ink" x="58" y="82">host</text>
+  <text class="pt ink" x="662" y="82" text-anchor="end">coding agent</text>
+  <rect class="pl" x="58" y="100" width="184" height="254" rx="5"/>
+  <path class="pf" d="M58 131H242M58 218H242M78 173H196M78 187H171"/>
+  <circle class="fi" cx="77" cy="116" r="3"/>
+  <circle class="ff" cx="90" cy="116" r="3"/>
+  <circle class="ff" cx="103" cy="116" r="3"/>
+  <path class="pl" d="M78 157H219"/>
+  <rect class="band" x="68" y="265" width="164" height="36" rx="3"/>
+  <path class="pf" d="M106 245H214M106 321H191"/>
+  <path class="pl" d="M80 239H92V251H80ZM80 315H92V327H80Z"/>
+  <path class="fa" d="M80 277H92V289H80Z"/>
+  <path class="pa" d="M106 283H210"/>
+  <rect class="pl" x="478" y="100" width="184" height="254" rx="5"/>
+  <path class="pf" d="M478 131H662M499 302H637M499 318H593"/>
+  <path class="pl" d="M497 110L504 116L497 122M511 122H523"/>
+  <path class="band" d="M570 156L623 186V246L570 276L517 246V186Z"/>
+  <path class="pl" d="M570 156L623 186V246L570 276L517 246V186ZM517 186L570 216L623 186M570 216V276"/>
+  <path class="pa" d="M517 246L570 216L623 246"/>
+  <circle class="fa" cx="570" cy="216" r="7"/>
+  <path class="pl" d="M242 157H476M464 147L476 157L464 167"/>
+  <path class="pf dash" d="M478 184H244M254 177L244 184L254 191M242 310H476M466 303L476 310L466 317"/>
+  <path class="pa" d="M478 283H244M256 273L244 283L256 293"/>
+  <circle class="fi" cx="242" cy="157" r="5"/>
+  <circle class="fa" cx="478" cy="283" r="6"/>
+  <text class="pt ink" x="360" y="138" text-anchor="middle">ACP · prompt</text>
+  <text class="pt acc" x="360" y="263" text-anchor="middle">MCP · search</text>
+</svg>
