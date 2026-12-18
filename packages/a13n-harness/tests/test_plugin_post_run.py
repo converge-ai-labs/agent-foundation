@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TypedDict
@@ -313,6 +314,55 @@ async def test_responses_fork_streams_over_http_with_identical_tool_prefix():
         assert fork["tools"] == primary["tools"]
         assert {tool["type"] for tool in fork["tools"]} == {"function", "web_search"}
         assert len(fork["tools"]) == 3
+
+
+@pytest.mark.parametrize(
+    "reason, state, expected",
+    [
+        ("stop", None, "Partial sentence"),
+        ("length", None, None),
+        ("content_filter", None, None),
+        ("error", None, None),
+        ("tool_call", None, None),
+        (None, "incomplete", None),
+    ],
+)
+async def test_fork_discards_text_from_an_abnormal_termination(reason, state, expected):
+    async def foreground(messages, info):
+        yield "Complete reply."
+
+    async def sample(messages, info):
+        yield "Partial sentence"
+
+    class PredictionModel(FunctionModel):
+        @asynccontextmanager
+        async def request_stream(self, *args, **kwargs):
+            async with super().request_stream(*args, **kwargs) as stream:
+                stream.finish_reason = reason
+                if state is not None:
+                    stream.state = state
+                yield stream
+
+    observed = []
+
+    class Plugin(AbstractHarnessPlugin):
+        plugin_id = "fork-finish-reason"
+
+        async def post_run(self, context):
+            observed.append(await context.agent.complete_text("Follow up"))
+
+    async def resolve(*args):
+        return PredictionModel(stream_function=sample)
+
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, model=FunctionModel(stream_function=foreground), plugins=(Plugin(),)
+    )
+    async with executable.stream("Start") as result:
+        async for _ in result:
+            pass
+    assert result.post_run is not None
+    await result.post_run.run(model_resolver=resolve)
+    assert observed == [expected]
 
 
 async def test_fork_skips_gemini_when_native_tools_cannot_be_disabled(monkeypatch):

@@ -56,8 +56,9 @@ it("reuses an acknowledged options prediction, ignores its history for legacy ch
   expect(result.current.prediction).toBeUndefined();
 });
 
-it("shows a pushed suggestion only while the composer is empty and not composing", () => {
+it("preserves a pushed multiline suggestion across composition and draft edits", () => {
   const draft = new ThreadDraft();
+  const text = "Add an example.\n\n  Include runnable commands.";
   const { result } = mount(draft);
   expect(result.current.prediction).toBeUndefined();
   act(() =>
@@ -67,15 +68,16 @@ it("shows a pushed suggestion only while the composer is empty and not composing
       participant_id: "participant-1",
       participants: {},
       update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
-      prediction: { continuation_id: "old", text: "Add an example." },
+      prediction: { continuation_id: "old", text },
     }),
   );
-  expect(result.current.prediction?.text).toBe("Add an example.");
+  expect(result.current.prediction?.text).toBe(text);
   act(() => result.current.setComposing(true));
   expect(result.current.prediction).toBeUndefined();
   act(() => result.current.setComposing(false));
+  expect(result.current.prediction?.text).toBe(text);
   act(() => draft.doc.getText("text").insert(0, "Peer wrote this"));
   expect(result.current.prediction).toBeUndefined();
   act(() => draft.doc.getText("text").delete(0, "Peer wrote this".length));
-  expect(result.current.prediction?.text).toBe("Add an example.");
+  expect(result.current.prediction?.text).toBe(text);
 });

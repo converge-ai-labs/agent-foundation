@@ -182,6 +182,8 @@ class ForkedAgent:
             async for _ in stream:
                 pass
             response = stream.get()
+        if response.state != "complete" or response.finish_reason not in (None, "stop"):
+            return None
         if any(isinstance(part, (ToolCallPart, NativeToolCallPart)) for part in response.parts):
             return None
         text = "".join(part.content for part in response.parts if isinstance(part, TextPart))
