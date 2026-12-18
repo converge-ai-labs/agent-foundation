@@ -640,6 +640,7 @@ class AcpTurn(AbstractHarnessPlugin):
     resource: AcpAgentResource
     digest: str
     setup: AcpSessionSetup
+    policy_digest: str | None = field(default=None, kw_only=True)
     scratch: bool = field(default=False, kw_only=True)
     device_aliases: frozenset[str] = field(default=frozenset(), kw_only=True)
     emit: Callable[[dict[str, Any]], None] | None = None
@@ -1343,7 +1344,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     _bind_shell_review(binding, scope.context, interactions, local_environment)
                 tool_names = await scope.tool_names()
 
-            resident = await refresh_tools(tool_names)
+            resident = await refresh_tools(tool_names, self.policy_digest)
             runtime = resident.runtime
             peer = runtime.capabilities
             opened_fresh_session = False
@@ -1390,6 +1391,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     )
                 # Record the setup catalog, not the catalog of a later bound prompt.
                 resident.advertised_tools = bridge.advertised_tool_names
+                resident.policy_digest = self.policy_digest
             else:
                 discovery.branch = "resident"
 

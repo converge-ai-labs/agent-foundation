@@ -90,7 +90,7 @@ from a13n_harness_ui.composition import (
     ThreadCompositionSelection,
 )
 from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedAgentNode
-from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
+from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration, canonical_digest
 from a13n_harness_ui.conversation import ConversationExcerpt, ExcerptCollector, checkpoint_excerpt
 from a13n_harness_ui.diagnostics import exception_feedback
 from a13n_harness_ui.directory_aliases import local_root_aliases
@@ -396,6 +396,12 @@ class RootRunExecutor:
             sessions=self.acp_sessions,
             resource=node.resource,
             digest=acp_session_digest(node, cwd, workspaces[1:], thread_files, composition.role, composition),
+            policy_digest=canonical_digest(
+                {
+                    "generation_digest": composition.generation_digest,
+                    "connectors": [item.connector_id for item in composition.connectors],
+                }
+            ),
             setup=AcpSessionSetup(
                 cwd=cwd,
                 instructions=(*node.global_guidance, node.resource.instructions),
