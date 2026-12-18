@@ -1,0 +1,17 @@
+{
+  "title": "Harness UI",
+  "description": "Atelier interactif pour le terminal et le navigateur",
+  "root": true,
+  "icon": "harness-ui",
+  "pages": [
+    "index",
+    "---Prise en main---",
+    "setup",
+    "---Personnaliser l’atelier---",
+    "agents-and-subagents",
+    "---Compétences, plugins et outils---",
+    "mcp",
+    "---Exploiter et intégrer---",
+    "architecture"
+  ]
+}

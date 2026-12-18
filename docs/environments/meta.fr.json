@@ -1,0 +1,13 @@
+{
+  "title": "Environnements",
+  "description": "Fichiers, commandes et sandboxes portables",
+  "root": true,
+  "icon": "environments",
+  "pages": [
+    "index",
+    "---Premiers pas---",
+    "getting-started",
+    "---Démon Envd---",
+    "...../a13n-envd"
+  ]
+}
