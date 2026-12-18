@@ -1,0 +1,17 @@
+{
+  "title": "Harness UI",
+  "description": "Espacio de trabajo interactivo en la terminal y el navegador",
+  "root": true,
+  "icon": "harness-ui",
+  "pages": [
+    "index",
+    "---Primeros pasos---",
+    "setup",
+    "---Personalización---",
+    "agents-and-subagents",
+    "---Habilidades, plugins y herramientas---",
+    "mcp",
+    "---Operación e integración---",
+    "architecture"
+  ]
+}
