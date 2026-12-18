@@ -1019,22 +1019,60 @@ it("keeps a prediction out of shared text until Tab fills it as one undoable edi
   expect(draft.doc.getText("text").length).toBe(0);
 });
 
-it("does not accept a ghost prediction during IME composition", () => {
+it("keeps a multiline prediction out of the draft until the IME has settled", async () => {
   const draft = new ThreadDraft();
+  const onComposition = vi.fn();
+  const prediction = {
+    text: "Add an example.\n\nInclude the expected output.",
+    dismiss: vi.fn(),
+  };
   render(
     <ComposerEditor
       draft={draft}
       profile={{ display_name: "Alice", color: "#2563eb" }}
       presence={() => {}}
       submit={() => {}}
-      prediction={{ text: "Add an example.", dismiss: () => {} }}
+      prediction={prediction}
+      onComposition={onComposition}
     />,
   );
   const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
+  const placeholder = textbox.querySelector(".cm-placeholder");
+  expect(placeholder?.textContent).toBe(prediction.text);
   fireEvent.compositionStart(textbox);
+  expect(onComposition).toHaveBeenLastCalledWith(true);
+  expect(textbox.querySelector(".cm-placeholder")).toBe(placeholder);
+  fireEvent.keyDown(textbox, { key: "Tab" });
+  fireEvent.compositionEnd(textbox);
+  expect(onComposition).toHaveBeenLastCalledWith(false);
   fireEvent.keyDown(textbox, { key: "Tab" });
   expect(draft.doc.getText("text").length).toBe(0);
   expect(draft.undo.undoStack).toHaveLength(0);
+  await act(() => new Promise(requestAnimationFrame));
+  fireEvent.keyDown(textbox, { key: "Tab" });
+  expect(draft.doc.getText("text").toString()).toBe(prediction.text);
+});
+
+it("releases active composition when the editor is replaced", () => {
+  const onComposition = vi.fn();
+  const editor = (draft: ThreadDraft) => (
+    <ComposerEditor
+      draft={draft}
+      profile={{ display_name: "Alice", color: "#2563eb" }}
+      presence={() => {}}
+      submit={() => {}}
+      onComposition={onComposition}
+    />
+  );
+  const { rerender } = render(editor(new ThreadDraft()));
+  const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
+  fireEvent.compositionStart(textbox);
+  expect(onComposition.mock.calls).toEqual([[true]]);
+  rerender(editor(new ThreadDraft()));
+  expect(onComposition.mock.calls).toEqual([[true], [false]]);
+  expect(screen.getByRole("textbox", { name: "Shared prompt" })).not.toBe(
+    textbox,
+  );
 });
 
 it("merges peer ACP commands and Harness UI skills on slash and shows skills on dollar", async () => {

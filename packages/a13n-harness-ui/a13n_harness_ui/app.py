@@ -486,6 +486,7 @@ from a13n_harness_ui.surfaces import (
     ThreadMetadataPatch,
     ThreadPage,
     ThreadReadAcknowledgement,
+    ThreadRole,
     ThreadSelectorCatalog,
     ThreadSummary,
     ThreadWork,
@@ -995,6 +996,11 @@ class HarnessUiApp:
         finally:
             scope.cancel()
 
+    def _prediction_blocked_by_workers(self, thread_id: str, continuation_id: str) -> bool:
+        return self._root_runs.is_waiting_goal(
+            thread_id, continuation_id
+        ) or self._root_runs.has_active_or_settling_workers(thread_id)
+
     async def _prediction_eligible(
         self, thread_id: str, continuation_id: str, execution_id: str, kind: PredictionSource
     ) -> bool:
@@ -1017,6 +1023,7 @@ class HarnessUiApp:
             and thread.continuation is not None
             and thread.continuation.logical_digest == continuation_id
             and await self._root_runs.active(thread_id) is None
+            and not self._prediction_blocked_by_workers(thread_id, continuation_id)
         )
 
     async def _predict_acp_input(self, context: PluginPostRunContext) -> str | None:
@@ -1032,9 +1039,16 @@ class HarnessUiApp:
         configuration = await self._threads.effective_configuration(thread, generation=source)
         project_id = configuration.project_id
         project = source.projects.get(project_id or "")
+        role: ThreadRole = "worker" if owner else "coordinator" if coordinator else "ordinary"
+        sender_roles: dict[str, str] = {}
+        if owner:
+            sender_roles[owner] = "Coordinator"
+        elif coordinator:
+            sender_roles = dict.fromkeys(await self._store.threads.coordinator_worker_ids(thread.thread_id), "Worker")
         conversation = await conversation_reference(
             self._projections.leading_title_entries(thread.thread_id),
             await self._projections.title_entries(thread.thread_id),
+            sender_roles=sender_roles,
         )
         if not conversation.strip():
             return None
@@ -1057,7 +1071,7 @@ class HarnessUiApp:
             thread=thread_reference(
                 thread.title,
                 project.name if project else "",
-                "worker" if owner else "coordinator" if coordinator else "ordinary",
+                role,
                 work,
             ),
             guidance=_global_guidance(source),
@@ -1086,6 +1100,10 @@ class HarnessUiApp:
             context = replace(
                 context, usage_reporter=replace(reporter, configured={**reporter.configured, key: recipe})
             )
+        if (continuation := thread.continuation) is not None and self._prediction_blocked_by_workers(
+            thread.thread_id, continuation.logical_digest
+        ):
+            return None
         return await predict_standalone(context, model, key, cost, reference)
 
     async def _publish_input_prediction(
@@ -1096,7 +1114,10 @@ class HarnessUiApp:
                 return
             async with self._shared_drafts_lock:
                 draft = await self._load_shared_draft(thread_id)
-                await draft.set_prediction(CachedInputPrediction(continuation_id=continuation_id, text=text))
+                await draft.set_prediction(
+                    CachedInputPrediction(continuation_id=continuation_id, text=text),
+                    admit=lambda: not self._prediction_blocked_by_workers(thread_id, continuation_id),
+                )
 
     async def _utility_model(
         self, source: LoadedHarnessUiConfiguration, model_id: str, thread_id: str
