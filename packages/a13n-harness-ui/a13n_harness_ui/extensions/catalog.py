@@ -84,11 +84,7 @@ _BUILTIN_CAPABILITIES: dict[str, type[AbstractCapability[Any]]] = {
     "native_image_generation": NativeImageGenerationCapability,
     "working_state": WorkingStateCapability,
     "user_interaction": UserInteractionCapability,
-    **{
-        name: item
-        for item in first_party_declarative_capability_types()
-        if (name := item.get_serialization_name()) is not None
-    },
+    "ToolPermissionsCapability": ToolPermissionsCapability,
     **{name: item for name, item in CAPABILITY_TYPES.items() if name is not None},
 }
 
@@ -253,6 +249,10 @@ class HarnessUiExtensionCatalog:
         for key, configuration in selections:
             self._require_unambiguous("capability", key)
             capability_type = _BUILTIN_CAPABILITIES.get(key)
+            if capability_type is None and key == "DetectLoops":
+                capability_type = next(
+                    item for item in first_party_declarative_capability_types() if item.get_serialization_name() == key
+                )
             source: Literal["installed", "host"] = "installed"
             import_target = distribution_name = distribution_version = None
             if capability_type is None and key in self._host_capabilities:
@@ -419,7 +419,7 @@ class HarnessUiExtensionCatalog:
         capability_entry_points: dict[str, tuple[importlib.metadata.EntryPoint, ...]],
     ) -> tuple[CatalogReference, ...]:
         values: list[CatalogReference] = []
-        for key in sorted(_BUILTIN_CAPABILITIES):
+        for key in sorted(_BUILTIN_CAPABILITIES.keys() | {"DetectLoops"}):
             if key in CAPABILITY_TYPES and key != "DetectLoops":
                 continue
             values.append(CatalogReference(kind="capability", key=key, source=_builtin_source(key), configurable=True))
@@ -664,8 +664,7 @@ def _capability_entry_points() -> dict[str, tuple[importlib.metadata.EntryPoint,
 def _builtin_source(key: str) -> Literal["pydantic", "harness", "harness_ui"]:
     if key in CAPABILITY_TYPES:
         return "pydantic"
-    harness_names = {item.get_serialization_name() for item in first_party_declarative_capability_types()}
-    return "harness" if key in harness_names else "harness_ui"
+    return "harness" if key in {"ToolPermissionsCapability", "DetectLoops"} else "harness_ui"
 
 
 __all__ = [

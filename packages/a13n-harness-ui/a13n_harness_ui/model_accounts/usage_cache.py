@@ -149,6 +149,10 @@ class SubscriptionUsage:
                         return PluginUsageSnapshot.model_validate(usage)
             except Exception:
                 raise ValueError("Model Provider usage refresh failed") from None
+        # The default Codex and Grok entries exist before sign-in. Do not
+        # construct an OAuth transport just to discover there are no tokens.
+        if (await store.inspect()).availability is not Availability.AVAILABLE:
+            raise ValueError("Usage refresh requires a signed-in account.")
         async with httpx2.AsyncClient(verify=outbound_tls_verify()) as client:
             if isinstance(store, GrokAccountStore):
                 return await read_grok_usage(store, client, expected_account_id=account.upstream_account_id)

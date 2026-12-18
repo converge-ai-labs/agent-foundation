@@ -1,8 +1,19 @@
-"""Small inline selectors; no application imports or execution authority."""
+"""Inline questions and selectors with no application imports or execution authority."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True, slots=True)
+class Question:
+    key: str
+    text: str
+    default: str
+    choices: tuple[str, ...] = ()
+    password: bool = False
+    allow_custom: bool = False
+    multiple: bool = False
 
 
 @dataclass(frozen=True, slots=True)

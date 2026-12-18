@@ -11,7 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
-from functools import partial
+from functools import cache, partial
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,8 +19,6 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 import httpx2
-from a13n_envd_client.eip.v1 import DirectoryListResult
-from a13n_envd_client.websocket import WebSocketConnection
 from a13n_harness import HarnessInstrumentation, PluginPostRunContext
 from a13n_harness.content import ContentItem, ContentMetadata
 from a13n_harness.environment import EnvironmentRunExtensionFactory
@@ -100,7 +98,6 @@ from a13n_harness_ui.chat_titles import (
 from a13n_harness_ui.compaction import BackgroundCompaction
 from a13n_harness_ui.composition import (
     AgentCompositionResolver,
-    AgentReconstructor,
     CompositionAcceptanceService,
     ResolvedRunComposition,
     RunCompositionService,
@@ -255,16 +252,8 @@ from a13n_harness_ui.live import (
     SummaryCursor,
     SummarySubscription,
 )
-from a13n_harness_ui.mcp_adapters import recover_mcp_task
-from a13n_harness_ui.mcp_apps.connections import Connections
-from a13n_harness_ui.mcp_apps.context import AppContext, AppContextReference, AppContextUpdate
-from a13n_harness_ui.mcp_apps.messages import AppMessageReceipt, AppMessageRequest
 from a13n_harness_ui.mcp_apps.models import AppPresentation, AppReference
-from a13n_harness_ui.mcp_apps.operations import AppOperation, AppOperations, AppToolRequest, AppView
 from a13n_harness_ui.mcp_apps.owners import CurrentOwners
-from a13n_harness_ui.mcp_apps.resources import AppResourceRequest
-from a13n_harness_ui.mcp_apps.snapshots import AppSnapshots
-from a13n_harness_ui.mcp_oauth.login import Logins as McpLogins
 from a13n_harness_ui.mcp_oauth.models import AuthorizationStatus, AuthorizationTarget, OAuthError
 from a13n_harness_ui.mcp_oauth.service import McpOAuth
 from a13n_harness_ui.mcp_runtime.connections import Connections as HostConnections
@@ -281,16 +270,26 @@ from a13n_harness_ui.model_accounts import (
     Provider,
 )
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyInput, ApiKeyStatus, ApiKeyStore
+from a13n_harness_ui.model_accounts.chatgpt import ChatGPTAccountStore
 from a13n_harness_ui.question_receipts import bound_question_receipts
 from a13n_harness_ui.schedules.controller import ScheduleController
 from a13n_harness_ui.shutdown import Shutdown
 from a13n_harness_ui.web_providers import WebProviderCatalogView, describe_web_providers
 
 if TYPE_CHECKING:
+    from a13n_envd_client.eip.v1 import DirectoryListResult
+    from a13n_envd_client.websocket import WebSocketConnection
+    from a13n_harness.tool_execution import StoredToolExecution
     from pydantic_ai.models import Model
 
     from a13n_harness_ui.app_plugin_web import AppWebRuntime
-    from a13n_harness_ui.model_accounts.chatgpt import ChatGPTAccountStore
+    from a13n_harness_ui.composition.reconstruction import AgentReconstructor
+    from a13n_harness_ui.mcp_apps.context import AppContext, AppContextReference, AppContextUpdate
+    from a13n_harness_ui.mcp_apps.messages import AppMessageReceipt, AppMessageRequest
+    from a13n_harness_ui.mcp_apps.operations import AppOperation, AppOperations, AppToolRequest, AppView
+    from a13n_harness_ui.mcp_apps.resources import AppResourceRequest
+    from a13n_harness_ui.mcp_apps.snapshots import AppSnapshots
+    from a13n_harness_ui.mcp_oauth.login import Logins as McpLogins
     from a13n_harness_ui.storage.drafts import StoredDraft
 
 from a13n_harness.context import AgentContext
@@ -331,6 +330,7 @@ from a13n_harness_ui.model_accounts.usage import (
 )
 from a13n_harness_ui.model_accounts.usage_cache import SubscriptionUsage, UsageSnapshot
 from a13n_harness_ui.model_authoring import (
+    SUBSCRIPTION_CONNECTIONS,
     ModelChoice,
     ModelChoices,
     ModelOptions,
@@ -690,6 +690,7 @@ class HarnessUiApp:
         live_hub: HarnessUiLiveHub,
         summary_hub: HarnessUiSummaryHub,
         copilot_account: CopilotAccountStore,
+        chatgpt_account: ChatGPTAccountStore,
         codex_account: CodexAccountStore | None,
         codex_account_error: AccountStoreError | None,
         rediscover_accounts: Callable[
@@ -806,9 +807,7 @@ class HarnessUiApp:
         self.subscription_accounts = SubscriptionAccounts(store.layout.root)
         self.subscription_usage = SubscriptionUsage(self.subscription_accounts, model_providers=catalog.model_providers)
         self._codex_account = codex_account
-        from a13n_harness_ui.model_accounts.chatgpt import ChatGPTAccountStore
-
-        self._chatgpt_account = ChatGPTAccountStore(store.layout.root / "auth.json")
+        self._chatgpt_account = chatgpt_account
         self._codex_account_error = codex_account_error
         self._rediscover_accounts = rediscover_accounts
         self._resolve_sandbox_executable = resolve_sandbox_executable
@@ -5079,6 +5078,22 @@ class HarnessUiApp:
                 diagnostic=None if self._candidate_error is None else str(self._candidate_error),
             )
 
+    async def model_logo_urls(self) -> tuple[str, ...]:
+        """Read logo metadata from built-in and admitted provider connections."""
+        async with self._operation():
+            return (
+                *(
+                    item.account.logo_url
+                    for item in SUBSCRIPTION_CONNECTIONS
+                    if item.account is not None and item.account.logo_url is not None
+                ),
+                *(
+                    item.declaration.logo_url
+                    for item in self._catalog.model_providers.registrations.values()
+                    if item.declaration.logo_url is not None
+                ),
+            )
+
     async def model_choices(self) -> ModelChoices:
         async with self._operation():
             catalog = self._catalog.model_providers
@@ -5093,15 +5108,11 @@ class HarnessUiApp:
     async def model_account_candidates(self, provider: Provider | str) -> tuple[AccountCandidate, ...]:
         async with self._operation():
             account = self._account(self._builtin_account_provider(provider))
-            from a13n_harness_ui.model_accounts.chatgpt import ChatGPTAccountStore
-
             return await account.candidates() if isinstance(account, CopilotAccountStore | ChatGPTAccountStore) else ()
 
     async def select_model_account(self, provider: Provider | str, selection: AccountSelection) -> AccountProjection:
         async with self._operation():
             account = self._account(self._builtin_account_provider(provider))
-            from a13n_harness_ui.model_accounts.chatgpt import ChatGPTAccountStore
-
             if not isinstance(account, CopilotAccountStore | ChatGPTAccountStore):
                 raise AppStateError(
                     "This account has no source-selection action.", code="account_selection_unsupported"
@@ -6207,7 +6218,11 @@ async def open_harness_ui_app(
                 store.layout.root,
                 configuration_path.expanduser().resolve().parent if configuration_path else store.layout.root,
             )
-            mcp_logins = McpLogins(mcp_oauth) if host_mode == "webui" else None
+            mcp_logins = None
+            if host_mode == "webui":
+                from a13n_harness_ui.mcp_oauth.login import Logins
+
+                mcp_logins = Logins(mcp_oauth)
             if mcp_logins is not None:
                 resources.push_async_callback(mcp_logins.close)
             compositions = RunCompositionService(store, resolver, configurations, oauth=mcp_oauth)
@@ -6346,7 +6361,11 @@ async def open_harness_ui_app(
                         pass
                 return ()
 
-            connection_registry = Connections if host_mode == "webui" else HostConnections
+            connection_registry = HostConnections
+            if host_mode == "webui":
+                from a13n_harness_ui.mcp_apps.connections import Connections as AppConnections
+
+                connection_registry = AppConnections
             mcp_connections = connection_registry(
                 input_handler=mcp_inputs,
                 local_roots_for_thread=mcp_local_roots_for_thread,
@@ -6355,22 +6374,36 @@ async def open_harness_ui_app(
             if device_configuration is not None:
                 mcp_connections.update_roots_configuration(device_configuration.mcp_servers)
             resources.push_async_callback(mcp_connections.close)
-            app_connections = mcp_connections if isinstance(mcp_connections, Connections) else None
-            mcp_apps = AppSnapshots(store.objects, app_connections) if app_connections is not None else None
+            app_connections = None
+            mcp_apps = None
+            if host_mode == "webui":
+                from a13n_harness_ui.mcp_apps.snapshots import AppSnapshots
+
+                assert isinstance(mcp_connections, AppConnections)
+                app_connections = mcp_connections
+                mcp_apps = AppSnapshots(store.objects, app_connections)
             compaction = BackgroundCompaction(store.compactions, store.layout.root)
             resources.push_async_callback(compaction.close)
-            agent_reconstructor = AgentReconstructor(
-                catalog,
-                mcp_apps=app_connections,
-                mcp_connections=mcp_connections,
-                mcp_oauth=mcp_oauth,
-                app_plugins=app_plugins,
-                instrumentation=observation.instrumentation,
-                api_keys=ApiKeyStore(store.layout.root / "auth.json"),
-                configuration_root=configuration_path.expanduser().resolve().parent
-                if configuration_path is not None
-                else None,
+
+            reconstruction_root = (
+                configuration_path.expanduser().resolve().parent if configuration_path is not None else None
             )
+
+            @cache
+            def agent_reconstructor() -> AgentReconstructor:
+                from a13n_harness_ui.composition.reconstruction import AgentReconstructor
+
+                return AgentReconstructor(
+                    catalog,
+                    mcp_apps=app_connections,
+                    mcp_connections=mcp_connections,
+                    mcp_oauth=mcp_oauth,
+                    app_plugins=app_plugins,
+                    instrumentation=observation.instrumentation,
+                    api_keys=ApiKeyStore(store.layout.root / "auth.json"),
+                    configuration_root=reconstruction_root,
+                )
+
             cleanup_timeout = min(
                 settings.shutdown_timeout_seconds,
                 settings.storage.cleanup_timeout_seconds,
@@ -6390,12 +6423,9 @@ async def open_harness_ui_app(
                 grok_account = None
                 grok_account_error = exc
             copilot_account = CopilotAccountStore(store.layout.root / "oauth" / "copilot.json")
-            from a13n_harness_ui.model_accounts.chatgpt import ChatGPTAccountStore
-
+            chatgpt_account = ChatGPTAccountStore(store.layout.root / "auth.json")
             subscription_sources: dict[str, SubscriptionSource] = {
-                "chatgpt_subscription": ChatGPTSubscriptionSource(
-                    create_source=ChatGPTAccountStore(store.layout.root / "auth.json").source
-                ),
+                "chatgpt_subscription": ChatGPTSubscriptionSource(create_source=chatgpt_account.source),
                 "copilot_subscription": CopilotSubscriptionSource(source=copilot_account),
             }
             managed_source = ManagedSubscriptionSource(
@@ -6413,6 +6443,8 @@ async def open_harness_ui_app(
 
             mcp_operations = None
             if mcp_apps is not None and configuration_path is not None:
+                from a13n_harness_ui.mcp_apps.operations import AppOperations
+
                 mcp_operations = AppOperations(
                     mcp_apps,
                     CurrentOwners(store, configurations, resolver),
@@ -6423,15 +6455,16 @@ async def open_harness_ui_app(
                 resources.push_async_callback(mcp_operations.close)
 
             restart_coordinator = GracefulRestart(store.restarts, enabled=host_mode == "webui" and automation_owned)
+
+            async def recover_mcp(composition: ResolvedRunComposition, execution: StoredToolExecution) -> object:
+                from a13n_harness_ui.mcp_adapters import recover_mcp_task
+
+                return await recover_mcp_task(mcp_connections, reconstruction_root, mcp_oauth, composition, execution)
+
             tool_executions = ToolExecutions(
                 store.tool_executions,
                 environments=environment_service,
-                recover_mcp=partial(
-                    recover_mcp_task,
-                    mcp_connections,
-                    configuration_path.expanduser().resolve().parent if configuration_path else None,
-                    mcp_oauth,
-                ),
+                recover_mcp=recover_mcp,
             )
             operator = HarnessUiSubagentOperator(
                 unattended=unattended,
@@ -6658,9 +6691,7 @@ async def open_harness_ui_app(
             ]:
                 errors: dict[Provider, AccountStoreError] = {}
                 sources: dict[str, SubscriptionSource] = {
-                    "chatgpt_subscription": ChatGPTSubscriptionSource(
-                        create_source=ChatGPTAccountStore(store.layout.root / "auth.json").source
-                    ),
+                    "chatgpt_subscription": ChatGPTSubscriptionSource(create_source=chatgpt_account.source),
                     "copilot_subscription": CopilotSubscriptionSource(source=copilot_account),
                 }
                 discovered_codex: CodexAccountStore | None = None
@@ -6713,6 +6744,7 @@ async def open_harness_ui_app(
                 live_hub=live_hub,
                 summary_hub=summary_hub,
                 copilot_account=copilot_account,
+                chatgpt_account=chatgpt_account,
                 copilot_login=copilot_login,
                 codex_account=codex_account,
                 codex_account_error=codex_account_error,

@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from a13n_harness.environment.accessibility import AccessibilityNodeReference
+from a13n_harness.environment.accessibility_refs import AccessibilityNodeReference
 from a13n_harness.environment.commands import BoundProcessHandle
 from a13n_harness.environment.computer import ComputerObservation
 from a13n_harness.environment.models import EnvironmentError, EnvironmentOperationReceipt, EnvironmentPermissionSet

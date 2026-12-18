@@ -631,6 +631,37 @@ def _projected_rows(sequence, descendant, records, observed, through):
     ]
 
 
+def test_usage_snapshot_captures_pricing_only_for_missing_model_names(monkeypatch) -> None:
+    from a13n_harness.pricing import PricingCatalog
+    from a13n_harness_ui.storage import usage
+
+    catalog = PricingCatalog({})
+    captures = 0
+
+    def capture_pricing():
+        nonlocal captures
+        captures += 1
+        return catalog
+
+    monkeypatch.setattr(usage, "get_current_pricing_catalog", capture_pricing)
+    models = [
+        _model(index).model_copy(update={"model_id": recipe}) for index, recipe in enumerate(("recipe-a", "recipe-b"))
+    ]
+    rows = _projected_rows(1, False, models, _NOW, _NOW)
+    recipes = [("recipe-a", "a", "provider:first"), ("recipe-b", "b", "provider:second")]
+
+    assert usage._build_usage_snapshot("root", (), (), None).combined.model_requests == 0
+    configured = usage._build_usage_snapshot(
+        "root", rows, recipes, {"a": ("First", "provider:first"), "b": ("Second", "provider:second")}
+    )
+    assert {model.display_name for model in configured.model_scopes} == {"First", "Second"}
+    assert captures == 0
+
+    removed = usage._build_usage_snapshot("root", rows, recipes, None)
+    assert {model.display_name for model in removed.model_scopes} == {"provider/first", "provider/second"}
+    assert captures == 1
+
+
 @pytest.mark.parametrize("seed", [7, 31, 95])
 def test_packed_views_match_ordered_ledger_winners(seed) -> None:
     from a13n_harness_ui.storage.usage import _build_usage_snapshot

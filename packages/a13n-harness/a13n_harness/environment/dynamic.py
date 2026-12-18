@@ -20,7 +20,6 @@ from a13n_harness.model_context import (
 )
 from a13n_harness.toolsets._instructions import InstructionFunctionToolset, tool_guidance
 from a13n_harness.toolsets._media import resolve_media_understanding
-from a13n_harness.toolsets.computer import ComputerToolset
 from a13n_harness.toolsets.files import FileToolset
 from a13n_harness.toolsets.shell import ShellToolset
 
@@ -95,6 +94,8 @@ class _DynamicEnvironmentRunCapability(DynamicEnvironmentCapability):
         self._run_id = run_id
         self._environment = environment
         self._shell_toolset = ShellToolset(environment)
+        from a13n_harness.toolsets.computer import ComputerToolset
+
         self._computer_toolset = ComputerToolset(
             environment,
             coordinate_space="normalized_1000" if live is not None else configuration.computer_coordinate_space,

@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from a13n_harness_ui.storage.contracts import AppReference as AppReference
 from a13n_harness_ui.storage.objects import ObjectRef
+
+if TYPE_CHECKING:
+    from pydantic_ai.messages import ToolReturnPart
+
+APP_EXTENSION_ID = "io.modelcontextprotocol/ui"
+METADATA_KEY = "a13n.harness-ui.mcp_apps"
 
 
 class AppModel(BaseModel):
@@ -42,3 +48,15 @@ class AppPresentation(AppModel):
     resource: AppResource | None
     sandbox_url: str | None = None
     connected: bool = False
+
+
+def app_references(part: ToolReturnPart) -> tuple[AppReference, ...]:
+    if not isinstance(part.metadata, dict):
+        return ()
+    values = part.metadata.get(METADATA_KEY)
+    if not isinstance(values, list):
+        return ()
+    try:
+        return tuple(AppReference.model_validate(value, strict=False) for value in values)
+    except (ValidationError, TypeError):
+        return ()

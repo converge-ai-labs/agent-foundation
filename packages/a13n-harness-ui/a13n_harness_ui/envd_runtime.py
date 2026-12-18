@@ -10,10 +10,8 @@ from contextlib import AsyncExitStack
 from functools import partial
 from inspect import signature
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from a13n_envd_client import EIPDeviceConnection
-from a13n_envd_client.eip.v1 import DisabledSandbox
 from a13n_harness.environment.computer import ComputerTarget
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.models import EnvironmentError
@@ -37,6 +35,9 @@ from a13n_harness_ui.sandbox import probe_local_envd_runtime, project_sandbox
 from a13n_harness_ui.settings import EnvdRuntimeSettings
 from a13n_harness_ui.setup import EnvironmentReadiness
 from a13n_harness_ui.storage.ownership import OwnershipLocks
+
+if TYPE_CHECKING:
+    from a13n_envd_client import EIPDeviceConnection
 
 
 class EnvdInstanceStatus(BaseModel):
@@ -282,6 +283,8 @@ class EnvdRuntimeManager:
         self, profile: ResolvedEnvironmentProfile, roots: tuple[Path, ...], *, thread_files_root: Path
     ) -> ResolvedEnvironmentProfile:
         """Resolve the one Session configuration shared by all captured directory views."""
+        from a13n_envd_client.eip.v1 import DisabledSandbox
+
         selected = LocalEnvdProfileConfiguration.model_validate(profile.provider_configuration)
         adapter = LocalEnvdProjectConfiguration.model_validate(profile.adapter_configuration)
         session = selected.session.session
@@ -398,6 +401,8 @@ class EnvdRuntimeManager:
             raise EnvironmentLifecycleError(
                 "Local envd runtime cache is unavailable.", code="local_envd_runtime_unavailable"
             )
+        from a13n_envd_client.eip.v1 import DisabledSandbox
+
         installation = await self._managed.status()
         instances = tuple(
             EnvdInstanceStatus(

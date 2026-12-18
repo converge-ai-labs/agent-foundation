@@ -16,7 +16,7 @@ import zstandard
 from a13n_harness import HarnessRunResultEvent, HarnessState
 from a13n_harness.errors import StateError
 from a13n_harness.events import HarnessEvent, HarnessExtensionEvent, UsageReportPayload
-from a13n_harness.pricing import get_current_pricing_catalog
+from a13n_harness.pricing import PricingCatalog, get_current_pricing_catalog
 from a13n_harness.usage import (
     ModelUsageRecord,
     ProviderUsageRecord,
@@ -504,10 +504,13 @@ def _build_usage_snapshot(
     recipe_rows: Sequence[tuple[str, str | None, str | None]],
     model_identities: Mapping[str, tuple[str, str]] | None,
 ) -> ThreadUsageView:
-    catalog = get_current_pricing_catalog()
+    catalog: PricingCatalog | None = None
 
     @cache
     def display_name(route: str) -> str:
+        nonlocal catalog
+        if catalog is None:
+            catalog = get_current_pricing_catalog()
         entry = configured_price_entry(catalog, route)
         return (entry.key if entry else route).replace(":", "/", 1)
 

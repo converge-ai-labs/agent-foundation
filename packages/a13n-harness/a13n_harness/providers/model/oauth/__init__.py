@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from a13n_harness._exports import exported_names, load_export
 
 if TYPE_CHECKING:
-    from .chatgpt import ChatGPTAuthorization
+    from .chatgpt_state import ChatGPTAuthorization
     from .codex_login import CodexDeviceAuthorization, CodexDeviceAuthorizationFlow, CodexLoginFlow
     from .copilot import (
         CopilotCredentials,
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 # Credential discovery does not need native provider Models or their SDKs.
 _EXPORTS = {
-    "a13n_harness.providers.model.oauth.chatgpt": ("ChatGPTAuthorization",),
+    "a13n_harness.providers.model.oauth.chatgpt_state": ("ChatGPTAuthorization",),
     "a13n_harness.providers.model.oauth.codex_login": (
         "CodexDeviceAuthorization",
         "CodexDeviceAuthorizationFlow",

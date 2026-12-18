@@ -5,18 +5,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from a13n_harness.providers.model.oauth.chatgpt import (
+from a13n_harness.providers.model.oauth.chatgpt_state import (
     ChatGPTAuthorization,
-    StoredChatGPTCredentials,
+    ChatGPTCredentialRecord,
+    StoredChatGPTCredentialRecord,
     credential_metadata,
 )
 from a13n_harness.providers.model.oauth.models import ModelAuthenticationError
 from anyio import CancelScope
 from pydantic import BaseModel, ConfigDict, Field
-from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTCredentials, OpenAIChatGPTCredentialSource
 
 from ._common import expiry_status
 from .auth import HostAuthDocument
@@ -33,13 +33,16 @@ from .models import (
     StoreKind,
 )
 
+if TYPE_CHECKING:
+    from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTCredentials, OpenAIChatGPTCredentialSource
+
 
 class _Registration(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     client_id: str
     subject: str | None = None
     email: str | None = None
-    credentials: StoredChatGPTCredentials | None = Field(default=None, repr=False)
+    credentials: StoredChatGPTCredentialRecord | None = Field(default=None, repr=False)
 
 
 class _State(BaseModel):
@@ -65,7 +68,7 @@ class ChatGPTAccountStore:
     def exclusive(self):
         return store_lock(self.document.path)
 
-    def source(self) -> ChatGPTCredentialSource:
+    def source(self) -> OpenAIChatGPTCredentialSource:
         return ChatGPTCredentialSource(self)
 
     async def _read(self) -> _State:
@@ -93,7 +96,7 @@ class ChatGPTAccountStore:
                     host_id=state.host_id,
                     redirect_uri=redirect_uri,
                     client_id=selected.client_id if selected else None,
-                    credentials=selected.credentials if selected else None,
+                    credentials=selected.credentials.to_oauth() if selected and selected.credentials else None,
                 )
                 state.attempt_id = attempt_id
                 return state.pending
@@ -116,7 +119,10 @@ class ChatGPTAccountStore:
             def publish(value: _State) -> None:
                 key = credentials.client_id
                 value.registrations[key] = _Registration(
-                    client_id=key, subject=subject, email=email, credentials=credentials
+                    client_id=key,
+                    subject=subject,
+                    email=email,
+                    credentials=ChatGPTCredentialRecord.from_oauth(credentials),
                 )
                 value.selected = key
                 value.message = (
@@ -141,7 +147,7 @@ class ChatGPTAccountStore:
         registration = state.registrations.get(state.selected or "")
         if registration is None or registration.credentials is None:
             raise ModelAuthenticationError("openai-chatgpt", "Sign in with ChatGPT before using this Model.")
-        return registration.credentials
+        return registration.credentials.to_oauth()
 
     async def inspect(self) -> AccountProjection:
         state = await self._read()
@@ -210,7 +216,7 @@ class ChatGPTAccountStore:
         raise RuntimeError("ChatGPT logout did not complete")
 
 
-class ChatGPTCredentialSource(OpenAIChatGPTCredentialSource):
+class ChatGPTCredentialSource:
     """One provider's load/save adapter; never restore a disconnected or replaced grant."""
 
     def __init__(self, store: ChatGPTAccountStore):
@@ -232,11 +238,11 @@ class ChatGPTCredentialSource(OpenAIChatGPTCredentialSource):
                 if (
                     self._loaded is None
                     or selected is None
-                    or selected.credentials != self._loaded
+                    or selected.credentials != ChatGPTCredentialRecord.from_oauth(self._loaded)
                     or credentials.client_id != selected.client_id
                 ):
                     raise ModelAuthenticationError("openai-chatgpt", "ChatGPT authorization changed during refresh.")
-                selected.credentials = credentials
+                selected.credentials = ChatGPTCredentialRecord.from_oauth(credentials)
 
             with CancelScope(shield=True):
                 await self.store._update(change)

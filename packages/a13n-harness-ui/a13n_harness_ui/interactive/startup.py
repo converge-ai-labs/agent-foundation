@@ -12,13 +12,14 @@ from typing import TYPE_CHECKING
 
 from prompt_toolkit import print_formatted_text
 
-from .rendering import Status, terminal_text
+from .terminal_text import terminal_text
 
 if TYPE_CHECKING:
     from a13n_harness_ui.cli import CliRequest
     from a13n_harness_ui.updater import UpdateCommand
 
     from .backend import SessionBackend
+    from .rendering import Status
     from .shell import CliShell
 
 
@@ -39,7 +40,7 @@ async def run_terminal(
     from .updates import notify_update
 
     directory = (directory or Path.cwd()).resolve()
-    status = Status(mode=request.display or "concise", mode_explicit=request.display is not None)
+    status: Status | None = None
     shell: CliShell | None = None
     update_task: asyncio.Task[None] | None = None
     chat_ready = asyncio.Event()
@@ -60,6 +61,10 @@ async def run_terminal(
             runtime_loaded = time.perf_counter()
             landing.emit("Opening local storage and configuration…")
             from a13n_harness_ui.settings_loader import resolve_harness_ui_data_root
+
+            from .rendering import Status
+
+            status = Status(mode=request.display or "concise", mode_explicit=request.display is not None)
 
             async with factory(request, directory, status, emit) as backend:
                 logger = logging.getLogger("a13n_harness_ui.startup")
@@ -120,5 +125,5 @@ async def run_terminal(
             with suppress(asyncio.CancelledError):
                 await update_task
     # The App and terminal have both finished cleanup before these primary-screen hints.
-    if status.session_id:
+    if status is not None and status.session_id:
         print_formatted_text(terminal_text(resume_hint(request, status.session_id, directory)))

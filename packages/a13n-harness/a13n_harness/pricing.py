@@ -442,6 +442,8 @@ def get_default_pricing_catalog() -> PricingCatalog:
 def _bundled_upstream_catalog() -> PricingCatalog:
     from genai_prices.data import providers
 
+    # Alias resolution retains this mutable matcher graph. Isolate it from the
+    # upstream snapshot, which exposes the bundled providers to its callers.
     snapshot = DataSnapshot(deepcopy(providers), from_auto_update=False)
     return PricingCatalog(_entries_from_snapshot(snapshot, bundled=True), source_snapshot=snapshot)
 

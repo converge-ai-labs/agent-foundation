@@ -7,18 +7,20 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Annotated, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from a13n_harness.environment.accessibility import (
-    AccessibilityContent,
-    AccessibilityDescription,
-    AccessibilityRangeResult,
-    AccessibilityTree,
-)
-from a13n_harness.environment.accessibility_mutations import AccessibilityMutationResult
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError, EnvironmentOperationReceipt
+
+if TYPE_CHECKING:
+    from a13n_harness.environment.accessibility import (
+        AccessibilityContent,
+        AccessibilityDescription,
+        AccessibilityRangeResult,
+        AccessibilityTree,
+    )
+    from a13n_harness.environment.accessibility_mutations import AccessibilityMutationResult
 
 
 class ComputerTarget(BaseModel):

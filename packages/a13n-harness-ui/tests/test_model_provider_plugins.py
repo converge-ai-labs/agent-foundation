@@ -3,10 +3,12 @@
 import os
 import sys
 from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from importlib.metadata import EntryPoint
 from types import ModuleType
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import httpx
 import httpx2
 import pytest
 from a13n_harness.configuration import RunConfiguration
@@ -50,6 +52,7 @@ class ExampleProvider(ModelProviderPlugin):
         return ModelProviderDeclaration(
             provider_key="example-oauth",
             display_name="Example Cloud",
+            logo_url="https://cdn.example.test:443/icons/logo.svg?v=1",
             allowed_origins=("https://model.example.test",),
             login_methods=("device", "browser", "manual_callback"),
             loopback_callback=LoopbackCallbackSpec(),
@@ -127,6 +130,60 @@ def test_entry_points_and_explicit_plugins_share_registration(monkeypatch):
 
 
 @pytest.mark.usefixtures("migrated_databases")
+async def test_webui_admits_provider_logo_origins_without_loading_pricing(tmp_path, monkeypatch):
+    from a13n_harness_ui import app as app_module
+    from a13n_harness_ui import model_authoring
+    from a13n_harness_ui.webui import create_webui
+
+    config = tmp_path / "config.yaml"
+    config.write_text('schema_version: "1"\n')
+    (tmp_path / "index.html").write_text("<!doctype html>")
+    connections = app_module.SUBSCRIPTION_CONNECTIONS[:2]
+    builtins = []
+    for connection, url in zip(
+        connections,
+        ("https://builtin.example.test:8443/logo.svg", "https://builtin.example.test:8443/logo.png"),
+        strict=True,
+    ):
+        assert connection.account is not None
+        builtins.append(
+            connection.model_copy(update={"account": connection.account.model_copy(update={"logo_url": url})})
+        )
+    monkeypatch.setattr(app_module, "SUBSCRIPTION_CONNECTIONS", tuple(builtins))
+
+    def unexpected_pricing():
+        pytest.fail("WebUI logo metadata must not construct the pricing catalog")
+
+    @asynccontextmanager
+    async def factory():
+        settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+        async with open_harness_ui_app(
+            settings,
+            configuration_path=config,
+            integrations=HarnessUiIntegrations(model_providers=(ExampleProvider(),)),
+        ) as app:
+            yield app
+
+    server = create_webui(factory, api_key="test-only-key", static_root=tmp_path, no_update_check=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(model_authoring, "get_current_pricing_catalog", unexpected_pricing)
+        async with (
+            server.router.lifespan_context(server),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url="http://127.0.0.1") as client,
+        ):
+            response = await client.get("/")
+            response.raise_for_status()
+            images = next(
+                item.split()
+                for item in response.headers["content-security-policy"].split(";")
+                if item.strip().startswith("img-src ")
+            )
+            assert images.count("https://cdn.example.test") == 1
+            assert images.count("https://builtin.example.test:8443") == 1
+            assert "https://model.example.test" not in images
+
+
+@pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("method", ["device", "browser", "manual_callback"])
 async def test_plugin_login_and_discovery(tmp_path, method):
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
@@ -138,6 +195,7 @@ async def test_plugin_login_and_discovery(tmp_path, method):
         choices = await app.model_choices()
         connection = next(item for item in choices.connections if item.id == "example-oauth")
         assert connection.account and connection.account.managed_accounts
+        assert choices.base_models
         request = LoginRequest.model_validate({"provider": connection.id, "method": method})
         status = await app.start_login(request)
         with fail_after(8):

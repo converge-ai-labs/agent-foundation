@@ -11,10 +11,10 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from time import monotonic
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
-from a13n_harness import HarnessRunStream, SafeFailure
+from a13n_harness import SafeFailure
 from a13n_harness.acp import AcpError
 from a13n_harness.capabilities.skills import BoundSkillCatalog
 from a13n_harness.content import content_items
@@ -31,7 +31,6 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import TextContent
 
-from a13n_harness_ui.acp_execution import AcpTurn
 from a13n_harness_ui.acp_sessions import IDLE_SESSION_LIMIT, AcpCommand, AcpOption, AcpOptionChange
 from a13n_harness_ui.app_cards import AppCard, AppCardEvent
 from a13n_harness_ui.app_plugin_types import AppIngress
@@ -82,6 +81,11 @@ from a13n_harness_ui.surfaces import (
 from a13n_harness_ui.thread_branch import EditableInput, editable_input
 from a13n_harness_ui.thread_service import MessageBranchSource, MessageRewind
 from a13n_harness_ui.tool_executions import ToolExecutions
+
+if TYPE_CHECKING:
+    from a13n_harness import HarnessRunStream
+
+    from a13n_harness_ui.acp_execution import AcpTurn
 
 _MAX_WAIT_SECONDS = 60.0
 _EDIT_STOP_SECONDS = 8.0

@@ -22,24 +22,13 @@ from a13n_harness_ui.model_presets import (
 )
 from a13n_harness_ui.tool_presets import NATIVE_TOOLS_DOCS, selected_tool_capabilities, tool_choices
 
-from .selection import Choice, Selection, resolve_choice
+from .selection import Choice, Question, Selection, resolve_choice
 
 if TYPE_CHECKING:
     from a13n_harness_ui.acp_sessions import AcpPresetView
     from a13n_harness_ui.configuration.models import AcpAgentCandidate, ModelResource
     from a13n_harness_ui.model_authoring import ModelConnection, ModelRecipe, ModelRecipeRequest
     from a13n_harness_ui.model_catalog import CatalogModel
-
-
-@dataclass(frozen=True, slots=True)
-class Question:
-    key: str
-    text: str
-    default: str
-    choices: tuple[str, ...] = ()
-    password: bool = False
-    allow_custom: bool = False
-    multiple: bool = False
 
 
 _QUESTIONS = (

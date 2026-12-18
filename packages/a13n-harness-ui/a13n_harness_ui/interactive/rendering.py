@@ -22,6 +22,7 @@ from .context_activity import ContextActivity
 from .input_display import composer_piece
 from .panels import capability_panel, shell_outcome, shell_result_preview, tool_arguments, tool_preview, tool_result
 from .peer_display import peer_observation_text, peer_tool_text
+from .terminal_text import terminal_text
 from .tool_rows import (
     CONTEXT_TOOLS,
     ToolActivityGroup,
@@ -45,11 +46,6 @@ if TYPE_CHECKING:
     from a13n_harness_ui.surfaces import NotePage, PeerSessionCost, StructuredQuestionRequestView
 
     from .local_shell import LocalShellEvent
-
-
-def terminal_text(value: str) -> str:
-    """Render untrusted content as text, never as terminal control sequences."""
-    return "".join(char for char in value if char in "\n\t" or (ord(char) >= 32 and not 127 <= ord(char) <= 159))
 
 
 def skill_ranges(text: str, metadata: Any, prefix: int = 0) -> tuple[tuple[int, int], ...]:

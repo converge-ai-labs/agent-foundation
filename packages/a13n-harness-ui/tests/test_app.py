@@ -195,6 +195,26 @@ async def test_application_starts_persists_objects_and_closes(tmp_path: Path) ->
         assert (await reopened._store.read_object(reference)).payload == {"run": "root"}
 
 
+async def test_deferred_reconstruction_uses_app_open_configuration_root(tmp_path: Path) -> None:
+    original, replacement = tmp_path / "original", tmp_path / "replacement"
+    original.mkdir()
+    replacement.mkdir()
+    config = _write_configuration(original)
+    _write_configuration(replacement)
+    alias = tmp_path / "configuration"
+    try:
+        alias.symlink_to(original, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Directory symlinks unavailable: {exc}")
+
+    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=alias / config.name) as app:
+        alias.unlink()
+        alias.symlink_to(replacement, target_is_directory=True)
+        reconstructor = app._root_runs._executor._agents
+        assert reconstructor._configuration_root == original.resolve()
+        assert app._subagent_operator._agents is reconstructor
+
+
 async def test_invalid_capabilities_warn_but_allow_real_composition_and_chat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

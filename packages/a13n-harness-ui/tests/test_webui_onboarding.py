@@ -1,5 +1,8 @@
 """First-use discovery and creation stay local, explicit, and recoverable."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,6 +13,65 @@ from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from anyio import create_task_group
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
+
+
+def test_webui_startup_and_setup_project_chatgpt_without_importing_openai(tmp_path: Path) -> None:
+    script = """
+import asyncio
+import json
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from a13n_harness_ui.app import open_harness_ui_app
+from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+from a13n_harness_ui.webui import create_webui
+
+root = Path(sys.argv[1])
+state = root / "state"
+state.mkdir()
+(state / "auth.json").write_text(json.dumps({"openai_chatgpt": {
+    "selected": "example",
+    "registrations": {"example": {
+        "client_id": "example",
+        "credentials": {
+            "client_id": "example", "access_token": "fixture", "refresh_token": "fixture",
+            "scopes": ["chatgpt.tokens.use.direct"],
+        },
+    }},
+}}))
+
+@asynccontextmanager
+async def factory():
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=state), pricing_auto_update=False)
+    async with open_harness_ui_app(
+        settings, configuration_path=root / "config.yaml", host_mode="webui", share_computer=False,
+        instrumentation=None,
+    ) as app:
+        for account in ("acct-codex-default", "acct-grok-default"):
+            await app.refresh_subscription_usage(account)
+        yield app
+
+async def run():
+    web = create_webui(factory, api_key=None, no_update_check=True)
+    async with web.router.lifespan_context(web):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url="http://127.0.0.1") as client:
+            response = await client.get("/api/setup")
+            response.raise_for_status()
+            status = next(item for item in response.json()["providers"] if item["provider"] == "chatgpt")
+            assert status["available"], status
+        assert "openai" not in sys.modules
+        assert "pydantic_ai.providers.openai_chatgpt" not in sys.modules
+
+asyncio.run(run())
+"""
+    env = {**os.environ, **dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"), str(tmp_path))}
+    env.update({"CODEX_HOME": str(tmp_path / "codex"), "XDG_CONFIG_HOME": str(tmp_path / "xdg")})
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)], env=env, capture_output=True, text=True, timeout=45
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.anyio

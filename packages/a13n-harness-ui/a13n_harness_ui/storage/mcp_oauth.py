@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from a13n_harness_ui.mcp_oauth.models import OAuthAccount, OAuthBinding, OAuthBundle, OAuthError
+from a13n_harness_ui.mcp_oauth.models import OAuthBinding, OAuthError
 
 from .database import DatabaseSessions, short_session, write_transaction
 from .models import McpOAuthRecord
+
+if TYPE_CHECKING:
+    from a13n_harness_ui.mcp_oauth.models import OAuthAccount, OAuthBundle
 
 
 class McpOAuthRepository:
@@ -43,6 +47,8 @@ class McpOAuthRepository:
         return await write_transaction(self._sessions, persist)
 
     async def get(self, binding: OAuthBinding) -> OAuthAccount:
+        from a13n_harness_ui.mcp_oauth.models import OAuthAccount, OAuthBundle
+
         async with short_session(self._sessions) as session:
             record = await session.get(McpOAuthRecord, binding.binding_id)
             _require_generation(record, binding)

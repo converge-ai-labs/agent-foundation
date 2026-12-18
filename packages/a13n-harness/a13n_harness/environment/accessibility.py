@@ -9,9 +9,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from pydantic import AfterValidator, Field, FiniteFloat, model_validator
 
-type AccessibilityBackend = Literal["ax", "uia", "atspi"]
+from .accessibility_refs import AccessibilityBackend as AccessibilityBackend
+from .accessibility_refs import AccessibilityModel as AccessibilityModel
+from .accessibility_refs import AccessibilityNodeReference as AccessibilityNodeReference
+from .accessibility_refs import NativeHandle as NativeHandle
+
 type TextUnit = Literal["character", "format", "word", "line", "paragraph", "page", "document"]
 type RangeEndpoint = Literal["start", "end"]
 type NativeFrame = Literal["ax_screen", "uia_physical_screen", "atspi_screen", "atspi_window", "atspi_parent"]
@@ -24,19 +28,6 @@ def _bounded_text(value: str) -> str:
 
 
 type AccessibilityText = Annotated[str, Field(max_length=65536), AfterValidator(_bounded_text)]
-type NativeHandle = Annotated[str, Field(min_length=1, max_length=128)]
-
-
-class AccessibilityModel(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-
-class AccessibilityNodeReference(AccessibilityModel):
-    execution_id: str
-    observed_generation: str
-    backend: AccessibilityBackend
-    backend_epoch: NativeHandle
-    node_handle: NativeHandle
 
 
 class AccessibilityRangeReference(AccessibilityModel):
