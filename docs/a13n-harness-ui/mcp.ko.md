@@ -48,7 +48,7 @@ transport:
 | `tool_prefix`            | `true`이면 서버 ID에서 접두사를 생성합니다. 문자열로 접두사를 직접 지정할 수도 있습니다. `false`이면 원래 도구 이름을 그대로 사용합니다.                                                            |
 | `object_ref_tools`       | [객체 참조 전송](../a13n-harness/capabilities.md#object-reference-transport)을 사용할 도구의 목록이나 이름 패턴입니다. 생략할 수 있습니다.                                                          |
 | `expose_roots`           | 스레드에 저장된 로컬 루트 디렉터리를 공유합니다. 기본값은 stdio가 `true`, HTTP가 `false`입니다.                                                                                                     |
-| `on_error`               | 서버 시작에 실패했을 때의 동작을 지정합니다. 지원되는 경우 `fail` 또는 `skip`을 사용합니다.                                                                                                         |
+| `on_error`               | MCP 연결을 시작하지 못하면 `skip`(기본값)은 해당 서버를 건너뛰고, `raise`는 시작 오류를 전달합니다.                                                                                                 |
 | `authority`              | 서버 지침을 어떻게 적용할지 지정합니다. `operator`(기본값)는 직접 연결 시 시스템 지침으로, `user`는 사용자 컨텍스트로, `none`은 참고 자료로 취급합니다. 리소스를 직렬화할 때는 기본값을 생략합니다. |
 
 `authority`는 리소스 자체에 지정하거나 `mcpServers`에서 해당 서버 이름 아래에 지정합니다. WebUI에서 기존 서버를 편집하려면 **Settings → Connections**에서 서버를 선택하고 **Server instructions → Apply as** 설정을 변경합니다. 편집기에는 저장된 인증 정보가 표시되지 않으며 도구 권한도 그대로 유지됩니다.

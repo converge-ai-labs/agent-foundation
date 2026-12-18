@@ -1,6 +1,6 @@
 ---
 title: Configure o provisionamento de workspaces
-description: Provisione automaticamente modelos padrão de sandbox Docker ou Kubernetes e recursos pré-configurados sempre que um workspace do Service for criado.
+description: Configure o Service para criar automaticamente provedores e modelos de ambiente padrão dos tipos Local e Docker para novos workspaces.
 ---
 
 Use esta configuração de implantação para criar recursos de execução padrão Local ou Docker para workspaces. O provisionamento automático funciona somente com a função `all`. Em implantações com processos de controle e workers separados, configure os recursos explicitamente. Antes de ativar o provisionamento Docker, configure o acesso ao Docker Engine. Depois de criar os recursos, valide a configuração iniciando um ambiente.

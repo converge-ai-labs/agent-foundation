@@ -10,16 +10,16 @@ description: High-fidelity streaming event translation protocol converting Harne
 
 If you are building an interactive chat interface, streaming dashboard, or custom desktop client, start with the core integration workflow:
 
-1. [Stream Protocol Quickstart](getting-started.md): Connect an active Harness run to an `AgUiStreamObserver` and consume translated AG-UI events.
+1. [Stream Protocol Quickstart](getting-started.md): Attach a `HarnessAguiObserver` to a Harness run and consume the resulting AG-UI events.
 2. [Event Reference](events.md): Explore the complete taxonomy of streamed event types (text chunks, reasoning thoughts, tool calls, status transitions).
 3. [Replay and Resilience](replay.md): Replay historical event sequences from checkpoints to catch up reconnected browser clients.
 4. [API Reference](api-reference.md): Consult exact Pydantic event models, serializer signatures, and schema constraints.
 
-| Milestone           | What you will build      | Verification                                                    |
-| :------------------ | :----------------------- | :-------------------------------------------------------------- |
-| **Basic streaming** | Single-turn agent stream | Verify incoming `RUN_START`, `TEXT_DELTA`, and `RUN_END` events |
-| **Tool timeline**   | Function calling stream  | Observe `TOOL_CALL_START`, argument deltas, and `TOOL_CALL_END` |
-| **State replay**    | Client reconnection      | Resume event streaming from an arbitrary event sequence number  |
+| Milestone           | What you will build      | Verification                                                                     |
+| :------------------ | :----------------------- | :------------------------------------------------------------------------------- |
+| **Basic streaming** | Single-turn agent stream | Verify incoming `RUN_STARTED`, `TEXT_MESSAGE_CONTENT`, and `RUN_FINISHED` events |
+| **Tool timeline**   | Function calling stream  | Observe `TOOL_CALL_START`, argument deltas, and `TOOL_CALL_END`                  |
+| **State replay**    | Client reconnection      | Resume event streaming from an arbitrary event sequence number                   |
 
 ## Install
 

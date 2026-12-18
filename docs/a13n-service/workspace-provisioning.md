@@ -1,6 +1,6 @@
 ---
 title: Configure workspace provisioning
-description: Automatically provision default Docker or Kubernetes sandbox templates and pre-configured resources whenever a new Service workspace is created.
+description: Configure Service to automatically create default Local and Docker environment providers and templates for new workspaces.
 ---
 
 Use this deployment recipe to create default Local or Docker execution resources for workspaces. Automatic provisioning runs only in the all role; split control and worker deployments configure resources explicitly. Set up Engine access before enabling Docker provisioning, and verify an actual environment after the resources are created.

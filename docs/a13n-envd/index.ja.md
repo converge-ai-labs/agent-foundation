@@ -1,7 +1,7 @@
 ---
 title: Envd
 sidebarTitle: 概要
-description: EIP を実装する Rust 製のネイティブ実行デーモンです。OS サンドボックス、アウトバウンド通信のフィルタリング、Computer Use、テレメトリに対応します。
+description: Environment Interaction Protocol（EIP）を実装する Rust 製のネイティブ実行デーモンです。OS サンドボックス、アウトバウンド通信のフィルタリング、Computer Use、テレメトリに対応します。
 ---
 
 Envd は、ローカルマシン、リモートマシン、サンドボックスでファイル操作とコマンド実行を担います。OS サンドボックスとエグレスのポリシーを適用し、共有デスクトップを操作したり、Device のメトリクスを収集したりすることもできます。クライアントは、標準入出力（stdio）、HTTP(S)、または外向きに接続するリバース WebSocket を介して、**Environment Interaction Protocol (EIP)** で通信します。

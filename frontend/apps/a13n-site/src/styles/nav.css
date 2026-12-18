@@ -206,8 +206,24 @@
     display: none;
   }
 }
-@media (max-width: 360px) {
+@media (max-width: 420px) {
+  .nav {
+    column-gap: 12px;
+    padding-inline: 10px;
+  }
+  .nav-links {
+    gap: 8px;
+  }
+}
+@media (max-width: 385px) {
   .nav .brand-word {
     display: none;
+  }
+  .nav {
+    column-gap: 8px;
+    padding-inline: 8px;
+  }
+  .nav-links {
+    gap: 6px;
   }
 }

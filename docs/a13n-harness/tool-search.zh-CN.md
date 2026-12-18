@@ -57,7 +57,7 @@ capabilities = (ToolSearchCapability(groups={"knowledge": knowledge}),)
 
 ## 宿主集成
 
-若能力或插件已直接挂载在智能体定义上，可向 `HarnessBuilder().build(..., tool_search=...)`（或 `AgentDefinition.tool_search`）传入 `ToolSearchPlan`，无需重复包装实例：
+如果智能体定义已经挂载了能力或插件，可在 `HarnessBuilder().build(..., tool_search=...)` 或 `AgentDefinition.tool_search` 中传入 `ToolSearchPlan`，由 Harness 按声明分组：
 
 ```python
 from a13n_harness.capabilities import ToolSearchPlan, ToolSearchSelection

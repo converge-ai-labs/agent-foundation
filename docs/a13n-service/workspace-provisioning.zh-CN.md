@@ -1,6 +1,6 @@
 ---
 title: 配置工作空间默认资源自动置备
-description: 为新创建的 Service 工作空间自动置备默认 Docker 或 Kubernetes 沙箱环境模板及基础执行资源。
+description: 配置 Service，为新建工作空间自动创建默认的 Local 和 Docker 环境提供方及模板。
 ---
 
 按本部署配方为工作空间自动创建默认 Local 或 Docker 执行资源。自动配置仅在 all 角色运行；拆分 control/worker 的部署须显式配置资源。启用 Docker 自动配置前先连接 Engine，资源创建后再验证实际环境。

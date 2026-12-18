@@ -1,7 +1,7 @@
 ---
 title: Envd
 sidebarTitle: 개요
-description: OS 샌드박스, 이그레스 필터링, Computer Use, 텔레메트리를 지원하는 Rust 네이티브 실행 데몬입니다. 환경 상호작용 프로토콜(Environment Interaction Protocol, EIP)을 구현합니다.
+description: 환경 상호작용 프로토콜(Environment Interaction Protocol, EIP)을 구현하는 Rust 기반 네이티브 실행 데몬입니다. OS 샌드박스, 이그레스 필터링, Computer Use, 텔레메트리를 지원합니다.
 ---
 
 Envd는 로컬 컴퓨터, 원격 컴퓨터, 샌드박스에서 파일 작업과 명령 실행을 처리합니다. OS 샌드박스와 이그레스 정책을 적용하고, 공유 데스크톱을 제어하며, 디바이스 메트릭을 수집할 수도 있습니다. 클라이언트는 stdio, HTTP(S), 아웃바운드 역방향 WebSocket 연결을 통해 \*\*환경 상호작용 프로토콜(Environment Interaction Protocol, EIP)\*\*을 사용합니다.
