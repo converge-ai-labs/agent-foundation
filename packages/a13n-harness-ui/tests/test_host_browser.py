@@ -1498,3 +1498,128 @@ async def test_lost_remote_resize_response_remeasures_exact_attachment(browsers,
     assert browsers.control_token == request.control_token
     assert all(binding.page.requires_observation for binding in browsers.bindings.values())
     browsers.clear_lease()
+
+
+async def test_handback_preserves_other_thread_popup_opened_during_restore(browsers):
+    identity = browsers.state("thread-a").session_id
+    await browsers.control("thread-a", identity, human=True)
+    runtime = browsers.runtime
+    send = runtime.send.side_effect
+    opened_popup = False
+
+    async def spawn_popup_during_enable(method, params=None, **kwargs):
+        nonlocal opened_popup
+        if method == "Page.enable" and kwargs["page"].target == "thread-a" and not opened_popup:
+            opened_popup = True
+            runtime._created({"targetInfo": {"type": "page", "targetId": "popup-b", "openerId": "thread-b"}}, None)
+        return await send(method, params, **kwargs)
+
+    runtime.send.side_effect = spawn_popup_during_enable
+    await browsers.control("thread-a", identity, human=False)
+    assert browsers.owners["popup-b"] == "thread-b"
+    assert "popup-b" not in browsers.human_tabs
+
+    await browsers.control("thread-a", identity, human=True)
+    await browsers.control("thread-a", identity, human=False)
+    assert browsers.owners["popup-b"] == "thread-b"
+    assert "popup-b" in browsers.bindings["thread-b"].scope.targets
+    assert "popup-b" not in browsers.bindings["thread-a"].scope.targets
+
+
+async def test_handback_sync_does_not_reclaim_tab_closed_mid_visibility_check(browsers):
+    runtime = browsers.runtime
+    scope_a = browsers.bindings["thread-a"].scope
+    extra = Page("extra-a", "session-extra-a")
+    runtime.pages[extra.target] = extra
+    runtime.attach_locks[extra.target] = asyncio.Lock()
+    scope_a.claim_host_target(extra.target, select=False)
+    identity = browsers.state("thread-a").session_id
+    await browsers.control("thread-a", identity, human=True)
+
+    extra_closed = asyncio.Event()
+
+    async def visibility(page, expression):
+        if page.target == "extra-a":
+            await runtime.close_target("extra-a")
+            extra_closed.set()
+            return {"visible": True, "focused": True}
+        if page.target == "thread-a":
+            await extra_closed.wait()
+            return {"visible": True, "focused": False}
+        return {}
+
+    runtime.evaluate.side_effect = visibility
+    await browsers.control("thread-a", identity, human=False)
+    assert "extra-a" not in scope_a.targets
+    assert "extra-a" not in browsers.owners
+    assert browsers.bindings["thread-a"].selected_target == "thread-a"
+    assert browsers.bindings["thread-a"].page is runtime.pages["thread-a"]
+
+
+async def test_local_wayland_desktop_resize_resolves_unique_new_window_without_attaching(browsers, monkeypatch):
+    from a13n_harness_ui import browser as module
+
+    desktop = browsers.desktop = VncDesktop(
+        VncExecutable(kind="wayvnc", path="/usr/bin/wayvnc", source="custom", display_server="/usr/bin/sway")
+    )
+    desktop.wayland_output = "HEADLESS-1"
+    desktop.settle_input = AsyncMock()
+    desktop.close = AsyncMock()
+    desktop.resize = AsyncMock()
+    desktop.measure = AsyncMock(side_effect=lambda: desktop.size)
+    browsers.native_windows = {7: 101}
+    sway_win = AsyncMock(return_value={101: "Original", 202: "Dragged"})
+    sway_cmd = AsyncMock()
+    monkeypatch.setattr(module, "sway_windows", sway_win)
+    monkeypatch.setattr(module, "sway_command", sway_cmd)
+
+    identity = browsers.state("thread-a").session_id
+    control = await browsers.control("thread-a", identity, human=True)
+    assert not browsers.runtime.pages
+    browsers.runtime.window_for_target.return_value = {"windowId": 8}
+
+    request = BrowserGeometryRequest(
+        session_id=identity,
+        control_token=control.control_token,
+        control_episode=control.state.control_episode,
+        runtime_generation=control.state.runtime_generation,
+        mode="desktop",
+        size=ViewportSize(width=1200, height=800),
+    )
+    change = await browsers.change_geometry("thread-a", request)
+    assert change.result.status in {"ok", "clamped"}
+    assert not browsers.runtime.pages
+    assert browsers.native_windows[8] == 202
+    sway_cmd.assert_awaited_once()
+    assert sway_cmd.await_args.args[1:3] == (202, "fullscreen enable")
+
+    browsers.runtime.window_for_target.return_value = {"windowId": 9}
+    sway_win.return_value = {101: "Original", 202: "Dragged", 303: "Ambiguous A", 304: "Ambiguous B"}
+    with pytest.raises(HarnessUiError, match="unavailable"):
+        await browsers.change_geometry("thread-a", request)
+    assert not browsers.runtime.pages
+    browsers.clear_lease()
+
+
+async def test_local_handback_releases_keys_only_for_reattached_non_dialog_pages(browsers, monkeypatch):
+    identity = browsers.state("thread-a").session_id
+    await browsers.control("thread-a", identity, human=True)
+    runtime = browsers.runtime
+    runtime.release_keys.reset_mock()
+    send = runtime.send.side_effect
+    original_attach = runtime.attach
+
+    async def short_timeout_attach(target, url="about:blank", *, enable_timeout=None):
+        return await original_attach(target, url, enable_timeout=0.02 if enable_timeout else None)
+
+    async def block_thread_b(method, params=None, **kwargs):
+        if method == "Page.enable" and kwargs["page"].target == "thread-b":
+            await asyncio.Future()
+        return await send(method, params, **kwargs)
+
+    monkeypatch.setattr(runtime, "attach", short_timeout_attach)
+    runtime.send.side_effect = block_thread_b
+    await browsers.control("thread-a", identity, human=False)
+    assert "thread-a" in runtime.pages and "thread-b" not in runtime.pages
+    runtime.release_keys.assert_awaited_once_with(runtime.pages["thread-a"])
+    assert browsers.released.is_set() and not browsers.runtime_failed

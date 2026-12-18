@@ -792,24 +792,36 @@ class HostBrowsers:
                 break
             await asyncio.sleep(0.05)
 
+    async def native_window_for_id(self, identity: int, page: Page | None = None) -> int:
+        assert self.runtime and self.desktop
+        if identity in self.native_windows:
+            return self.native_windows[identity]
+        if page is None:
+            windows = await sway_windows(self.desktop.env)
+            candidates = set(windows) - set(self.native_windows.values())
+            if len(candidates) != 1:
+                raise BrowserError("The selected native window is unavailable.")
+            self.native_windows[identity] = candidates.pop()
+            return self.native_windows[identity]
+        async with asyncio.timeout(5):
+            while True:
+                windows = await sway_windows(self.desktop.env)
+                candidates = set(windows) - set(self.native_windows.values())
+                if len(candidates) > 1:
+                    title = await self.runtime.evaluate(page, "document.title")
+                    candidates = {
+                        key for key in candidates if windows[key] == title or windows[key].startswith(title + " - ")
+                    }
+                if len(candidates) == 1:
+                    self.native_windows[identity] = candidates.pop()
+                    break
+                await asyncio.sleep(0.025)
+        return self.native_windows[identity]
+
     async def native_window(self, page: Page) -> int:
         assert self.runtime and self.desktop
         identity = (await self.runtime.window(page))["windowId"]
-        if identity not in self.native_windows:
-            async with asyncio.timeout(5):
-                while True:
-                    windows = await sway_windows(self.desktop.env)
-                    candidates = set(windows) - set(self.native_windows.values())
-                    if len(candidates) > 1:
-                        title = await self.runtime.evaluate(page, "document.title")
-                        candidates = {
-                            key for key in candidates if windows[key] == title or windows[key].startswith(title + " - ")
-                        }
-                    if len(candidates) == 1:
-                        self.native_windows[identity] = candidates.pop()
-                        break
-                    await asyncio.sleep(0.025)
-        return self.native_windows[identity]
+        return await self.native_window_for_id(identity, page)
 
     async def focus(self, page: Page) -> None:
         if self.driver is not None:
@@ -853,6 +865,8 @@ class HostBrowsers:
         if self.driver is not None:
             self.publish_geometry()
         elif self.human_thread:
+            if self.runtime is not None and info["targetId"] in self.runtime.owners:
+                return
             item = self.bindings.get(self.human_thread)
             if item and item.status == "ready":
                 self.human_tabs[info["targetId"]] = (self.human_thread, item.identity)
@@ -1102,8 +1116,7 @@ class HostBrowsers:
 
                     async def resize_local_viewport() -> BrowserResizeResult:
                         try:
-                            async with asyncio.timeout(1):
-                                page = await self.attach_local_target(target)
+                            page = await self.attach_local_target(target, enable_timeout=1)
                         except TimeoutError as error:
                             raise failure(
                                 "The selected tab did not respond. Close any open dialog before resizing.",
@@ -1194,9 +1207,7 @@ class HostBrowsers:
         authorize_write: Callable[[], None],
     ) -> BrowserResizeResult:
         window = (await runtime.window_for_target(target))["windowId"]
-        native = self.native_windows.get(window) if desktop.wayland else None
-        if desktop.wayland and native is None:
-            raise BrowserError("The selected native window is unavailable.")
+        native = await self.native_window_for_id(window) if desktop.wayland else None
         try:
             await desktop.resize(size.width, size.height, authorize_write=authorize_write)
             self.display_unconfirmed = False
@@ -1320,7 +1331,9 @@ class HostBrowsers:
         infos = (await self.runtime.send("Target.getTargets"))["targetInfos"]
         return {info["targetId"]: info.get("url", "about:blank") for info in infos if info["type"] == "page"}
 
-    async def attach_local_target(self, target: str, url: str | None = None) -> Page | None:
+    async def attach_local_target(
+        self, target: str, url: str | None = None, *, enable_timeout: float | None = None
+    ) -> Page | None:
         assert self.runtime is not None
         if page := self.runtime.pages.get(target):
             return page
@@ -1329,7 +1342,7 @@ class HostBrowsers:
         if url is None:
             return None
         try:
-            page = await self.runtime.attach(target, url)
+            page = await self.runtime.attach(target, url, enable_timeout=enable_timeout)
         except BrowserError:
             if target in await self.local_targets():
                 raise
@@ -1391,12 +1404,17 @@ class HostBrowsers:
                 return page, {}
 
         states = await asyncio.gather(*(visibility(page) for page in pages))
-        focused = next((page for page, state in states if state.get("focused")), None)
-        visible = [page for page, state in states if state.get("visible")]
+        live_states = [
+            (page, state)
+            for page, state in states
+            if runtime.pages.get(page.target) is page and self.owners.get(page.target) == thread_id
+        ]
+        focused = next((page for page, state in live_states if state.get("focused")), None)
+        visible = [page for page, state in live_states if state.get("visible")]
         selected = focused or (visible[-1] if item.page not in visible and visible else None)
         if selected and item.scope:
             if self.driver is None:
-                item.scope.claim_host_target(selected.target, select=True)
+                item.scope.select_host_target(selected.target)
             else:
                 await item.scope.tabs("select", target=selected.target)
 
@@ -1460,6 +1478,15 @@ class HostBrowsers:
     async def restore_local_pages(self) -> None:
         assert self.runtime is not None
         urls = await self.local_targets()
+        restoring = tuple(
+            (thread, item)
+            for thread, item in self.bindings.items()
+            if item.status == "ready" and not item.retiring and item.scope is not None
+        )
+        live = set(urls)
+        for _, item in restoring:
+            assert item.scope is not None
+            item.scope.reconcile_targets(live)
         for target, (thread, identity) in tuple(self.human_tabs.items()):
             item = self.bindings.get(thread)
             if (
@@ -1472,31 +1499,32 @@ class HostBrowsers:
             ):
                 item.scope.claim_host_target(target, select=item.selected_target is None)
         self.human_tabs.clear()
-        restoring = tuple(
-            (thread, item.scope)
-            for thread, item in self.bindings.items()
-            if item.status == "ready" and not item.retiring and item.scope is not None
-        )
-        live = set(urls)
-        for _, scope in restoring:
-            scope.reconcile_targets(live)
+
+        closed: set[str] = set()
 
         async def restore(target: str) -> None:
             try:
-                async with asyncio.timeout(1):
-                    page = await self.attach_local_target(target, urls[target])
+                page = await self.attach_local_target(target, urls[target], enable_timeout=1)
             except TimeoutError:
                 # A dialog opened without a Page subscription can block the renderer's
                 # Page.enable reply. Leave this target owned and available to the viewer.
                 return
             if page is None:
-                live.discard(target)
+                closed.add(target)
 
-        await asyncio.gather(*(restore(target) for _, scope in restoring for target in scope.targets))
-        for thread, scope in restoring:
-            scope.reconcile_targets(live)
+        await asyncio.gather(
+            *(restore(target) for _, item in restoring if item.scope is not None for target in item.scope.targets)
+        )
+        for thread, item in restoring:
+            assert item.scope is not None
+            if closed:
+                item.scope.drop_closed_targets(closed)
             await self.sync_selected_tab(thread)
-        self.detached_urls = {target: urls[target] for target in live if target not in self.runtime.pages}
+            if item.page is not None and not item.page.dialog:
+                with suppress(BrowserError, TimeoutError):
+                    async with asyncio.timeout(1):
+                        await self.release_keys(thread)
+        self.detached_urls = {target: urls[target] for target in live - closed if target not in self.runtime.pages}
 
     async def release(self) -> None:
         if self.control_deadline is not None:

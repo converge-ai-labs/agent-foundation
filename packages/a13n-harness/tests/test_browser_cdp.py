@@ -795,3 +795,46 @@ async def test_detach_preserves_scope_downloads_and_ignores_superseded_session_e
     assert scope.page is new and not new.frame_sessions
     browser._detached({"sessionId": new.session}, None)
     assert not browser.pages and scope.selected_target == page.target
+
+
+async def test_attach_enable_timeout_scopes_to_page_enable_and_surfaces_detach_failures(browser):
+    async def slow_attach(method, params, session):
+        if method == "Target.attachToTarget":
+            await asyncio.sleep(0.03)
+            return {"sessionId": "slow-session"}
+        return {}
+
+    browser.client.send_raw.side_effect = slow_attach
+    page = await browser.attach("slow", enable_timeout=0.01)
+    assert browser.pages["slow"] is page and page.session == "slow-session"
+    browser.attach_locks.pop("slow")
+    await browser.detach_page("slow")
+    assert "slow" not in browser.pages
+
+    async def blocked_enable(method, params, session):
+        if method == "Target.attachToTarget":
+            return {"sessionId": "dialog-session"}
+        if method == "Page.enable":
+            await asyncio.Future()
+        return {}
+
+    browser.client.send_raw.reset_mock()
+    browser.client.send_raw.side_effect = blocked_enable
+    with pytest.raises(TimeoutError):
+        await browser.attach("dialog", enable_timeout=0.01)
+    assert "dialog" not in browser.pages
+    browser.client.send_raw.assert_any_await("Target.detachFromTarget", {"sessionId": "dialog-session"}, None)
+
+    async def broken_detach(method, params, session):
+        if method == "Target.attachToTarget":
+            return {"sessionId": "leaked-session"}
+        if method == "Page.enable":
+            await asyncio.Future()
+        if method == "Target.detachFromTarget":
+            raise RuntimeError("transport failed")
+        return {}
+
+    browser.client.send_raw.side_effect = broken_detach
+    with pytest.raises(BrowserError):
+        await browser.attach("broken", enable_timeout=0.01)
+    assert "broken" not in browser.pages

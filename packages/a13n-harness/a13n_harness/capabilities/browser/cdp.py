@@ -482,7 +482,7 @@ class Chromium:
             else:
                 page.invalidate(page.descendants(event["frameId"]))
 
-    async def attach(self, target: str, url: str = "about:blank") -> Page:
+    async def attach(self, target: str, url: str = "about:blank", *, enable_timeout: float | None = None) -> Page:
         async with self.attach_locks.setdefault(target, asyncio.Lock()):
             if target in self.pages:
                 return self.pages[target]
@@ -490,14 +490,17 @@ class Chromium:
             page = Page(target, attached["sessionId"], url)
             self.pages[target] = page
             try:
-                await self.send("Page.enable", page=page)
+                if enable_timeout is None:
+                    await self.send("Page.enable", page=page)
+                else:
+                    async with asyncio.timeout(enable_timeout):
+                        await self.send("Page.enable", page=page)
                 if self.pages.get(target) is not page:
                     raise BrowserError("The browser page detached during attachment.")
                 return page
             except BaseException:
                 self._forget_page(page)
-                with suppress(BrowserError):
-                    await self._detach_session(page.session)
+                await self._detach_session(page.session)
                 raise
 
     @asynccontextmanager
@@ -529,10 +532,9 @@ class Chromium:
 
     async def detach_page(self, target: str) -> None:
         """Drop this connection's sessions while keeping the target and its ownership."""
-        lock = self.attach_locks.get(target)
-        if lock is None:
+        if target not in self.pages:
             return
-        async with lock:
+        async with self.attach_locks.setdefault(target, asyncio.Lock()):
             if not (page := self.pages.get(target)):
                 return
             async with page.lock:

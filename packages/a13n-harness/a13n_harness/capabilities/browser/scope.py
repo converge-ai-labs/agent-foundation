@@ -105,6 +105,22 @@ class CdpBrowserBackend:
             self._selected = target
             self.invalidate()
 
+    def select_host_target(self, target: str) -> bool:
+        """Select an owned target validated by the Host without reclaiming closed tabs."""
+        if target not in self._targets:
+            return False
+        if self._selected != target:
+            self._selected = target
+            self.invalidate()
+        return True
+
+    def drop_closed_targets(self, closed: set[str]) -> None:
+        """Prune targets explicitly confirmed gone without touching newly opened tabs."""
+        for target in self._targets.keys() & closed:
+            self._removed(target)
+        if self._selected is not None and self._selected in closed:
+            self._removed(self._selected)
+
     def reconcile_targets(self, live: set[str]) -> None:
         """Prune closed targets from the Host's live browser inventory."""
         for target in self._targets.keys() - live:
