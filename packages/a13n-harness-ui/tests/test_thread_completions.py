@@ -4,12 +4,14 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.composition import AgentReconstructor
 from a13n_harness_ui.errors import StoreConflictError
+from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.storage import ObjectKind, ObjectRef
 from a13n_harness_ui.storage.contracts import ThreadReadModel
 from a13n_harness_ui.surfaces import RootOperationStatus, ThreadMetadataMutation, ThreadMetadataPatch
 from anyio import Event, fail_after, sleep_forever
 from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .test_app import _reconstructed, _write_configuration
 
@@ -203,6 +205,59 @@ async def test_foreign_active_execution_is_unknown_without_rewriting_shared_stat
         assert (await owner.get_thread(thread.thread_id)).thread.last_execution.status == "cancelled"
     async with open_harness_ui_app(settings, configuration_path=configuration) as app:
         assert (await app.get_thread(thread.thread_id)).thread.last_execution.status == "cancelled"
+
+
+@pytest.mark.parametrize("surface", ["detail", "sidebar"])
+async def test_thread_read_crossing_quiet_settlement_reports_completed(tmp_path, monkeypatch, surface):
+    configuration = _write_configuration(tmp_path)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    started, finish = Event(), Event()
+
+    async def model(messages, info):
+        started.set()
+        await finish.wait()
+        yield {0: DeltaToolCall(name="finish_silently", json_args="{}", tool_call_id="quiet")}
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with open_harness_ui_app(settings, configuration_path=configuration) as app:
+        thread_id = (await app.create_thread()).thread_id
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Finish quietly")
+        with fail_after(10):
+            await started.wait()
+
+        async def settle_before_activity(ids):
+            # The read already captured the running SQLite row. Complete this
+            # execution before it samples in-memory activity.
+            finish.set()
+            operation = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+            assert operation.status is RootOperationStatus.completed
+            assert operation.outcome is not None and operation.outcome.execution.output is None
+            return await app._root_runs.activities(ids)
+
+        async def single_activity(thread_id):
+            return (await settle_before_activity((thread_id,)))[thread_id]
+
+        detail = None
+        if surface == "detail":
+            monkeypatch.setattr(app._projections, "_root_activity", single_activity)
+            detail = await app.get_thread(thread_id)
+            summary = detail.thread
+        else:
+            monkeypatch.setattr(app._projections, "_root_activities", settle_before_activity)
+            (row,) = await app.lookup_thread_activity(thread_ids=(thread_id,))
+            summary = row.thread
+
+        assert summary.root_activity.state == "inactive"
+        assert summary.last_execution is not None
+        assert summary.last_execution.execution_id == receipt.receipt_id
+        assert summary.last_execution.status == "completed"
+        assert summary.completion is None
+        if detail is not None:
+            assert detail.continuation_id is not None
+            assert detail.continuation_id == (await app.get_thread(thread_id)).continuation_id
 
 
 async def test_abandoned_attempt_is_unknown_and_late_terminal_cannot_replace_new_attempt(tmp_path):
