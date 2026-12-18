@@ -937,8 +937,15 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         return (
             isinstance(self.controller, ThreadToolController)
             and self.controller.bot is not None
-            and (self.composition is None or self.composition.root.source_kind not in {"live", "memory"})
+            and self.composition is not None
+            and self.composition.bot_notes_enabled
         )
+
+    def _tool_allowed(self, name: str) -> bool:
+        if self.composition is None or not isinstance(self.composition.root, ResolvedAgentNode):
+            return True
+        selected = self.composition.root.tools
+        return selected is None or name in selected
 
     @property
     def _inbox_available(self) -> bool:
@@ -951,6 +958,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             and self.composition.coordinator_thread_id is None
             and self.composition.root.source_kind not in {"live", "memory"}
             and self.composition.inbox_enabled
+            and self._tool_allowed("post_to_inbox")
         )
 
     @property
@@ -1071,7 +1079,11 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
     ) -> ModelContextProjection:
         projection = await handler(request)
         owned = list(self._inbox_reminders(ctx, request))
-        if self._notes_available and self.source_thread_id != BOT_THREAD_ID:
+        if (
+            isinstance(self.controller, ThreadToolController)
+            and self.controller.bot is not None
+            and self.source_thread_id != BOT_THREAD_ID
+        ):
             owned.extend(await self._bot_note_blocks(ctx, request))
         if not owned:
             return projection
@@ -1114,52 +1126,57 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
     ) -> tuple[ModelContextBlock, ...]:
         self._require_context(ctx)
         assert self.controller.bot is not None
-        status = await self.controller.bot.collaboration_status()
+        collaboration_source = "a13n-harness-ui.bot-collaboration"
+        active = self._notes_available and self._tool_allowed("write_bot_note")
+        status = await self.controller.bot.collaboration_status() if active else None
+        if not active or status is None or not status["enabled"]:
+            if not request.history.has_identity(collaboration_source, None):
+                return ()
+            revocation = ModelContextBlock(
+                source_id=collaboration_source,
+                context_group="runtime_state",
+                placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                content='<bot-collaboration enabled="false" />\nBot collaboration is disabled.',
+            )
+            return () if request.history.matches_latest(revocation) else (revocation,)
         try:
             note = await self.controller.bot.notes.read(caller=self.source_thread_id, thread_id=self.source_thread_id)
         except ThreadError as exc:
             if exc.code == "bot_note_target_invalid":
                 return ()
             raise
-        enabled = status["enabled"]
-        collaboration_source = "a13n-harness-ui.bot-collaboration"
-        note_source = "a13n-harness-ui.bot-note"
-        owned: list[ModelContextBlock] = []
-        if enabled or note.content or request.history.has_identity(collaboration_source, None):
-            content = f'<bot-collaboration enabled="{str(enabled).lower()}" paused="{str(status["paused"]).lower()}" />'
-            if enabled:
-                content += (
-                    "\nUse write_bot_note early for unfinished work that needs sustained follow-up. Record the objective, "
-                    "references, verified progress, blockers, and next actions. Update it at significant changes and "
-                    "before handoff; clear it when nothing needs follow-up. Read the latest note before replacing it. "
-                    "The note itself registers work; writing it does not wake Bot or grant authority."
-                )
-                if self.composition is None or self.composition.coordinator_thread_id is None:
-                    content += (
-                        " To get Bot's attention, update the note first, then send one substantive report with "
-                        "send_thread_message(thread_id='thread_bot', kind='report', message=...)."
-                    )
-                if status["paused"]:
-                    content += " Paused automation retains messages for later delivery."
-            elif note.content:
-                content += "\nBot Notes remain editable offline with write_bot_note and clear_bot_note."
-            owned.append(
-                ModelContextBlock(
-                    source_id=collaboration_source,
-                    context_group="runtime_state",
-                    placement=ModelContextPlacement.REQUEST_EPILOGUE,
-                    content=content,
-                )
+        content = (
+            f'<bot-collaboration enabled="true" paused="{str(status["paused"]).lower()}" />'
+            "\nUse write_bot_note early for unfinished work that needs sustained follow-up. Record the objective, "
+            "references, verified progress, blockers, and next actions. Update it at significant changes and "
+            "before handoff; clear it when nothing needs follow-up. Read the latest note before replacing it. "
+            "The note itself registers work; writing it does not wake Bot or grant authority."
+        )
+        if (
+            self.composition is not None
+            and self.composition.coordinator_thread_id is None
+            and self._tool_allowed("send_thread_message")
+        ):
+            content += (
+                " To get Bot's attention, update the note first, then send one substantive report with "
+                "send_thread_message(thread_id='thread_bot', kind='report', message=...)."
             )
-        if enabled or note.content or request.history.has_identity(note_source, None):
-            owned.append(
-                ModelContextBlock(
-                    source_id=note_source,
-                    context_group="runtime_state",
-                    placement=ModelContextPlacement.REQUEST_EPILOGUE,
-                    content=f'<bot-note thread_id="{escape(self.source_thread_id, quote=True)}">\n{escape(note.content, quote=False) if note.content else "No Bot Note."}\n</bot-note>',
-                )
-            )
+        if status["paused"]:
+            content += " Paused automation retains messages for later delivery."
+        owned = (
+            ModelContextBlock(
+                source_id=collaboration_source,
+                context_group="runtime_state",
+                placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                content=content,
+            ),
+            ModelContextBlock(
+                source_id="a13n-harness-ui.bot-note",
+                context_group="runtime_state",
+                placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                content=f'<bot-note thread_id="{escape(self.source_thread_id, quote=True)}">\n{escape(note.content, quote=False) if note.content else "No Bot Note."}\n</bot-note>',
+            ),
+        )
         return tuple(block for block in owned if not request.history.matches_latest(block))
 
     def get_toolset(self) -> FunctionToolset[AgentContext]:
@@ -1204,7 +1221,11 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         if self.source_thread_id == BOT_THREAD_ID:
             if self.controller.create_project is not None:
                 self._toolset.add_tool(_tool(self.create_project, name="create_project"))
-            if self.controller.read_project_memory is not None:
+            if (
+                self.controller.read_project_memory is not None
+                and self.composition is not None
+                and self.composition.memory_enabled
+            ):
                 self._toolset.add_tool(_tool(self.read_project_memory, name="read_project_memory"))
         if self._inbox_available:
             self._toolset.add_tool(
@@ -1264,11 +1285,11 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
     async def read_bot_note(self, ctx: RunContext[AgentContext]) -> dict[str, Any]:
         """Read this root Thread's Bot Note. A missing slot is empty."""
         self._require_context(ctx)
-        assert self.controller.bot is not None
         try:
-            return (
-                await self.controller.bot.notes.read(caller=self.source_thread_id, thread_id=self.source_thread_id)
-            ).model_dump(mode="json")
+            bot = await self._require_note_access()
+            return (await bot.notes.read(caller=self.source_thread_id, thread_id=self.source_thread_id)).model_dump(
+                mode="json"
+            )
         except HarnessUiError as exc:
             return thread_tool_failure(exc, "bot_note_failed")
 
@@ -1278,12 +1299,10 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         Notes do not wake Bot. Last committed write wins; read after an uncertain outcome.
         """
         self._require_context(ctx)
-        assert self.controller.bot is not None
         try:
+            bot = await self._require_note_access()
             return (
-                await self.controller.bot.notes.write(
-                    caller=self.source_thread_id, thread_id=self.source_thread_id, content=content
-                )
+                await bot.notes.write(caller=self.source_thread_id, thread_id=self.source_thread_id, content=content)
             ).model_dump(mode="json")
         except HarnessUiError as exc:
             return thread_tool_failure(exc, "bot_note_failed")
@@ -1295,11 +1314,9 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
     async def read_thread_bot_note(self, ctx: RunContext[AgentContext], thread_id: str) -> dict[str, Any]:
         """Read any ordinary root's Bot Note; this grants no Thread execution authority."""
         self._require_bot(ctx)
-        assert self.controller.bot is not None
         try:
-            return (await self.controller.bot.notes.read(caller=self.source_thread_id, thread_id=thread_id)).model_dump(
-                mode="json"
-            )
+            bot = await self._require_note_access()
+            return (await bot.notes.read(caller=self.source_thread_id, thread_id=thread_id)).model_dump(mode="json")
         except HarnessUiError as exc:
             return thread_tool_failure(exc, "bot_note_failed")
 
@@ -1311,12 +1328,10 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         Last committed mutation wins. Notes never wake Bot; read after an uncertain write.
         """
         self._require_bot(ctx)
-        assert self.controller.bot is not None
         try:
+            bot = await self._require_note_access()
             return (
-                await self.controller.bot.notes.write(
-                    caller=self.source_thread_id, thread_id=thread_id, content=content
-                )
+                await bot.notes.write(caller=self.source_thread_id, thread_id=thread_id, content=content)
             ).model_dump(mode="json")
         except HarnessUiError as exc:
             return thread_tool_failure(exc, "bot_note_failed")
@@ -1336,11 +1351,20 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         Read relevant full slots on demand; inspect saved Thread outcomes before claiming progress.
         """
         self._require_bot(ctx)
-        assert self.controller.bot is not None
         try:
-            return await self.controller.bot.notes.list(caller=self.source_thread_id, limit=limit, offset=offset)
+            bot = await self._require_note_access()
+            return await bot.notes.list(caller=self.source_thread_id, limit=limit, offset=offset)
         except HarnessUiError as exc:
             return thread_tool_failure(exc, "bot_note_failed")
+
+    async def _require_note_access(self) -> BotController:
+        bot = self.controller.bot
+        if bot is None:
+            raise ThreadError("Bot is unavailable.", code="bot_unavailable")
+        await bot.require_enabled()
+        if not self._notes_available:
+            raise ThreadError("Bot Notes are unavailable to this Run.", code="bot_note_access_denied")
+        return bot
 
     def _require_bot(self, ctx: RunContext[AgentContext]) -> None:
         self._require_context(ctx)
@@ -1735,7 +1759,7 @@ def _thread_input(source: ThreadSummary, text: str, *, context: str | None = Non
     """Keep model context separate from the attributed, surface-visible message."""
     if source.thread_id == BOT_THREAD_ID:
         context = (context or f"Message from Bot Thread {BOT_THREAD_ID}.") + (
-            " Work within the objective and authorization. Update your Bot Note before sending substantive findings, "
+            " Work within the objective and authorization. Report substantive findings, "
             "questions, blockers or results with send_thread_message(thread_id='thread_bot', kind='report', message=...). "
             "Also keep findings and validation in your saved final response for inspection. Sending does not wait "
             "for an answer; finish the turn if blocked. Do not send acknowledgement-only replies or redispatch this task."

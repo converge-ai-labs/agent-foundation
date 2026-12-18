@@ -1198,16 +1198,20 @@ class AcpSessions:
 
             async def refresh_tools(tool_names: frozenset[str]) -> _Resident:
                 nonlocal active
-                # Additions need a fresh setup catalog; the bound Run scope handles removals.
+                # Peers may cache both setup and active discovery. Keep history when the
+                # peer cannot recover it; the bound scope still fences removed tools.
                 # Before the first prompt, keep explicit choices confirmed on this peer.
                 if (
                     channel is None
                     and active.advertised_tools is not None
-                    and not tool_names.issubset(active.advertised_tools)
+                    and (
+                        tool_names != active.advertised_tools
+                        or not active.host_tools.advertised_tool_names.issubset(tool_names)
+                    )
                     and (active.recoverable if saved_prompted else not saved_explicit_options)
                 ):
                     bridge = active.host_tools  # The prepared scope is bound to this bridge.
-                    await entry.retire("host_tools_added", discovery)
+                    await entry.retire("host_tools_changed", discovery)
                     active = await open_resident(bridge)
                 return active
 

@@ -81,7 +81,7 @@ WORKSPACE_INTRODUCTION = BotSubmit(
 _HEARTBEAT = """Host heartbeat: read HEARTBEAT.md in your working directory if it exists and follow its current checklist.
 Create or update HEARTBEAT.md as useful to manage future checks.
 List Bot Notes and read relevant slots on demand. Inspect ongoing objectives and saved Thread outcomes.
-Maintain your Bot memory workspace map in bounded passes: check relevant, changed or unknown Projects,
+When memory is enabled, maintain your Bot memory workspace map in bounded passes: check relevant, changed or unknown Projects,
 consult source memory indexes before selected files, and correct stale understanding with source references.
 Do not reread every Project in full or invent work because a Project exists.
 Check known working Threads before creating anything. Follow up through existing collaboration tools only when useful and authorized.
@@ -515,9 +515,12 @@ class BotController:
     def signal_inputs(self) -> None:
         self._inbox_changed.set()
 
-    async def _require_enabled(self) -> None:
+    async def require_enabled(self) -> None:
         if not (await self._policy()).enabled:
             raise ThreadError("Bot is off. Enable it in Bot settings first.", code="bot_disabled")
+
+    async def _require_enabled(self) -> None:
+        await self.require_enabled()
         if not self._owned:
             raise ThreadError("Bot processing is unavailable in this App.", code="bot_unavailable")
 

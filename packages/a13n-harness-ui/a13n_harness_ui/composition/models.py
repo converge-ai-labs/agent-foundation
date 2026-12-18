@@ -358,6 +358,8 @@ class ResolvedRunComposition(CompositionModel):
     )
     # Missing in old captures means memory was not attached to that Run.
     memory_enabled: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Older captures do not grant Bot Note authority without an explicit policy capture.
+    bot_notes_enabled: bool = Field(default=False, exclude_if=lambda value: not value)
     # Missing in old captures keeps the Inbox tool those Runs already had.
     inbox_enabled: bool = Field(default=True, exclude_if=lambda value: value)
     # Missing in old captures keeps root creation tools when an Agent or creation Model exists.

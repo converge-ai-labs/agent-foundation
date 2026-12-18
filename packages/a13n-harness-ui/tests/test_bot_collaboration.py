@@ -89,11 +89,13 @@ async def test_bot_return_address_is_hidden_and_shared_by_all_thread_input_paths
             assert "thread_bot" in hidden.content
             assert "kind='report'" in hidden.content
             assert "saved final response" in hidden.content
+            assert "Bot Note" not in hidden.content
+            assert "write_bot_note" not in hidden.content
             assert visible.content == "Do the bounded task"
             assert visible.metadata["harness_ui"]["thread_message"]["source_thread_id"] == BOT_THREAD_ID
 
 
-async def test_own_note_context_is_changed_only_including_empty_and_disabled(tmp_path: Path, monkeypatch):
+async def test_native_note_tools_and_context_follow_bot_policy(tmp_path: Path, monkeypatch):
     import json
 
     from a13n_harness.content import request_input_content
@@ -102,7 +104,8 @@ async def test_own_note_context_is_changed_only_including_empty_and_disabled(tmp
 
     root = _write_configuration(tmp_path)
     seen = []
-    instructions = []
+    disabled_requests = []
+    note_tools = {"read_bot_note", "write_bot_note", "clear_bot_note"}
     plan = [
         ("write_bot_note", {"content": "A"}),
         ("read_bot_note", {}),
@@ -114,10 +117,16 @@ async def test_own_note_context_is_changed_only_including_empty_and_disabled(tmp
     async def resolve(self, model_id, *, thread_id):
         async def model(messages, info):
             blocks = {item.metadata.source_id: item.value for item in request_input_content(messages[-1])}
+            names = {tool.name for tool in info.function_tools}
+            if not note_tools & names:
+                disabled_requests.append(blocks)
+                assert "write_bot_note" not in (info.instructions or "")
+                yield "Notes unavailable"
+                return
+            assert note_tools <= names
             seen.append(blocks)
-            instructions.append(info.instructions or "")
             step = len(seen) - 1
-            if step == len(plan):
+            if step >= len(plan):
                 yield "Saved handoff"
             else:
                 name, args = plan[step]
@@ -129,18 +138,36 @@ async def test_own_note_context_is_changed_only_including_empty_and_disabled(tmp
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
         bot = await ready(app)
         thread = await app.create_thread()
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Maintain handoff")
-        assert (await app.wait_root_operation(receipt.receipt_id)).status.value == "completed"
+
+        async def prompt(text: str) -> None:
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=text)
+            assert (await app.wait_root_operation(receipt.receipt_id)).status.value == "completed"
+
+        await prompt("Bot starts off")
+        await policy(app, root, enabled=True)
+        await prompt("Maintain handoff")
         status_id, note_id = "a13n-harness-ui.bot-collaboration", "a13n-harness-ui.bot-note"
-        assert status_id not in seen[0] and note_id not in seen[0]
-        assert "Bot Notes are Agent-managed" not in instructions[0]
-        assert 'enabled="false"' in seen[1][status_id]
-        assert "editable offline" in seen[1][status_id]
+        assert 'enabled="true"' in seen[0][status_id] and "No Bot Note." in seen[0][note_id]
+        assert status_id not in seen[1]
         assert ">\nA\n<" in seen[1][note_id]
         assert note_id not in seen[2] and status_id not in seen[2]
         assert ">\nB\n<" in seen[3][note_id]
         assert ">\nA\n<" in seen[4][note_id]
         assert "No Bot Note." in seen[5][note_id]
+        await policy(app, root, enabled=False)
+        await prompt("Bot is off again")
+        await prompt("Bot stays off")
+        assert len(disabled_requests) == 3
+        assert status_id not in disabled_requests[0] and note_id not in disabled_requests[0]
+        assert '<bot-collaboration enabled="false"' in disabled_requests[1][status_id]
+        assert "write_bot_note" not in disabled_requests[1][status_id]
+        assert "offline" not in disabled_requests[1][status_id]
+        assert note_id not in disabled_requests[1]
+        assert status_id not in disabled_requests[2] and note_id not in disabled_requests[2]
+        await policy(app, root, enabled=True)
+        await prompt("Bot is back on")
+        assert 'enabled="true"' in seen[-1][status_id]
+        assert "Use write_bot_note early" in seen[-1][status_id]
         assert not (await bot.snapshot()).thread  # Context and note writes never wake Bot.
 
 
@@ -154,7 +181,9 @@ async def test_note_http_views_are_read_only_and_observational(tmp_path: Path):
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
         bot = await ready(app)
         thread = await app.create_thread(title="Ongoing work")
-        await app._store.bot_notes.write(caller=thread.thread_id, thread_id=thread.thread_id, content="Current handoff")
+        await policy(app, root, enabled=True)
+        await bot.notes.write(caller=thread.thread_id, thread_id=thread.thread_id, content="Current handoff")
+        await policy(app, root, enabled=False)
 
         @asynccontextmanager
         async def factory():

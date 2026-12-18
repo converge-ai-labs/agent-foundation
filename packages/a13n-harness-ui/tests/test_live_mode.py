@@ -436,3 +436,31 @@ async def test_stop_during_capture_rejects_new_task_before_registration(tmp_path
                 await voice.stop()
                 release.set()
             assert results == [{"ok": False, "mode": "skipped", "reason": "live_offline"}]
+
+
+@pytest.mark.anyio
+async def test_live_respects_disabled_ask_user_question(tmp_path, monkeypatch):
+    root = live_configuration(tmp_path)
+    value = yaml.safe_load(root.read_text())
+    value["tools"] = {"enable_ask_user_question": False}
+    root.write_text(yaml.safe_dump(value, sort_keys=False))
+    seen_tools: list[set[str]] = []
+
+    async def model(messages, info):
+        seen_tools.append({tool.name for tool in info.function_tools})
+        yield "Done without question tools."
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        thread = await app._threads.live_thread(configuration_root=tmp_path)
+        capture = await app._root_runs._executor.capture(thread_id=thread.thread_id, prompt="Check live tools")
+        assert capture.published.value.ask_user_question_mode is None
+        assert all(item.capability != "user_interaction" for item in capture.published.value.root.capabilities)
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Check live tools")
+        operation = await app.wait_root_operation(receipt.receipt_id)
+        assert operation.status is RootOperationStatus.completed, operation
+        assert seen_tools
+        assert not (seen_tools[-1] & {"ask_user_question", "ask_user_question_async"})

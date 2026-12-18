@@ -58,7 +58,7 @@ Bot 可调用 `create_project` 创建标准 Project 配置，并通过 `create_t
 
 启用 memory 时，Bot 通过现有 memory tools 使用全局记忆，以及根 YAML 同级 `memory/bot/` 下专属的 `bot` scope。`MEMORY.md` 保持为简洁的工作区地图，主题文件保存持久的 Project 理解、来源引用和不确定之处。Heartbeat 分批检查相关、有变化或尚不了解的 Project，不另建项目档案数据库或记忆提取链路。
 
-Bot 先发现当前 Project ID，再按需调用 `read_project_memory` 从索引开始读取有界只读的项目记忆文件。创建项目工作前，Bot 会核实 Project，并向 `create_thread` 传入明确的 Project ID。当前工作交接保存在 Bot Notes，全局记忆保留跨项目偏好。首次引导仅用于熟悉工作区与维护记忆。
+启用记忆时，Bot 先发现当前 Project ID，再按需调用 `read_project_memory` 从索引开始读取有界只读的项目记忆文件。创建项目工作前，Bot 会核实 Project，并向 `create_thread` 传入明确的 Project ID。当前工作交接保存在 Bot Notes，全局记忆保留跨项目偏好。首次引导仅用于熟悉工作区与维护记忆。
 
 ## Bot Notes
 
@@ -66,7 +66,7 @@ Agent 为每个普通根 Thread 管理一份简短的 Markdown 交接笔记。Bo
 
 在 Bot 的辅助面板打开 **工作笔记**，可浏览 Thread 链接、Project、更新时间和 Markdown 预览，也可展开全文。普通 Thread 的 Notes 检查面板单独显示自己的 Bot Note，与私有工作笔记区分。两个视图均为只读。
 
-笔记用于保存目标、引用、已确认的发现和下一步，最多 16 KiB UTF-8。空白内容会清除，内容相同则不修改，最后提交的操作生效。Bot 关闭时仍可使用笔记。归档保留笔记，fork 不复制，删除 Thread 会移除其 slot。写笔记不会唤醒 Bot。交接、结果、阻塞或问题需要关注时，工作 Thread 先更新笔记，再发送一条实质性 `send_thread_message(thread_id='thread_bot', kind='report', message=...)`。Host 保留来源 Thread 身份，并通知 Bot 现有的投递循环。Bot 关闭、暂停、不可用或等待人类决策时，报告保留待处理。受管 worker 通过 Coordinator 汇报。Bot 发出的 Thread 输入包含隐藏的回报地址指引；接收方除了回报，也保留已保存的最终结果。
+笔记用于保存目标、引用、已确认的发现和下一步，最多 16 KiB UTF-8。空白内容会清除，内容相同则不修改，最后提交的操作生效。关闭 Bot 后，Agent 不再收到笔记工具和交接上下文。已保存的笔记仍可在只读视图中查看。归档保留笔记，fork 不复制，删除 Thread 会移除其 slot。写笔记不会唤醒 Bot。启用 Bot 且可用笔记工具时，若交接、结果、阻塞或问题需要关注，工作 Thread 先更新笔记，再发送一条实质性 `send_thread_message(thread_id='thread_bot', kind='report', message=...)`。Host 保留来源 Thread 身份，并通知 Bot 现有的投递循环。Bot 关闭、暂停、不可用或等待人类决策时，报告保留待处理。受管 worker 通过 Coordinator 汇报。Bot 发出的 Thread 输入包含隐藏的回报地址指引；接收方除了回报，也保留已保存的最终结果。
 
 ## 消息与决策
 

@@ -3404,6 +3404,64 @@ async def test_resident_acp_notices_withheld_tools_and_restores_them_only_on_cha
     assert len(restored) == 1 and "available again" in restored[0]
 
 
+@pytest.mark.parametrize("recoverable", [True, False], ids=["recoverable", "resident-only"])
+async def test_acp_bot_policy_changes_refresh_or_fence_resident_tools(tmp_path: Path, recoverable: bool) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+
+    from .test_app import _settings
+    from .test_bot import ready
+    from .test_bot_inbox import policy
+
+    journal = tmp_path / "wire.jsonl"
+    config = _ui_peer_config(
+        tmp_path, "null-model", f"steer-journal={journal}", *(("resident",) if not recoverable else ())
+    )
+    note_tools = {"read_bot_note", "write_bot_note", "clear_bot_note"}
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config, host_mode="webui") as app:
+        bot = await ready(app)
+        thread = await app.create_thread()
+
+        async def reply(prompt: str):
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt, input_surface="webui")
+            outcome = await app.wait_root_operation(receipt.receipt_id)
+            assert outcome.status == "completed", outcome.failure
+            return json.loads(await _latest_reply_text(app, thread.thread_id))
+
+        await app.acp_options(thread.thread_id, AcpOptionChange(id="model", value="a"))
+        off = await reply("echo-tools")
+        assert note_tools.isdisjoint(off["tools"])
+        await policy(app, config, enabled=True)
+        on = await reply("echo-tools")
+        assert note_tools <= set(on["tools"]) and on["session"] == off["session"]
+        note = await bot.notes.write(caller=thread.thread_id, thread_id=thread.thread_id, content="ACP handoff")
+        enabled_prompt = await reply("echo-prompt")
+        assert any("ACP handoff" in block["text"] for block in enabled_prompt if block["type"] == "text")
+
+        await policy(app, config, enabled=False)
+        disabled_prompt = await reply("echo-prompt")
+        texts = "\n".join(block["text"] for block in disabled_prompt if block["type"] == "text")
+        assert '<bot-collaboration enabled="false"' in texts
+        assert "Use write_bot_note" not in texts and "offline" not in texts
+        assert "<bot-note" not in texts and "ACP handoff" not in texts
+        assert ("Host tools unavailable" in texts) is not recoverable
+        still_off_prompt = await reply("echo-prompt")
+        still_off_texts = "\n".join(block["text"] for block in still_off_prompt if block["type"] == "text")
+        assert "<bot-collaboration" not in still_off_texts and "<bot-note" not in still_off_texts
+        off_again = await reply("echo-tools")
+        assert note_tools.isdisjoint(off_again["tools"]) and off_again["session"] == off["session"]
+        assert await bot.notes.read(caller=thread.thread_id, thread_id=thread.thread_id) == note
+        await policy(app, config, enabled=True)
+        reenabled_prompt = await reply("echo-prompt")
+        reenabled_texts = "\n".join(block["text"] for block in reenabled_prompt if block["type"] == "text")
+        assert '<bot-collaboration enabled="true"' in reenabled_texts and "Use write_bot_note early" in reenabled_texts
+        back_on = await reply("echo-tools")
+        assert note_tools <= set(back_on["tools"]) and back_on["session"] == off["session"]
+
+    frames = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert sum(frame["kind"] == "initialize" for frame in frames) == (4 if recoverable else 1)
+    assert sum(frame["kind"] == "session/resume" for frame in frames) == (3 if recoverable else 0)
+
+
 async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp_path: Path) -> None:
     from a13n_harness_ui.acp_sessions import AcpSessionState
     from a13n_harness_ui.app import open_harness_ui_app
@@ -3469,7 +3527,12 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
         assert "No Bot Note." in enabled_text
         assert "<bot-collaboration" not in await echoed_prompt()
         await policy(app, config, enabled=False)
-        assert '<bot-collaboration enabled="false"' in await echoed_prompt()
+        disabled_text = await echoed_prompt()
+        assert '<bot-collaboration enabled="false"' in disabled_text
+        assert "write_bot_note" not in disabled_text and "offline" not in disabled_text
+        assert "<bot-note" not in disabled_text
+        still_disabled = await echoed_prompt()
+        assert "<bot-collaboration" not in still_disabled and "<bot-note" not in still_disabled
 
         assert await reply("register thread link") == "Registered ACP link"
         await app.acp_options(thread.thread_id, AcpOptionChange(id="model", value="b"))

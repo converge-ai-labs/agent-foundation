@@ -24,6 +24,7 @@ from a13n_harness.tools.permissions import match_selector
 from a13n_logging import get_logger
 from pydantic import JsonValue
 
+from a13n_harness_ui.bot_models import BOT_THREAD_ID, is_bot_note_target
 from a13n_harness_ui.configuration import (
     AgentResource,
     AgentSubagentSelection,
@@ -125,6 +126,7 @@ class ThreadCompositionSelection:
     role: Literal["ordinary", "coordinator", "worker"] = "ordinary"
     coordinator_thread_id: str | None = None
     app_key: str | None = None
+    scheduled: bool = False
 
     coordinator_configuration_version: int | None = None
 
@@ -134,7 +136,11 @@ class ThreadCompositionSelection:
     ) -> ThreadCompositionSelection:
         """Use an effective configuration for followers unless the Run will restore captured directories."""
         selected = thread.configuration if configuration is None else configuration
-        return replace(cls.from_configuration(thread.thread_id, selected), app_key=thread.app_key)
+        return replace(
+            cls.from_configuration(thread.thread_id, selected),
+            app_key=thread.app_key,
+            scheduled=thread.schedule_id is not None,
+        )
 
     @classmethod
     def from_configuration(
@@ -456,6 +462,7 @@ class AgentCompositionResolver:
                 can_create_threads=can_create_threads,
                 run_configuration=source.document.run_configuration,
                 tool_execution=ToolExecutionConfig.model_validate(source.document.tools.execution.model_dump()),
+                ask_user_question_mode=source.document.tools.question_mode,
                 agent_creation=creation,
                 creation_agents=creation_agents,
                 creation_models=creation_models(),
@@ -537,6 +544,12 @@ class AgentCompositionResolver:
             owner_app_id=app_root.source_id if app_root is not None else None,
             app_key=selection.app_key,
             memory_enabled=source.document.memory.enabled and not bare_app,
+            bot_notes_enabled=source.document.webui.bot.enabled
+            and not bare_app
+            and (
+                selection.thread_id == BOT_THREAD_ID
+                or is_bot_note_target(selection.thread_id, root.source_kind, scheduled=selection.scheduled)
+            ),
             inbox_enabled=source.document.inbox.enabled and not bare_app,
             can_create_threads=can_create_threads and not bare_app,
             new_run_summary_reminder=source.document.webui.new_run_summary_reminder.model_copy(
@@ -971,7 +984,11 @@ class AgentCompositionResolver:
             capabilities=(
                 ResolvedCapabilityRecipe(capability="working_state"),
                 ResolvedCapabilityRecipe(capability="runtime_context"),
-                ResolvedCapabilityRecipe(capability="user_interaction"),
+                *(
+                    (ResolvedCapabilityRecipe(capability="user_interaction"),)
+                    if source.document.tools.question_mode is not None
+                    else ()
+                ),
                 ResolvedCapabilityRecipe(
                     capability="dynamic_environment",
                     configuration={
