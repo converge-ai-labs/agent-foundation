@@ -61,6 +61,9 @@ it("shares preferences between controls, persists them and follows the browser o
   );
   expect(screen.getByRole("combobox").textContent).toBe("English");
   await selectLanguage("System");
+  expect(
+    await screen.findByRole("combobox", { name: "显示语言" }),
+  ).toBeTruthy();
   expect(document.documentElement.lang).toBe("zh-CN");
   expect(localStorage.getItem("a13n-harness-ui.language")).toBe("system");
   languages.mockReturnValue(["en-GB"]);
@@ -89,7 +92,9 @@ it("switches a rejected login and its error without losing the key or replaying 
   );
   const requests = fetcher.mock.calls.length;
   await selectLanguage("简体中文");
-  expect(screen.getByRole("heading", { name: "登录 Harness UI" })).toBeTruthy();
+  expect(
+    await screen.findByRole("heading", { name: "登录 Harness UI" }),
+  ).toBeTruthy();
   expect(screen.getByLabelText("实例 API 密钥")).toBe(field);
   expect(field).toHaveProperty("value", "test-only-key");
   expect(screen.getByRole("alert").textContent).toContain("实例密钥未通过验证");

@@ -81,7 +81,7 @@ it("translates usage details while keeping model names, unknown sources and obse
   expect(screen.getByText("Non-model providers - 1 receipt")).toBeTruthy();
   await language("简体中文");
   expect(breakdown.open).toBe(true);
-  expect(screen.getByText("token 明细")).toBeTruthy();
+  expect(await screen.findByText("token 明细")).toBeTruthy();
   expect(screen.getByText("3 次请求")).toBeTruthy();
   expect(screen.getByText("主智能体 - workflows.custom_source")).toBeTruthy();
   expect(screen.getByText("provider/root-model")).toBeTruthy();
@@ -94,9 +94,9 @@ it("translates usage details while keeping model names, unknown sources and obse
   fireEvent.click(screen.getByRole("button", { name: "子智能体" }));
   await language("English");
   expect(
-    screen
-      .getByRole("button", { name: "Subagents" })
-      .getAttribute("aria-pressed"),
+    (await screen.findByRole("button", { name: "Subagents" })).getAttribute(
+      "aria-pressed",
+    ),
   ).toBe("true");
   expect(screen.getByText("Token breakdown")).toBeTruthy();
 });
