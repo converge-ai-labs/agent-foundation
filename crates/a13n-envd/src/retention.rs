@@ -610,7 +610,7 @@ impl RetentionStore {
         let _ = self.release_reference(output.reference()).await;
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) async fn hold_io_for_test(
         &self,
         reference: &OutputReference,
