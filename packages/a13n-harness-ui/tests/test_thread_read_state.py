@@ -1,7 +1,5 @@
 """Fixed-size shared read state, fenced against newer results and manual marks."""
 
-from contextlib import asynccontextmanager
-
 import httpx
 import pytest
 from a13n_harness_ui.settings import StorageSettings
@@ -99,7 +97,9 @@ async def test_duplicate_reads_never_enter_writer_and_batches_use_one_update(tmp
         def executed(connection, cursor, statement, parameters, context, many):
             statements.append(statement)
 
-        event.listen(store.database.engine.sync_engine, "before_cursor_execute", executed)
+        engines = (store.database.engine.sync_engine, store.database.writer_engine)
+        for engine in engines:
+            event.listen(engine, "before_cursor_execute", executed)
         try:
             assert len(await store.threads.acknowledge_read(receipts)) == 100
             assert sum(statement.startswith("UPDATE thread ") for statement in statements) == 1
@@ -109,7 +109,8 @@ async def test_duplicate_reads_never_enter_writer_and_batches_use_one_update(tmp
             assert not any(statement.startswith(("UPDATE", "INSERT", "BEGIN IMMEDIATE")) for statement in statements)
             assert len(statements) == 30
         finally:
-            event.remove(store.database.engine.sync_engine, "before_cursor_execute", executed)
+            for engine in engines:
+                event.remove(engine, "before_cursor_execute", executed)
         async with store.database.engine.connect() as connection:
             assert await connection.scalar(text("SELECT count(*) FROM thread")) == 100
             plan = (
@@ -131,16 +132,14 @@ async def test_read_preflight_race_is_fenced_inside_update(tmp_path, monkeypatch
         )
         await store.threads.mark_unread(initial.thread_id)
         observed = await store.threads.get(initial.thread_id)
-        original = repositories.transaction
+        original = repositories.write_transaction
 
-        @asynccontextmanager
-        async def racing_transaction(sessions):
-            monkeypatch.setattr(repositories, "transaction", original)
+        async def racing_transaction(sessions, apply):
+            monkeypatch.setattr(repositories, "write_transaction", original)
             await store.threads.mark_unread(initial.thread_id)
-            async with original(sessions) as session:
-                yield session
+            return await original(sessions, apply)
 
-        monkeypatch.setattr(repositories, "transaction", racing_transaction)
+        monkeypatch.setattr(repositories, "write_transaction", racing_transaction)
         assert await store.threads.acknowledge_read((receipt(observed),)) == ()
         current = await store.threads.get(initial.thread_id)
         assert current.unread and current.read_state_version == observed.read_state_version + 1

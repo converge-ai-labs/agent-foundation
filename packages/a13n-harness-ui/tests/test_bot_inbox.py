@@ -243,8 +243,8 @@ async def test_oversized_serialized_envelope_rolls_back_source_and_cannot_block_
             async with transaction(app._store.database.sessions) as session:
                 row = await session.get(ConnectorConfigurationRecord, configuration.connector_id)
                 row.settings = '{"cursor":"advanced"}'
-                await enqueue_inputs(
-                    session,
+                await session.run_sync(
+                    enqueue_inputs,
                     configuration.connector_id,
                     (
                         ConnectorInput(

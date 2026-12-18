@@ -4,11 +4,12 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import Field
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError
 
 from .contracts import StoredContract
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import LiveTranscriptHeadRecord
 from .objects import ImmutableObjectStore, ObjectKind, ObjectRef
 
@@ -39,8 +40,9 @@ class VoiceTranscriptRepository:
         previous = await self.head(thread_id)
         value = StoredVoiceTranscript(thread_id=thread_id, previous=previous, turn=turn)
         published = await self._objects.publish_model(object_kind=ObjectKind.live_transcript, value=value)
-        async with transaction(self._sessions) as session:
-            row = await session.get(LiveTranscriptHeadRecord, thread_id)
+
+        def persist(session: Session) -> None:
+            row = session.get(LiveTranscriptHeadRecord, thread_id)
             current = None if row is None else self._reference(row)
             if current != previous:
                 raise StoreConflictError(
@@ -51,6 +53,8 @@ class VoiceTranscriptRepository:
                 session.add(row)
             row.object_schema_version = published.ref.object_schema_version
             row.logical_digest = published.ref.logical_digest
+
+        await write_transaction(self._sessions, persist)
 
     async def recent(self, thread_id: str, *, limit: int = 64) -> tuple[VoiceTurn, ...]:
         reference = await self.head(thread_id)

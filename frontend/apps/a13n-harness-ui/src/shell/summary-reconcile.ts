@@ -40,7 +40,7 @@ export class SummaryReconcile {
         event.kind === "tool_execution"
           ? event.thread_id
           : (event.root_thread_id ?? event.thread_id),
-        event.kind === "child_execution" ? event.execution_id : undefined,
+        event.kind === "child_execution" ? event.execution_id : event.draft_id,
       ]);
       this.scopes.set(key, event);
     }

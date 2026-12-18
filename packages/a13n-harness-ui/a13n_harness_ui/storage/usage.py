@@ -34,11 +34,12 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.errors import StoreIntegrityError
 from a13n_harness_ui.model_presets import configured_price_entry
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import ThreadRecord, ThreadUsageEntryRecord, ThreadUsageRecord, UsageModelRecord
 from .usage_index import StoredScopeHeader, fact, index_facts, usage_model
 
@@ -466,9 +467,7 @@ def _prepare_scope_write(
     )
 
 
-async def _write_entries(
-    session: AsyncSession, root_id: str, sequence: int, values: Sequence[dict[str, object]]
-) -> None:
+def _write_entries(session: Session, root_id: str, sequence: int, values: Sequence[dict[str, object]]) -> None:
     if not values:
         return
     table = Entry.metadata.tables[Entry.__tablename__]
@@ -477,7 +476,7 @@ async def _write_entries(
         index_elements=["usage_sequence", "record_id"],
         set_={column.name: statement.excluded[column.name] for column in table.c if not column.primary_key},
     )
-    await session.execute(statement, [dict(value, root_thread_id=root_id, usage_sequence=sequence) for value in values])
+    session.execute(statement, [dict(value, root_thread_id=root_id, usage_sequence=sequence) for value in values])
 
 
 def _winning_entry(*, root_only: bool = False):
@@ -612,6 +611,8 @@ class ThreadUsageReporter:
 class ThreadUsageRepository:
     def __init__(self, sessions: DatabaseSessions) -> None:
         self._sessions = sessions
+        self._indexed_recipes: dict[str, tuple[str, str]] = {}
+        self._recipe_writes: dict[str, object] = {}
 
     async def observe(self, *, thread_id: str, item: object) -> None:
         """Consume canonical events, not lossy UI summaries or inclusive RunUsage."""
@@ -662,14 +663,13 @@ class ThreadUsageRepository:
         *,
         after_sequence: int | None,
     ) -> None:
-        async with short_session(self._sessions) as session:
-            root_id = await self._root_id(session, thread_id)
-        query = select(Ledger).where(Ledger.root_thread_id == root_id, Ledger.record_id == scope.usage_id)
-        descendant = thread_id != root_id or scope.parent_agent_instance_id is not None
         ids = tuple(record.record_id for record in records)
         while True:
             async with short_session(self._sessions) as session:
                 await session.execute(text("BEGIN"))
+                root_id = await self._root_id(session, thread_id)
+                query = select(Ledger).where(Ledger.root_thread_id == root_id, Ledger.record_id == scope.usage_id)
+                descendant = thread_id != root_id or scope.parent_agent_instance_id is not None
                 row = await session.scalar(query)
                 previous_json = _scope_json(row, thread_id)
                 index_all = after_sequence is None and (row is None or row.indexed_through is None)
@@ -695,19 +695,33 @@ class ThreadUsageRepository:
                 after_sequence,
                 index_all,
             )
-            if prepared is None:
+            recipes = {
+                key: recipe
+                for key, recipe in (configured or {}).items()
+                if self._indexed_recipes.get(key) != (recipe.model_id, recipe.route)
+            }
+            if prepared is None and not recipes:
                 return
-            header, values, receipts, facts_to_publish = prepared
-            now = header.observed_through
-            async with transaction(self._sessions) as session:
-                row = await session.scalar(query)
+
+            def persist(
+                session: Session,
+                *,
+                attempt=(prepared, recipes, query, previous_json, index_all, root_id, descendant),
+            ) -> bool:
+                prepared, recipes, query, previous_json, index_all, root_id, descendant = attempt
+                if prepared is None:
+                    self.index_models(session, recipes, replace_existing=True)
+                    return True
+                header, values, receipts, facts_to_publish = prepared
+                now = header.observed_through
+                row = session.scalar(query)
                 if _scope_json(row, thread_id) != previous_json:
-                    continue
+                    return False
                 if after_sequence is None and row is not None and row.indexed_through is None and not index_all:
-                    continue
-                await self._check_receipts(session, root_id, receipts)
-                if configured:
-                    await self.index_models(session, configured)
+                    return False
+                self._check_receipts(session, root_id, receipts)
+                if recipes:
+                    self.index_models(session, recipes, replace_existing=True)
                 full_coverage = row is None or row.indexed_through is not None or index_all
                 if row is None:
                     row = Ledger(
@@ -722,16 +736,34 @@ class ThreadUsageRepository:
                 row.scope_json = header.model_dump_json()
                 if full_coverage:
                     row.indexed_through = now
-                await session.flush()
-                await _write_entries(session, root_id, row.sequence, values)
-                await index_facts(session, row.sequence, root_id, facts_to_publish)
-            return
+                session.flush()
+                _write_entries(session, root_id, row.sequence, values)
+                index_facts(session, row.sequence, root_id, facts_to_publish)
+                return True
+
+            write = object()
+            for key in recipes:
+                # Until the latest write is acknowledged, a concurrent save must
+                # not skip an upsert using the previous committed mapping.
+                self._indexed_recipes.pop(key, None)
+                self._recipe_writes[key] = write
+            committed = False
+            try:
+                committed = await write_transaction(self._sessions, persist, group=True)
+            finally:
+                for key, recipe in recipes.items():
+                    if self._recipe_writes.get(key) is write:
+                        del self._recipe_writes[key]
+                        if committed:
+                            self._indexed_recipes[key] = (recipe.model_id, recipe.route)
+            if committed:
+                return
 
     @staticmethod
-    async def _check_receipts(session: AsyncSession, root_id: str, receipts: Mapping[str, ProviderUsageRecord]) -> None:
+    def _check_receipts(session: Session, root_id: str, receipts: Mapping[str, ProviderUsageRecord]) -> None:
         ids = tuple(receipts)
         for start in range(0, len(ids), _BATCH):
-            values = await session.scalars(
+            values = session.scalars(
                 select(Entry.payload_zstd).where(
                     Entry.root_thread_id == root_id, Entry.record_id.in_(ids[start : start + _BATCH]), _winning_entry()
                 )
@@ -742,16 +774,22 @@ class ThreadUsageRepository:
                     raise StoreIntegrityError("A receipt changed its facts.", code="usage_record_conflict")
 
     @staticmethod
-    async def index_models(session: AsyncSession, models: Mapping[str, ResolvedModelRecipe]) -> None:
+    def index_models(
+        session: Session, models: Mapping[str, ResolvedModelRecipe], *, replace_existing: bool = False
+    ) -> None:
         values = [
             {"recipe_id": key, "model_id": recipe.model_id, "route": recipe.route} for key, recipe in models.items()
         ]
         stmt = insert(UsageModelRecord)
-        await session.execute(
+        # Historical recipe discovery only fills missing routes; live configuration can replace them.
+        differs = UsageModelRecord.model_id.is_distinct_from(stmt.excluded.model_id) | (
+            UsageModelRecord.route.is_distinct_from(stmt.excluded.route)
+        )
+        session.execute(
             stmt.on_conflict_do_update(
                 index_elements=["recipe_id"],
                 set_={"model_id": stmt.excluded.model_id, "route": stmt.excluded.route},
-                where=UsageModelRecord.route.is_(None),
+                where=differs if replace_existing else UsageModelRecord.route.is_(None),
             ),
             values,
         )
@@ -802,9 +840,10 @@ class ThreadUsageRepository:
                 for record in records
             ]
         )
-        async with transaction(self._sessions) as session:
+
+        def persist(session: Session) -> None:
             for record, value in zip(records, prepared, strict=True):
-                header = await session.scalar(
+                header = session.scalar(
                     select(Ledger).where(Ledger.root_thread_id == root_id, Ledger.record_id == record.record_id)
                 )
                 if header is not None and header.scope_json is not None:
@@ -816,7 +855,7 @@ class ThreadUsageRepository:
                     query = query.where(Entry.usage_sequence == header.sequence)
                 else:
                     query = query.order_by(Entry.usage_sequence).limit(1)
-                existing = await session.scalar(query)
+                existing = session.scalar(query)
                 if existing is not None:
                     prior = _decode_record(existing)
                     same = prior == record
@@ -838,9 +877,11 @@ class ThreadUsageRepository:
                     indexed_through=now,
                 )
                 session.add(row)
-                await session.flush()
-                await _write_entries(session, root_id, row.sequence, [value])
-                await index_facts(session, row.sequence, root_id, [fact(record)])
+                session.flush()
+                _write_entries(session, root_id, row.sequence, [value])
+                index_facts(session, row.sequence, root_id, [fact(record)])
+
+        await write_transaction(self._sessions, persist, group=True)
 
     async def model_records(
         self, *, thread_id: str, run_id: str, agent_instance_id: str

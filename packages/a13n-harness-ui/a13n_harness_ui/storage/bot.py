@@ -1,11 +1,12 @@
 """Narrow retained Bot ingress and separately published user communication."""
 
 from sqlalchemy import func, select, tuple_, update
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.bot_models import BOT_THREAD_ID, BotInput, BotMessage, BotState
 from a13n_harness_ui.errors import ThreadError
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import BotInputRecord, BotMessageRecord, BotStateRecord, ThreadRecord
 
 
@@ -19,12 +20,14 @@ class BotRepository:
             return BotState() if row is None else BotState.model_validate_json(row.payload)
 
     async def save_state(self, state: BotState) -> None:
-        async with transaction(self._sessions) as session:
-            row = await session.get(BotStateRecord, 1)
+        def persist(session: Session) -> None:
+            row = session.get(BotStateRecord, 1)
             if row is None:
                 session.add(BotStateRecord(singleton_id=1, payload=state.model_dump_json()))
             else:
                 row.payload = state.model_dump_json()
+
+        await write_transaction(self._sessions, persist)
 
     async def get_input(self, input_id: str) -> BotInput | None:
         async with short_session(self._sessions) as session:
@@ -32,8 +35,8 @@ class BotRepository:
             return BotInput.model_validate_json(row.payload) if row is not None else None
 
     async def retain(self, item: BotInput) -> BotInput:
-        async with transaction(self._sessions) as session:
-            row = await session.get(BotInputRecord, item.input_id)
+        def persist(session: Session) -> BotInput:
+            row = session.get(BotInputRecord, item.input_id)
             if row is not None:
                 previous = BotInput.model_validate_json(row.payload)
                 if (previous.source, previous.text, previous.parts, previous.source_id, previous.causation_id) != (
@@ -45,7 +48,7 @@ class BotRepository:
                 ):
                     raise ThreadError("This Bot input ID already has different content.", code="bot_input_conflict")
                 return previous
-            pending = await session.scalar(
+            pending = session.scalar(
                 select(func.count())
                 .select_from(BotInputRecord)
                 .where(BotInputRecord.state.in_(("queued", "dispatching", "admitted")))
@@ -59,12 +62,16 @@ class BotRepository:
             )
             return item
 
+        return await write_transaction(self._sessions, persist)
+
     async def save_input(self, item: BotInput) -> None:
-        async with transaction(self._sessions) as session:
-            row = await session.get(BotInputRecord, item.input_id)
+        def persist(session: Session) -> None:
+            row = session.get(BotInputRecord, item.input_id)
             if row is None:
                 raise ThreadError("Bot input is unavailable.", code="bot_input_missing")
             row.state, row.payload = item.state, item.model_dump_json()
+
+        await write_transaction(self._sessions, persist)
 
     async def inputs(self, *, pending_only: bool = False) -> tuple[BotInput, ...]:
         statement = select(BotInputRecord)
@@ -76,8 +83,8 @@ class BotRepository:
             return tuple(reversed([BotInput.model_validate_json(row.payload) for row in rows]))
 
     async def publish(self, message: BotMessage) -> bool:
-        async with transaction(self._sessions) as session:
-            row = await session.get(BotMessageRecord, message.message_id)
+        def persist(session: Session) -> bool:
+            row = session.get(BotMessageRecord, message.message_id)
             if row is not None:
                 return False
             session.add(
@@ -86,7 +93,7 @@ class BotRepository:
                 )
             )
             if message.role == "assistant":
-                await session.execute(
+                session.execute(
                     update(ThreadRecord)
                     .where(ThreadRecord.thread_id == BOT_THREAD_ID)
                     .values(
@@ -95,6 +102,8 @@ class BotRepository:
                     )
                 )
             return True
+
+        return await write_transaction(self._sessions, persist)
 
     async def has_visible_result(self, *, direct_reply: bool = False) -> bool:
         """Final text or intentional publications advance Bot's result marker, regardless of input source."""

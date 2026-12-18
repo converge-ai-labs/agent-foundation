@@ -35,6 +35,8 @@ import {
   disablePush,
   enablePush,
   reportPushActivity,
+  isPushStorageEvent,
+  pushActivityInterval,
   pushSubscriptionId,
   supportsPush,
   testPush,
@@ -228,14 +230,17 @@ function NotificationState({ children }: { children: ReactNode }) {
         readPreference(ENABLED, String(current.current.enabled)) !== "false",
       );
     };
+    const refreshStorage = (event: StorageEvent) => {
+      if (isPushStorageEvent(event)) refresh();
+    };
     window.addEventListener("focus", refresh);
-    window.addEventListener("storage", refresh);
+    window.addEventListener("storage", refreshStorage);
     window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       alive.current = false;
       window.removeEventListener("focus", refresh);
-      window.removeEventListener("storage", refresh);
+      window.removeEventListener("storage", refreshStorage);
       window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
@@ -296,23 +301,31 @@ function NotificationState({ children }: { children: ReactNode }) {
       const controller = new AbortController();
       pending = controller;
       void reportPushActivity(transport, controller.signal)
-        .catch(() => {
-          // Best effort: retry on the next visible pulse, never recreate a row.
-        })
-        .finally(() => {
-          if (pending === controller) pending = undefined;
+        .catch(() => undefined)
+        .then((nextAt) => {
+          if (pending !== controller) return;
+          pending = undefined;
+          // The shared Web Lock can delay the start; schedule from the actual
+          // attempt instead of a timer anchored before acquiring the lock.
+          timer = window.setTimeout(
+            pulse,
+            nextAt === undefined
+              ? pushActivityInterval
+              : Math.max(0, nextAt - Date.now()),
+          );
         });
     };
     const stop = () => {
       pending?.abort();
       pending = undefined;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       timer = undefined;
     };
     const update = () => {
       if (!canConnect()) return stop();
+      window.clearTimeout(timer);
+      timer = undefined;
       pulse();
-      timer ??= window.setInterval(pulse, 60000);
     };
     const unsubscribe = pageLifecycle.subscribe(update);
     update();

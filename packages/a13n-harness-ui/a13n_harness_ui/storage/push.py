@@ -7,10 +7,11 @@ from datetime import UTC, datetime, timedelta
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.push_models import PushKeys, PushSubscriptionInput
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import WebPushKeyRecord, WebPushSubscriptionRecord
 
 
@@ -23,9 +24,10 @@ class PushRepository:
             record = await session.get(WebPushKeyRecord, 1)
             if record is not None:
                 return record.private_key
+
         # Recheck under the cross-process writer lock only for first initialization.
-        async with transaction(self._sessions) as session:
-            record = await session.get(WebPushKeyRecord, 1)
+        def create_key(session: Session) -> str:
+            record = session.get(WebPushKeyRecord, 1)
             if record is None:
                 key = ec.generate_private_key(ec.SECP256R1())
                 pem = key.private_bytes(
@@ -37,9 +39,11 @@ class PushRepository:
                 session.add(record)
             return record.private_key
 
+        return await write_transaction(self._sessions, create_key)
+
     async def save(self, subscription: PushSubscriptionInput) -> str:
-        async with transaction(self._sessions) as session:
-            record = await session.get(WebPushSubscriptionRecord, subscription.subscription_id)
+        def persist(session: Session) -> None:
+            record = session.get(WebPushSubscriptionRecord, subscription.subscription_id)
             if record is None:
                 record = WebPushSubscriptionRecord(subscription_id=subscription.subscription_id)
                 session.add(record)
@@ -53,6 +57,8 @@ class PushRepository:
             record.scope = subscription.scope
             record.language = subscription.language
             record.updated_at = datetime.now(UTC)
+
+        await write_transaction(self._sessions, persist)
         return subscription.subscription_id
 
     async def get(self, subscription_id: str) -> PushSubscriptionInput | None:
@@ -61,22 +67,39 @@ class PushRepository:
             return None if record is None else _subscription(record)
 
     async def mark_active(self, subscription_id: str) -> bool:
-        async with transaction(self._sessions) as session:
-            record = await session.get(WebPushSubscriptionRecord, subscription_id)
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(minutes=5)
+        async with short_session(self._sessions) as session:
+            row = (
+                await session.execute(
+                    select(WebPushSubscriptionRecord.last_active_at).where(
+                        WebPushSubscriptionRecord.subscription_id == subscription_id
+                    )
+                )
+            ).one_or_none()
+        if row is None:
+            return False
+        if row.last_active_at is not None and row.last_active_at >= cutoff:
+            return True
+
+        def mark(session: Session) -> bool:
+            record = session.get(WebPushSubscriptionRecord, subscription_id)
             if record is None:
                 return False
-            record.last_active_at = record.updated_at = datetime.now(UTC)
+            if record.last_active_at is None or record.last_active_at < cutoff:
+                record.last_active_at = record.updated_at = datetime.now(UTC)
             return True
+
+        return await write_transaction(self._sessions, mark)
 
     async def recipients(self) -> tuple[PushSubscriptionInput, ...]:
         now = datetime.now(UTC)
         cutoff = now - timedelta(days=90)
-        async with transaction(self._sessions) as session:
-            await session.execute(
-                delete(WebPushSubscriptionRecord).where(WebPushSubscriptionRecord.updated_at < cutoff)
-            )
+
+        def persist(session: Session) -> tuple[PushSubscriptionInput, ...]:
+            session.execute(delete(WebPushSubscriptionRecord).where(WebPushSubscriptionRecord.updated_at < cutoff))
             records = (
-                await session.scalars(
+                session.scalars(
                     select(WebPushSubscriptionRecord).where(
                         WebPushSubscriptionRecord.last_active_at > now - timedelta(hours=6)
                     )
@@ -84,14 +107,18 @@ class PushRepository:
             ).all()
             return tuple(_subscription(record) for record in records)
 
+        return await write_transaction(self._sessions, persist)
+
     async def remove(self, subscription_id: str, *, expected_auth: str | None = None) -> None:
-        async with transaction(self._sessions) as session:
+        def persist(session: Session) -> None:
             statement = delete(WebPushSubscriptionRecord).where(
                 WebPushSubscriptionRecord.subscription_id == subscription_id
             )
             if expected_auth is not None:
                 statement = statement.where(WebPushSubscriptionRecord.auth == expected_auth)
-            await session.execute(statement)
+            session.execute(statement)
+
+        await write_transaction(self._sessions, persist)
 
 
 def _subscription(record: WebPushSubscriptionRecord) -> PushSubscriptionInput:

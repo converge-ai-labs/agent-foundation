@@ -1,5 +1,6 @@
 import { canConnect, pageLifecycle } from "../page-lifecycle";
 import type { Query, QueryClient } from "@tanstack/react-query";
+import type { SubmissionSettlement } from "./submit-draft";
 import { invalidateWorkRead } from "./work";
 
 export type RefreshSource = "action" | "observation";
@@ -150,7 +151,6 @@ export function threadRefresh(
       "skills",
       "operation",
       "status",
-      "acp-commands",
       "usage",
       "context-usage",
       "mcp-inputs",
@@ -190,7 +190,7 @@ export function threadRefresh(
         (reason === "reconcile" || sections[reason].includes(String(section)))
       );
     },
-    delayMs: reason === "lifecycle" ? 25 : 200,
+    delayMs: reason === "lifecycle" ? 100 : 200,
   };
 }
 
@@ -212,4 +212,27 @@ export function toolExecutionRefresh(owner: string): RefreshRequest {
       }
     },
   };
+}
+
+export function refreshSubmission(
+  client: QueryClient,
+  outcome: SubmissionSettlement,
+) {
+  scheduleRefresh(
+    client,
+    (query) => {
+      const [kind, id, section, receipt] = query.queryKey;
+      if (kind !== "thread" || id !== outcome.threadId) return false;
+      if (section === "detail") return outcome.kind !== "success";
+      // A new receipt starts its own observer. Refresh only an already loaded
+      // operation (for example, the existing receipt after a steer).
+      return (
+        section === "operation" &&
+        outcome.receipt !== undefined &&
+        receipt === outcome.receipt &&
+        (outcome.kind !== "success" || query.state.data !== undefined)
+      );
+    },
+    0,
+  );
 }

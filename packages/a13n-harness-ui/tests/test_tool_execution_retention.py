@@ -74,7 +74,7 @@ async def test_retention_starts_at_consumption_and_keeps_independent_maximum(tmp
             assert row.expires_at == original.record.completed_at + timedelta(days=1)
         if consume == "checkpoint":
             async with transaction(store.database.sessions) as session:
-                await tool_executions.consume_completions(session, "thread-a", ("exec-a",))
+                await session.run_sync(tool_executions.consume_completions, "thread-a", ("exec-a",))
         elif consume == "result":
             await repo.acknowledge_delivery("thread-a", "exec-a")
         clock.current += timedelta(minutes=30)
@@ -207,7 +207,7 @@ async def test_completion_offer_has_one_app_owner_until_settlement_or_owner_exit
         assert offers == [("exec-a",)]
         if checkpointed:
             async with transaction(first.database.sessions) as session:
-                await tool_executions.consume_completions(session, "thread-a", ("exec-a",))
+                await session.run_sync(tool_executions.consume_completions, "thread-a", ("exec-a",))
             owners[0].run_settled("thread-a")
             await owners[0]._deliver("thread-a")
         else:

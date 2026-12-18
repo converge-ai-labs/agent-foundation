@@ -23,9 +23,15 @@ from .checkpoint_lock import checkpoint_lock
 from .checkpoint_pruning import CheckpointPruner
 from .compaction import CompactionRepository
 from .connectors import ConnectorRepository
-from .continuations import read_continuation
-from .contracts import ChildExecutionHead, Continuation, StoredChildCheckpoint, StoredThreadInitialState
-from .database import Database, open_database, short_session, transaction
+from .continuations import ContinuationPayload, read_continuation
+from .contracts import (
+    ChildExecutionHead,
+    Continuation,
+    ContinuationMetadata,
+    StoredChildCheckpoint,
+    StoredThreadInitialState,
+)
+from .database import Database, open_database, short_session, write_transaction
 from .drafts import DraftRepository, NewDraftRepository
 from .envd_sessions import EnvdSessionRepository
 from .inbox import InboxRepository
@@ -131,6 +137,17 @@ class LocalStore:
                 )
             return await read_continuation(self.objects, reference, include_display=include_display)
 
+    async def read_continuation_metadata(self, thread_id: str, reference: ObjectRef) -> ContinuationMetadata:
+        """Read metadata from the current manifest without loading its native state."""
+        async with checkpoint_lock(self.layout.root, thread_id):
+            thread = await self.threads.get(thread_id)
+            if thread is None or thread.continuation != reference:
+                raise StoreConflictError(
+                    "The selected continuation changed; refetch before reading.",
+                    code="thread_continuation_conflict",
+                )
+            return (await self.objects.read_model(reference, ContinuationPayload)).root
+
     async def read_child_checkpoint(self, head: ChildExecutionHead) -> StoredChildCheckpoint:
         """Coordinate exact selected-child reads with same-Run checkpoint removal."""
         async with checkpoint_lock(self.layout.root, head.child_thread_id):
@@ -180,8 +197,9 @@ class LocalStore:
                 recipes.extend(item.model for item in node.capabilities if item.model is not None)
             found = {key: recipe for recipe in recipes if (key := model_recipe_id(recipe)) in missing}
             if found:
-                async with transaction(self.database.sessions) as session:
-                    await self.usage.index_models(session, found)
+                await write_transaction(
+                    self.database.sessions, lambda session, models=found: self.usage.index_models(session, models)
+                )
                 missing.difference_update(found)
                 if not missing:
                     return

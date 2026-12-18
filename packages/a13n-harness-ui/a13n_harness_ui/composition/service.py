@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
 from a13n_logging import get_logger
-from anyio import Lock, to_thread
+from anyio import Lock
 from pydantic import BaseModel
 
 from a13n_harness_ui.app_plugin_types import AppIngress, AppOptions
@@ -20,6 +20,7 @@ from a13n_harness_ui.model_thinking import ThinkingSelection, apply_thinking
 from a13n_harness_ui.storage import LocalStore, ObjectKind, ObjectRef, ResourceIndexEntry, Thread
 from a13n_harness_ui.surfaces import RunModelOverrides
 
+from ._readonly import freeze
 from .app_attachments import capture_app_attachments, retain_deferred_app_attachments
 from .models import ResolvedAgentNode, ResolvedModelRecipe, ResolvedRunComposition
 from .resolver import AgentCompositionResolver, ThreadCompositionSelection
@@ -40,7 +41,11 @@ class PublishedRunComposition:
 
 
 class CompositionAcceptanceService:
-    """Publish complete validated source generations and select their SQLite head."""
+    """Publish validated generations; consumers treat shared snapshots as read-only.
+
+    Resolvers construct new selections. A consumer that needs to edit a resource
+    must first copy it; it must not change a published generation in place.
+    """
 
     def __init__(self, store: LocalStore, resolver: AgentCompositionResolver) -> None:
         self._store = store
@@ -148,16 +153,17 @@ class CompositionAcceptanceService:
         return await self._load_reference(reference)
 
     async def _load_reference(self, reference: ObjectRef) -> LoadedHarnessUiConfiguration:
-        # Recheck the selected SQLite head on every call; cache only verified immutable data.
+        # The durable head is still read by current(), so another App's publish is visible.
+        if self._cached is not None and self._cached[0] == reference:
+            return self._cached[1]
         async with self._cache_lock:
             if self._cached is None or self._cached[0] != reference:
                 value = await self._store.objects.read_model(
                     reference, LoadedHarnessUiConfiguration, context={"stored_generation": True}
                 )
+                freeze(value)
                 self._cached = (reference, value)
-            cached = self._cached[1]
-        # Frozen models still contain mutable mappings. Never lend the cached instance.
-        return await to_thread.run_sync(lambda: cached.model_copy(deep=True))
+            return self._cached[1]
 
 
 class RunCompositionService:

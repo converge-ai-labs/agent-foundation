@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type Query,
+} from "@tanstack/react-query";
 import {
   Folder,
   GitBranch,
@@ -47,6 +52,29 @@ export function threadLinksLists(data?: Schema<"ThreadLinksView">) {
   };
 }
 
+const deferredRetries = new WeakMap<
+  object,
+  { revision: number; attempt: number; delay: number }
+>();
+
+export function deferredThreadLinksInterval(
+  query: Query<Schema<"ThreadLinksView">>,
+): number | false {
+  if (!query.state.data?.refresh_deferred) {
+    deferredRetries.delete(query);
+    return false;
+  }
+  const revision = query.state.dataUpdateCount + query.state.errorUpdateCount;
+  const previous = deferredRetries.get(query);
+  if (previous?.revision === revision) return previous.delay;
+  const attempt = (previous?.attempt ?? -1) + 1;
+  const delay =
+    Math.min(60_000, 5_000 * 2 ** Math.min(attempt, 4)) *
+    (0.8 + 0.2 * Math.random());
+  deferredRetries.set(query, { revision, attempt, delay });
+  return delay;
+}
+
 export function useThreadLinks(threadId?: string) {
   const { client, shareId } = useTransport();
   return useQuery({
@@ -62,8 +90,7 @@ export function useThreadLinks(threadId?: string) {
         }),
       ),
     enabled: !!threadId && !shareId,
-    refetchInterval: (query) =>
-      query.state.data?.refresh_deferred ? 5_000 : false,
+    refetchInterval: deferredThreadLinksInterval,
     refetchOnWindowFocus: false,
     retry: false,
   });

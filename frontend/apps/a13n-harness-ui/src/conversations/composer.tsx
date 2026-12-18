@@ -1,3 +1,4 @@
+import { refreshSubmission } from "./refresh";
 import { OpenSideQuestion, sideCommand } from "./side";
 import { AppComposerActions } from "../app-plugins/composer-actions";
 import {
@@ -1159,7 +1160,7 @@ export function Composer({
             onPreparing?.(false);
           };
         },
-        onSettled: reconcile,
+        onSettled: (outcome) => refreshSubmission(queries, outcome),
         onSubmitted,
       });
     } catch (failure) {

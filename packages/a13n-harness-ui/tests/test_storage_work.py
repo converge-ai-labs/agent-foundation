@@ -247,12 +247,12 @@ async def test_failed_work_publication_preserves_previous_projection(tmp_path: P
             if statement.startswith("INSERT INTO thread_work"):
                 raise RuntimeError("injected publication failure")
 
-        event.listen(store.database.engine.sync_engine, "before_cursor_execute", fail)
+        event.listen(store.database.writer_engine, "before_cursor_execute", fail)
         try:
             assert not await store.publish_work(
                 thread.thread_id, thread.initial_state, HarnessState.new(thread_id=thread.thread_id)
             )
         finally:
-            event.remove(store.database.engine.sync_engine, "before_cursor_execute", fail)
+            event.remove(store.database.writer_engine, "before_cursor_execute", fail)
         assert await store.work.read(thread.thread_id, thread.initial_state, ("tasks", "notes")) == original
         assert (await store.threads.get(thread.thread_id)) == thread

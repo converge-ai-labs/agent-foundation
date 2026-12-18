@@ -8,9 +8,9 @@ from a13n_harness import HarnessState
 from a13n_harness.compaction import COMPACTION_CAPABILITY_ID, CompactionOperation, compaction_disposition
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import CompactionRecord
 
 
@@ -20,8 +20,8 @@ class CompactionSettlement:
     disposition: Literal["applied", "skipped"]
 
 
-async def settle_compaction(
-    session: AsyncSession,
+def settle_compaction(
+    session: Session,
     thread_id: str,
     *,
     settlement: CompactionSettlement | None = None,
@@ -39,7 +39,7 @@ async def settle_compaction(
         assert settlement is not None
         statement = statement.where(CompactionRecord.operation_id == settlement.operation_id)
         disposition = settlement.disposition
-    await session.execute(statement.values(settled_at=datetime.now(UTC), disposition=disposition))
+    session.execute(statement.values(settled_at=datetime.now(UTC), disposition=disposition))
 
 
 class CompactionRepository:
@@ -68,8 +68,9 @@ class CompactionRepository:
 
     async def admit(self, operation: CompactionOperation) -> CompactionOperation:
         basis = operation.input.basis
-        async with transaction(self._sessions) as session:
-            await session.execute(
+
+        def persist(session: Session) -> CompactionOperation:
+            session.execute(
                 insert(CompactionRecord)
                 .values(
                     thread_id=basis.thread_id,
@@ -82,7 +83,7 @@ class CompactionRepository:
                     index_elements=[CompactionRecord.thread_id], index_where=CompactionRecord.settled_at.is_(None)
                 )
             )
-            row = await session.scalar(
+            row = session.scalar(
                 select(CompactionRecord).where(
                     CompactionRecord.thread_id == basis.thread_id, CompactionRecord.settled_at.is_(None)
                 )
@@ -90,11 +91,14 @@ class CompactionRepository:
             assert row is not None
             return CompactionOperation.model_validate_json(row.payload)
 
+        return await write_transaction(self._sessions, persist)
+
     async def finish(self, operation: CompactionOperation) -> bool:
         """Publish only while this exact operation is still running and unsettled."""
         basis = operation.input.basis
-        async with transaction(self._sessions) as session:
-            selected = await session.scalar(
+
+        def persist(session: Session) -> bool:
+            selected = session.scalar(
                 update(CompactionRecord)
                 .where(
                     CompactionRecord.thread_id == basis.thread_id,
@@ -106,6 +110,8 @@ class CompactionRepository:
                 .returning(CompactionRecord.operation_id)
             )
             return selected is not None
+
+        return await write_transaction(self._sessions, persist)
 
     async def expired_candidates(self, cutoff: datetime, *, after: str = "", limit: int = 100) -> list[tuple[str, str]]:
         async with short_session(self._sessions) as session:
@@ -123,8 +129,9 @@ class CompactionRepository:
 
     async def expire(self, operation_id: str, cutoff: datetime) -> None:
         """Caller holds the Thread-use gate and proves no consumer or worker owns it."""
-        async with transaction(self._sessions) as session:
-            await session.execute(
+
+        def persist(session: Session) -> None:
+            session.execute(
                 update(CompactionRecord)
                 .where(
                     CompactionRecord.operation_id == operation_id,
@@ -134,18 +141,23 @@ class CompactionRepository:
                 .values(settled_at=datetime.now(UTC), disposition="expired")
             )
 
+        await write_transaction(self._sessions, persist)
+
     async def prune(self, *, limit: int = 100) -> int:
         """Delete one bounded batch of settled rows, independently of admission."""
-        async with transaction(self._sessions) as session:
+
+        def persist(session: Session) -> int:
             candidates = (
                 select(CompactionRecord.operation_id)
                 .where(CompactionRecord.settled_at.is_not(None))
                 .order_by(CompactionRecord.settled_at, CompactionRecord.operation_id)
                 .limit(limit)
             )
-            removed = await session.scalars(
+            removed = session.scalars(
                 delete(CompactionRecord)
                 .where(CompactionRecord.operation_id.in_(candidates))
                 .returning(CompactionRecord.operation_id)
             )
             return len(removed.all())
+
+        return await write_transaction(self._sessions, persist)

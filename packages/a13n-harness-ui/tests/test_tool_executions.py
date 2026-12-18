@@ -1452,7 +1452,7 @@ async def test_completion_restart_uses_durable_intent_not_callback_or_enqueue(tm
         await complete(owner, "exec-completed")
         if settlement == "consumed":
             async with transaction(store.database.sessions) as session:
-                await consume_completions(session, "thread-a", ("exec-completed",))
+                await session.run_sync(consume_completions, "thread-a", ("exec-completed",))
     async with open_local_store(settings) as store:
         owner = ToolExecutions(store.tool_executions)
         deliveries = []
@@ -1488,11 +1488,11 @@ async def test_completion_consumption_rolls_back_with_checkpoint_transaction(tmp
         await complete(ToolExecutions(store.tool_executions), "exec-completed")
         with pytest.raises(ValueError, match="checkpoint rejected"):
             async with transaction(store.database.sessions) as session:
-                await consume_completions(session, "thread-a", ("exec-completed",))
+                await session.run_sync(consume_completions, "thread-a", ("exec-completed",))
                 raise ValueError("checkpoint rejected")
         assert len(await store.tool_executions.pending("thread-a")) == 1
         async with transaction(store.database.sessions) as session:
-            await consume_completions(session, "another-thread", ("exec-completed",))
+            await session.run_sync(consume_completions, "another-thread", ("exec-completed",))
         assert len(await store.tool_executions.pending("thread-a")) == 1
 
 

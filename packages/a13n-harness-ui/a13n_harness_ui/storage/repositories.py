@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,6 +19,7 @@ from sqlalchemy import (
     delete,
     exists,
     func,
+    inspect,
     literal_column,
     or_,
     select,
@@ -27,8 +29,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, defer
+from sqlalchemy.orm import Session, aliased, defer
 
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.configuration import canonical_digest
@@ -62,7 +63,7 @@ from .contracts import (
     WorkingDirectories,
     WorkingDirectoryMode,
 )
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .drafts import PromotedDraftHandoff
 from .models import (
     AcceptedConfigurationRecord,
@@ -161,15 +162,17 @@ class ProjectModelPreferenceRepository:
             return None if record is None else record.model_id
 
     async def set(self, project_id: str, model_id: str | None) -> None:
-        async with transaction(self._sessions) as session:
-            record = await session.get(ProjectModelPreferenceRecord, project_id)
+        def persist(session: Session) -> None:
+            record = session.get(ProjectModelPreferenceRecord, project_id)
             if model_id is None:
                 if record is not None:
-                    await session.delete(record)
+                    session.delete(record)
             elif record is None:
                 session.add(ProjectModelPreferenceRecord(project_id=project_id, model_id=model_id))
             else:
                 record.model_id = model_id
+
+        await write_transaction(self._sessions, persist)
 
 
 class ConfigurationRepository:
@@ -188,12 +191,13 @@ class ConfigurationRepository:
     ) -> None:
         _require_kind(generation, ObjectKind.configuration_generation)
         now = _utc(accepted_at)
-        async with transaction(self._sessions) as session:
-            current = await session.get(CurrentConfigurationRecord, 1)
+
+        def persist(session: Session) -> None:
+            current = session.get(CurrentConfigurationRecord, 1)
             actual = None if current is None else current.generation_digest
             if actual not in {expected_current_digest, generation_digest}:
                 _conflict("configuration_selection_conflict", expected_current_digest, actual)
-            record = await session.get(AcceptedConfigurationRecord, generation_digest)
+            record = session.get(AcceptedConfigurationRecord, generation_digest)
             if record is None:
                 session.add(
                     AcceptedConfigurationRecord(
@@ -207,12 +211,12 @@ class ConfigurationRepository:
                 record.object_schema_version = generation.object_schema_version
                 record.object_digest = generation.logical_digest
                 record.accepted_at = now
-                await session.execute(
+                session.execute(
                     delete(ConfigurationSourceRecord).where(
                         ConfigurationSourceRecord.generation_digest == generation_digest
                     )
                 )
-                await session.execute(
+                session.execute(
                     delete(ResourceIndexRecord).where(ResourceIndexRecord.generation_digest == generation_digest)
                 )
             for relative_path, source_digest, resource_kind, resource_id in sources:
@@ -241,6 +245,8 @@ class ConfigurationRepository:
                 session.add(CurrentConfigurationRecord(singleton_id=1, generation_digest=generation_digest))
             else:
                 current.generation_digest = generation_digest
+
+        await write_transaction(self._sessions, persist)
 
     async def current_digest(self) -> str | None:
         async with short_session(self._sessions) as session:
@@ -325,7 +331,7 @@ class DeletedThreadFamily:
     detached_draft_ids: tuple[str, ...]
 
 
-async def _family_members(session: AsyncSession, root_ids: tuple[str, ...]) -> dict[str, str]:
+def _family_members(session: Session, root_ids: tuple[str, ...]) -> dict[str, str]:
     """Map each family member to the root it was reached from."""
     root_by_thread: dict[str, str] = {}
     for root_chunk in batched(root_ids, 500, strict=False):
@@ -338,7 +344,7 @@ async def _family_members(session: AsyncSession, root_ids: tuple[str, ...]) -> d
         families = roots.union_all(
             select(roots.c.root_id, child.thread_id).join(roots, child.parent_thread_id == roots.c.thread_id)
         )
-        for root_id, member_id in await session.execute(select(families.c.root_id, families.c.thread_id)):
+        for root_id, member_id in session.execute(select(families.c.root_id, families.c.thread_id)):
             root_by_thread[member_id] = root_id
     return root_by_thread
 
@@ -346,6 +352,24 @@ async def _family_members(session: AsyncSession, root_ids: tuple[str, ...]) -> d
 class ThreadRepository:
     def __init__(self, sessions: DatabaseSessions) -> None:
         self._sessions = sessions
+        self._activity_cache: OrderedDict[str, tuple[dict[str, object], dict[str, object], Thread]] = OrderedDict()
+
+    def _activity_thread(self, row: ThreadRecord, configuration: ThreadConfigurationRecord) -> Thread:
+        # Compare the SQLite snapshot, not version counters: touches and other
+        # independent mutations do not all advance metadata_version. Fresh SQL
+        # membership and equality also cover writes made by another App.
+        stored = {k: v for k, v in inspect(row).dict.items() if k != "_sa_instance_state"}
+        selected = {k: v for k, v in inspect(configuration).dict.items() if k != "_sa_instance_state"}
+        cached = self._activity_cache.get(row.thread_id)
+        if cached is not None and cached[0] == stored and cached[1] == selected:
+            self._activity_cache.move_to_end(row.thread_id)
+            return cached[2]
+        value = _thread_value(row, _configuration_value(configuration))
+        self._activity_cache[row.thread_id] = (stored, selected, value)
+        self._activity_cache.move_to_end(row.thread_id)
+        if len(self._activity_cache) > 256:
+            self._activity_cache.popitem(last=False)
+        return value
 
     async def acp_state(self, thread_id: str) -> str | None:
         async with short_session(self._sessions) as session:
@@ -377,8 +401,9 @@ class ThreadRepository:
 
     async def save_acp_state(self, thread_id: str, value: str) -> tuple[bool, bool]:
         """Save the peer state and report changes to commands and display options."""
-        async with transaction(self._sessions) as session:
-            record = await session.get(ThreadRecord, thread_id)
+
+        def persist(session: Session) -> tuple[bool, bool]:
+            record = session.get(ThreadRecord, thread_id)
             if record is None:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
             state = json.loads(value)
@@ -393,6 +418,8 @@ class ThreadRepository:
             )
             return commands_changed, options_changed
 
+        return await write_transaction(self._sessions, persist)
+
     async def external_context(self, thread_id: str) -> ExternalContext:
         """Read a detached latest value without loading or changing a checkpoint."""
         async with short_session(self._sessions) as session:
@@ -404,8 +431,9 @@ class ThreadRepository:
     async def replace_external_context(self, thread_id: str, value: ExternalContext) -> None:
         """Replace only business data; never modify configuration or execution authority."""
         encoded = value.model_dump_json()
-        async with transaction(self._sessions) as session:
-            result = await session.scalar(
+
+        def persist(session: Session) -> None:
+            result = session.scalar(
                 update(ThreadRecord)
                 .where(ThreadRecord.thread_id == thread_id)
                 .values(external_context_json=encoded)
@@ -413,6 +441,8 @@ class ThreadRepository:
             )
             if result is None:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
+
+        await write_transaction(self._sessions, persist)
 
     async def has_legacy_working_directories(self) -> bool:
         async with short_session(self._sessions) as session:
@@ -425,12 +455,12 @@ class ThreadRepository:
     async def backfill_working_directories(
         self, *, generation_digest: str | None, projects: dict[str, WorkingDirectories]
     ) -> bool:
-        async with transaction(self._sessions) as session:
-            current = await session.get(CurrentConfigurationRecord, 1)
+        def persist(session: Session) -> bool:
+            current = session.get(CurrentConfigurationRecord, 1)
             if (None if current is None else current.generation_digest) != generation_digest:
                 return False
             records = (
-                await session.execute(
+                session.execute(
                     select(
                         ThreadConfigurationRecord,
                         ThreadRecord.parent_thread_id,
@@ -454,7 +484,7 @@ class ThreadRepository:
                 mode: WorkingDirectoryMode = "project"
                 expected = project
                 if owner_id is not None:
-                    owner = await session.get(ThreadConfigurationRecord, owner_id)
+                    owner = session.get(ThreadConfigurationRecord, owner_id)
                     if owner is None or owner.project_id != record.project_id:
                         continue
                     mode = "coordinator"
@@ -468,6 +498,8 @@ class ThreadRepository:
                     record.environment_bindings_json = "[]"
                     record.default_environment = None
             return True
+
+        return await write_transaction(self._sessions, persist)
 
     async def create(
         self,
@@ -508,10 +540,11 @@ class ThreadRepository:
         )
         _require_kind(initial_state, ObjectKind.thread_initial_state)
         now = _utc(created_at)
-        async with transaction(self._sessions) as session:
+
+        def persist(session: Session) -> Thread:
             draft_row: WebuiNewDraftRecord | None = None
             if promoted_draft is not None:
-                draft_row = await session.get(WebuiNewDraftRecord, promoted_draft.draft_id)
+                draft_row = session.get(WebuiNewDraftRecord, promoted_draft.draft_id)
                 if draft_row is None or draft_row.discarded_at is not None:
                     raise StoreError("Draft not found.", code="draft_missing")
                 if draft_row.converted_thread_id is not None:
@@ -524,11 +557,11 @@ class ThreadRepository:
                         code="draft_config_conflict",
                     )
             if coordinator_thread_id is not None:
-                binding = await session.scalar(
+                binding = session.scalar(
                     select(CoordinatorRecord).where(CoordinatorRecord.thread_id == coordinator_thread_id)
                 )
-                owner_configuration = await session.get(ThreadConfigurationRecord, coordinator_thread_id)
-                owner = await session.get(ThreadRecord, coordinator_thread_id)
+                owner_configuration = session.get(ThreadConfigurationRecord, coordinator_thread_id)
+                owner = session.get(ThreadRecord, coordinator_thread_id)
                 if owner is not None and owner.archived:
                     raise StoreConflictError("Restore the Coordinator before adding work.", code="thread_archived")
                 if (
@@ -540,13 +573,13 @@ class ThreadRepository:
                     raise StoreIntegrityError(
                         "A worker must be a root in its Coordinator's Project.", code="coordinator_worker_invalid"
                     )
-            if await session.get(DeletedThreadRecord, thread_id) is not None:
+            if session.get(DeletedThreadRecord, thread_id) is not None:
                 raise StoreIntegrityError("Deleted Thread identities cannot be reused.", code="thread_deleted")
-            if await session.get(ThreadRecord, thread_id) is not None:
+            if session.get(ThreadRecord, thread_id) is not None:
                 raise StoreIntegrityError(
                     "Thread identity already exists; read it before retrying.", code="thread_exists"
                 )
-            if parent_thread_id is not None and await session.get(ThreadRecord, parent_thread_id) is None:
+            if parent_thread_id is not None and session.get(ThreadRecord, parent_thread_id) is None:
                 raise StoreIntegrityError("Parent Thread does not exist.", code="thread_parent_missing")
             values = dict(
                 memory_scope=memory_scope,
@@ -572,19 +605,19 @@ class ThreadRepository:
             )
             if app_key is not None:
                 statement = insert(ThreadRecord).values(**values)
-                record = await session.scalar(
+                record = session.scalar(
                     statement.on_conflict_do_nothing(
                         index_elements=(ThreadRecord.app_id, ThreadRecord.app_key),
                         index_where=and_(ThreadRecord.app_id.is_not(None), ThreadRecord.app_key.is_not(None)),
                     ).returning(ThreadRecord)
                 )
                 if record is None:
-                    row = (await session.execute(self._app_thread_query(app_id, app_key))).one()
+                    row = (session.execute(self._app_thread_query(app_id, app_key))).one()
                     return _thread_value(row[0], _configuration_value(row[1]))
             else:
                 record = ThreadRecord(**values)
                 session.add(record)
-                await session.flush()
+                session.flush()
             session.add(_configuration_record(thread_id, configuration))
             if coordinator:
                 session.add(CoordinatorRecord(thread_id=thread_id))
@@ -608,8 +641,10 @@ class ThreadRepository:
                 draft_row.conversion_source_id = promoted_draft.source_id
                 draft_row.unsent_since = None
                 draft_row.updated_at = now
-            await session.flush()
+            session.flush()
             return _thread_value(record, configuration)
+
+        return await write_transaction(self._sessions, persist)
 
     @staticmethod
     def _app_thread_query(app_id: str | None, app_key: str):
@@ -656,15 +691,16 @@ class ThreadRepository:
             )
             .exists()
         )
-        async with transaction(self._sessions) as session:
-            current_links = await session.execute(
+
+        def persist(session: Session) -> bool:
+            current_links = session.execute(
                 select(ThreadLinkRecord.target, ThreadLinkRecord.created_at)
                 .where(ThreadLinkRecord.thread_id == thread_id, ThreadLinkRecord.kind == "worktree")
                 .order_by(ThreadLinkRecord.created_at, ThreadLinkRecord.target)
             )
             if [tuple(row) for row in current_links] != [(link.path, link.created_at) for link in links]:
                 return False
-            result = await session.execute(
+            result = session.execute(
                 update(ThreadRecord)
                 .where(
                     ThreadRecord.thread_id == thread_id,
@@ -675,6 +711,8 @@ class ThreadRepository:
                 .returning(ThreadRecord.thread_id)
             )
             return result.scalar_one_or_none() is not None
+
+        return await write_transaction(self._sessions, persist)
 
     async def links(self, thread_id: str) -> tuple[ThreadLink, ...]:
         async with short_session(self._sessions) as session:
@@ -702,15 +740,16 @@ class ThreadRepository:
     ) -> bool:
         if not updates:
             return False
-        changed = False
-        async with transaction(self._sessions) as session:
+
+        def persist(session: Session) -> bool:
+            changed = False
             for link, status, scope in updates:
                 raw = (
                     json.dumps({**status.model_dump(), "credential_scope": scope}, separators=(",", ":"))
                     if status is not None
                     else None
                 )
-                result = await session.execute(
+                result = session.execute(
                     update(ThreadLinkRecord)
                     .where(
                         ThreadLinkRecord.thread_id == thread_id,
@@ -725,7 +764,9 @@ class ThreadRepository:
                 )
                 if result.scalar_one_or_none() is not None:
                     changed = True
-        return changed
+            return changed
+
+        return await write_transaction(self._sessions, persist)
 
     async def clear_url_link_statuses(self, matches: Callable[[str, str | None], bool]) -> set[str]:
         """Redact snapshots for a resource or a revoked binding across owner Threads."""
@@ -733,23 +774,24 @@ class ThreadRepository:
         retained = (ThreadLinkRecord.kind == "url", snapshot.is_not(None))
         scope = case((func.json_valid(snapshot), func.json_extract(snapshot, "$.credential_scope")))
         changed: set[str] = set()
-        async with transaction(self._sessions) as session:
-            rows = await session.execute(
-                select(ThreadLinkRecord.thread_id, ThreadLinkRecord.target, scope).where(*retained)
-            )
+
+        def persist(session: Session) -> None:
+            rows = session.execute(select(ThreadLinkRecord.thread_id, ThreadLinkRecord.target, scope).where(*retained))
             keys = (
                 (thread_id, target)
                 for thread_id, target, value in rows
                 if matches(target, value if isinstance(value, str) else None)
             )
             for batch in batched(keys, 400, strict=False):
-                threads = await session.scalars(
+                threads = session.scalars(
                     update(ThreadLinkRecord)
                     .where(*retained, tuple_(ThreadLinkRecord.thread_id, ThreadLinkRecord.target).in_(batch))
                     .values(status_snapshot_json=None)
                     .returning(ThreadLinkRecord.thread_id)
                 )
                 changed.update(threads)
+
+        await write_transaction(self._sessions, persist)
         return changed
 
     async def link(self, thread_id: str, kind: ThreadLinkKind, target: str, label: str | None) -> ThreadLink:
@@ -757,20 +799,23 @@ class ThreadRepository:
         statement = insert(ThreadLinkRecord).values(
             thread_id=thread_id, kind=kind, target=target, label=label, created_at=now, updated_at=now
         )
-        async with transaction(self._sessions) as session:
-            await session.execute(
+
+        def persist(session: Session) -> ThreadLink:
+            session.execute(
                 statement.on_conflict_do_update(
                     index_elements=[ThreadLinkRecord.thread_id, ThreadLinkRecord.kind, ThreadLinkRecord.target],
                     set_={"label": label, "updated_at": now},
                     where=ThreadLinkRecord.label.is_distinct_from(label),
                 )
             )
-            row = await session.get_one(ThreadLinkRecord, (thread_id, kind, target))
+            row = session.get_one(ThreadLinkRecord, (thread_id, kind, target))
             return _thread_link(row)
 
+        return await write_transaction(self._sessions, persist)
+
     async def unlink(self, thread_id: str, kind: ThreadLinkKind, target: str) -> bool:
-        async with transaction(self._sessions) as session:
-            result = await session.execute(
+        def persist(session: Session) -> bool:
+            result = session.execute(
                 delete(ThreadLinkRecord)
                 .where(
                     ThreadLinkRecord.thread_id == thread_id,
@@ -781,10 +826,12 @@ class ThreadRepository:
             )
             removed = result.scalar_one_or_none() is not None
             if removed and kind == "worktree":
-                await session.execute(
+                session.execute(
                     update(ThreadRecord).where(ThreadRecord.thread_id == thread_id).values(git_branch_snapshot=None)
                 )
             return removed
+
+        return await write_transaction(self._sessions, persist)
 
     async def fork(
         self,
@@ -803,19 +850,20 @@ class ThreadRepository:
         if continuation is not None:
             _require_kind(continuation, ObjectKind.continuation)
         now = datetime.now(UTC)
-        async with transaction(self._sessions) as session:
-            if await session.get(DeletedThreadRecord, thread_id) is not None:
+
+        def persist(session: Session) -> Thread:
+            if session.get(DeletedThreadRecord, thread_id) is not None:
                 raise StoreIntegrityError("Deleted Thread identities cannot be reused.", code="thread_deleted")
-            current = await session.get(ThreadRecord, source.thread_id)
-            configuration = await session.get(ThreadConfigurationRecord, source.thread_id)
+            current = session.get(ThreadRecord, source.thread_id)
+            configuration = session.get(ThreadConfigurationRecord, source.thread_id)
             if current is None or configuration is None:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
             if (
                 current.parent_thread_id is not None
                 or current.memory_scope is not None
                 or source.configuration.agent_source.kind not in {"agent", "acp_agent"}
-                or await session.get(CoordinatorRecord, source.thread_id) is not None
-                or await session.get(CoordinatorWorkerRecord, source.thread_id) is not None
+                or session.get(CoordinatorRecord, source.thread_id) is not None
+                or session.get(CoordinatorWorkerRecord, source.thread_id) is not None
             ):
                 raise StoreConflictError(
                     "Only independent ordinary Threads can be forked.", code="thread_fork_unsupported"
@@ -832,7 +880,7 @@ class ThreadRepository:
             base = re.sub(r" \(([2-9]|[1-9]\d+)\)$", "", name).rstrip() or name
             # Allocate inside the publication transaction, including archived siblings.
             used = set(
-                await session.scalars(
+                session.scalars(
                     select(ThreadRecord.title)
                     .join(ThreadConfigurationRecord)
                     .where(
@@ -873,12 +921,10 @@ class ThreadRepository:
             )
             record.search_text = _search_text(record)
             session.add(record)
-            await session.flush()
+            session.flush()
             copied_configuration = source.configuration.model_copy(update={"version": 1})
             session.add(_configuration_record(thread_id, copied_configuration))
-            links = await session.scalars(
-                select(ThreadLinkRecord).where(ThreadLinkRecord.thread_id == source.thread_id)
-            )
+            links = session.scalars(select(ThreadLinkRecord).where(ThreadLinkRecord.thread_id == source.thread_id))
             session.add_all(
                 ThreadLinkRecord(
                     thread_id=thread_id,
@@ -891,8 +937,10 @@ class ThreadRepository:
                 )
                 for link in links
             )
-            await session.flush()
+            session.flush()
             return _thread_value(record, copied_configuration)
+
+        return await write_transaction(self._sessions, persist)
 
     async def promote_coordinator(
         self,
@@ -902,12 +950,13 @@ class ThreadRepository:
         acp_state_json: str | None = None,
     ) -> bool:
         """Atomically establish a one-way role; worker ownership is never inferred."""
-        async with transaction(self._sessions) as session:
-            if await session.get(CoordinatorRecord, thread_id) is not None:
+
+        def persist(session: Session) -> bool:
+            if session.get(CoordinatorRecord, thread_id) is not None:
                 return False
-            thread = await session.get(ThreadRecord, thread_id)
-            configuration = await session.get(ThreadConfigurationRecord, thread_id)
-            worker = await session.get(CoordinatorWorkerRecord, thread_id)
+            thread = session.get(ThreadRecord, thread_id)
+            configuration = session.get(ThreadConfigurationRecord, thread_id)
+            worker = session.get(CoordinatorWorkerRecord, thread_id)
             if thread is not None and thread.app_id is not None:
                 raise StoreConflictError("An App Thread must be an independent root.", code="app_thread_role")
             if thread is None or configuration is None:
@@ -922,6 +971,8 @@ class ThreadRepository:
             if clear_acp_state:
                 thread.acp_state_json = acp_state_json
             return True
+
+        return await write_transaction(self._sessions, persist)
 
     async def coordinators(self, thread_ids: tuple[str, ...] | None = None) -> dict[str, Coordinator]:
         if thread_ids is not None and not thread_ids:
@@ -958,11 +1009,13 @@ class ThreadRepository:
             return owners, coordinators, {record.thread_id: count for record, count in coordinator_rows}
 
     async def set_auto_followup(self, thread_id: str, auto_followup: bool) -> None:
-        async with transaction(self._sessions) as session:
-            record = await session.get(CoordinatorRecord, thread_id)
+        def persist(session: Session) -> None:
+            record = session.get(CoordinatorRecord, thread_id)
             if record is None:
                 raise StoreIntegrityError("Coordinator does not exist.", code="coordinator_missing")
             record.auto_followup = auto_followup
+
+        await write_transaction(self._sessions, persist)
 
     async def is_coordinator(self, thread_id: str) -> bool:
         return thread_id in await self.coordinators((thread_id,))
@@ -1067,7 +1120,7 @@ class ThreadRepository:
         if not root_ids:
             return ()
         async with short_session(self._sessions) as session:
-            return tuple(await _family_members(session, root_ids))
+            return tuple(await session.run_sync(_family_members, root_ids))
 
     async def non_terminal_tool_executions(self, thread_ids: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
         """Return (thread_id, execution_id) pairs for non-terminal retained tool executions."""
@@ -1131,7 +1184,7 @@ class ThreadRepository:
             worker_ids = tuple(row[0] for row in worker_rows)
             archived_worker_count = sum(1 for row in worker_rows if row[3])
             root_ids = (thread_id, *worker_ids)
-            root_by_thread = await _family_members(session, root_ids)
+            root_by_thread = await session.run_sync(_family_members, root_ids)
             busy_roots = {root_by_thread[mid] for mid in busy_thread_ids if mid in root_by_thread}
             tool_counts: dict[str, int] = {}
             subagent_counts: dict[str, int] = {}
@@ -1220,8 +1273,9 @@ class ThreadRepository:
 
         now = _utc(touched_at)
         current = func.coalesce(ThreadRecord.touched_at, ThreadRecord.created_at)
-        async with transaction(self._sessions) as session:
-            touched = await session.scalar(
+
+        def persist(session: Session) -> None:
+            touched = session.scalar(
                 update(ThreadRecord)
                 .where(ThreadRecord.thread_id == thread_id)
                 .values(touched_at=case((current < now, now), else_=current))
@@ -1230,12 +1284,15 @@ class ThreadRepository:
             if touched is None:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
 
+        await write_transaction(self._sessions, persist)
+
     async def save_execution(
         self, thread_id: str, value: ThreadExecution, retained: bool = False, output: ThreadRunOutput | None = None
     ) -> bool:
         """Replace on admission; later transitions can only update that same attempt."""
-        async with transaction(self._sessions) as session:
-            record = await session.get(ThreadRecord, thread_id)
+
+        def persist(session: Session) -> bool:
+            record = session.get(ThreadRecord, thread_id)
             if record is None:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
             previous = (
@@ -1251,7 +1308,7 @@ class ThreadRepository:
                 record.last_execution_json = snapshot
             if not retained or value.run_id is None:
                 return current
-            row = await session.get(ThreadRunRecord, value.run_id)
+            row = session.get(ThreadRunRecord, value.run_id)
             if row is None:
                 if not current:
                     return False
@@ -1270,6 +1327,8 @@ class ThreadRepository:
             row.schedule_origin_json = value.schedule_origin.model_dump_json() if value.schedule_origin else None
             row.output_json = output.model_dump_json() if output is not None else None
             return True
+
+        return await write_transaction(self._sessions, persist)
 
     async def retained_schedule_execution(self, thread_id: str, receipt_id: str) -> ThreadExecution | None:
         async with short_session(self._sessions) as session:
@@ -1363,8 +1422,9 @@ class ThreadRepository:
         fenced_worker_ids: frozenset[str] = frozenset(),
     ) -> DeletedThreadFamily:
         """Remove one root family (and confirmed Coordinator workers) atomically."""
-        async with transaction(self._sessions) as session:
-            root = await session.get(ThreadRecord, thread_id)
+
+        def persist(session: Session) -> DeletedThreadFamily:
+            root = session.get(ThreadRecord, thread_id)
             if root is None:
                 raise StoreConflictError("Thread does not exist.", code="thread_not_found")
             if root.metadata_version != expected_version:
@@ -1373,7 +1433,7 @@ class ThreadRepository:
                 )
             worker_ids = tuple(
                 sorted(
-                    await session.scalars(
+                    session.scalars(
                         select(CoordinatorWorkerRecord.worker_thread_id).where(
                             CoordinatorWorkerRecord.coordinator_thread_id == thread_id
                         )
@@ -1392,18 +1452,16 @@ class ThreadRepository:
                     code="thread_workers_conflict",
                 )
             root_ids = (thread_id, *worker_ids)
-            thread_ids = tuple(await _family_members(session, root_ids))
+            thread_ids = tuple(_family_members(session, root_ids))
             all_executions: list[ChildExecutionRecord] = []
             retained_work: str | None = None
             for offset in range(0, len(thread_ids), 500):
                 chunk = thread_ids[offset : offset + 500]
                 all_executions.extend(
-                    await session.scalars(
-                        select(ChildExecutionRecord).where(ChildExecutionRecord.child_thread_id.in_(chunk))
-                    )
+                    session.scalars(select(ChildExecutionRecord).where(ChildExecutionRecord.child_thread_id.in_(chunk)))
                 )
                 if retained_work is None:
-                    retained_work = await session.scalar(
+                    retained_work = session.scalar(
                         select(ToolExecutionHeadRecord.execution_id)
                         .where(
                             ToolExecutionHeadRecord.thread_id.in_(chunk),
@@ -1426,7 +1484,7 @@ class ThreadRepository:
             # Resumed segments RESTRICT deletion of their predecessors. Delete
             # the newest segment first, before Thread FK cascades run.
             for execution in executions:
-                await session.execute(
+                session.execute(
                     delete(ChildExecutionRecord).where(ChildExecutionRecord.execution_id == execution.execution_id)
                 )
             detached_drafts: list[str] = []
@@ -1434,7 +1492,7 @@ class ThreadRepository:
             for offset in range(0, len(thread_ids), 500):
                 chunk = thread_ids[offset : offset + 500]
                 detached_drafts.extend(
-                    await session.scalars(
+                    session.scalars(
                         update(WebuiNewDraftRecord)
                         .where(
                             WebuiNewDraftRecord.coordinator_thread_id.in_(chunk),
@@ -1449,28 +1507,26 @@ class ThreadRepository:
                         .returning(WebuiNewDraftRecord.draft_id)
                     )
                 )
-                await session.execute(delete(CompactionRecord).where(CompactionRecord.thread_id.in_(chunk)))
-                await session.execute(
-                    delete(ToolExecutionHeadRecord).where(ToolExecutionHeadRecord.thread_id.in_(chunk))
-                )
-                await session.execute(
+                session.execute(delete(CompactionRecord).where(CompactionRecord.thread_id.in_(chunk)))
+                session.execute(delete(ToolExecutionHeadRecord).where(ToolExecutionHeadRecord.thread_id.in_(chunk)))
+                session.execute(
                     delete(ShareGrantRecord).where(
                         ShareGrantRecord.scope == "thread", ShareGrantRecord.target_id.in_(chunk)
                     )
                 )
             if worker_ids:
-                await session.execute(
+                session.execute(
                     delete(CoordinatorWorkerRecord).where(CoordinatorWorkerRecord.coordinator_thread_id == thread_id)
                 )
-            await session.execute(delete(CoordinatorRecord).where(CoordinatorRecord.thread_id == thread_id))
+            session.execute(delete(CoordinatorRecord).where(CoordinatorRecord.thread_id == thread_id))
             # Commit deletion evidence with the removal, never infer it from a
             # missing row: a fork publishes its checkpoint before creating one.
             session.add_all(DeletedThreadRecord(thread_id=identity) for identity in thread_ids)
             for offset in range(0, len(root_ids), 500):
-                await session.execute(
-                    delete(ThreadRecord).where(ThreadRecord.thread_id.in_(root_ids[offset : offset + 500]))
-                )
+                session.execute(delete(ThreadRecord).where(ThreadRecord.thread_id.in_(root_ids[offset : offset + 500])))
             return DeletedThreadFamily(thread_ids, tuple(detached_drafts))
+
+        return await write_transaction(self._sessions, persist)
 
     async def memory_thread(self, scope: str) -> Thread | None:
         async with short_session(self._sessions) as session:
@@ -1505,6 +1561,7 @@ class ThreadRepository:
         before: tuple[datetime, str] | None = None,
         limit: int = 20,
         count: Literal["filtered", "unpartitioned", "none"] = "filtered",
+        cache_activity: bool = False,
     ) -> tuple[tuple[Thread, ...], int]:
         if not 1 <= limit <= 101:
             raise ValueError("Thread page is outside supported bounds")
@@ -1665,7 +1722,11 @@ class ThreadRepository:
             for record, configuration in records:
                 if configuration is None:
                     raise StoreIntegrityError("Thread configuration is missing.", code="thread_configuration_missing")
-                values.append(_thread_value(record, _configuration_value(configuration)))
+                values.append(
+                    self._activity_thread(record, configuration)
+                    if cache_activity
+                    else _thread_value(record, _configuration_value(configuration))
+                )
             total = 0 if count == "none" else int((await session.execute(count_statement)).scalar_one())
             return tuple(values), total
 
@@ -1680,19 +1741,20 @@ class ThreadRepository:
         if replacement.version != expected_version + 1:
             raise ValueError("replacement configuration version must increment by one")
         now = _utc(updated_at)
-        async with transaction(self._sessions) as session:
-            record = await session.get(ThreadRecord, thread_id)
-            configuration = await session.get(ThreadConfigurationRecord, thread_id)
+
+        def persist(session: Session) -> Thread:
+            record = session.get(ThreadRecord, thread_id)
+            configuration = session.get(ThreadConfigurationRecord, thread_id)
             if record is None or configuration is None:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
             if configuration.version != expected_version:
                 _conflict("thread_configuration_conflict", expected_version, configuration.version)
-            binding = await session.scalar(select(CoordinatorRecord).where(CoordinatorRecord.thread_id == thread_id))
+            binding = session.scalar(select(CoordinatorRecord).where(CoordinatorRecord.thread_id == thread_id))
             if binding is not None and replacement.project_id != configuration.project_id:
                 raise StoreConflictError(
                     "A Coordinator cannot move to another Project.", code="coordinator_project_locked"
                 )
-            worker = await session.get(CoordinatorWorkerRecord, thread_id)
+            worker = session.get(CoordinatorWorkerRecord, thread_id)
             if worker is not None and replacement.project_id != configuration.project_id:
                 raise StoreConflictError(
                     "A Coordinator worker cannot move to another Project.", code="coordinator_worker_project_locked"
@@ -1712,12 +1774,14 @@ class ThreadRepository:
                 record.git_branch_snapshot = None
             _assign_configuration(configuration, replacement)
             record.updated_at = now
-            await session.flush()
+            session.flush()
             return _thread_value(record, replacement)
 
+        return await write_transaction(self._sessions, persist)
+
     async def set_acp_title(self, thread_id: str, title: str) -> bool:
-        async with transaction(self._sessions) as session:
-            record = await session.get(ThreadRecord, thread_id)
+        def persist(session: Session) -> bool:
+            record = session.get(ThreadRecord, thread_id)
             if record is None or record.acp_state_json is None or record.title == title:
                 return False
             state = json.loads(record.acp_state_json)
@@ -1729,6 +1793,8 @@ class ThreadRepository:
             record.search_text = _search_text(record)
             record.metadata_version += 1
             return True
+
+        return await write_transaction(self._sessions, persist)
 
     async def update_metadata(
         self,
@@ -1743,9 +1809,10 @@ class ThreadRepository:
         updated_at: datetime | None = None,
     ) -> Thread:
         now = _utc(updated_at)
-        async with transaction(self._sessions) as session:
-            record = await session.get(ThreadRecord, thread_id)
-            configuration = await session.get(ThreadConfigurationRecord, thread_id)
+
+        def persist(session: Session) -> Thread:
+            record = session.get(ThreadRecord, thread_id)
+            configuration = session.get(ThreadConfigurationRecord, thread_id)
             if record is None or configuration is None:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
             if record.metadata_version != expected_version:
@@ -1768,7 +1835,7 @@ class ThreadRepository:
             record.search_text = _search_text(record)
             record.archived = archived
             if archived:
-                await session.execute(
+                session.execute(
                     update(ScheduleRecord)
                     .where(ScheduleRecord.target_thread_id == thread_id, ScheduleRecord.status == "enabled")
                     .values(
@@ -1782,15 +1849,18 @@ class ThreadRepository:
             elif pinned is False:
                 record.pinned_at = None
             record.updated_at = now
-            await session.flush()
+            session.flush()
             return _thread_value(record, _configuration_value(configuration))
+
+        return await write_transaction(self._sessions, persist)
 
     async def mark_unread(self, thread_id: str) -> None:
         # A new manual intent fences acknowledgements already in flight, even
         # when the previous generation was also unread. No history is appended.
         workers = select(CoordinatorWorkerRecord.worker_thread_id)
-        async with transaction(self._sessions) as session:
-            await session.execute(
+
+        def persist(session: Session) -> None:
+            session.execute(
                 update(ThreadRecord)
                 .where(
                     ThreadRecord.thread_id == thread_id,
@@ -1801,6 +1871,8 @@ class ThreadRepository:
                 )
                 .values(unread=True, read_state_version=ThreadRecord.read_state_version + 1)
             )
+
+        await write_transaction(self._sessions, persist)
 
     async def acknowledge_read(self, receipts: tuple[ThreadReadReceipt, ...]) -> tuple[str, ...]:
         if not 1 <= len(receipts) <= 100:
@@ -1829,15 +1901,18 @@ class ThreadRepository:
             eligible = await session.scalar(select(ThreadRecord.thread_id).where(predicate).limit(1))
         if eligible is None:
             return ()
-        async with transaction(self._sessions) as session:
+
+        def persist(session: Session) -> tuple[str, ...]:
             return tuple(
-                await session.scalars(
+                session.scalars(
                     update(ThreadRecord)
                     .where(predicate)
                     .values(unread=False, read_state_version=ThreadRecord.read_state_version + 1)
                     .returning(ThreadRecord.thread_id)
                 )
             )
+
+        return await write_transaction(self._sessions, persist)
 
     async def read_models(self, thread_ids: tuple[str, ...]) -> dict[str, ThreadReadModel]:
         if not thread_ids:
@@ -1872,8 +1947,9 @@ class ThreadRepository:
     async def repair_read_model(self, thread_id: str, reference: ObjectRef, value: ThreadReadModel) -> bool:
         """Select derived data only if the head still matches; never change recency."""
         serialized = value.model_dump_json()
-        async with transaction(self._sessions) as session:
-            result = await session.execute(
+
+        def persist(session: Session) -> bool:
+            result = session.execute(
                 update(ThreadRecord)
                 .where(
                     ThreadRecord.thread_id == thread_id,
@@ -1888,6 +1964,8 @@ class ThreadRepository:
                 .returning(ThreadRecord.thread_id)
             )
             return result.scalar_one_or_none() is not None
+
+        return await write_transaction(self._sessions, persist)
 
     async def project_recency(self, *, include_archived: bool = False) -> dict[str, datetime]:
         async with short_session(self._sessions) as session:
@@ -1929,9 +2007,10 @@ class ThreadRepository:
         _require_kind(replacement, ObjectKind.continuation)
         serialized = read_model.model_dump_json()
         now = _utc(updated_at)
-        async with transaction(self._sessions) as session:
-            record = await session.get(ThreadRecord, thread_id)
-            configuration = await session.get(ThreadConfigurationRecord, thread_id)
+
+        def persist(session: Session) -> Thread:
+            record = session.get(ThreadRecord, thread_id)
+            configuration = session.get(ThreadConfigurationRecord, thread_id)
             if record is None or configuration is None:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
             actual = _continuation_ref(record)
@@ -1951,18 +2030,18 @@ class ThreadRepository:
                     record.archived
                     or configuration.version != edit_source.configuration.version
                     or previous_execution != edit_source.last_execution
-                    or await session.get(CoordinatorRecord, thread_id) is not None
-                    or await session.get(CoordinatorWorkerRecord, thread_id) is not None
+                    or session.get(CoordinatorRecord, thread_id) is not None
+                    or session.get(CoordinatorWorkerRecord, thread_id) is not None
                 ):
                     raise StoreConflictError(
                         "Conversation history changed. Reopen the message.", code="thread_branch_stale"
                     )
-            await settle_compaction(session, thread_id, settlement=compaction_settlement, clear=clear_compaction)
+            settle_compaction(session, thread_id, settlement=compaction_settlement, clear=clear_compaction)
             from .tool_executions import consume_completions, supersede_external
 
-            await consume_completions(session, thread_id, tool_completions)
+            consume_completions(session, thread_id, tool_completions)
             if clear_external:
-                await supersede_external(session, thread_id)
+                supersede_external(session, thread_id)
             if clear_acp_state:
                 record.acp_state_json = acp_state_json
             if edit_source is not None:
@@ -1988,7 +2067,7 @@ class ThreadRepository:
                         record.memory_scope is None
                         and record.thread_id != BOT_THREAD_ID
                         and record.schedule_id is None
-                        and await session.get(CoordinatorWorkerRecord, thread_id) is None
+                        and session.get(CoordinatorWorkerRecord, thread_id) is None
                     ):
                         record.unread = True
                         record.read_state_version += 1
@@ -2004,8 +2083,10 @@ class ThreadRepository:
             if activity_changed:
                 record.activity_at = now
             record.updated_at = now
-            await session.flush()
+            session.flush()
             return _thread_value(record, _configuration_value(configuration))
+
+        return await write_transaction(self._sessions, persist)
 
 
 class ChildExecutionRepository:
@@ -2024,8 +2105,9 @@ class ChildExecutionRepository:
     ) -> ChildExecutionHead:
         _require_kind(run_composition, ObjectKind.run_composition)
         now = _utc(created_at)
-        async with transaction(self._sessions) as session:
-            child = await session.get(ThreadRecord, child_thread_id)
+
+        def persist(session: Session) -> ChildExecutionHead:
+            child = session.get(ThreadRecord, child_thread_id)
             if child is None or child.parent_thread_id != parent_thread_id:
                 raise StoreIntegrityError("Child Thread relationship is invalid.", code="child_parent_scope_mismatch")
             record = ChildExecutionRecord(
@@ -2046,8 +2128,10 @@ class ChildExecutionRepository:
                 completed_at=None,
             )
             session.add(record)
-            await session.flush()
+            session.flush()
             return _child_value(record)
+
+        return await write_transaction(self._sessions, persist)
 
     async def resume(
         self,
@@ -2062,23 +2146,24 @@ class ChildExecutionRepository:
     ) -> ChildExecutionHead:
         _require_kind(run_composition, ObjectKind.run_composition)
         now = _utc(created_at)
-        async with transaction(self._sessions) as session:
-            previous = await session.get(ChildExecutionRecord, previous_execution_id)
+
+        def persist(session: Session) -> ChildExecutionHead:
+            previous = session.get(ChildExecutionRecord, previous_execution_id)
             if previous is None:
                 raise StoreIntegrityError("Previous child execution does not exist.", code="child_execution_missing")
             if automatic_completion is not None:
-                child = await session.get(ThreadRecord, previous.child_thread_id)
+                child = session.get(ThreadRecord, previous.child_thread_id)
                 if child is None or child.archived:
                     raise StoreIntegrityError("The child Thread is unavailable.", code="child_execution_not_resumable")
-                parent = await session.get(ThreadRecord, previous.parent_thread_id)
-                parent_config = await session.get(ThreadConfigurationRecord, previous.parent_thread_id)
-                child_config = await session.get(ThreadConfigurationRecord, previous.child_thread_id)
-                source = await session.get(CurrentConfigurationRecord, 1)
+                parent = session.get(ThreadRecord, previous.parent_thread_id)
+                parent_config = session.get(ThreadConfigurationRecord, previous.parent_thread_id)
+                child_config = session.get(ThreadConfigurationRecord, previous.child_thread_id)
+                source = session.get(CurrentConfigurationRecord, 1)
                 coordinator_version = None
                 if automatic_completion.coordinator_configuration_version is not None:
-                    owner = await session.get(CoordinatorWorkerRecord, previous.parent_thread_id)
+                    owner = session.get(CoordinatorWorkerRecord, previous.parent_thread_id)
                     if owner is not None:
-                        owner_config = await session.get(ThreadConfigurationRecord, owner.coordinator_thread_id)
+                        owner_config = session.get(ThreadConfigurationRecord, owner.coordinator_thread_id)
                         coordinator_version = owner_config.version if owner_config is not None else None
                 if (
                     parent is None
@@ -2095,7 +2180,7 @@ class ChildExecutionRepository:
                         "Child completion authority changed during preparation.",
                         code="tool_completion_authority_changed",
                     )
-            successor = await session.scalar(
+            successor = session.scalar(
                 select(ChildExecutionRecord.execution_id).where(
                     ChildExecutionRecord.resumed_from == previous_execution_id
                 )
@@ -2104,7 +2189,7 @@ class ChildExecutionRepository:
             if restart_batch_id is not None:
                 from a13n_harness_ui.restart_models import RestartBatch
 
-                record_batch = await session.get(PlannedRestartRecord, 1)
+                record_batch = session.get(PlannedRestartRecord, 1)
                 batch = None if record_batch is None else RestartBatch.model_validate_json(record_batch.payload)
                 planned = (
                     batch is not None
@@ -2155,8 +2240,10 @@ class ChildExecutionRepository:
                 ).model_dump_json()
                 previous.updated_at = now
             session.add(record)
-            await session.flush()
+            session.flush()
             return _child_value(record)
+
+        return await write_transaction(self._sessions, persist)
 
     async def get(self, execution_id: str) -> ChildExecutionHead | None:
         async with short_session(self._sessions) as session:
@@ -2393,8 +2480,9 @@ class ChildExecutionRepository:
     ) -> ChildExecutionHead:
         _require_kind(checkpoint, ObjectKind.child_checkpoint)
         now = _utc(updated_at)
-        async with transaction(self._sessions) as session:
-            record = await session.get(ChildExecutionRecord, execution_id)
+
+        def persist(session: Session) -> ChildExecutionHead:
+            record = session.get(ChildExecutionRecord, execution_id)
             if record is None:
                 raise StoreIntegrityError("Child execution does not exist.", code="child_execution_missing")
             if record.status != "running":
@@ -2404,13 +2492,15 @@ class ChildExecutionRepository:
                 _conflict("child_checkpoint_conflict", _digest(expected), _digest(actual))
             from .tool_executions import consume_completions
 
-            await consume_completions(session, record.child_thread_id, tool_completions)
+            consume_completions(session, record.child_thread_id, tool_completions)
             record.child_run_id = child_run_id
             record.selected_checkpoint_schema_version = checkpoint.object_schema_version
             record.selected_checkpoint_digest = checkpoint.logical_digest
             record.updated_at = now
-            await session.flush()
+            session.flush()
             return _child_value(record)
+
+        return await write_transaction(self._sessions, persist)
 
     async def finish(
         self,
@@ -2433,8 +2523,8 @@ class ChildExecutionRepository:
         now = _utc(completed_at)
         failure_json = None if failure is None else json.dumps(failure.model_dump(mode="json"), separators=(",", ":"))
 
-        async with transaction(self._sessions) as session:
-            record = await session.get(ChildExecutionRecord, execution_id)
+        def persist(session: Session) -> ChildExecutionHead:
+            record = session.get(ChildExecutionRecord, execution_id)
             if record is None:
                 raise StoreIntegrityError("Child execution does not exist.", code="child_execution_missing")
             if record.status != "running":
@@ -2444,7 +2534,7 @@ class ChildExecutionRepository:
                 _conflict("child_checkpoint_conflict", _digest(expected_checkpoint), _digest(actual))
             from .tool_executions import consume_completions
 
-            await consume_completions(session, record.child_thread_id, tool_completions)
+            consume_completions(session, record.child_thread_id, tool_completions)
             record.status = status
             if child_run_id is not None:
                 record.child_run_id = child_run_id
@@ -2454,8 +2544,10 @@ class ChildExecutionRepository:
             record.failure_json = failure_json
             record.updated_at = now
             record.completed_at = now
-            await session.flush()
+            session.flush()
             return _child_value(record)
+
+        return await write_transaction(self._sessions, persist)
 
 
 class EnvironmentStateRepository:
@@ -2478,8 +2570,9 @@ class EnvironmentStateRepository:
         if replacement is not None:
             _require_kind(replacement, ObjectKind.environment_state)
         now = _utc(updated_at)
-        async with transaction(self._sessions) as session:
-            record = await session.get(EnvironmentBindingRecord, _binding_pk(key))
+
+        def persist(session: Session) -> EnvironmentBindingHead:
+            record = session.get(EnvironmentBindingRecord, _binding_pk(key))
             actual = None if record is None else _state_ref(record)
             if actual != expected:
                 _conflict("environment_state_conflict", _digest(expected), _digest(actual))
@@ -2495,8 +2588,10 @@ class EnvironmentStateRepository:
                 record.state_schema_version = None if replacement is None else replacement.object_schema_version
                 record.state_digest = None if replacement is None else replacement.logical_digest
                 record.updated_at = now
-            await session.flush()
+            session.flush()
             return _binding_value(record)
+
+        return await write_transaction(self._sessions, persist)
 
 
 def latest_child_checkpoint_query(child_thread_id: str) -> Select[tuple[ChildExecutionRecord]]:

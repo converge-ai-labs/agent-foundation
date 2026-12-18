@@ -9,11 +9,12 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.share_models import ShareCreate, ShareCreated, ShareGrant, SharePermission, ShareScope
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import ShareGrantRecord
 
 
@@ -56,8 +57,11 @@ class ShareRepository:
             created_at=now,
             expires_at=now + timedelta(hours=command.lifetime_hours),
         )
-        async with transaction(self._sessions) as session:
+
+        def persist(session: Session) -> None:
             session.add(record)
+
+        await write_transaction(self._sessions, persist)
         return ShareCreated(grant=_view(record), key=key)
 
     async def list(self, scope: ShareScope, target_id: str) -> tuple[ShareGrant, ...]:
@@ -93,18 +97,22 @@ class ShareRepository:
             return _view(record)
 
     async def update(self, share_id: str, permission: SharePermission) -> ShareGrant:
-        async with transaction(self._sessions) as session:
-            record = await session.get(ShareGrantRecord, share_id)
+        def persist(session: Session) -> ShareGrant:
+            record = session.get(ShareGrantRecord, share_id)
             if record is None:
                 raise unavailable()
             _active(record)
             record.permission = permission
             return _view(record)
 
+        return await write_transaction(self._sessions, persist)
+
     async def revoke(self, share_id: str) -> None:
-        async with transaction(self._sessions) as session:
-            record = await session.get(ShareGrantRecord, share_id)
+        def persist(session: Session) -> None:
+            record = session.get(ShareGrantRecord, share_id)
             if record is None:
                 raise unavailable()
             if record.revoked_at is None:
                 record.revoked_at = datetime.now(UTC)
+
+        await write_transaction(self._sessions, persist)
