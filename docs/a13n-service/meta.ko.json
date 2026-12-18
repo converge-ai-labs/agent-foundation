@@ -1,0 +1,23 @@
+{
+  "title": "Service",
+  "description": "셀프 호스팅 멀티테넌트 에이전트 플랫폼",
+  "root": true,
+  "icon": "service",
+  "pages": [
+    "index",
+    "---빠른 시작---",
+    "get-started",
+    "use-platform",
+    "---에이전트 구성 및 확장---",
+    "skills",
+    "environments",
+    "computer-use",
+    "memory",
+    "---애플리케이션 연동---",
+    "connect-application",
+    "---배포 및 운영---",
+    "mcp",
+    "---아키텍처 및 참고 자료---",
+    "architecture"
+  ]
+}

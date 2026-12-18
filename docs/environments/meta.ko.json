@@ -1,0 +1,13 @@
+{
+  "title": "실행 환경",
+  "description": "여러 환경에서 일관된 파일·명령·샌드박스 작업",
+  "root": true,
+  "icon": "environments",
+  "pages": [
+    "index",
+    "---빠른 시작---",
+    "getting-started",
+    "---Envd 데몬---",
+    "...../a13n-envd"
+  ]
+}
