@@ -234,9 +234,15 @@ while True:
     if not request['method'].startswith('computer.a11y_'):
         emit({'kind': 'dispatch'})
     if 'marker' in params:
-        pathlib.Path(params['marker']).write_text(str(os.getpid()))
+        marker = pathlib.Path(params['marker'])
+        temporary = marker.with_suffix('.tmp')
+        temporary.write_text(str(os.getpid()))
+        temporary.replace(marker)
     if behavior == 'hang':
         time.sleep(60)
+    if behavior == 'wait_release':
+        while not pathlib.Path(params['release']).exists():
+            time.sleep(0.005)
     if behavior == 'loss_after_marker':
         sys.exit(0)
     count += 1
@@ -528,6 +534,108 @@ while True:
             assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
             assert!(supervisor.worker.lock().await.is_none());
         }
+    }
+
+    fn projected_page_lease() -> (crate::operation::OperationLedger, OperationLease) {
+        use crate::operation::{BeginOutcome, OperationLedger};
+        let ledger = OperationLedger::new(
+            "env".into(),
+            7,
+            "session-projection".into(),
+            4,
+            HELPER_STARTUP_BUDGET,
+            HELPER_STARTUP_BUDGET,
+            Arc::new(Semaphore::new(32)),
+        );
+        let context = crate::eip::EIPCallContext {
+            operation_id: "projected-a".into(),
+            timeout_ms: None,
+        };
+        let BeginOutcome::New(lease) = ledger
+            .begin(
+                "computer.a11y_inspect",
+                &context,
+                &json!({"context":context}),
+            )
+            .unwrap()
+        else {
+            panic!("new operation")
+        };
+        (ledger, lease)
+    }
+
+    #[tokio::test]
+    async fn projected_page_cannot_publish_after_its_helper_retires() {
+        let supervisor = supervisor();
+        let deadline = Instant::now() + HELPER_STARTUP_BUDGET;
+        let (_, epoch) = supervisor
+            .execute_with_epoch(
+                request("computer.a11y_inspect", json!({})),
+                deadline,
+                || None,
+                |epoch| fixture(epoch, "ready"),
+            )
+            .await
+            .unwrap();
+        let (_ledger, lease) = projected_page_lease();
+        assert!(
+            supervisor
+                .validate_for_commit(&epoch, deadline, &lease)
+                .await
+                .is_ok()
+        );
+        assert!(supervisor.close().await);
+        let failure = supervisor
+            .validate_for_commit(&epoch, deadline, &lease)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(failure.data.error_type, ErrorType::ProviderUnavailable);
+    }
+
+    #[tokio::test]
+    async fn cancelling_projection_does_not_interrupt_the_current_helper_request() {
+        let supervisor = supervisor();
+        let first = invoke(&supervisor, "computer.a11y_inspect", json!({}))
+            .await
+            .unwrap();
+        let epoch = first["epoch"].as_str().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join("holding-helper");
+        let release = temp.path().join("release-helper");
+        let mut running = std::pin::pin!(invoke(
+            &supervisor,
+            "computer.a11y_inspect",
+            json!({"behavior":"wait_release", "marker":marker, "release":release}),
+        ));
+        tokio::select! {
+            value = &mut running => panic!("request B finished before release: {value:?}"),
+            () = async {
+                while !marker.is_file() { tokio::time::sleep(Duration::from_millis(5)).await; }
+            } => {}
+        }
+        let (ledger, lease) = projected_page_lease();
+        let mut committing = std::pin::pin!(supervisor.validate_for_commit(
+            epoch,
+            Instant::now() + HELPER_STARTUP_BUDGET,
+            &lease
+        ));
+        assert!(futures_util::poll!(&mut committing).is_pending());
+        assert_eq!(
+            ledger.cancel("projected-a"),
+            crate::eip::OperationCancelStatus::CancellationRequested
+        );
+        let error = tokio::time::timeout(Duration::from_secs(2), &mut committing)
+            .await
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(error.data.error_type, ErrorType::Cancelled);
+        std::fs::write(release, b"").unwrap();
+        let completed = running.await.unwrap();
+        assert_eq!(completed["epoch"], epoch);
+        assert_eq!(completed["count"], 2);
+        assert!(supervisor.close().await);
     }
 
     #[tokio::test]

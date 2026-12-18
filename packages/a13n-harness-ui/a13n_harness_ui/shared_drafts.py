@@ -334,9 +334,11 @@ class SharedDraft:
         raw = self.options.get("options", type=Map).get("prediction")
         return CachedInputPrediction.model_validate(raw) if raw is not None else None
 
-    async def set_prediction(self, prediction: CachedInputPrediction | None) -> None:
+    async def set_prediction(
+        self, prediction: CachedInputPrediction | None, *, admit: Callable[[], bool] | None = None
+    ) -> None:
         async with self._lock:
-            if self.closed or self.prediction == prediction:
+            if self.closed or self.prediction == prediction or (admit is not None and not admit()):
                 return
             options = options_document(prediction=True)
             options.apply_update(self._options_update)
@@ -345,7 +347,7 @@ class SharedDraft:
                 del fields["prediction"]
             else:
                 fields["prediction"] = prediction.model_dump()
-            await self._publish(self.document, options)
+            await self._publish(self.document, options, admit=admit)
 
     def prepare_clear(self, capture: DraftCapture, *, reset_mode: bool = False) -> tuple[bytes, bytes | None]:
         """Validate a synchronized capture without changing the shared draft."""
@@ -418,7 +420,7 @@ class SharedDraft:
                 candidate, options = apply_clear()
             return await self._publish(candidate, options)
 
-    async def _publish(self, candidate: Doc, options: Doc) -> bool:
+    async def _publish(self, candidate: Doc, options: Doc, *, admit: Callable[[], bool] | None = None) -> bool:
         from anyio import CancelScope
 
         update = candidate.get_update()
@@ -446,6 +448,19 @@ class SharedDraft:
                         updated_at=datetime.now(UTC),
                     )
                 )
+                if admit is not None and not admit():
+                    # Eligibility can change while the save yields. Restore the row before exposing the draft.
+                    await self._persist(
+                        StoredDraft(
+                            thread_id=self.thread_id,
+                            draft_id=self.draft_id,
+                            document_update=self._update,
+                            options_update=self._options_update,
+                            unsent_since=self.unsent_since,
+                            updated_at=datetime.now(UTC),
+                        )
+                    )
+                    return False
             self.document = candidate
             self.options = options
             self._options_update = options_update

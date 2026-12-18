@@ -4,13 +4,13 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 from a13n_envd_client import EIPDeviceConnection, EIPSession, EIPSessionStateError, SessionSelector
 from a13n_envd_client.eip.v1 import METHODS, ErrorType, SessionConfiguration, SessionDescriptor, decode_response
-from a13n_envd_client.errors import EIPMethodError
+from a13n_envd_client.errors import EIPClientError, EIPMethodError
 from anyio import CancelScope
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
@@ -414,12 +414,34 @@ class EnvdSessionRecovery:
             session = await self._attach(device, retiring)
             if session is not None:
                 try:
-                    await session.close()
-                except EIPMethodError as error:
-                    if error.error.data.error_type not in _SESSION_GONE:
-                        raise
+                    try:
+                        await session.close()
+                    except EIPMethodError as error:
+                        if error.error.data.error_type not in _SESSION_GONE:
+                            raise
+                except BaseException:
+                    # A failure before dispatch can still leave the temporary
+                    # attachment live; release it before another retirement attempt.
+                    with CancelScope(shield=True), suppress(EIPClientError, TimeoutError):
+                        await session.detach()
+                    raise
             assert self.state is not None
             await self._save(self.state.model_copy(update={"status": "retired"}))
+
+    async def retire_after_reset(self, expected: SessionRecoveryRecord) -> None:
+        """Checkpoint the exact binding after a Host-authorized reset or proven owner loss.
+
+        The Host verifies the evidence under its durable ownership and settles all
+        retained borrowers first. A newly observed Device generation is not evidence.
+        The expected record prevents stale authority from retiring a newer binding.
+        """
+        async with self._lock:
+            if self._users:
+                raise EIPSessionStateError("Session is busy; settle its borrowers before replacement")
+            if self.state != expected:
+                raise EIPSessionStateError("Session reset no longer matches the stored binding")
+            if expected.status != "retired":
+                await self._save(expected.model_copy(update={"status": "retired"}))
 
     async def _attach(self, device: EIPDeviceConnection, previous: SessionRecoveryRecord) -> EIPSession | None:
         # Reserve the next epoch before takeover. An uncertain response retains

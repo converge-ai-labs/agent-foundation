@@ -25,7 +25,7 @@ use tokio::{
 
 use crate::{
     eip::{DispatchStage, EIPError, ErrorType, RetryHint},
-    operation::{OperationInterruption, ShortIdAllocator},
+    operation::{OperationInterruption, OperationLease, ShortIdAllocator},
 };
 
 const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
@@ -120,9 +120,32 @@ pub(crate) struct NativeMutation {
 }
 
 struct Worker {
+    epoch: String,
     child: Child,
     input: ChildStdin,
     output: ChildStdout,
+}
+
+pub(crate) struct ReadCommitGuard<'a> {
+    _worker: tokio::sync::MutexGuard<'a, Option<Worker>>,
+}
+
+fn check_read_deadline(operation: &OperationLease, deadline: Instant) -> Result<(), EIPError> {
+    match operation.interruption() {
+        Some(OperationInterruption::Cancelled) => Err(error(
+            ErrorType::Cancelled,
+            "accessibility page publication was cancelled",
+        )),
+        Some(OperationInterruption::TimedOut) => Err(error(
+            ErrorType::Timeout,
+            "accessibility page deadline expired",
+        )),
+        None if Instant::now() >= deadline => Err(error(
+            ErrorType::Timeout,
+            "accessibility page deadline expired",
+        )),
+        None => Ok(()),
+    }
 }
 
 pub(crate) struct Supervisor {
@@ -169,6 +192,18 @@ impl Supervisor {
         deadline: Instant,
         interrupted: impl Fn() -> Option<OperationInterruption>,
     ) -> Result<Value, Failure> {
+        self.call_with_epoch(method, params, deadline, interrupted)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    pub(crate) async fn call_with_epoch(
+        &self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        interrupted: impl Fn() -> Option<OperationInterruption>,
+    ) -> Result<(Value, String), Failure> {
         if !supports(method) {
             return Err(Failure {
                 error: error(
@@ -178,7 +213,7 @@ impl Supervisor {
                 uncertain: false,
             });
         }
-        self.execute(
+        self.execute_with_epoch(
             Request {
                 method: method.to_owned(),
                 params,
@@ -190,16 +225,61 @@ impl Supervisor {
         .await
     }
 
+    pub(crate) async fn validate_for_commit(
+        &self,
+        epoch: &str,
+        deadline: Instant,
+        operation: &OperationLease,
+    ) -> Result<ReadCommitGuard<'_>, EIPError> {
+        let deadline = deadline.min(operation.deadline().into());
+        check_read_deadline(operation, deadline)?;
+        let mut slot = tokio::select! {
+            biased;
+            () = operation.cancelled() => {
+                return Err(error(ErrorType::Cancelled, "accessibility page publication was cancelled"));
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                return Err(error(ErrorType::Timeout, "accessibility page waited for its helper"));
+            }
+            slot = self.worker.lock() => slot,
+        };
+        check_read_deadline(operation, deadline)?;
+        if let Some(worker) = slot.as_mut()
+            && worker.epoch == epoch
+            && !self.pending.is_closed()
+            && matches!(worker.child.try_wait(), Ok(None))
+        {
+            return Ok(ReadCommitGuard { _worker: slot });
+        }
+        Err(error(
+            ErrorType::ProviderUnavailable,
+            "accessibility helper retired before page publication; reacquire references",
+        ))
+    }
+
+    #[cfg(test)]
+    async fn execute(
+        &self,
+        request: Request,
+        deadline: Instant,
+        interrupted: impl Fn() -> Option<OperationInterruption>,
+        command: impl FnOnce(&str) -> io::Result<Command>,
+    ) -> Result<Value, Failure> {
+        self.execute_with_epoch(request, deadline, interrupted, command)
+            .await
+            .map(|(value, _)| value)
+    }
+
     // Callers run this future in Session-owned work and join it during close.
     // Dropping a transport waiter must not drop an in-flight private exchange:
     // the single worker stream is reused only after its terminal frame is read.
-    async fn execute(
+    async fn execute_with_epoch(
         &self,
         mut request: Request,
         deadline: Instant,
         interrupted: impl Fn() -> Option<OperationInterruption>,
         command: impl FnOnce(&str) -> io::Result<Command>,
-    ) -> Result<Value, Failure> {
+    ) -> Result<(Value, String), Failure> {
         let mutation = !request.method.starts_with("computer.a11y_");
         // Encoding and size failures are provably before any delivery.
         encode_frame(&request).map_err(|_| Failure {
@@ -285,7 +365,7 @@ impl Supervisor {
                     .map_err(|_| io::Error::other("accessibility epoch allocation failed"))?;
                 // Retain the child before waiting for readiness, so timeout
                 // and cancellation also kill and reap a blocked initialization.
-                *slot = Some(Worker::spawn(command(&epoch)?)?);
+                *slot = Some(Worker::spawn(command(&epoch)?, epoch.clone())?);
                 spawned = true;
                 if let Err(error) = slot
                     .as_mut()
@@ -369,7 +449,13 @@ impl Supervisor {
             result = execution => result,
         };
         match result {
-            Ok(Ok(value)) => Ok(value),
+            Ok(Ok(value)) => Ok((
+                value,
+                slot.as_ref()
+                    .expect("helper completed the request")
+                    .epoch
+                    .clone(),
+            )),
             Ok(Err(failure)) if !failure.uncertain && !(retire && (sent || spawned)) => {
                 Err(failure)
             }
@@ -408,7 +494,7 @@ fn native_command(epoch: &str) -> io::Result<Command> {
 }
 
 impl Worker {
-    fn spawn(mut command: Command) -> io::Result<Self> {
+    fn spawn(mut command: Command, epoch: String) -> io::Result<Self> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -424,6 +510,7 @@ impl Worker {
             .take()
             .ok_or_else(|| io::Error::other("missing helper output"))?;
         Ok(Self {
+            epoch,
             child,
             input,
             output,

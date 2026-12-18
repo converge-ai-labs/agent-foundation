@@ -2,41 +2,73 @@
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 
 from pydantic import BaseModel, TypeAdapter
 
 
-def _object_without_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    value: dict[str, object] = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError(f"duplicate JSON field: {key}")
-        value[key] = item
-    return value
+def dump_model(value: BaseModel) -> dict[str, object]:
+    candidate = value.model_dump(mode="python", round_trip=True, warnings="error")
+    validated = type(value).model_validate(candidate)
+    return validated.model_dump(mode="json", exclude_unset=True, exclude_defaults=True, warnings="error")
 
 
 def encode_model(value: BaseModel) -> bytes:
-    candidate = value.model_dump(mode="python", round_trip=True, warnings="error")
-    validated = type(value).model_validate(candidate)
-    data = validated.model_dump(mode="json", exclude_unset=True, exclude_defaults=True, warnings="error")
+    data = dump_model(value)
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
-def _decode_json(payload: bytes | str) -> object:
+def _decode_json(payload: bytes | str, *, defer_payload_duplicates: bool) -> tuple[object, str | None]:
+    duplicate: str | None = None
+    header_duplicate: tuple[dict[str, object], str] | None = None
+
+    def read_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        nonlocal duplicate, header_duplicate
+        value: dict[str, object] = {}
+        for key, item in pairs:
+            if key in value:
+                if not defer_payload_duplicates:
+                    raise ValueError(f"duplicate JSON field: {key}")
+                duplicate = key
+                if key in {"jsonrpc", "id", "method", "eip_session"}:
+                    header_duplicate = (value, key)
+            else:
+                value[key] = item
+        return value
+
     if isinstance(payload, bytes):
         payload = payload.decode("utf-8")
-    return json.loads(
+    data: object = json.loads(
         payload,
-        object_pairs_hook=_object_without_duplicates,
+        object_pairs_hook=read_object,
         parse_constant=lambda value: (_ for _ in ()).throw(ValueError(f"invalid JSON number: {value}")),
     )
+    # The JSON hook reads children first. Only a duplicate routing field
+    # belonging to the envelope makes correlation ambiguous.
+    if header_duplicate is not None and header_duplicate[0] is data:
+        raise ValueError(f"duplicate JSON field: {header_duplicate[1]}")
+    return data, duplicate
+
+
+def decode_json(payload: bytes | str) -> object:
+    return _decode_json(payload, defer_payload_duplicates=False)[0]
+
+
+def decode_response_json(payload: bytes | str) -> tuple[object, str | None]:
+    # Preserve the unique header and flag payload duplicates for scoped rejection.
+    return _decode_json(payload, defer_payload_duplicates=True)
 
 
 def decode_model[T](payload: bytes | str, model_type: type[T]) -> T:
-    return TypeAdapter(model_type).validate_python(_decode_json(payload))
+    return TypeAdapter(model_type).validate_python(decode_json(payload))
+
+
+@lru_cache(maxsize=256)
+def _response_adapter[T](model_type: type[T]) -> TypeAdapter[T]:
+    return TypeAdapter(model_type)
 
 
 def decode_response[T](payload: bytes | str | dict[str, object], model_type: type[T]) -> T:
     # Recognized response members are typed, but may contain additive fields even in shared request types.
-    data = _decode_json(payload) if isinstance(payload, (bytes, str)) else payload
-    return TypeAdapter(model_type).validate_python(data, extra="ignore")
+    data = decode_json(payload) if isinstance(payload, (bytes, str)) else payload
+    return _response_adapter(model_type).validate_python(data, extra="ignore")

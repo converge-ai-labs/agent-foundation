@@ -65,6 +65,13 @@ class LocalEnvdProviderRuntime:
         """The process-local identity reserved for this daemon owner."""
         return self._device_id
 
+    @property
+    def shutdown_confirmed(self) -> bool:
+        """The closed runtime no longer owns a live daemon, even if file cleanup failed."""
+        return (
+            self._close_task is not None and self._close_task.done() and (self._owner is None or self._owner.has_exited)
+        )
+
     def running_device(self) -> EIPDeviceConnection | None:
         """Inspect an existing carrier without downloading, launching or restarting it."""
         device = None if self._owner is None else self._owner.device
@@ -82,13 +89,19 @@ class LocalEnvdProviderRuntime:
                 raise _runtime_error("Local Envd runtime is closed.")
             if self._owner is None:
                 owner = LocalDaemon()
-                await owner.launch(
-                    self.executable,
-                    self.allocate_private_runtime,
-                    self.configuration,
-                    device_id=self._device_id,
-                    macos_event_user_data=self._macos_event_user_data,
-                )
+                try:
+                    await owner.launch(
+                        self.executable,
+                        self.allocate_private_runtime,
+                        self.configuration,
+                        device_id=self._device_id,
+                        macos_event_user_data=self._macos_event_user_data,
+                    )
+                except BaseException:
+                    if not owner.has_exited:
+                        self._owner = owner
+                        self._closed = True
+                    raise
                 self._owner = owner
             assert self._owner.device is not None
             return self._owner.device
@@ -104,6 +117,13 @@ class LocalEnvdProviderRuntime:
             self._closed = True
             self._close_task = asyncio.create_task(self._shutdown(), name="local-envd-runtime-close")
         await asyncio.shield(self._close_task)
+
+    async def wait_for_exit(self) -> None:
+        """Observe daemon exit after shutdown, even if the termination attempt failed."""
+        if self._close_task is None or not self._close_task.done():
+            raise RuntimeError("Local Envd shutdown has not finished")
+        if self._owner is not None:
+            await self._owner.wait_for_exit()
 
     async def _shutdown(self) -> None:
         async with self._lock:

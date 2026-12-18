@@ -936,8 +936,8 @@ def test_reader_cancel_during_acquisition_retires_late_handle(method: str) -> No
                 entering = asyncio.create_task(reader.__aenter__())
                 request = await next_control(transport, method)
                 entering.cancel()
-                await asyncio.sleep(0)
-                entering.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(entering, 1)
                 handle = f"late-reader-{index}"
                 common = {"reader": FileReaderHandle(handle), "expires_at": "2026-08-21T01:00:00Z"}
                 if method == "computer.zoom":
@@ -975,15 +975,110 @@ def test_reader_cancel_during_acquisition_retires_late_handle(method: str) -> No
                 reset = await asyncio.wait_for(transport.outbound.get(), 2)
                 assert isinstance(reset, DataFrame) and reset.kind is DataFrameKind.RESET
                 assert reset.handle == handle and reset.reset_status is DataResetStatus.CANCELLED
-                assert not entering.done()
                 await transport.inbound.put(reset)
-                with pytest.raises(asyncio.CancelledError):
-                    await entering
-                assert not session._requester._retired
+                if method == "file.open_reader":
+                    close = await asyncio.wait_for(next_control(transport, "file.close_reader"), 1)
+                    assert close.params["reader"] == handle
+                    # RESET, not close_reader, settles a reader that has not delivered END.
+                    await transport.inbound.put(
+                        ControlFrame(
+                            json.dumps(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": close.id,
+                                    "eip_session": close.eip_session,
+                                    "error": {
+                                        "code": -32603,
+                                        "message": "reader was reset",
+                                        "data": {
+                                            "error_type": "internal_error",
+                                            "retry_hint": "never",
+                                            "dispatch_stage": "unknown",
+                                        },
+                                    },
+                                }
+                            ).encode()
+                        )
+                    )
+                async with asyncio.timeout(1):
+                    while session._requester._retired:
+                        await asyncio.sleep(0)
                 assert not transport.closed
                 assert transport.outbound.empty()
         finally:
             await session.abort()
             await device.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("writing", [False, True])
+@pytest.mark.parametrize("claimed", [False, True])
+def test_transfer_open_cancellation_does_not_wait_for_a_missing_reply(writing, claimed, monkeypatch):
+    from a13n_envd_client import requester
+
+    monkeypatch.setattr(requester, "TRANSFER_TEARDOWN_TIMEOUT", 0.1)
+
+    async def scenario():
+        transport = FakeTypedTransport()
+        coordinator = RequestCoordinator(transport, request_timeout=None)
+        connection = EIPDeviceConnection(
+            coordinator,
+            DeviceDescriptor(
+                boundary=BOUNDARY,
+                device_id="device-transfer",
+                generation=1,
+                path_style="posix",
+                default_working_directory="/",
+                directory_discovery=True,
+                limits=descriptor().limits,
+                lifecycle=descriptor().lifecycle,
+            ),
+            max_in_flight=4,
+        )
+        session = connection._bind(descriptor())
+        session._ready = True
+        path = EIPPath(path="/missing-reply")
+        transfer = session.open_writer(path, mode=FileWriteMode.CREATE) if writing else session.open_reader(path)
+        entry = asyncio.create_task(transfer.__aenter__())
+        try:
+            opened = await asyncio.wait_for(
+                next_control(transport, "file.open_writer" if writing else "file.open_reader"), 1
+            )
+            if claimed:
+                handle = "claimed-transfer"
+                result = (
+                    FileWriterOpenResult(
+                        writer=FileWriterHandle(handle),
+                        max_transfer_bytes=1024,
+                        expires_at="2026-08-21T01:00:00Z",
+                    )
+                    if writing
+                    else FileReaderOpenResult(
+                        reader=FileReaderHandle(handle), info=info(path, 0), expires_at="2026-08-21T01:00:00Z"
+                    )
+                )
+                await respond(transport, opened, result)
+                attach = await asyncio.wait_for(transport.outbound.get(), 1)
+                assert isinstance(attach, DataFrame) and attach.kind is DataFrameKind.ATTACH
+            entry.cancel()
+            if claimed:
+                reset = await asyncio.wait_for(transport.outbound.get(), 1)
+                assert isinstance(reset, DataFrame) and reset.kind is DataFrameKind.RESET
+                await transport.inbound.put(reset)
+                if writing:
+                    # The body is retired, but the control acknowledgement never arrives.
+                    await asyncio.wait_for(next_control(transport, "file.abort_writer"), 1)
+            done, _ = await asyncio.wait({entry}, timeout=1)
+            assert entry in done
+            with pytest.raises(asyncio.CancelledError):
+                await entry
+            assert not session._requester._transfers
+            assert not session._requester._retired
+            assert transport.outbound.empty() and not transport.closed
+        finally:
+            # Resolve the coordinator first so the fixture cleans up even if entry is stuck.
+            await coordinator.close()
+            await asyncio.gather(entry, return_exceptions=True)
 
     asyncio.run(scenario())

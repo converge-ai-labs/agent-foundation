@@ -94,6 +94,34 @@ impl Command {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Writer {
+    published: Option<Clipboard>,
+    candidate: Option<Clipboard>,
+}
+
+impl Writer {
+    pub(super) fn write(
+        &mut self,
+        text: &str,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Effect, EIPError> {
+        if self.candidate.as_ref().is_none_or(Clipboard::can_replace) {
+            self.candidate = Some(Clipboard::start()?);
+        }
+        let candidate = self.candidate.as_ref().expect("candidate selection worker");
+        let effect = candidate.write(text, interrupted)?;
+        match effect.effect {
+            ComputerEffect::Executed => self.published = self.candidate.take(),
+            // Timeout already revoked the candidate. Keep its slot until a
+            // possibly stalled remote connection has had a chance to exit.
+            ComputerEffect::Unknown if !candidate.is_closed() => drop(self.candidate.take()),
+            _ => {}
+        }
+        Ok(effect)
+    }
+}
+
 impl Clipboard {
     pub(super) fn start() -> Result<Self, EIPError> {
         let (commands, receiver) = mpsc::channel();
@@ -996,6 +1024,28 @@ mod tests {
         let independent = clipboard();
         assert_eq!(
             independent.read(16384, &|| false).unwrap().text.as_deref(),
+            Some("published")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an isolated Xvfb DISPLAY"]
+    fn cancelled_replacement_preserves_the_published_clipboard_selection() {
+        let backend = super::super::x11::Backend::default();
+        assert_eq!(
+            backend
+                .write_clipboard("published", &|| false)
+                .unwrap()
+                .effect,
+            ComputerEffect::Executed
+        );
+        let (grabber, _) = x11rb::connect(None).unwrap();
+        grabber.grab_server().unwrap().check().unwrap();
+        let cancelled = backend.write_clipboard("replacement", &|| true);
+        grabber.ungrab_server().unwrap().check().unwrap();
+        assert!(matches!(cancelled, Err(error) if error.data.error_type == ErrorType::Cancelled));
+        assert_eq!(
+            clipboard().read(16384, &|| false).unwrap().text.as_deref(),
             Some("published")
         );
     }

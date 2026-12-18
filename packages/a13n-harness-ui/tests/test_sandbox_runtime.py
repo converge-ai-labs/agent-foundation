@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from a13n_harness_ui.environment_runtime import _PreparedMount
 from a13n_harness_ui.errors import EnvironmentLifecycleError
 from a13n_harness_ui.extensions.environment_adapters import LocalEnvdProfileConfiguration
 from a13n_harness_ui.sandbox import create_sandbox_runtime, validate_sandbox_runtime
+from anyio import fail_after
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -325,6 +327,133 @@ async def test_root_runs_share_captured_sandbox_across_directory_views(binary, t
     assert secret.read_text() == "Host-only fixture"
 
 
+@pytest.mark.parametrize("replacement", ["app", "restart", "reinstall", "cancelled_stop", "late_exit"])
+async def test_idle_sandbox_recovers_after_local_owner_replacement(binary, tmp_path, monkeypatch, replacement):
+    from a13n_harness.environment.errors import EnvironmentProviderError
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.managed_runtime import ManagedEnvdRuntime
+
+    from .app_test_support import _settings, _write_configuration
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config = _write_configuration(config_dir)
+    settings = _settings(tmp_path / "state")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    project = config_dir / "projects/main.yaml"
+    project.write_text(project.read_text().replace(str(config_dir / "workspace"), str(root)))
+    resolutions = []
+
+    async def resolve(self, *, reinstall=False):
+        resolutions.append(reinstall)
+        return binary
+
+    monkeypatch.setattr(ManagedEnvdRuntime, "resolve", resolve)
+
+    async def capture(app, thread_id):
+        executor = app._root_runs._executor
+        result = await executor.capture(
+            thread_id=thread_id,
+            prompt="Capture the Sandbox",
+            environment=EnvironmentSelectionPatch(environment_profile_id="environment-sandbox"),
+        )
+        return result.published.value
+
+    async def open_mount(app, composition, *, exact=None):
+        runtime = app._root_runs._executor._environments
+        profile = composition.environment_profile
+        mount, _ = await runtime._prepare_project_mount(
+            composition,
+            runtime._reconstructor.reconstruct(profile),
+            root=root,
+            alias="local",
+            mount_path=root.as_posix(),
+            local_runtime=await runtime._reconstructor.sandbox_runtime(profile=profile),
+            original_session_id=exact,
+        )
+        return await mount.environment.open()
+
+    async def verify_recovery(app, original, first_composition):
+        composition = await capture(app, first_composition.thread_id)
+        assert composition.session_versions == first_composition.session_versions
+        repo = app._store.envd_sessions
+        key = (composition.thread_id, "local")
+        with pytest.raises((EnvironmentError, EnvironmentProviderError)):
+            await open_mount(app, composition, exact=original.session.descriptor.session_id)
+        assert await repo.get(*key) == original
+        execution = await open_mount(app, composition)
+        await execution.close()
+        successor = await repo.get(*key)
+        assert successor is not None and successor.session is not None
+        assert successor.session.status == "active" and successor.version == original.version
+        assert successor.session.descriptor.device_id != original.session.descriptor.device_id
+        assert successor.session.descriptor.session_id != original.session.descriptor.session_id
+
+    async with open_harness_ui_app(settings, configuration_path=config) as first:
+        thread = await first.create_thread()
+        composition = await capture(first, thread.thread_id)
+        execution = await open_mount(first, composition)
+        await execution.close()
+        original = await first._store.envd_sessions.get(thread.thread_id, "local")
+        assert original is not None and original.session is not None
+        if replacement in {"cancelled_stop", "late_exit"}:
+            manager = first._root_runs._executor._environments._reconstructor.envd
+            device_id = original.session.descriptor.device_id
+            runtime = next(runtime for runtime in manager._runtimes.values() if runtime.device_id == device_id)
+            shutdown_started, finish_shutdown = asyncio.Event(), asyncio.Event()
+            original_shutdown = runtime._shutdown
+
+            async def blocked_shutdown():
+                if replacement == "late_exit":
+                    raise TimeoutError("Injected termination timeout")
+                shutdown_started.set()
+                await finish_shutdown.wait()
+                await original_shutdown()
+
+            with monkeypatch.context() as patch, fail_after(10):
+                patch.setattr(runtime, "_shutdown", blocked_shutdown)
+                stop = asyncio.create_task(manager.stop())
+                try:
+                    if replacement == "late_exit":
+                        with pytest.raises(TimeoutError, match="Injected termination timeout"):
+                            await stop
+                    else:
+                        await shutdown_started.wait()
+                        stop.cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await stop
+                    with pytest.raises(EnvironmentLifecycleError, match="This App is still stopping"):
+                        await manager.retirement_device(device_id)
+                    shutdown = manager._pending_shutdowns[device_id]
+                finally:
+                    finish_shutdown.set()
+                    if replacement == "late_exit":
+                        await original_shutdown()
+                await shutdown
+            await verify_recovery(first, original, composition)
+        elif replacement != "app":
+            manager = first._root_runs._executor._environments._reconstructor.envd
+            result = await manager.start(
+                "environment-envd", root, restart=replacement == "restart", reinstall=replacement == "reinstall"
+            )
+            assert result.ready, result
+            assert (True in resolutions) == (replacement == "reinstall")
+            await verify_recovery(first, original, composition)
+        else:
+            async with open_harness_ui_app(settings, configuration_path=config) as overlapping:
+                captured = await capture(overlapping, thread.thread_id)
+                with pytest.raises(EnvironmentProviderError) as busy:
+                    await open_mount(overlapping, captured)
+                assert isinstance(busy.value.__cause__, EnvironmentLifecycleError)
+                assert "Another App still owns" in str(busy.value.__cause__)
+                assert await first._store.envd_sessions.get(thread.thread_id, "local") == original
+
+    if replacement == "app":
+        async with open_harness_ui_app(settings, configuration_path=config) as second:
+            await verify_recovery(second, original, composition)
+
+
 async def test_thread_sessions_share_device_without_sharing_grants(binary, tmp_path, monkeypatch):
     import shlex
 
@@ -493,5 +622,37 @@ async def test_real_runtime_restart_replaces_device_and_stop_leaves_no_instances
         assert after.instances[0].device_id != before.instances[0].device_id
         await manager.stop()
         assert (await manager.status()).instances == ()
+    finally:
+        await manager.close()
+
+
+async def test_runtime_exit_releases_owner_when_directory_cleanup_fails(binary, tmp_path, monkeypatch):
+    from a13n_harness_ui import envd_runtime
+    from a13n_harness_ui.settings import EnvdRuntimeSettings
+
+    allocator = envd_runtime.TemporaryLocalEnvdRuntimeAllocator
+
+    def allocation_with_cleanup_error(*, parent):
+        @asynccontextmanager
+        async def allocate():
+            async with allocator(parent=parent)() as root:
+                yield root
+            raise OSError("runtime directory cleanup failed")
+
+        return allocate
+
+    manager = envd_runtime.EnvdRuntimeManager(
+        settings=EnvdRuntimeSettings(executable=binary), runtime_parent=tmp_path / "runtimes"
+    )
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(envd_runtime, "TemporaryLocalEnvdRuntimeAllocator", allocation_with_cleanup_error)
+            started = await manager.start("environment-envd", tmp_path)
+        assert started.ready, started.message
+        (instance,) = (await manager.status()).instances
+        assert await manager.retirement_device(instance.device_id) is not None
+        with pytest.raises(OSError, match="runtime directory cleanup failed"):
+            await manager.stop()
+        assert await manager.retirement_device(instance.device_id) is None
     finally:
         await manager.close()

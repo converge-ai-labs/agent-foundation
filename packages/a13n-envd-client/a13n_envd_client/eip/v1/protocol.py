@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
 from .models import EIPError, Identifier
 
@@ -13,7 +13,16 @@ EIP_PROTOCOL_MINOR: Final = 5
 EIP_PROTO_PACKAGE: Final = "a13n.agent_envd.eip.v1"
 EIP_DESCRIPTOR_SHA256: Final = "2a56c0d9f974dc82e52afed33b7e558ce0dd901972ad69a89bfeb79aed86a986"
 
-type JsonRpcId = StrictStr | Annotated[StrictInt, Field(ge=-(2**63), le=2**63 - 1)]
+
+def _validate_string_id(value: str) -> str:
+    if not 1 <= len(value.encode("utf-8")) <= 128:
+        raise ValueError("string JSON-RPC ID must be 1 to 128 UTF-8 bytes")
+    return value
+
+
+type JsonRpcId = (
+    Annotated[StrictStr, AfterValidator(_validate_string_id)] | Annotated[StrictInt, Field(ge=-(2**63), le=2**63 - 1)]
+)
 
 
 class JsonRpcEnvelope(BaseModel):
@@ -27,7 +36,7 @@ class JsonRpcEnvelope(BaseModel):
             unknown = set(value) - set(cls.model_fields)
             reserved = sorted(name for name in unknown if isinstance(name, str) and name.startswith("eip_"))
             if reserved:
-                raise ValueError("unknown reserved JSON-RPC field: {reserved[0]}")
+                raise ValueError(f"unknown reserved JSON-RPC field: {reserved[0]}")
         return value
 
 
@@ -40,13 +49,24 @@ class JsonRpcRequest(JsonRpcEnvelope):
     params: dict[str, object]
 
 
-class JsonRpcSuccessResponse(JsonRpcEnvelope):
+class JsonRpcResponseHeader(JsonRpcEnvelope):
     jsonrpc: Literal["2.0"]
+    id: JsonRpcId | None
+
+
+class _JsonRpcResponse(JsonRpcResponseHeader):
+    @model_validator(mode="before")
+    @classmethod
+    def _require_exclusive_payload(cls, value: object) -> object:
+        if isinstance(value, dict) and (("result" in value) == ("error" in value)):
+            raise ValueError("response must contain exactly one of result and error")
+        return value
+
+
+class JsonRpcSuccessResponse(_JsonRpcResponse):
     id: JsonRpcId
     result: dict[str, object]
 
 
-class JsonRpcErrorResponse(JsonRpcEnvelope):
-    jsonrpc: Literal["2.0"]
-    id: JsonRpcId | None
+class JsonRpcErrorResponse(_JsonRpcResponse):
     error: EIPError

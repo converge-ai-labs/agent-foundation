@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import secrets
 from collections.abc import Callable
+from contextlib import suppress
 from contextvars import Context, copy_context
 from dataclasses import dataclass
 from typing import Any, cast
@@ -12,11 +13,18 @@ from pydantic import BaseModel
 from a13n_envd_client._timeouts import response_timeout
 from a13n_envd_client.eip.v1 import (
     AdmissionClass,
+    ComputerObserveResult,
+    ComputerZoomResult,
     DataFrame,
     DataFrameKind,
     DataResetStatus,
+    EIPCallContext,
     EIPLimits,
     EIPRequester,
+    FileReaderCloseParams,
+    FileReaderOpenResult,
+    FileWriterAbortParams,
+    FileWriterOpenResult,
     JsonRpcErrorResponse,
     JsonRpcRequest,
     JsonRpcSuccessResponse,
@@ -29,7 +37,16 @@ from a13n_envd_client.eip.v1 import (
     decode_response,
     encode_model,
 )
-from a13n_envd_client.eip.v1.methods import SESSION_ATTACH, SESSION_CLOSE, SESSION_DETACH, SESSION_OPEN
+from a13n_envd_client.eip.v1.codec import decode_response_json, dump_model
+from a13n_envd_client.eip.v1.methods import (
+    FILE_ABORT_WRITER,
+    FILE_CLOSE_READER,
+    SESSION_ATTACH,
+    SESSION_CLOSE,
+    SESSION_DETACH,
+    SESSION_OPEN,
+)
+from a13n_envd_client.eip.v1.protocol import JsonRpcResponseHeader
 from a13n_envd_client.errors import (
     EIPClientError,
     EIPMethodError,
@@ -56,11 +73,10 @@ from a13n_envd_client.transport import (
 )
 
 _MAX_JSONRPC_ID = 2**63 - 1
-_TRANSFER_TEARDOWN_TIMEOUT = 5.0
+TRANSFER_TEARDOWN_TIMEOUT = 5.0
 _SEND_TIMEOUT = 30.0
-_RESPONSE_TYPE = cast(
-    type[JsonRpcSuccessResponse | JsonRpcErrorResponse], JsonRpcSuccessResponse | JsonRpcErrorResponse
-)
+
+type _TransferOpenResult = FileReaderOpenResult | FileWriterOpenResult | ComputerObserveResult | ComputerZoomResult
 
 
 class _AdmissionLimiter:
@@ -101,6 +117,7 @@ class _PendingRequest:
     send_task: asyncio.Task[None] | None = None
     open_params: SessionOpenParams | None = None
     session_result: SessionOpenResult | None = None
+    transfer_result: _TransferOpenResult | None = None
 
 
 class TransferChannel:
@@ -278,7 +295,7 @@ class RequestCoordinator(EIPRequester):
         if max_response_bytes is not None and max_response_bytes < MIN_RESPONSE_BYTES:
             raise ValueError("response budget is below the EIP minimum")
         started = asyncio.get_running_loop().time()
-        payload = json.loads(encode_model(cast(BaseModel, params)))
+        payload = dump_model(cast(BaseModel, params))
         timeout = _effective_timeout(payload, self._request_timeout)
         deadline = None if timeout is None else started + timeout
         if owner is not None:
@@ -355,10 +372,10 @@ class RequestCoordinator(EIPRequester):
         try:
             async with asyncio.timeout(response_timeout(payload, self._request_timeout)):
                 result = cast(R, await asyncio.shield(future))
-            if pending.session_result is not None and self.is_closed:
+            if (pending.session_result is not None or pending.transfer_result is not None) and self.is_closed:
                 raise EIPSessionStateError("Device connection is closed")
             claimed = result if consume is None else consume(result)
-            if pending.session_result is not None and self._pending.get(request_id) is pending:
+            if self._pending.get(request_id) is pending:
                 self._release_pending(request_id)
             return claimed
         except BaseException as error:
@@ -369,6 +386,8 @@ class RequestCoordinator(EIPRequester):
             future.cancel()
             if pending.session_result is not None:
                 self._discard_unclaimed_session(request_id, pending)
+            elif pending.transfer_result is not None:
+                self._discard_unclaimed_transfer(request_id, pending)
             if isinstance(error, TimeoutError):
                 raise EIPRequestTimeoutError(
                     "timed out waiting for EIP response; outcome unknown", dispatched=True
@@ -466,47 +485,47 @@ class RequestCoordinator(EIPRequester):
             self._start_close()
 
     def _handle_control(self, frame: ControlFrame) -> None:
-        response = decode_response(frame.payload, _RESPONSE_TYPE)
-        pending = self._pending.get(response.id) if response.id is not None else None
+        data, duplicate = decode_response_json(frame.payload)
+        header = JsonRpcResponseHeader.model_validate(data)
+        assert isinstance(data, dict)
+        request_id = header.id
+        pending = self._pending.get(request_id) if request_id is not None else None
         if pending is None:
-            if response.eip_session is not None:
-                owner = self._sessions.get(response.eip_session)
+            if header.eip_session is not None:
+                owner = self._sessions.get(header.eip_session)
                 if owner is not None:
                     owner.fail(EIPProtocolError("unknown or duplicate Session response ID"))
                 return
             raise EIPProtocolError("uncorrelated Device response")
-        assert response.id is not None
-        expected = pending.session_id
-        if response.eip_session != expected:
-            error = EIPProtocolError("response changed its request's Session selector")
-            if expected is None:
-                raise error
-            self._settle(response.id, error=error)
-            if pending.owner is not None:
-                pending.owner.fail(error)
-            return
-        if len(frame.payload) > pending.response_budget:
-            error = EIPProtocolError("response exceeds its EIP request budget")
-            if expected is None:
-                raise error
-            self._settle(response.id, error=error)
-            if pending.owner is not None:
-                pending.owner.fail(error)
-            return
-        if isinstance(response, JsonRpcErrorResponse):
-            self._settle(response.id, error=EIPMethodError(response.error))
-            return
+        assert request_id is not None
         try:
-            result = decode_response(response.result, pending.method.result_type)
-        except Exception as error:
-            failure = EIPProtocolError(f"invalid {pending.method.name} result")
-            self._settle(response.id, error=failure)
-            if expected is None:
+            if header.eip_session != pending.session_id:
+                raise EIPProtocolError("response changed its request's Session selector")
+            if len(frame.payload) > pending.response_budget:
+                raise EIPProtocolError("response exceeds its EIP request budget")
+            if duplicate is not None:
+                raise EIPProtocolError("duplicate JSON field in response payload")
+            if "error" in data:
+                response = decode_response(data, JsonRpcErrorResponse)
+                self._settle(request_id, error=EIPMethodError(response.error))
+                return
+            result_response = decode_response(data, JsonRpcSuccessResponse)
+            result = decode_response(result_response.result, pending.method.result_type)
+        except (EIPProtocolError, ValueError) as error:
+            failure = (
+                error
+                if isinstance(error, EIPProtocolError)
+                else EIPProtocolError(f"invalid {pending.method.name} response")
+            )
+            self._settle(request_id, error=failure)
+            if pending.session_id is None:
+                if failure is error:
+                    raise
                 raise failure from error
             if pending.owner is not None:
                 pending.owner.fail(failure)
             return
-        self._settle(response.id, result=result)
+        self._settle(request_id, result=result)
 
     def _release_pending(self, request_id: str | int) -> _PendingRequest:
         pending = self._pending.pop(request_id)
@@ -526,6 +545,17 @@ class RequestCoordinator(EIPRequester):
             if pending.future.cancelled():
                 self._discard_unclaimed_session(request_id, pending)
                 return
+        elif (
+            pending.method.transfer_action == "open"
+            and isinstance(
+                result, (FileReaderOpenResult, FileWriterOpenResult, ComputerObserveResult, ComputerZoomResult)
+            )
+            and error is None
+        ):
+            pending.transfer_result = result
+            if pending.future.done():
+                self._discard_unclaimed_transfer(request_id, pending)
+                return
         else:
             self._release_pending(request_id)
         if not pending.future.done():
@@ -533,6 +563,31 @@ class RequestCoordinator(EIPRequester):
                 pending.future.set_exception(error)
             else:
                 pending.future.set_result(result)
+
+    def _discard_unclaimed_transfer(self, request_id: str | int, pending: _PendingRequest) -> None:
+        if self._pending.get(request_id) is not pending:
+            return
+        result = pending.transfer_result
+        owner = pending.owner
+        assert result is not None and owner is not None
+        self._release_pending(request_id)
+        if self._sessions.get(owner.session_id) is not owner or owner._closing:
+            return
+        writer = isinstance(result, FileWriterOpenResult)
+        handle = result.writer.root if writer else result.reader.root
+        try:
+            # A duplicate handle is not authority to discard an existing transfer.
+            channel = owner.register_transfer(handle, direction="write" if writer else "read")
+        except EIPSessionStateError as error:
+            owner.fail(error)
+            return
+        task = asyncio.create_task(
+            owner._retire_unclaimed_transfer(channel, result),
+            name="eip-unclaimed-transfer-cleanup",
+            context=pending.context.copy(),
+        )
+        self._send_tasks.add(task)
+        task.add_done_callback(self._send_tasks.discard)
 
     def _discard_unclaimed_session(self, request_id: str | int, pending: _PendingRequest) -> None:
         assert pending.session_result is not None
@@ -623,7 +678,7 @@ class RequestCoordinator(EIPRequester):
         # HTTP transport does not detach native Session owners.
         if self._terminal_error is None:
             try:
-                async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
+                async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
                     while any(pending.session_acquisition for pending in self._pending.values()):
                         self._pending_changed.clear()
                         await self._pending_changed.wait()
@@ -695,6 +750,44 @@ class SessionRequester(EIPRequester):
     async def request[P, R](self, method: MethodSpec[P, R], params: P, *, max_response_bytes: int | None = None) -> R:
         return cast(R, await self._device._request(method, params, self, max_response_bytes=max_response_bytes))
 
+    async def claim_transfer[P, R, Claimed](
+        self,
+        method: MethodSpec[P, R],
+        params: P,
+        *,
+        consume: Callable[[R], Claimed],
+        max_response_bytes: int | None = None,
+    ) -> Claimed:
+        """Register an open result only if its consumer can still claim the handle."""
+        if method.transfer_action != "open":
+            raise ValueError("only an opening transfer can be claimed")
+        return cast(
+            Claimed,
+            await self._device._request(method, params, self, consume=consume, max_response_bytes=max_response_bytes),
+        )
+
+    async def _retire_unclaimed_transfer(self, channel: TransferChannel, opened: _TransferOpenResult) -> None:
+        # RESET releases an unopened reader (close_reader requires END) and
+        # retires carrier-local state. The typed operation also settles the
+        # resource on carriers where body retirement is independent of control.
+        with suppress(EIPClientError, TimeoutError):
+            await self.reset_transfer(
+                channel,
+                DataFrame(
+                    kind=DataFrameKind.RESET,
+                    session_id=self.session_id,
+                    handle=channel.handle,
+                    reset_status=DataResetStatus.CANCELLED,
+                ),
+            )
+        with suppress(EIPClientError, TimeoutError):
+            async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
+                context = EIPCallContext(operation_id=f"eip-{secrets.token_hex(16)}")
+                if isinstance(opened, FileWriterOpenResult):
+                    await self.request(FILE_ABORT_WRITER, FileWriterAbortParams(context=context, writer=opened.writer))
+                elif isinstance(opened, FileReaderOpenResult):
+                    await self.request(FILE_CLOSE_READER, FileReaderCloseParams(context=context, reader=opened.reader))
+
     @property
     def effective_limits(self) -> EffectiveLimits:
         return self._limits.narrow(self._device.effective_limits)
@@ -757,7 +850,7 @@ class SessionRequester(EIPRequester):
 
     async def _teardown_failed(self) -> None:
         try:
-            async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
+            async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
                 if self._attaching_device is not None:
                     await self.request(SESSION_DETACH, SessionDetachParams())
                 else:
@@ -835,12 +928,12 @@ class SessionRequester(EIPRequester):
     async def _retire(self, handle: str, reset: DataFrame | None) -> None:
         try:
             if reset is not None:
-                async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
+                async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
                     await self._device._transport.send(reset)
                 if isinstance(self._device._transport, HttpTransferLifecycle):
                     self.complete_retired_transfer(handle)
                     return
-            await asyncio.sleep(_TRANSFER_TEARDOWN_TIMEOUT)
+            await asyncio.sleep(TRANSFER_TEARDOWN_TIMEOUT)
             self.fail(EIPProtocolError("Session transfer RESET acknowledgement timed out"))
         except (EIPClientError, TimeoutError) as error:
             self.fail(error)
@@ -876,7 +969,7 @@ class SessionRequester(EIPRequester):
         if self._finished:
             return
         try:
-            async with asyncio.timeout(_TRANSFER_TEARDOWN_TIMEOUT):
+            async with asyncio.timeout(TRANSFER_TEARDOWN_TIMEOUT):
                 await self._device._transport.send(frame)
         except (EIPClientError, TimeoutError) as error:
             self.fail(error)

@@ -85,6 +85,7 @@ def retire(scope: Scope, transfer: Transfer) -> None:
 
 
 async def stop(transfer: Transfer) -> None:
+    transfer.cancel_claim()
     if transfer.task is not None:
         transfer.task.cancel()
         await asyncio.gather(transfer.task, return_exceptions=True)

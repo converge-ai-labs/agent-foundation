@@ -8,6 +8,7 @@ from collections.abc import Coroutine
 from types import TracebackType
 from typing import Any, Self
 
+from a13n_envd_client import requester as request_lifecycle
 from a13n_envd_client._transfer_window import TransferWindow
 from a13n_envd_client.eip.v1 import (
     EIP_DATA_FRAME_HEADER_BYTES,
@@ -97,9 +98,8 @@ class _EIPReader[Opened: (FileReaderOpenResult, ComputerObserveResult, ComputerZ
         if self._entered:
             raise EIPSessionStateError("reader context cannot be entered more than once")
         self._entered = True
-        acquisition = asyncio.create_task(self._acquire(), name="eip-reader-acquire")
         try:
-            await asyncio.shield(acquisition)
+            await self._acquire()
             channel = self._require_channel()
             await self._requester.send_data_frame(
                 channel,
@@ -109,23 +109,16 @@ class _EIPReader[Opened: (FileReaderOpenResult, ComputerObserveResult, ComputerZ
             _expect_frame(attached, DataFrameKind.ATTACHED, offset=0)
             return self
         except BaseException:
-            await _ignore_cleanup_failure(self._abandon_after_acquisition(acquisition))
+            await _ignore_cleanup_failure(self._abandon())
             raise
 
     async def _acquire(self) -> None:
-        # Cancellation of the caller must not discard a late successful reader.
         self._opened, self._max_bytes = await self._open()
         self._channel = self._requester.register_transfer(
             self._opened.reader.root,
             direction="read",
             inbound_frames=EIP_TRANSFER_WINDOW_CHUNKS + 1,
         )
-
-    async def _abandon_after_acquisition(self, acquisition: asyncio.Task[None]) -> None:
-        try:
-            await acquisition
-        finally:
-            await self._abandon()
 
     def __aiter__(self) -> Self:
         if not self._entered:
@@ -573,12 +566,13 @@ class EIPFileWriter:
         result: FileWriterAbortResult | None = None
         if self._opened is not None:
             try:
-                result = await self._client.file_abort_writer(
-                    FileWriterAbortParams(
-                        context=_new_context(),
-                        writer=self._opened.writer,
+                async with asyncio.timeout(request_lifecycle.TRANSFER_TEARDOWN_TIMEOUT):
+                    result = await self._client.file_abort_writer(
+                        FileWriterAbortParams(
+                            context=_new_context(),
+                            writer=self._opened.writer,
+                        )
                     )
-                )
             except BaseException as error:
                 if first_error is None:
                     first_error = error

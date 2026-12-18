@@ -19,6 +19,7 @@ from a13n_envd_client.eip.v1 import (
     encode_model,
 )
 from a13n_envd_client.eip.v1 import models as wire
+from a13n_envd_client.eip.v1.codec import decode_response_json
 from a13n_envd_client.eip.v1.models import (
     CommandEnvironment,
     ConnectionMetrics,
@@ -316,6 +317,14 @@ def test_monitoring_inventory_bounds_apply_to_models_and_wire(model, field, maxi
         encode_model(parsed)
 
 
+def test_discriminated_union_rejects_shared_invalid_queries() -> None:
+    fixture = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
+    for query in fixture["invalid_accessibility_range_queries"]:
+        with pytest.raises(ValidationError):
+            decode_model(json.dumps(query), wire.AccessibilityRangeQuery)
+    assert wire.AccessibilityRangeAcquireActiveComposition().kind == "active_composition"
+
+
 def test_shared_golden_values_round_trip_canonically() -> None:
     fixture = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
     initialize = next(case for case in fixture["cases"] if case["type"] == "InitializeParams")
@@ -451,6 +460,15 @@ def test_jsonrpc_integer_ids_use_signed_64_bit_range() -> None:
         JsonRpcErrorResponse.model_validate({key: value for key, value in error.items() if key != "id"})
 
 
+def test_jsonrpc_string_ids_use_utf8_bytes() -> None:
+    maximum = "🧪" * 32
+    request = {"jsonrpc": "2.0", "id": maximum, "method": "environment.describe", "params": {}}
+    assert JsonRpcRequest.model_validate(request).id == maximum
+    for invalid in ("", maximum + "a"):
+        with pytest.raises(ValidationError):
+            JsonRpcRequest.model_validate({**request, "id": invalid})
+
+
 def test_jsonrpc_envelope_ignores_extensions_but_reserves_eip_namespace() -> None:
     request = JsonRpcRequest.model_validate(
         {
@@ -488,6 +506,27 @@ def test_decoder_rejects_duplicate_and_unknown_authority_fields() -> None:
             '{"context":{"operation_id":"one","principal":"caller"},"path":{"path":"/repo"}}',
             FileStatParams,
         )
+
+
+@pytest.mark.parametrize(
+    ("fields", "duplicate"),
+    [
+        ('"result":{"label":"a","label":"b"}', "label"),
+        ('"result":{},"result":{}', "result"),
+        ('"error":{},"error":{}', "error"),
+    ],
+)
+def test_response_json_defers_duplicate_payload_fields(fields, duplicate) -> None:
+    data, found = decode_response_json('{"id":"one",' + fields + "}")
+    assert isinstance(data, dict)
+    assert data["id"] == "one"
+    assert found == duplicate
+
+
+@pytest.mark.parametrize("key", ["jsonrpc", "id", "method", "eip_session"])
+def test_response_json_rejects_duplicate_header_even_with_later_payload_duplicate(key) -> None:
+    with pytest.raises(ValueError, match=f"duplicate JSON field: {key}"):
+        decode_response_json(f'{{"{key}":"one","{key}":"two","result":{{}},"result":{{}}}}')
 
 
 def test_eip_profile_rejects_out_of_range_numbers_and_non_utc_timestamps() -> None:

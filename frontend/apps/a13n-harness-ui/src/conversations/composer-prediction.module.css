@@ -2,6 +2,12 @@
   min-width: 0;
 }
 
+:global(.cm-content .cm-placeholder):has(> .ghost) {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .ghost {
   color: var(--harness-placeholder);
 }
@@ -67,12 +73,9 @@
   color: var(--a13n-text);
 }
 
-.editor:has(.composing) .actions {
+.editor:has(.composing) .actions,
+.composing :global(.cm-placeholder):has(> .ghost) {
   display: none;
-}
-
-.composing .ghost {
-  visibility: hidden;
 }
 
 @media (pointer: coarse) {

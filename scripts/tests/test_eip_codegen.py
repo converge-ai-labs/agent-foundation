@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from a13n_envd_client.eip.v1 import EIP_DESCRIPTOR_SHA256
 from a13n_envd_client.eip.v1.protocol import EIP_PROTOCOL_MAJOR, EIP_PROTOCOL_MINOR, EIP_PROTOCOL_VERSION
+from jsonschema import Draft202012Validator
 
 from scripts.eip_codegen.__main__ import (
     ARTIFACT_PATH,
@@ -72,6 +73,16 @@ def test_generated_text_uses_lf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
             assert content.endswith(b"\n"), path
 
 
+def test_exported_union_schema_requires_discriminator() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    validator = Draft202012Validator({**schema, "$ref": "#/$defs/AccessibilityRangeQuery"})
+    assert validator.is_valid({"kind": "active_composition"})
+    assert not validator.is_valid({})
+    union = schema["$defs"]["AccessibilityRangeQuery"]
+    for ref in union["discriminator"]["mapping"].values():
+        assert "kind" in schema["$defs"][ref.removeprefix("#/$defs/")]["required"]
+
+
 def test_generated_protocol_version_components_match_schema_identifier() -> None:
     assert EIP_PROTOCOL_VERSION == f"{EIP_PROTOCOL_MAJOR}.{EIP_PROTOCOL_MINOR}" == "0.5"
     openrpc = json.loads(OPENRPC_PATH.read_text(encoding="utf-8"))
@@ -112,6 +123,8 @@ def test_checked_inspection_artifacts_follow_eip_json_profile() -> None:
 
     openrpc = json.loads(OPENRPC_PATH.read_text(encoding="utf-8"))
     shell_exec = next(method for method in openrpc["methods"] if method["name"] == "shell.exec")
+    assert shell_exec["x-eip-admission"] == "ordinary"
+    assert shell_exec["x-eip-device-scoped"] is False
     assert [item["name"] for item in shell_exec["params"]] == ["context", "request"]
     assert all(item["required"] is True for item in shell_exec["params"])
     receipt_get = next(method for method in openrpc["methods"] if method["name"] == "receipt.get")

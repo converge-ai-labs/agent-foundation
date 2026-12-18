@@ -297,18 +297,17 @@ class RootRunCoordinator:
     def worker_settlement_delivered(self, receipt_id: str) -> None:
         self._pending_worker_settlements.pop(receipt_id, None)
 
+    def has_active_or_settling_workers(self, coordinator_id: str) -> bool:
+        # Archived workers cannot start a Run, and archive requires an inactive Thread.
+        # Admission captures ownership before registering the active operation.
+        return coordinator_id in self._pending_worker_settlements.values() or any(
+            self._operations[rid].coordinator_thread_id == coordinator_id for rid in self._active_by_thread.values()
+        )
+
     async def _has_worker_work(self, coordinator_id: str) -> bool:
         def local_work() -> bool:
-            return (
-                coordinator_id in self._pending_worker_settlements.values()
-                or any(
-                    self._operations[rid].coordinator_thread_id == coordinator_id
-                    for rid in self._active_by_thread.values()
-                )
-                or any(
-                    wait.armed and wait.coordinator_thread_id == coordinator_id
-                    for wait in self._interaction_waits.values()
-                )
+            return self.has_active_or_settling_workers(coordinator_id) or any(
+                wait.armed and wait.coordinator_thread_id == coordinator_id for wait in self._interaction_waits.values()
             )
 
         if local_work():
@@ -339,7 +338,11 @@ class RootRunCoordinator:
                     await outcome.post_run.run(
                         model_resolver=outcome.post_run_model_resolver(account),
                         usage_reporter=outcome.usage_reporter,
-                        metadata={"continuation_id": continuation_id, "execution_id": execution_id},
+                        metadata={
+                            "continuation_id": continuation_id,
+                            "execution_id": execution_id,
+                            "quiet_completion": outcome.quiet_completion,
+                        },
                     )
         except Exception as exc:
             details = _post_run_error_details(exc)

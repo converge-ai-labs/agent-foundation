@@ -2430,44 +2430,30 @@ div:has(+ .execution) > .assistantMessage {
   font-size: var(--a13n-text-body);
   line-height: 20px;
 }
-.executionSweep {
-  display: none;
-}
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  [data-running-label="true"] {
-    position: relative;
-    clip-path: inset(0);
-  }
-  .executionSweep {
-    display: block;
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    user-select: none;
-    mask-image: linear-gradient(
+  .runningSweep {
+    background-image: linear-gradient(
       105deg,
-      transparent 30%,
-      #000 50%,
-      transparent 70%
+      currentColor 40%,
+      light-dark(#ccc, #dedede) 50%,
+      currentColor 60%
     );
+    background-size: 280% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
     animation: executionSweep 1.9s linear infinite;
   }
-  .executionSweep::after {
-    content: attr(data-label);
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: inherit;
-    color: light-dark(#ccc, #dedede);
-    animation: executionSweep 1.9s linear infinite reverse;
+  .runningSweep::selection {
+    -webkit-text-fill-color: currentColor;
   }
 }
 @keyframes executionSweep {
   from {
-    transform: translateX(-70%);
+    background-position: 100% 0;
   }
   to {
-    transform: translateX(70%);
+    background-position: 0% 0;
   }
 }
 .executionDuration {

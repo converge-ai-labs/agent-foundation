@@ -236,6 +236,15 @@ class SessionOwner:
             )
         )
 
+    async def retire_after_reset(self, mount: EnvironmentMount, *, expected: SessionRecoveryRecord) -> None:
+        """Apply provider-confirmed loss or an explicit operator reset under the worker fence."""
+        async with self._lock:
+            if self._users:
+                raise EnvironmentError("The Session still has active borrowers", code="environment_busy")
+            self._head = await self._read(mount)
+            self.recovery.state = self._head.session
+            await self.recovery.retire_after_reset(expected)
+
     @asynccontextmanager
     async def borrow(
         self,
@@ -329,6 +338,12 @@ class AdmittedSession:
 
     def exact(self, session_id: str) -> "AdmittedSession":
         return AdmittedSession(self.owner, self.mount, session_id)
+
+    async def retire_after_reset(self, expected: SessionRecoveryRecord) -> None:
+        """Apply an authorized reset to this ordinary, fenced binding."""
+        if self.original_session_id is not None:
+            raise EnvironmentError("An exact Session admission cannot reset its binding", code="environment_not_found")
+        await self.owner.retire_after_reset(self.mount, expected=expected)
 
     def borrow(
         self,

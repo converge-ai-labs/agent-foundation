@@ -99,7 +99,7 @@ const composerTheme = EditorView.theme({
     fontFamily: "inherit",
     minHeight: "var(--composer-content-height, 28px)",
     padding:
-      "var(--composer-text-block-inset, 4px) var(--composer-text-inset, 0px)",
+      "var(--composer-text-block-inset, 4px) var(--composer-text-inset, 8px)",
     lineHeight: "var(--composer-line-height, 1.5)",
   },
   ".cm-line": { padding: "0" },
@@ -476,6 +476,7 @@ export function ComposerEditor({
     // CodeMirror discards DOM input it has not read yet when another
     // transaction is dispatched, and iOS reads composition edits a frame late.
     // Refreshes from outside the editor wait until it has read the composition.
+    let composingActive = false;
     let settling = false;
     let stale = false;
     let frame = 0;
@@ -569,19 +570,22 @@ export function ComposerEditor({
           input: activate,
           blur: clearCursor,
           compositionstart: (_event, editor) => {
+            cancelAnimationFrame(frame);
+            composingActive = true;
+            settling = true;
             editor.dom.classList.add(predictionStyles.composing);
             root?.host.classList.add(predictionStyles.composing);
             compositionRef.current?.(true);
           },
           compositionend: (_event, editor) => {
-            editor.dom.classList.remove(predictionStyles.composing);
-            root?.host.classList.remove(predictionStyles.composing);
-            compositionRef.current?.(false);
-            settling = true;
             cancelAnimationFrame(frame);
-            // Runs after the read CodeMirror deferred to this frame.
+            composingActive = false;
+            compositionRef.current?.(false);
+            // Keep the ghost hidden until CodeMirror reads the final IME edit.
             frame = requestAnimationFrame(() => {
               settling = false;
+              editor.dom.classList.remove(predictionStyles.composing);
+              root?.host.classList.remove(predictionStyles.composing);
               if (stale) refresh();
             });
           },
@@ -646,6 +650,7 @@ export function ComposerEditor({
       disposed = true;
       clearTimeout(idle);
       cancelAnimationFrame(frame);
+      if (composingActive) compositionRef.current?.(false);
       refreshEditor.current = () => {};
       unsubscribe();
       window.removeEventListener("blur", clearCursor);

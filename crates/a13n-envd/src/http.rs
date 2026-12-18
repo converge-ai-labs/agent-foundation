@@ -291,7 +291,7 @@ pub(crate) async fn serve(
     connections.abort_all();
     let drained = timeout_at(deadline, async {
         let (drained, _, _, ()) = tokio::join!(
-            daemon.drain(deadline.saturating_duration_since(Instant::now())),
+            daemon.drain_until(deadline),
             maintenance,
             dispatcher,
             async { while connections.join_next().await.is_some() {} },

@@ -44,7 +44,10 @@ struct TransferInner {
     terminal_ttl: Duration,
     idle_ttl: Duration,
     max_duration: Duration,
+    #[cfg(test)]
     max_operation_duration: Duration,
+    #[cfg(all(test, feature = "desktop", target_os = "linux"))]
+    before_image_publish: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
     selector_ids: ShortIdAllocator,
     screen_stream_slot: Arc<Semaphore>,
     active_producers: AtomicUsize,
@@ -55,7 +58,7 @@ struct TransferInner {
 struct TransferState {
     records: BTreeMap<String, TransferRecord>,
     detached_handles: BTreeSet<String>,
-    terminal_order: VecDeque<(String, Instant)>,
+    terminal_access: BTreeMap<String, Instant>,
     reservations: usize,
     route_generation: u64,
     session_closed: bool,
@@ -74,7 +77,7 @@ impl Drop for ProducerGuard {
     }
 }
 
-struct TransferReservation {
+pub(crate) struct TransferReservation {
     registry: TransferRegistry,
     route_generation: u64,
     capacity: Option<ResourcePermit>,
@@ -262,7 +265,7 @@ impl TransferRegistry {
     /// Admitted nonterminal transfers; pre-admission reservations are excluded.
     pub(crate) fn active_count(&self) -> Option<u64> {
         let state = self.inner.state.try_lock().ok()?;
-        Some((state.records.len() - state.terminal_order.len()) as u64)
+        Some((state.records.len() - state.terminal_access.len()) as u64)
     }
 
     pub(crate) fn new(
@@ -287,9 +290,12 @@ impl TransferRegistry {
                 terminal_ttl: Duration::from_millis(config.limits.file_transfer_record_ttl_ms),
                 idle_ttl: Duration::from_millis(config.limits.file_transfer_idle_ttl_ms),
                 max_duration: Duration::from_millis(config.limits.max_file_transfer_duration_ms),
+                #[cfg(test)]
                 max_operation_duration: Duration::from_millis(
                     config.limits.max_operation_duration_ms,
                 ),
+                #[cfg(all(test, feature = "desktop", target_os = "linux"))]
+                before_image_publish: StdMutex::new(None),
                 selector_ids,
                 screen_stream_slot: Arc::new(Semaphore::new(1)),
                 active_producers: AtomicUsize::new(0),
@@ -325,12 +331,25 @@ impl TransferRegistry {
         Ok(())
     }
 
-    pub(crate) async fn open_reader(
+    #[cfg(test)]
+    fn open_reader(
         &self,
         filesystem: &Arc<DeviceFilesystem>,
         params: &FileReaderOpenParams,
+    ) -> std::future::Ready<Result<FileReaderOpenResult, TransferError>> {
+        std::future::ready(
+            self.route_generation()
+                .and_then(|generation| self.open_reader_for(filesystem, params, generation)),
+        )
+    }
+
+    pub(crate) fn open_reader_for(
+        &self,
+        filesystem: &Arc<DeviceFilesystem>,
+        params: &FileReaderOpenParams,
+        route_generation: u64,
     ) -> Result<FileReaderOpenResult, TransferError> {
-        let reservation = self.reserve_record()?;
+        let reservation = self.reserve_record_for(Some(route_generation))?;
         let filesystem = Arc::clone(filesystem);
         let opened = filesystem
             .open_regular(&params.path)
@@ -384,19 +403,37 @@ impl TransferRegistry {
     }
 
     /// Publish bounded, immutable screenshot bytes through the existing data plane.
-    pub(crate) async fn open_image_reader(
+    #[cfg(test)]
+    async fn open_image_reader(
         &self,
         bytes: Vec<u8>,
-        mut staging: StagingReservation,
+        staging: StagingReservation,
     ) -> Result<(FileReaderHandle, chrono::DateTime<chrono::Utc>), TransferError> {
         self.expire().await;
+        let reservation = self.reserve_record()?;
+        self.publish_image_reader(reservation, bytes, staging, &|| None, || ())
+            .map(|(reader, expires, ())| (reader, expires))
+    }
+
+    #[cfg(all(test, feature = "desktop", target_os = "linux"))]
+    pub(crate) fn before_next_image_publication(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.inner.before_image_publish.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    pub(crate) fn publish_image_reader<T>(
+        &self,
+        reservation: TransferReservation,
+        bytes: Vec<u8>,
+        mut staging: StagingReservation,
+        interrupted: &dyn Fn() -> Option<OperationInterruption>,
+        publish: impl FnOnce() -> T,
+    ) -> Result<(FileReaderHandle, chrono::DateTime<chrono::Utc>, T), TransferError> {
         if bytes.is_empty() || bytes.len() as u64 > self.inner.max_transfer_bytes {
             return Err(TransferError::Limit);
         }
         staging
             .shrink_to(bytes.len() as u64)
             .map_err(map_path_error)?;
-        let reservation = self.reserve_record()?;
         let (deadline, duration) = self.transfer_deadline(None)?;
         let expires_at = display_expiry(duration)?;
         let handle = self
@@ -424,11 +461,20 @@ impl TransferRegistry {
             cancellation,
             close_result: None,
         }));
-        reservation.insert(handle.clone(), TransferRecord::Reader(record))?;
-        Ok((FileReaderHandle(handle), expires_at))
+        #[cfg(all(test, feature = "desktop", target_os = "linux"))]
+        if let Some(hook) = self.inner.before_image_publish.lock().unwrap().take() {
+            hook();
+        }
+        let published = reservation.insert_with(
+            handle.clone(),
+            TransferRecord::Reader(record),
+            interrupted,
+            publish,
+        )?;
+        Ok((FileReaderHandle(handle), expires_at, published))
     }
 
-    pub(crate) fn screen_route_generation(&self) -> Result<u64, TransferError> {
+    pub(crate) fn route_generation(&self) -> Result<u64, TransferError> {
         let state = self
             .inner
             .state
@@ -564,12 +610,25 @@ impl TransferRegistry {
         Ok(result)
     }
 
-    pub(crate) async fn open_writer(
+    #[cfg(test)]
+    async fn open_writer(
         &self,
         filesystem: &Arc<DeviceFilesystem>,
         params: &FileWriterOpenParams,
     ) -> Result<FileWriterOpenResult, TransferError> {
-        let reservation = self.reserve_record()?;
+        let deadline = Instant::now() + self.operation_timeout(params.context.timeout_ms)?;
+        self.open_writer_for(filesystem, params, self.route_generation()?, deadline)
+            .await
+    }
+
+    pub(crate) async fn open_writer_for(
+        &self,
+        filesystem: &Arc<DeviceFilesystem>,
+        params: &FileWriterOpenParams,
+        route_generation: u64,
+        operation_deadline: Instant,
+    ) -> Result<FileWriterOpenResult, TransferError> {
+        let reservation = self.reserve_record_for(Some(route_generation))?;
         let filesystem = Arc::clone(filesystem);
         let destination = observe_destination(&filesystem, &params.path)?;
         validate_open_mode(params.mode, destination.as_ref())?;
@@ -631,10 +690,9 @@ impl TransferRegistry {
                     },
                 ))
             };
-            let (copied, digest) =
-                tokio::time::timeout(self.operation_timeout(params.context.timeout_ms)?, copy)
-                    .await
-                    .map_err(|_| TransferError::Timeout)??;
+            let (copied, digest) = tokio::time::timeout_at(operation_deadline.into(), copy)
+                .await
+                .map_err(|_| TransferError::Timeout)??;
             if copied != prefix_bytes {
                 return Err(TransferError::Conflict);
             }
@@ -671,6 +729,9 @@ impl TransferRegistry {
             deadline,
             last_progress: Instant::now(),
         }));
+        if Instant::now() >= operation_deadline {
+            return Err(TransferError::Timeout);
+        }
         reservation.insert(handle.clone(), TransferRecord::Writer(record))?;
         Ok(FileWriterOpenResult {
             writer: FileWriterHandle(handle),
@@ -872,9 +933,9 @@ impl TransferRegistry {
                 .detached_handles
                 .extend(cleanup_failed.iter().cloned());
             let retained = state.records.keys().cloned().collect::<BTreeSet<_>>();
-            state.terminal_order.retain(|(handle, _)| {
-                retained.contains(handle) && !cleanup_failed.contains(handle)
-            });
+            state
+                .terminal_access
+                .retain(|handle, _| retained.contains(handle) && !cleanup_failed.contains(handle));
         }
         self.inner
             .outbound
@@ -1421,15 +1482,11 @@ impl TransferRegistry {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if state.records.contains_key(&reader.handle)
-            && !state
-                .terminal_order
-                .iter()
-                .any(|(handle, _)| handle == &reader.handle)
-        {
+        if state.records.contains_key(&reader.handle) {
             state
-                .terminal_order
-                .push_back((reader.handle.clone(), Instant::now()));
+                .terminal_access
+                .entry(reader.handle.clone())
+                .or_insert_with(Instant::now);
         }
     }
 
@@ -1507,7 +1564,12 @@ impl TransferRegistry {
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            state.records.values().cloned().collect::<Vec<_>>()
+            state
+                .records
+                .iter()
+                .filter(|(handle, _)| !state.terminal_access.contains_key(*handle))
+                .map(|(_, record)| record.clone())
+                .collect::<Vec<_>>()
         };
         for record in records {
             match record {
@@ -1569,7 +1631,7 @@ impl TransferRegistry {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let active = state.records.len() - state.terminal_order.len() + state.reservations;
+        let active = state.records.len() - state.terminal_access.len() + state.reservations;
         !state.session_closed
             && active < self.inner.max_active
             && self.inner.capacity.has_active_slot()
@@ -1617,6 +1679,7 @@ impl TransferRegistry {
         Ok(())
     }
 
+    #[cfg(test)]
     fn operation_timeout(&self, requested_ms: Option<u64>) -> Result<Duration, TransferError> {
         let requested = requested_ms
             .map(Duration::from_millis)
@@ -1644,11 +1707,12 @@ impl TransferRegistry {
         Ok((deadline, requested))
     }
 
+    #[cfg(test)]
     fn reserve_record(&self) -> Result<TransferReservation, TransferError> {
         self.reserve_record_for(None)
     }
 
-    fn reserve_record_for(
+    pub(crate) fn reserve_record_for(
         &self,
         route_generation: Option<u64>,
     ) -> Result<TransferReservation, TransferError> {
@@ -1662,7 +1726,7 @@ impl TransferRegistry {
         {
             return Err(TransferError::SessionClosed);
         }
-        let terminal = state.terminal_order.len();
+        let terminal = state.terminal_access.len();
         let active = state
             .records
             .len()
@@ -1701,15 +1765,8 @@ impl TransferRegistry {
             .get(handle)
             .cloned()
             .ok_or(TransferError::InvalidHandle)?;
-        if let Some(index) = state
-            .terminal_order
-            .iter()
-            .position(|(terminal, _)| terminal == handle)
-        {
-            state.terminal_order.remove(index);
-            state
-                .terminal_order
-                .push_back((handle.to_owned(), Instant::now()));
+        if let Some(access) = state.terminal_access.get_mut(handle) {
+            *access = Instant::now();
         }
         Ok(record)
     }
@@ -1749,21 +1806,27 @@ impl TransferRegistry {
             }),
             None => false,
         };
-        if reclaimable
-            && !state
-                .terminal_order
-                .iter()
-                .any(|(terminal, _)| terminal == handle)
-        {
+        if reclaimable {
             state
-                .terminal_order
-                .push_back((handle.to_owned(), Instant::now()));
+                .terminal_access
+                .entry(handle.to_owned())
+                .or_insert_with(Instant::now);
         }
     }
 }
 
 impl TransferReservation {
-    fn insert(mut self, handle: String, record: TransferRecord) -> Result<(), TransferError> {
+    fn insert(self, handle: String, record: TransferRecord) -> Result<(), TransferError> {
+        self.insert_with(handle, record, &|| None, || ())
+    }
+
+    fn insert_with<T>(
+        mut self,
+        handle: String,
+        record: TransferRecord,
+        interrupted: &dyn Fn() -> Option<OperationInterruption>,
+        publish: impl FnOnce() -> T,
+    ) -> Result<T, TransferError> {
         match &record {
             TransferRecord::Reader(reader) => {
                 reader
@@ -1790,13 +1853,14 @@ impl TransferReservation {
         if state.records.contains_key(&handle) {
             return Err(TransferError::Conflict);
         }
+        check_screen_interruption(interrupted())?;
         state.reservations = state
             .reservations
             .checked_sub(1)
             .expect("active transfer reservation is consumed exactly once");
         state.records.insert(handle, record);
         self.active = false;
-        Ok(())
+        Ok(publish())
     }
 }
 
@@ -1933,33 +1997,31 @@ impl TransferState {
 
     fn prune(&mut self, now: Instant, ttl: Duration) {
         let expired: Vec<_> = self
-            .terminal_order
+            .terminal_access
             .iter()
             .filter(|(handle, access)| {
-                now.duration_since(*access) >= ttl && self.unobserved(handle)
+                now.duration_since(**access) >= ttl && self.unobserved(handle)
             })
             .map(|(handle, _)| handle.clone())
             .collect();
         for handle in expired {
             self.records.remove(&handle);
             self.detached_handles.remove(&handle);
-            self.terminal_order
-                .retain(|(terminal, _)| terminal != &handle);
+            self.terminal_access.remove(&handle);
         }
     }
 
     fn reclaim_terminal(&mut self) -> bool {
-        let Some(index) = self
-            .terminal_order
+        let Some(handle) = self
+            .terminal_access
             .iter()
-            .position(|(handle, _)| self.unobserved(handle))
+            .filter(|(handle, _)| self.unobserved(handle))
+            .min_by_key(|(_, access)| *access)
+            .map(|(handle, _)| handle.clone())
         else {
             return false;
         };
-        let (handle, _) = self
-            .terminal_order
-            .remove(index)
-            .expect("selected terminal record");
+        self.terminal_access.remove(&handle);
         self.detached_handles.remove(&handle);
         self.records.remove(&handle);
         true
@@ -2269,7 +2331,7 @@ mod tests {
         let checks = std::cell::Cell::new(0);
         let result = transfers
             .open_screen_stream(
-                transfers.screen_route_generation().unwrap(),
+                transfers.route_generation().unwrap(),
                 super::ScreenCapture {
                     interval: Duration::from_secs(1),
                 },
@@ -2282,7 +2344,7 @@ mod tests {
         assert!(matches!(result, Err(TransferError::Timeout)));
         let reader = transfers
             .open_screen_stream(
-                transfers.screen_route_generation().unwrap(),
+                transfers.route_generation().unwrap(),
                 super::ScreenCapture {
                     interval: Duration::from_secs(1),
                 },
@@ -2307,7 +2369,7 @@ mod tests {
         let (release, captured) = tokio::sync::oneshot::channel();
         let old_registry = transfers.clone();
         let old_open = tokio::spawn(async move {
-            let old_generation = old_registry.screen_route_generation().unwrap();
+            let old_generation = old_registry.route_generation().unwrap();
             started.send(()).unwrap();
             captured.await.unwrap();
             old_registry
@@ -2317,7 +2379,7 @@ mod tests {
         capturing.await.unwrap();
         transfers.detach().await;
         assert!(matches!(
-            transfers.screen_route_generation(),
+            transfers.route_generation(),
             Err(TransferError::SessionClosed)
         ));
         let (route, _outbound) = mpsc::channel(16);
@@ -2328,11 +2390,7 @@ mod tests {
             Err(TransferError::SessionClosed)
         ));
         let reader = transfers
-            .open_screen_stream(
-                transfers.screen_route_generation().unwrap(),
-                capture(),
-                || None,
-            )
+            .open_screen_stream(transfers.route_generation().unwrap(), capture(), || None)
             .await
             .unwrap();
         transfers.close_screen_stream(&reader).await.unwrap();
@@ -2561,6 +2619,36 @@ mod tests {
             .open_image_reader(vec![2], filesystem.reserve_staging(1).unwrap())
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_image_publication_does_not_commit_observation_geometry() {
+        let (_, _, device, transfers, _) = setup(60_000);
+        let filesystem = device.for_session();
+        let reservation = transfers.reserve_record().unwrap();
+        transfers.detach().await;
+        let (outbound, _receiver) = mpsc::channel(8);
+        transfers.attach(outbound).unwrap();
+        assert!(matches!(
+            transfers.publish_image_reader(
+                reservation,
+                vec![1],
+                filesystem.reserve_staging(1).unwrap(),
+                &|| None,
+                || panic!("geometry published for an old route")
+            ),
+            Err(TransferError::SessionClosed)
+        ));
+        let (_, _, published) = transfers
+            .publish_image_reader(
+                transfers.reserve_record().unwrap(),
+                vec![2],
+                filesystem.reserve_staging(1).unwrap(),
+                &|| None,
+                || "new basis",
+            )
+            .unwrap();
+        assert_eq!(published, "new basis");
     }
 
     #[tokio::test]
@@ -3726,28 +3814,16 @@ mod tests {
         // A future sentinel proves access replaces the recorded timestamp without
         // subtracting a full retention period from a freshly booted Windows clock.
         let sentinel = std::time::Instant::now() + transfers.inner.terminal_ttl;
-        transfers
+        *transfers
             .inner
             .state
             .lock()
             .unwrap()
-            .terminal_order
-            .front_mut()
-            .unwrap()
-            .1 = sentinel;
+            .terminal_access
+            .get_mut(&opened.writer.0)
+            .unwrap() = sentinel;
         let observer = transfers.record(&opened.writer.0).unwrap();
-        assert!(
-            transfers
-                .inner
-                .state
-                .lock()
-                .unwrap()
-                .terminal_order
-                .front()
-                .unwrap()
-                .1
-                < sentinel
-        );
+        assert!(transfers.inner.state.lock().unwrap().terminal_access[&opened.writer.0] < sentinel);
         transfers.collect();
         assert!(
             transfers

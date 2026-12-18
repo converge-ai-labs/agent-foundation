@@ -82,10 +82,11 @@ impl Daemon {
     /// The permanent private carrier stays open while its public route detaches.
     pub(crate) async fn detach_isolated_session(&self, session_id: &str) -> Result<(), EIPError> {
         let session = self.lookup(session_id)?;
+        let _authority = session.authority.write().await;
         let _cleanup = session.cleanup.lock().await;
+        session.session.state().owner = None;
         session.transfers.detach().await;
-        // The outer Session owns public attachment. This private carrier remains
-        // authorized for already-admitted work while its transfer route is absent.
+        // Non-transfer work on the permanent private carrier can still settle.
         Ok(())
     }
 }
