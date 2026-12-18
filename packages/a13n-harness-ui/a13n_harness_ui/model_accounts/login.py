@@ -43,7 +43,7 @@ from .managed import SubscriptionAccount, SubscriptionAccounts
 from .models import AccountStoreError, Provider
 
 if TYPE_CHECKING:
-    from a13n_harness.providers.model.oauth.chatgpt import ChatGPTAuthorization
+    from a13n_harness.providers.model.oauth.chatgpt_state import ChatGPTAuthorization
 
     from .chatgpt import ChatGPTAccountStore
     from .usage_cache import SubscriptionUsage

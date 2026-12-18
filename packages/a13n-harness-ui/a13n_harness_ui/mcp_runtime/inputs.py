@@ -6,21 +6,23 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 from uuid import uuid4
 
 from a13n_harness.mcp_inputs import McpInputResponse as McpInputResponse
 from a13n_harness.mcp_inputs import McpTaskInputRequest, url_host
 from a13n_harness.toolsets.interaction import AskUserQuestionRequest, UserQuestion, validate_user_question_result
 from a13n_stream_protocol.interactions import McpElicitation
-from fastmcp.client.elicitation import ElicitResult
-from mcp.types import ElicitRequestFormParams, ElicitRequestParams
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue
 
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.interaction_deadline import InteractionDeadline
 
-from .connections import Connection, Operation
+if TYPE_CHECKING:
+    from fastmcp.client.elicitation import ElicitResult
+    from mcp.types import ElicitRequestParams
+
+    from .connections import Connection, Operation
 
 
 class InputModel(BaseModel):
@@ -200,6 +202,9 @@ class Inputs:
         *,
         upstream: float | None = None,
     ) -> ElicitResult[Any]:
+        from fastmcp.client.elicitation import ElicitResult
+        from mcp.types import ElicitRequestFormParams
+
         form = isinstance(params, ElicitRequestFormParams)
         prompt = McpTaskInputRequest(
             mode=params.mode,
@@ -276,6 +281,9 @@ class Inputs:
         private_form_url: str | None = None,
     ) -> ElicitResult[Any]:
         """Collect input for an in-flight operation without admitting another Run."""
+        from fastmcp.client.elicitation import ElicitResult
+        from mcp.types import ElicitRequestFormParams
+
         if self._closed:
             return ElicitResult(action="cancel")
         require_active()

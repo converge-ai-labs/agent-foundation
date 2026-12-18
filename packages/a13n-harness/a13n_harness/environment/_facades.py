@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from a13n_harness.environment.commands import (
@@ -57,7 +58,6 @@ from a13n_harness.environment.retention import (
     EnvironmentOutputReadResult,
 )
 
-from ._accessibility_facade import _AccessibilityFacade
 from ._mount import (
     _EnteredMount,
     _validate_process_result_identity,
@@ -65,13 +65,19 @@ from ._mount import (
 )
 
 if TYPE_CHECKING:
+    from ._accessibility_facade import _AccessibilityFacade
     from .coordinator import CompositeBoundEnvironment
 
 
 class _ComputerFacade:
     def __init__(self, environment: CompositeBoundEnvironment) -> None:
         self._environment = environment
-        self.accessibility = _AccessibilityFacade(environment, self)
+
+    @cached_property
+    def accessibility(self) -> _AccessibilityFacade:
+        from ._accessibility_facade import _AccessibilityFacade
+
+        return _AccessibilityFacade(self._environment, self)
 
     @asynccontextmanager
     async def _lease(

@@ -22,7 +22,6 @@ from a13n_harness.environment.models import (
 from a13n_harness.environment.operations import EnvironmentOperations
 from a13n_harness.environment.session_recovery import SessionConfigurationSource
 from a13n_harness.providers.environment.eip._common import session_client
-from a13n_harness.providers.environment.eip.accessibility import EIPAccessibilityOperations
 from a13n_harness.providers.environment.eip.computer import EIPComputerOperations
 from a13n_harness.providers.environment.eip.files import EIPFileOperator
 from a13n_harness.providers.environment.eip.output import EIPOutputOperations, EIPOutputRegistry
@@ -167,6 +166,14 @@ class EIPEnvironmentSession:
             generation=self._generation,
         )
         self._conversions = conversions
+        accessibility = None
+        if any(
+            action.value.removeprefix("environment.") in methods
+            for action in ACCESSIBILITY_READ_ACTIONS | ACCESSIBILITY_MUTATION_ACTIONS
+        ):
+            from a13n_harness.providers.environment.eip.accessibility import EIPAccessibilityOperations
+
+            accessibility = EIPAccessibilityOperations(session, execution_id=execution_id, generation=self._generation)
         self._operations = EnvironmentOperations(
             files=files if any(method.startswith("file.") for method in methods) else None,
             shell=EIPShellOperations(conversions) if "shell.exec" in methods else None,
@@ -181,12 +188,7 @@ class EIPEnvironmentSession:
                 and not set(actions) & (ACCESSIBILITY_READ_ACTIONS | ACCESSIBILITY_MUTATION_ACTIONS)
             )
             else None,
-            accessibility=EIPAccessibilityOperations(session, execution_id=execution_id, generation=self._generation)
-            if any(
-                action.value.removeprefix("environment.") in methods
-                for action in ACCESSIBILITY_READ_ACTIONS | ACCESSIBILITY_MUTATION_ACTIONS
-            )
-            else None,
+            accessibility=accessibility,
         )
         self._availability = EnvironmentAvailability(
             status="available",

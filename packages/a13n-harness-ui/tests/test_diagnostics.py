@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ def test_report_retains_exception_chain_but_not_locals_or_source(tmp_path: Path,
     data = json.loads(report.read_text())
     assert data["session_id"] == "thread-test"
     assert data["run_id"] == "run-test"
-    assert "pydantic-ai" in data["releases"]
+    assert data["releases"]["pydantic-ai"] == version("pydantic-ai-slim")
     assert len(data["exceptions"]) == 2
     assert "private provider detail" in report.read_text()
     assert local_secret not in report.read_text()

@@ -37,11 +37,12 @@ def exception_feedback(
     """
     try:
         releases = {}
-        for distribution in ("a13n-harness-ui", "a13n-harness", "pydantic-ai", "httpx2"):
+        for name in ("a13n-harness-ui", "a13n-harness", "pydantic-ai", "httpx2"):
+            distribution = "pydantic-ai-slim" if name == "pydantic-ai" else name
             try:
-                releases[distribution] = version(distribution)
+                releases[name] = version(distribution)
             except PackageNotFoundError:
-                releases[distribution] = "unavailable"
+                releases[name] = "unavailable"
         report = {
             "version": releases["a13n-harness-ui"],
             "releases": releases,

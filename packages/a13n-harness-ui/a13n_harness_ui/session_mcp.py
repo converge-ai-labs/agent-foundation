@@ -15,8 +15,6 @@ from a13n_harness.context import AgentContext
 from a13n_harness.mcp import InitializationRetryClient, MCPServer, ToolsetFactory
 from a13n_harness.tools.prefix import MAX_TOOL_PREFIX_LENGTH, derive_tool_prefix, normalize_prefix_key
 from a13n_logging import get_logger
-from acp import RequestError
-from acp.schema import McpServerStdio
 from fastmcp.client.elicitation import ElicitResult
 from fastmcp.client.transports import StdioTransport
 from pydantic_ai import RunContext
@@ -125,6 +123,9 @@ def select_session_mcp(
     *,
     unattended: bool,
 ) -> tuple[tuple[SessionMcpServer, ...], dict[str, Any] | None]:
+    from acp import RequestError
+    from acp.schema import McpServerStdio
+
     opted = [] if profile is None else profile.get("unattendedSafeMcpServers", [])
     if not isinstance(opted, list) or any(not isinstance(name, str) for name in opted) or len(set(opted)) != len(opted):
         raise RequestError.invalid_params({"message": "List unique names in unattendedSafeMcpServers."})

@@ -4,9 +4,6 @@ from collections.abc import Mapping, Sequence
 from os import environ
 
 from a13n_logging import get_logger
-from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
-from opentelemetry.exporter.otlp.proto.http import Compression
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.environment_variables import (
     OTEL_EXPORTER_OTLP_COMPRESSION,
     OTEL_EXPORTER_OTLP_TRACES_COMPRESSION,
@@ -36,6 +33,9 @@ def create_otlp_span_exporter(
     if isinstance(max_request_bytes, bool) or not isinstance(max_request_bytes, int) or max_request_bytes <= 0:
         raise ValueError("max_request_bytes must be a positive integer")
 
+    from opentelemetry.exporter.otlp.proto.http import Compression
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
     # Let the SDK parse explicit settings, including rejecting empty values.
     compression = (
         None
@@ -56,6 +56,8 @@ class _BoundedSpanExporter(SpanExporter):
         self._max_request_bytes = max_request_bytes
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+
         chunk: list[ReadableSpan] = []
         chunk_bytes = 0
         result = SpanExportResult.SUCCESS

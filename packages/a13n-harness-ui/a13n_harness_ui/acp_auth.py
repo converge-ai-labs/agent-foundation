@@ -10,16 +10,12 @@ import signal
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from a13n_harness.acp import AcpError, AcpRunBinding, AcpSessionSetup, LocalStdioTransport
-from acp import RequestError, schema
 from anyio import CancelScope
-from mcp.types import ElicitRequestFormParams
 from pydantic import BaseModel, Field, model_validator
 
-from a13n_harness_ui.acp_inputs import AcpInputs
 from a13n_harness_ui.acp_sessions import (
     ACP_CLOSE_SECONDS,
     ACP_LOCAL_START_SECONDS,
@@ -32,7 +28,12 @@ from a13n_harness_ui.acp_sessions import (
 )
 from a13n_harness_ui.configuration.models import AcpAgentCandidate, AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
-from a13n_harness_ui.mcp_runtime.inputs import Inputs
+
+if TYPE_CHECKING:
+    from a13n_harness.acp import LocalStdioTransport
+
+    from a13n_harness_ui.acp_inputs import AcpInputs
+    from a13n_harness_ui.mcp_runtime.inputs import Inputs
 
 
 class AcpAuthRequest(BaseModel):
@@ -109,6 +110,8 @@ _GOOGLE_URL = re.compile(
 async def _agy_browser_login(command: str, transport: LocalStdioTransport, interaction: AcpInputs) -> bool:
     # Splash the URL in WebUI instead of opening a browser on the Host. Both
     # the OAuth exchange and credential storage remain owned by the CLI.
+    from mcp.types import ElicitRequestFormParams
+
     with TemporaryDirectory(prefix="a13n-agy-login-") as directory:
         for name in ("xdg-open", "open"):
             shim = Path(directory) / name
@@ -186,6 +189,11 @@ async def acp_auth(
     transport, availability = resolve_local_transport(resource, str(cwd), check_npx=not request.installed_only)
     if availability == "missing":
         return AcpAuthStatus(state="executable_missing")
+
+    from a13n_harness.acp import AcpError, AcpRunBinding, AcpSessionSetup
+    from acp import RequestError, schema
+
+    from a13n_harness_ui.acp_inputs import AcpInputs
 
     capabilities = schema.ClientCapabilities(
         auth=schema.AuthCapabilities(terminal=True),

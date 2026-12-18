@@ -8,7 +8,6 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from a13n_harness.environment.accessibility_operations import BoundAccessibilityOperations
 from a13n_harness.environment.commands import (
     BoundProcessHandle,
     CommandRequest,
@@ -61,6 +60,7 @@ from a13n_harness.environment.retention import (
 )
 
 if TYPE_CHECKING:
+    from a13n_harness.environment.accessibility_operations import BoundAccessibilityOperations
     from a13n_harness.identity import AgentInstanceContext
     from a13n_harness.model_context import ModelContextProjection, ModelContextProjectionRequest
 

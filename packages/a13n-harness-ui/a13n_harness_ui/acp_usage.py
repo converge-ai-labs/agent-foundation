@@ -11,12 +11,11 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from a13n_harness.events import UsageReportPayload
 from a13n_harness.pricing import ModelCostInput, ModelPricingEntry, PricingCatalog
 from a13n_harness.usage import ModelUsageRecord, PricingStatus
-from acp.schema import Usage
 from anyio import CancelScope
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic_ai.usage import RequestUsage
@@ -26,6 +25,9 @@ from a13n_harness_ui.configuration.models import AcpAgentPreset, AcpAgentResourc
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.storage.usage import unknown_acp_cache_counts
 from a13n_harness_ui.surfaces import ContextUsageView
+
+if TYPE_CHECKING:
+    from acp.schema import Usage
 
 _ACP_PRICING_PROVIDERS: dict[AcpAgentPreset, str] = {
     "claude_code": "anthropic",
@@ -137,6 +139,8 @@ class AcpTurnUsage:
         return context.record_id in self.records and context.record_id not in self.invalidated
 
     def aggregate(self) -> tuple[Usage | None, dict[str, Any]]:
+        from acp.schema import Usage
+
         all_records = list(self.records.values())
         observed = [record for record in all_records if record.usage_status != "unavailable"]
         if not observed:

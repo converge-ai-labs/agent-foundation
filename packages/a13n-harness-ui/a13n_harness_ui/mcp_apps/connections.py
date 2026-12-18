@@ -22,6 +22,8 @@ from a13n_harness_ui.mcp_runtime.connections import Connection, InputHandler, Lo
 from a13n_harness_ui.mcp_runtime.connections import Connections as HostConnections
 from a13n_harness_ui.mcp_runtime.projection import HostToolset
 
+from .models import APP_EXTENSION_ID as APP_EXTENSION_ID
+
 MIME_TYPE = "text/html;profile=mcp-app"
 _MAX_CAPTURE_BYTES = 8 * 1024 * 1024
 _MAX_PENDING_CALLS = 128
@@ -133,9 +135,6 @@ class Captures:
         for key in tuple(self._pending):
             if key[0] == run_id and (retain is None or key[1] not in retain):
                 self.take(*key)
-
-
-APP_EXTENSION_ID = "io.modelcontextprotocol/ui"
 
 
 class Connections(HostConnections):

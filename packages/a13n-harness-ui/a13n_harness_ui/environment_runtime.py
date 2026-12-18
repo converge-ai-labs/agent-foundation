@@ -14,11 +14,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from a13n_envd_client import EIPDeviceConnection
 from a13n_harness import AgentIdentityRef, AgentInstanceContext
 from a13n_harness.environment import (
     FILE_ACTIONS,
@@ -90,6 +89,9 @@ from a13n_harness_ui.storage.envd_sessions import SessionTarget
 from a13n_harness_ui.storage.objects import ObjectKind
 from a13n_harness_ui.storage.ownership import OwnershipLocks
 from a13n_harness_ui.thread_files import ThreadFiles
+
+if TYPE_CHECKING:
+    from a13n_envd_client import EIPDeviceConnection
 
 type ProviderRuntimeFactory = Callable[[EnvironmentProviderDefinition], object | Awaitable[object | None] | None]
 

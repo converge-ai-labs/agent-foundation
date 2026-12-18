@@ -15,34 +15,28 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
-from a13n_harness.acp import (
-    AcpChannel,
-    AcpEnvironmentClient,
-    AcpError,
-    AcpHostToolBridge,
-    AcpSessionRuntime,
-    AcpSessionSetup,
-    ConfigOption,
-    LocalStdioTransport,
-)
+from a13n_harness.acp import AcpError, LocalStdioTransport
 from a13n_logging import get_logger
-from acp import RequestError, schema
 from anyio import CancelScope
 from pydantic import BaseModel, Field
 
-from a13n_harness_ui.acp_peer_display import (
-    PeerExtensionObserver,
-    client_metadata,
-    peer_cost,
-    peer_tier,
-    profile_enabled,
-)
 from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.configuration.models import ACP_AGENT_PRESETS, AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
 from a13n_harness_ui.surfaces import NewThreadDefaults, PeerSessionCost, PeerUsageCoverage, SurfaceModel, ThreadRole
 
 if TYPE_CHECKING:
+    from a13n_harness.acp import (
+        AcpChannel,
+        AcpEnvironmentClient,
+        AcpHostToolBridge,
+        AcpSessionRuntime,
+        AcpSessionSetup,
+        ConfigOption,
+    )
+    from acp import schema
+
+    from a13n_harness_ui.acp_peer_display import PeerExtensionObserver
     from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunComposition
 
 # A short grace period for peers that publish their model selector after session setup.
@@ -315,6 +309,9 @@ async def open_local_acp(
             "acp_executable_missing",
             "The ACP executable was not found on the Host. Check the command or install the CLI.",
         )
+    from a13n_harness.acp import AcpSessionRuntime
+    from acp import RequestError
+
     npx = availability == "npx_fallback"
     extended_start = npx and (discovery is None or discovery.attempt == 1)
     timeout = (
@@ -568,6 +565,8 @@ def acp_options(runtime: AcpSessionRuntime) -> tuple[AcpOption, ...]:
 
 
 def _project_options(options: Sequence[ConfigOption]) -> tuple[AcpOption, ...]:
+    from acp import schema
+
     return tuple(
         AcpOption(
             id=item.id,
@@ -596,6 +595,8 @@ async def apply_acp_options(
     discovery: AcpModelDiscovery | None = None,
     require_catalog: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
+    from acp import RequestError
+
     desired = {**defaults, **overrides}
     options = {option.id: option for option in acp_options(runtime)}
     for key in sorted(desired, key=lambda key: not (key in options and options[key].is_model)):
@@ -711,6 +712,8 @@ class _PreviewResident:
     baseline: bool = False
 
     async def reset(self, setup: AcpSessionSetup, discovery: AcpModelDiscovery) -> bool:
+        from acp import RequestError
+
         try:
             async with acp_session_deadline(timeout=discovery.remaining()):
                 try:
@@ -930,6 +933,9 @@ class AcpSessions:
         generation: int,
         saved_model: tuple[str, str] | None,
     ) -> AcpOptionsPreview:
+        from a13n_harness.acp import AcpEnvironmentClient, AcpSessionSetup
+        from acp import RequestError
+
         def make_client() -> AcpEnvironmentClient:
             def options_changed() -> None:
                 current = entry.resident
@@ -1096,6 +1102,11 @@ class AcpSessions:
         schedule_tools: bool = False,
         scratch: bool = False,
     ) -> AsyncIterator[tuple[_Resident, Callable[[frozenset[str], str | None], Awaitable[_Resident]]]]:
+        from a13n_harness.acp import AcpEnvironmentClient, AcpHostToolBridge, AcpSessionRuntime
+        from acp import schema
+
+        from a13n_harness_ui.acp_peer_display import client_metadata, profile_enabled
+
         if self._closed:
             raise AcpError("acp_sessions_closed", "The ACP session owner is closed.")
         key = _catalog_key(resource, None if scratch else cwd)
@@ -1337,6 +1348,8 @@ class AcpSessions:
         resident = entry.resident if entry is not None else None
         if resident is None or not resident.runtime.connected or resident.runtime.session_id is None:
             return None, None, None
+        from a13n_harness_ui.acp_peer_display import peer_cost, peer_tier
+
         return peer_cost(resident.runtime), resident.usage_coverage, peer_tier(resident.runtime)
 
     async def set_option(self, thread_id: str, change: AcpOptionChange) -> tuple[tuple[AcpOption, ...], frozenset[str]]:
@@ -1347,6 +1360,8 @@ class AcpSessions:
             resident = entry.resident
             if resident is None:
                 raise ThreadError("The ACP session has retired.", code="acp_session_missing")
+            from acp import RequestError
+
             before = self.options(thread_id)
             option = next((item for item in before if item.id == change.id), None)
             if option is None or (

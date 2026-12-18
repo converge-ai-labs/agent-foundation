@@ -662,9 +662,8 @@ def create_webui(
             model_logo_origins = " ".join(
                 sorted(
                     {
-                        origin(urlsplit(item.account.logo_url)._replace(path="", query="", fragment="").geturl())
-                        for item in (await opened.model_choices()).connections
-                        if item.account is not None and item.account.logo_url is not None
+                        origin(urlsplit(url)._replace(path="", query="", fragment="").geturl())
+                        for url in await opened.model_logo_urls()
                     }
                 )
             )

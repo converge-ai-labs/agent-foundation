@@ -6,12 +6,9 @@ import json
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from a13n_harness.toolsets.interaction import AskUserQuestionRequest
-from acp import schema
-from fastmcp.client.elicitation import ElicitResult
-from mcp.types import ElicitRequestFormParams, ElicitRequestParams, ElicitRequestURLParams
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from a13n_harness_ui.mcp_runtime.inputs import (
@@ -20,6 +17,11 @@ from a13n_harness_ui.mcp_runtime.inputs import (
     PermissionOptionView,
     PermissionRequestDetail,
 )
+
+if TYPE_CHECKING:
+    from acp import schema
+    from fastmcp.client.elicitation import ElicitResult
+    from mcp.types import ElicitRequestParams
 
 _MAX_PERMISSION_ARGUMENTS_BYTES = 16 * 1024
 _JSON_OBJECT_ADAPTER = TypeAdapter(dict[str, JsonValue])
@@ -153,6 +155,9 @@ class AcpInputs:
         return None
 
     async def elicitation(self, message: str, mode: str, params: dict[str, Any]) -> schema.CreateElicitationResponse:
+        from acp import schema
+        from mcp.types import ElicitRequestFormParams, ElicitRequestURLParams
+
         if mode == "form":
             requested = params["requested_schema"]
             request: ElicitRequestParams = ElicitRequestFormParams(
