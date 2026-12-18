@@ -30,6 +30,24 @@ import { Desktop, type BrowserScale } from "./desktop";
 import { Link } from "react-router";
 import styles from "./panel.module.css";
 
+const WARNING_SECONDS = 60;
+const RENEWAL_INTERVAL_MS = 30_000;
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
+type BrowserState = Schema<"BrowserState">;
+
+function isStaleSnapshot(
+  current: BrowserState | undefined,
+  next: BrowserState,
+) {
+  return (
+    current &&
+    current.session_id === next.session_id &&
+    ((current.control_episode ?? 0) > (next.control_episode ?? 0) ||
+      (current.geometry_revision ?? 0) > (next.geometry_revision ?? 0))
+  );
+}
+
 export function BrowserPanel({
   threadId,
   fullControl,
@@ -45,16 +63,12 @@ export function BrowserPanel({
   const displayPanel = useRef<HTMLDivElement>(null);
   const [displayPainted, setDisplayPainted] = useState(false);
   const [scale, setScale] = useState<BrowserScale>("fit");
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(Date.now);
+  const [dismissedWarning, setDismissedWarning] = useState<string | null>(null);
   const lastRenewal = useRef(0);
+  const renewalInFlight = useRef<symbol | null>(null);
   const page = usePageState();
   const foreground = page.phase === "visible" && page.online;
-  useEffect(() => {
-    if (!foreground) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [foreground]);
   const [error, setError] = useState<{ cause: unknown } | null>(null);
   const [authority, setAuthority] = useState<{
     threadId: string;
@@ -87,22 +101,63 @@ export function BrowserPanel({
         const frame = value as Schema<"BrowserStateFrame">;
         if (frame.kind !== "browser_state") return;
         void queries.cancelQueries({ queryKey: ["browser", threadId] });
-        queries.setQueryData<Schema<"BrowserState">>(
-          ["browser", threadId],
-          (current) =>
-            current &&
-            current.session_id === frame.state.session_id &&
-            ((current.control_episode ?? 0) >
-              (frame.state.control_episode ?? 0) ||
-              (current.geometry_revision ?? 0) >
-                (frame.state.geometry_revision ?? 0))
-              ? current
-              : frame.state,
+        queries.setQueryData<BrowserState>(["browser", threadId], (current) =>
+          isStaleSnapshot(current, frame.state) ? undefined : frame.state,
         );
       },
     });
   }, [foreground, fullControl, queries, realtime, threadId]);
   const session = state.data;
+  const human = session?.control === "human";
+  const remaining = session?.control_remaining_seconds;
+  const expiresAt =
+    human && remaining != null ? state.dataUpdatedAt + remaining * 1000 : null;
+  const seconds =
+    expiresAt === null
+      ? null
+      : Math.max(
+          0,
+          Math.ceil((expiresAt - Math.max(now, state.dataUpdatedAt)) / 1000),
+        );
+  const warningKey =
+    seconds !== null && seconds <= WARNING_SECONDS
+      ? JSON.stringify([
+          threadId,
+          session?.session_id,
+          session?.control_episode,
+        ])
+      : null;
+  const warningDismissed =
+    warningKey !== null && dismissedWarning === warningKey;
+  useEffect(() => setDismissedWarning(null), [warningKey]);
+  useEffect(() => {
+    if (!foreground || expiresAt === null) return;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let interval: ReturnType<typeof setInterval> | undefined;
+    const update = () => {
+      const now = Date.now();
+      setNow(now);
+      return expiresAt - now;
+    };
+    const schedule = () => {
+      const remainingMs = update();
+      if (remainingMs > WARNING_SECONDS * 1000) {
+        timeout = setTimeout(
+          schedule,
+          Math.min(remainingMs - WARNING_SECONDS * 1000, MAX_TIMEOUT_MS),
+        );
+      } else if (remainingMs > 0) {
+        interval = setInterval(() => {
+          if (update() <= 0) clearInterval(interval);
+        }, 1000);
+      }
+    };
+    schedule();
+    return () => {
+      clearTimeout(timeout);
+      clearInterval(interval);
+    };
+  }, [expiresAt, foreground]);
   const controlToken =
     foreground &&
     authority &&
@@ -113,34 +168,63 @@ export function BrowserPanel({
       ? authority.token
       : "";
   const refresh = () => queries.invalidateQueries({ queryKey: ["browser"] });
-  const renewControl = () => {
-    if (!canConnect() || !threadId || !session?.session_id || !controlToken)
+  const renewControl = async ({ force = false } = {}) => {
+    if (
+      !canConnect() ||
+      !threadId ||
+      !session?.session_id ||
+      !human ||
+      !controlToken ||
+      busy ||
+      renewalInFlight.current
+    )
       return;
-    const generation = pageLifecycle.getSnapshot().generation;
     const now = Date.now();
-    if (now - lastRenewal.current < 10000) return;
+    const remainingMs = expiresAt === null ? null : expiresAt - now;
+    if (remainingMs !== null && remainingMs <= 0) return;
+    const warning =
+      remainingMs !== null && remainingMs <= WARNING_SECONDS * 1000;
+    if (!force && !warning && now - lastRenewal.current < RENEWAL_INTERVAL_MS)
+      return;
+
+    const generation = pageLifecycle.getSnapshot().generation;
+    const request = Symbol();
+    const isCurrent = () =>
+      renewalInFlight.current === request &&
+      generation === pageLifecycle.getSnapshot().generation;
+    const queryKey = ["browser", threadId];
+    renewalInFlight.current = request;
     lastRenewal.current = now;
-    void result(
-      client.POST("/api/threads/{thread_id}/browser/renew-control", {
-        params: { path: { thread_id: threadId } },
-        body: { session_id: session.session_id, control_token: controlToken },
-      }),
-    ).then(
-      () => {
-        if (generation === pageLifecycle.getSnapshot().generation)
-          void refresh();
-      },
-      () => {
-        if (generation === pageLifecycle.getSnapshot().generation)
-          void refresh();
-      },
-    );
+    try {
+      const value = await result(
+        client.POST("/api/threads/{thread_id}/browser/renew-control", {
+          params: { path: { thread_id: threadId } },
+          body: { session_id: session.session_id, control_token: controlToken },
+        }),
+      );
+      if (!isCurrent()) return;
+      void queries.cancelQueries({ queryKey });
+      queries.setQueryData<BrowserState>(queryKey, (current) =>
+        current?.control === "human" &&
+        current.session_id === session.session_id &&
+        current.runtime_generation === session.runtime_generation &&
+        current.control_episode === session.control_episode &&
+        !isStaleSnapshot(current, value)
+          ? value
+          : undefined,
+      );
+    } catch {
+      if (isCurrent()) void refresh();
+    } finally {
+      if (renewalInFlight.current === request) renewalInFlight.current = null;
+    }
   };
   const command = async (
     kind: "start" | "reset" | "close" | "take-control" | "handback",
   ) => {
     if (!canConnect() || !threadId || busy) return;
     const generation = pageLifecycle.getSnapshot().generation;
+    if (kind !== "start") renewalInFlight.current = null;
     setPending(kind);
     setError(null);
     await queries.cancelQueries({ queryKey: ["browser", threadId] });
@@ -162,6 +246,7 @@ export function BrowserPanel({
           client.POST("/api/threads/{thread_id}/browser/reset", path),
         );
         queries.setQueryData(["browser", threadId], value);
+        lastRenewal.current = 0;
         setAuthority(null);
       }
       if (kind === "close") {
@@ -169,6 +254,7 @@ export function BrowserPanel({
           client.POST("/api/threads/{thread_id}/browser/close", path),
         );
         queries.setQueryData(["browser", threadId], value);
+        lastRenewal.current = 0;
         setAuthority(null);
       }
       if (kind === "take-control") {
@@ -180,7 +266,8 @@ export function BrowserPanel({
         if (
           generation === pageLifecycle.getSnapshot().generation &&
           canConnect()
-        )
+        ) {
+          lastRenewal.current = Date.now();
           setAuthority({
             threadId,
             binding: value.state.session_id!,
@@ -188,6 +275,7 @@ export function BrowserPanel({
             episode: value.state.control_episode,
             runtime: value.state.runtime_generation,
           });
+        }
       }
       if (kind === "handback") {
         const value = await result(
@@ -200,6 +288,7 @@ export function BrowserPanel({
           }),
         );
         queries.setQueryData(["browser", threadId], value.state);
+        lastRenewal.current = 0;
         setAuthority(null);
       }
     } catch (cause) {
@@ -231,14 +320,22 @@ export function BrowserPanel({
         },
       }),
     );
-    queries.setQueryData<Schema<"BrowserState">>(
-      ["browser", threadId],
+    const queryKey = ["browser", threadId];
+    queries.setQueryData<BrowserState>(
+      queryKey,
       (current) =>
-        current?.control_episode !== session.control_episode ||
-        current?.runtime_generation !== session.runtime_generation ||
-        (current?.geometry_revision ?? 0) > (value.state.geometry_revision ?? 0)
-          ? current
-          : value.state,
+        current?.control === "human" &&
+        current.session_id === session.session_id &&
+        current.control_episode === session.control_episode &&
+        current.runtime_generation === session.runtime_generation &&
+        !isStaleSnapshot(current, value.state)
+          ? {
+              ...value.state,
+              // Resize and renewal responses can arrive out of order.
+              control_remaining_seconds: current.control_remaining_seconds,
+            }
+          : undefined,
+      { updatedAt: queries.getQueryState(queryKey)?.dataUpdatedAt },
     );
     return value.result;
   };
@@ -248,6 +345,7 @@ export function BrowserPanel({
         if (canConnect()) return;
         setAuthority(null);
         lastRenewal.current = 0;
+        renewalInFlight.current = null;
         void queries.cancelQueries({ queryKey: ["browser", threadId] });
       }),
     [queries, threadId],
@@ -257,6 +355,10 @@ export function BrowserPanel({
   }, [session?.control]);
   useEffect(() => {
     setAuthority(null);
+    return () => {
+      lastRenewal.current = 0;
+      renewalInFlight.current = null;
+    };
   }, [threadId, session?.session_id]);
   if (!threadId)
     return (
@@ -287,14 +389,8 @@ export function BrowserPanel({
     !ready &&
     !busy &&
     !!(error || session?.error || session?.status === "failed");
-  const human = session?.control === "human";
-  const remaining = session?.control_remaining_seconds;
-  const seconds =
-    remaining == null
-      ? null
-      : Math.max(0, Math.ceil(remaining - (now - state.dataUpdatedAt) / 1000));
   const leaseLabel =
-    seconds === null
+    !warningKey || seconds === null
       ? ""
       : seconds === 0
         ? t("Returning control…")
@@ -304,6 +400,32 @@ export function BrowserPanel({
   const nativePreview = session?.features?.viewer === "jpeg";
   const pauseOnly = session?.features?.human_control === "pause";
   const transfer = human && !pauseOnly && !controlToken;
+  const keepControl =
+    seconds !== null && seconds > 0 && (controlToken || pauseOnly) ? (
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={busy || !foreground}
+        onClick={() =>
+          controlToken
+            ? void renewControl({ force: true })
+            : void command("take-control")
+        }
+      >
+        {pauseOnly ? t("Keep paused") : t("Keep control")}
+      </Button>
+    ) : null;
+  const countdown = leaseLabel && (
+    <span className={styles.leaseTime} role="timer">
+      {leaseLabel}
+    </span>
+  );
+  const inlineCountdown = countdown && (
+    <div className={styles.leaseActions}>
+      {countdown}
+      {keepControl}
+    </div>
+  );
   const handback = human && !transfer;
   const controlLabel = t(
     pauseOnly
@@ -428,11 +550,6 @@ export function BrowserPanel({
       )}
       {ready ? (
         <>
-          {human && leaseLabel && (
-            <p className={styles.notice} role="status">
-              {leaseLabel}
-            </p>
-          )}
           {nativePreview && (
             <p className={styles.notice}>
               {human
@@ -460,6 +577,7 @@ export function BrowserPanel({
                   "This connection provides automation controls without a live viewer.",
                 )}
               </p>
+              {inlineCountdown}
               <div className="flex flex-wrap justify-center gap-2">
                 {actions}
               </div>
@@ -481,7 +599,30 @@ export function BrowserPanel({
                       : ""
               }
               onReconnectControl={() => void command("take-control")}
-              onControlActivity={renewControl}
+              onControlActivity={() => void renewControl()}
+              leaseStatus={warningDismissed ? leaseLabel : undefined}
+              leaseNotice={
+                countdown &&
+                !warningDismissed && (
+                  <div className={styles.leaseNotice}>
+                    {countdown}
+                    {seconds !== 0 && (
+                      <div className={styles.leaseActions}>
+                        {keepControl}
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={t("Dismiss countdown")}
+                          title={t("Dismiss countdown")}
+                          onClick={() => setDismissedWarning(warningKey)}
+                        >
+                          <X />
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )
+              }
               panel={displayPanel}
               onControlPainted={setDisplayPainted}
               scale={scale}
@@ -494,6 +635,7 @@ export function BrowserPanel({
           <Pause size={28} />
           <strong>{t("Browser automation paused")}</strong>
           <p>{t("Hand back to resume browser tools in all conversations.")}</p>
+          {inlineCountdown}
           <Button
             aria-label={
               pauseOnly ? t("Resume automation") : t("Hand back to Agent")

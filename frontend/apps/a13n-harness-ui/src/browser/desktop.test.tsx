@@ -98,6 +98,7 @@ async function show(
   onReconnectControl = vi.fn(),
   connectivity?: ConnectivityStore,
   clipboard: "text" | "none" = "text",
+  onControlActivity = vi.fn(),
 ) {
   const post = vi.fn(
     async (
@@ -141,6 +142,7 @@ async function show(
           controlToken={token}
           busy={busy}
           onReconnectControl={onReconnectControl}
+          onControlActivity={onControlActivity}
           scale={scale}
         />
       </ReturnToChat>
@@ -195,6 +197,53 @@ it("requests fresh native control access on takeover and revokes the old connect
   await waitFor(() => expect(connections).toHaveLength(3));
   expect(connections[2].viewOnly).toBe(true);
   expect(connections[1].disconnect).toHaveBeenCalledOnce();
+});
+
+it("reports only trusted meaningful input from the active remote desktop", async () => {
+  const listeners = vi.spyOn(HTMLDivElement.prototype, "addEventListener");
+  const activity = vi.fn();
+  const view = await show(
+    undefined,
+    "linux",
+    undefined,
+    undefined,
+    "none",
+    activity,
+  );
+  const root = connections[0].canvas.parentElement!;
+  const trustedInput = (type: string, buttons = 0) => {
+    // jsdom dispatches only untrusted events. Invoke the installed native listener
+    // with the event fields supplied by a real user input in Chromium.
+    const listener = listeners.mock.calls.find(
+      ([name, , capture], index) =>
+        name === type &&
+        capture === true &&
+        listeners.mock.contexts[index] === root,
+    )?.[1] as EventListener;
+    expect(listener).toBeTypeOf("function");
+    listener({ type, buttons, isTrusted: true } as PointerEvent);
+  };
+
+  trustedInput("pointerdown");
+  expect(activity).not.toHaveBeenCalled();
+  view.update("controller-a");
+  await waitFor(() => expect(connections[1]?.viewOnly).toBe(false));
+  fireEvent.pointerDown(connections[1].canvas);
+  trustedInput("pointermove");
+  expect(activity).not.toHaveBeenCalled();
+  trustedInput("pointermove", 1);
+  trustedInput("pointerdown");
+  trustedInput("keydown");
+  trustedInput("wheel");
+  trustedInput("compositionend");
+  trustedInput("input");
+  expect(activity).toHaveBeenCalledTimes(6);
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Capture and annotate screenshot" }),
+  );
+  trustedInput("keydown");
+  expect(activity).toHaveBeenCalledTimes(6);
 });
 
 it("keeps controller keyboard shortcuts without binding clipboard or IME", async () => {
