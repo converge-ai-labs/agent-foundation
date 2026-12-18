@@ -1,6 +1,10 @@
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { i18n } from "../../i18n";
 import { JsonDraftSyntaxError, parseJsonDraft } from "./json-draft";
+
+beforeAll(async () => {
+  await i18n.loadLanguages("zh-CN");
+});
 
 it.each([
   [

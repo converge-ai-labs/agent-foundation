@@ -9,12 +9,17 @@ afterEach(() => vi.unstubAllGlobals());
 
 it("follows the browser when no language was selected", () => {
   vi.stubGlobal("localStorage", { getItem: () => null });
-  vi.stubGlobal("navigator", { languages: ["fr-FR", "zh-CN", "en-US"] });
+  vi.stubGlobal("navigator", {
+    languages: ["x-unsupported", "zh-CN", "en-US"],
+  });
   expect(readLanguagePreference()).toBe("system");
   expect(readLanguage()).toBe("zh-CN");
   expect(resolveLanguage("system")).toBe("zh-CN");
 
-  vi.stubGlobal("navigator", { languages: ["fr-FR"], language: "fr-FR" });
+  vi.stubGlobal("navigator", {
+    languages: ["x-unsupported"],
+    language: "x-unsupported",
+  });
   expect(readLanguage()).toBe("en");
   vi.stubGlobal("navigator", { languages: [], language: "zh-SG" });
   expect(readLanguage()).toBe("zh-CN");
@@ -29,7 +34,7 @@ it("restores explicit choices and can return to browser language", () => {
   expect(readLanguage()).toBe("en");
   getItem.mockReturnValue("zh-CN");
   expect(readLanguage()).toBe("zh-CN");
-  getItem.mockReturnValue("fr");
+  getItem.mockReturnValue("x-unsupported");
   expect(readLanguagePreference()).toBe("system");
   expect(readLanguage()).toBe("zh-CN");
   saveLanguage("system");

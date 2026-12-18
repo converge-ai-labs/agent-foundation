@@ -2,7 +2,8 @@ import { expect, it } from "vitest";
 import { i18n } from "../i18n";
 import { modelControlMessage } from "./model-control-messages";
 
-it("leaves unknown labels, opaque diagnostics and unrecognized summary formats verbatim", () => {
+it("leaves unknown labels, opaque diagnostics and unrecognized summary formats verbatim", async () => {
+  await i18n.loadLanguages("zh-CN");
   for (const message of [
     "vendor_id=42: quota exceeded 原文",
     "Quick",

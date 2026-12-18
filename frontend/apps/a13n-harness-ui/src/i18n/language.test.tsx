@@ -96,3 +96,19 @@ it("switches a rejected login and its error without losing the key or replaying 
   expect(fetcher).toHaveBeenCalledTimes(requests);
   expect(document.documentElement.lang).toBe("zh-CN");
 });
+
+it("keeps the active language until the catalog loads and honors the latest choice", async () => {
+  await i18n.changeLanguage("en");
+  i18n.removeResourceBundle("hi", "translation");
+  // Removing a bundle also unregisters its namespace in i18next.
+  i18n.addResourceBundle("en", "translation", {});
+
+  const pending = i18n.changeLanguage("hi");
+  expect(i18n.t("Display language")).toBe("Display language");
+  await i18n.changeLanguage("en");
+  await pending;
+  expect(i18n.resolvedLanguage).toBe("en");
+
+  await i18n.changeLanguage("hi");
+  expect(i18n.t("Display language")).toBe("डिस्प्ले भाषा");
+});

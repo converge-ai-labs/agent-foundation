@@ -10,9 +10,10 @@ const base: Schema<"LoginStatus"> = {
   state: "failed",
   message: "provider diagnostic: synthetic detail",
 };
-const t = i18n.getFixedT("zh-CN");
 
-it("preserves unknown login and account diagnostics verbatim", () => {
+it("preserves unknown login and account diagnostics verbatim", async () => {
+  await i18n.loadLanguages("zh-CN");
+  const t = i18n.getFixedT("zh-CN");
   expect(
     loginMessage({ ...base, error_code: "future_provider_error" }, t),
   ).toBe(base.message);
