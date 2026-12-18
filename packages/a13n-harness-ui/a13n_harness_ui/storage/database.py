@@ -137,12 +137,20 @@ class _SQLiteWriter:
                             results.append((item.context.run(item.apply, session), None))
                         else:
                             for item in admitted:
+                                failure: Exception | None = None
                                 try:
                                     with session.begin_nested():
-                                        value = item.context.run(item.apply, session)
+                                        try:
+                                            value = item.context.run(item.apply, session)
+                                            session.flush()
+                                        except Exception as exc:
+                                            failure = exc
+                                            raise
                                 except Exception as exc:
-                                    # SQLite may abort the entire transaction, not just its savepoint.
                                     if not driver.in_transaction:
+                                        # A full rollback can make savepoint cleanup hide the original error.
+                                        if failure is not None and failure is not exc:
+                                            raise failure from None
                                         raise
                                     results.append((None, exc))
                                 else:

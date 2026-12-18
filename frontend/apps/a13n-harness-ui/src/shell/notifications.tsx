@@ -301,23 +301,31 @@ function NotificationState({ children }: { children: ReactNode }) {
       const controller = new AbortController();
       pending = controller;
       void reportPushActivity(transport, controller.signal)
-        .catch(() => {
-          // Best effort: transient failures retry on the next visible pulse.
-        })
-        .finally(() => {
-          if (pending === controller) pending = undefined;
+        .catch(() => undefined)
+        .then((nextAt) => {
+          if (pending !== controller) return;
+          pending = undefined;
+          // The shared Web Lock can delay the start; schedule from the actual
+          // attempt instead of a timer anchored before acquiring the lock.
+          timer = window.setTimeout(
+            pulse,
+            nextAt === undefined
+              ? pushActivityInterval
+              : Math.max(0, nextAt - Date.now()),
+          );
         });
     };
     const stop = () => {
       pending?.abort();
       pending = undefined;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       timer = undefined;
     };
     const update = () => {
       if (!canConnect()) return stop();
+      window.clearTimeout(timer);
+      timer = undefined;
       pulse();
-      timer ??= window.setInterval(pulse, pushActivityInterval);
     };
     const unsubscribe = pageLifecycle.subscribe(update);
     update();

@@ -28,9 +28,9 @@ from a13n_harness.usage import (
 from a13n_harness_ui.errors import StoreIntegrityError
 from a13n_harness_ui.interactive.usage import thread_usage_text
 from a13n_harness_ui.settings import StorageSettings
-from a13n_harness_ui.storage.database import open_database, transaction
+from a13n_harness_ui.storage.database import open_database, short_session, transaction
 from a13n_harness_ui.storage.migration import DatabaseMigrator
-from a13n_harness_ui.storage.models import ThreadRecord
+from a13n_harness_ui.storage.models import ThreadRecord, UsageModelRecord
 from a13n_harness_ui.storage.usage import ThreadUsageRepository
 from alembic import command
 from sqlalchemy import MetaData, Table, create_engine, select, text
@@ -1417,3 +1417,28 @@ async def test_burst_groups_usage_commits_and_skips_indexed_recipes(tmp_path, mo
         await save(9, {**configured, model_recipe_id(updated): updated})
         assert sum(statement.startswith("INSERT INTO usage_model") for statement in statements) == 1
         assert (await repository.snapshot(thread_id="thr_root")).combined.model_requests == 10
+
+
+@pytest.mark.usefixtures("migrated_databases")
+async def test_live_recipe_index_tracks_replacement_and_revert_under_same_id(tmp_path):
+    from a13n_harness_ui.composition.models import ResolvedModelRecipe
+    from a13n_harness_ui.configuration.models import ApiKeyAuthentication
+
+    settings = StorageSettings(data_root=tmp_path)
+    async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
+        async with transaction(database.sessions) as session:
+            session.add(_thread("thr_root"))
+        repository = ThreadUsageRepository(database.sessions)
+        original = ResolvedModelRecipe(
+            model_id="model-original",
+            route="test:one",
+            authentication=ApiKeyAuthentication(kind="api_key", env="FIXTURE"),
+        )
+        replacement = original.model_copy(update={"model_id": "model-new", "route": "test:two"})
+        recipe_id = "stable-fixture-recipe"
+        snapshot = _snapshot(_model(0))
+        for recipe in (original, replacement, original):
+            await repository.save(thread_id="thr_root", snapshot=snapshot, configured={recipe_id: recipe})
+            async with short_session(database.sessions) as session:
+                row = await session.get(UsageModelRecord, recipe_id)
+                assert row is not None and (row.model_id, row.route) == (recipe.model_id, recipe.route)

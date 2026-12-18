@@ -611,7 +611,8 @@ class ThreadUsageReporter:
 class ThreadUsageRepository:
     def __init__(self, sessions: DatabaseSessions) -> None:
         self._sessions = sessions
-        self._indexed_recipes: set[tuple[str, str, str]] = set()
+        self._indexed_recipes: dict[str, tuple[str, str]] = {}
+        self._recipe_writes: dict[str, object] = {}
 
     async def observe(self, *, thread_id: str, item: object) -> None:
         """Consume canonical events, not lossy UI summaries or inclusive RunUsage."""
@@ -695,9 +696,9 @@ class ThreadUsageRepository:
                 index_all,
             )
             recipes = {
-                (key, recipe.model_id, recipe.route): recipe
+                key: recipe
                 for key, recipe in (configured or {}).items()
-                if (key, recipe.model_id, recipe.route) not in self._indexed_recipes
+                if self._indexed_recipes.get(key) != (recipe.model_id, recipe.route)
             }
             if prepared is None and not recipes:
                 return
@@ -709,7 +710,7 @@ class ThreadUsageRepository:
             ) -> bool:
                 prepared, recipes, query, previous_json, index_all, root_id, descendant = attempt
                 if prepared is None:
-                    self.index_models(session, {key[0]: recipe for key, recipe in recipes.items()})
+                    self.index_models(session, recipes, replace_existing=True)
                     return True
                 header, values, receipts, facts_to_publish = prepared
                 now = header.observed_through
@@ -720,7 +721,7 @@ class ThreadUsageRepository:
                     return False
                 self._check_receipts(session, root_id, receipts)
                 if recipes:
-                    self.index_models(session, {key[0]: recipe for key, recipe in recipes.items()})
+                    self.index_models(session, recipes, replace_existing=True)
                 full_coverage = row is None or row.indexed_through is not None or index_all
                 if row is None:
                     row = Ledger(
@@ -740,8 +741,22 @@ class ThreadUsageRepository:
                 index_facts(session, row.sequence, root_id, facts_to_publish)
                 return True
 
-            if await write_transaction(self._sessions, persist, group=True):
-                self._indexed_recipes.update(recipes)
+            write = object()
+            for key in recipes:
+                # Until the latest write is acknowledged, a concurrent save must
+                # not skip an upsert using the previous committed mapping.
+                self._indexed_recipes.pop(key, None)
+                self._recipe_writes[key] = write
+            committed = False
+            try:
+                committed = await write_transaction(self._sessions, persist, group=True)
+            finally:
+                for key, recipe in recipes.items():
+                    if self._recipe_writes.get(key) is write:
+                        del self._recipe_writes[key]
+                        if committed:
+                            self._indexed_recipes[key] = (recipe.model_id, recipe.route)
+            if committed:
                 return
 
     @staticmethod
@@ -759,16 +774,22 @@ class ThreadUsageRepository:
                     raise StoreIntegrityError("A receipt changed its facts.", code="usage_record_conflict")
 
     @staticmethod
-    def index_models(session: Session, models: Mapping[str, ResolvedModelRecipe]) -> None:
+    def index_models(
+        session: Session, models: Mapping[str, ResolvedModelRecipe], *, replace_existing: bool = False
+    ) -> None:
         values = [
             {"recipe_id": key, "model_id": recipe.model_id, "route": recipe.route} for key, recipe in models.items()
         ]
         stmt = insert(UsageModelRecord)
+        # Historical recipe discovery only fills missing routes; live configuration can replace them.
+        differs = UsageModelRecord.model_id.is_distinct_from(stmt.excluded.model_id) | (
+            UsageModelRecord.route.is_distinct_from(stmt.excluded.route)
+        )
         session.execute(
             stmt.on_conflict_do_update(
                 index_elements=["recipe_id"],
                 set_={"model_id": stmt.excluded.model_id, "route": stmt.excluded.route},
-                where=UsageModelRecord.route.is_(None),
+                where=differs if replace_existing else UsageModelRecord.route.is_(None),
             ),
             values,
         )

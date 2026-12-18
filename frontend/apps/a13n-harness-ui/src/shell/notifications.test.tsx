@@ -69,7 +69,7 @@ beforeEach(() => {
     configurable: true,
     value: {},
   });
-  vi.spyOn(push, "reportPushActivity").mockResolvedValue();
+  vi.spyOn(push, "reportPushActivity").mockResolvedValue(undefined);
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
     addEventListener() {},
@@ -368,8 +368,8 @@ it("pulses visible pages immediately and every twelve minutes, coalesces waits, 
   let finish!: () => void;
   activity.mockImplementation(
     () =>
-      new Promise<void>((resolve) => {
-        finish = resolve;
+      new Promise<number | undefined>((resolve) => {
+        finish = () => resolve(undefined);
       }),
   );
   await act(async () => vi.advanceTimersByTime(12 * 60_000));
@@ -384,6 +384,37 @@ it("pulses visible pages immediately and every twelve minutes, coalesces waits, 
   await act(async () => vi.advanceTimersByTime(2 * 12 * 60_000));
   expect(activity).toHaveBeenCalledOnce();
   transport.close();
+});
+
+it("schedules the next heartbeat from the reported due time after lock wait and latency", async () => {
+  permission = "granted";
+  writePreference("notifications.push-subscription", "subscription-one");
+  vi.spyOn(push, "enablePush").mockResolvedValue();
+  const transport = createTransport("fixture-key", vi.fn());
+  const activity = vi.mocked(push.reportPushActivity);
+  vi.useFakeTimers();
+  activity.mockImplementation(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const nextAt = Date.now() + push.pushActivityInterval;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return nextAt;
+  });
+  const view = mount("/settings#notifications", transport);
+  try {
+    await act(async () => {});
+    expect(activity).toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    activity.mockClear();
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(push.pushActivityInterval - 301),
+    );
+    expect(activity).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(activity).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    transport.close();
+  }
 });
 
 it("uses the current route without replaying suppressed completion after navigation", () => {

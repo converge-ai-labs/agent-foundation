@@ -44,6 +44,17 @@ export const notificationScope = (): NotificationScope => {
 const SUBSCRIPTION = "notifications.push-subscription";
 const FINGERPRINT = "notifications.push-fingerprint";
 const ACTIVITY = "notifications.push-activity";
+let fingerprintReliable = true;
+
+function clearFingerprint() {
+  if (writePreference(FINGERPRINT, "")) return;
+  try {
+    // Removing a key can still work when a write exceeds storage quota.
+    localStorage.removeItem(preferenceStorageKey(FINGERPRINT));
+  } catch {
+    fingerprintReliable = false;
+  }
+}
 const storageKeys = new Set(
   [
     SUBSCRIPTION,
@@ -228,9 +239,12 @@ async function syncSubscription(
       if (
         !prompt &&
         previousId &&
+        fingerprintReliable &&
         readPreference(FINGERPRINT, "") === `${previousId}:${digest}`
       )
         return;
+      // The server may commit even when the request does not acknowledge it.
+      clearFingerprint();
       const saved = await result(
         transport.client.PUT("/api/push/subscription", {
           signal: AbortSignal.timeout(15000),
@@ -252,7 +266,10 @@ async function syncSubscription(
           "Browser storage is unavailable; background notifications were not enabled.",
         );
       }
-      writePreference(FINGERPRINT, `${saved.subscription_id}:${digest}`);
+      fingerprintReliable = writePreference(
+        FINGERPRINT,
+        `${saved.subscription_id}:${digest}`,
+      );
       if (prompt || saved.subscription_id !== previousId)
         writePreference(ACTIVITY, "");
     } catch (error) {
@@ -298,7 +315,7 @@ export async function disablePush(transport?: Transport): Promise<void> {
     }
     if (browserRemoved || serverRemoved || !id) {
       writePreference(SUBSCRIPTION, "");
-      writePreference(FINGERPRINT, "");
+      clearFingerprint();
       writePreference(ACTIVITY, "");
     } else
       throw new PushError(
@@ -310,7 +327,7 @@ export async function disablePush(transport?: Transport): Promise<void> {
 export async function reportPushActivity(
   transport: Transport,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<number | undefined> {
   const pulse = () =>
     serialized(async () => {
       const id = pushSubscriptionId();
@@ -322,13 +339,14 @@ export async function reportPushActivity(
         Notification.permission !== "granted" ||
         document.visibilityState !== "visible"
       )
-        return false;
+        return undefined;
       const [previousId, previousTime] = readPreference(ACTIVITY, "").split(
         ":",
       );
-      const age = Date.now() - Number(previousTime);
+      const startedAt = Date.now();
+      const age = startedAt - Number(previousTime);
       if (previousId === id && age >= 0 && age < pushActivityInterval)
-        return false;
+        return Number(previousTime) + pushActivityInterval;
       try {
         await transport.client.POST(
           "/api/push/subscriptions/{subscription_id}/activity",
@@ -337,18 +355,21 @@ export async function reportPushActivity(
             params: { path: { subscription_id: id } },
           },
         );
-        writePreference(ACTIVITY, `${id}:${Date.now()}`);
-        return false;
+        writePreference(ACTIVITY, `${id}:${startedAt}`);
+        return startedAt + pushActivityInterval;
       } catch (error) {
         if (!(error instanceof ApiError) || error.status !== 404) throw error;
-        writePreference(FINGERPRINT, "");
-        return true;
+        clearFingerprint();
+        return "missing" as const;
       }
     });
-  if ((await pulse()) && !signal.aborted) {
+  const next = await pulse();
+  if (next !== "missing") return next;
+  if (!signal.aborted) {
     // Restore a missing server row only for a still-tracked browser opt-in.
     await enablePush(transport, false);
-    await pulse();
+    const restored = await pulse();
+    if (restored !== "missing") return restored;
   }
 }
 

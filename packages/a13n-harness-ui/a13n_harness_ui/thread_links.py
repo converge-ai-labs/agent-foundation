@@ -322,8 +322,17 @@ class ThreadLinks:
             )
         )
 
+    async def _read_url_snapshots(self, thread_ids: tuple[str, ...]) -> dict[str, tuple[UrlLink, ...]]:
+        while True:
+            epoch = self._link_status.clear_epoch
+            links = await self._threads.url_links_for_threads(thread_ids)
+            # An in-progress clear is masked by _url_view. If it has finished,
+            # its predicate is gone, so discard rows read before it finished.
+            if epoch == self._link_status.clear_epoch:
+                return links
+
     async def read_activity_urls(self, thread_ids: tuple[str, ...]) -> dict[str, tuple[UrlLinkView, ...]]:
-        links = await self._threads.url_links_for_threads(thread_ids)
+        links = await self._read_url_snapshots(thread_ids)
         return {thread_id: self.activity_urls(items) for thread_id, items in links.items()}
 
     async def _refresh_urls(self, thread_id: str, urls: list[UrlLink]) -> tuple[tuple[UrlLinkView, ...], bool]:
@@ -365,7 +374,7 @@ class ThreadLinks:
         if mode == "cached" and urls:
             # Worktree lookup may have outlived a revocation. Read the durable URL
             # snapshots afterwards without waiting for unrelated refresh writes.
-            retained = await self._threads.url_links_for_threads((thread.thread_id,))
+            retained = await self._read_url_snapshots((thread.thread_id,))
             views = tuple(self._url_view(link) for link in retained.get(thread.thread_id, ()))
             saved = False
         else:

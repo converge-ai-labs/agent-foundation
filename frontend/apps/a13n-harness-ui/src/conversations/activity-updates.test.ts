@@ -439,3 +439,56 @@ it("looks up a worker's owner without reloading unrelated pending lists", async 
     client.clear();
   }
 });
+
+it("keeps newer data from a completed list fetch and requeues only the overlapping row", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const list = key("one");
+  const version = (title: string): Row => ({
+    ...row("dirty"),
+    thread: { ...row("dirty").thread, title },
+  });
+  client.setQueryData(list, page([version("v0"), row("other")]));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const reads: string[][] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const { thread_ids } = await request.json();
+      reads.push(thread_ids);
+      if (reads.length === 1) {
+        await gate;
+        return Response.json([version("v1"), row("unrelated", "two")]);
+      }
+      return Response.json([version("v3")]);
+    }),
+  );
+  const transport = createTransport("", vi.fn());
+  const title = () =>
+    client.getQueryData<InfiniteData<Page>>(list)?.pages[0].rows[0].thread
+      .title;
+  try {
+    refreshActivity(client, transport, "dirty");
+    refreshActivity(client, transport, "unrelated");
+    await vi.advanceTimersByTimeAsync(16);
+    expect(reads).toEqual([["dirty", "unrelated"]]);
+    await client.fetchQuery({
+      queryKey: list,
+      queryFn: async () => page([version("v2"), row("other")]),
+    });
+    expect(client.getQueryState(list)?.fetchStatus).toBe("idle");
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(title()).toBe("v2");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads).toEqual([["dirty", "unrelated"], ["dirty"]]);
+    expect(title()).toBe("v3");
+    expect(client.getQueryState(list)?.isInvalidated).toBe(false);
+  } finally {
+    transport.close();
+    client.clear();
+  }
+});

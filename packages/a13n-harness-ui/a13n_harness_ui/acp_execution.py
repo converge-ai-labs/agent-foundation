@@ -1133,6 +1133,13 @@ class AcpTurn(AbstractHarnessPlugin):
     def workspace(self) -> str | None:
         return None if self.scratch else self.setup.cwd
 
+    def _notify_commands(self) -> None:
+        if self.update_commands is not None:
+            try:
+                self.update_commands()
+            except Exception:
+                get_logger(__name__).warning("Could not publish ACP command hint", exc_info=True)
+
     async def wrap_run(
         self, exchange: PluginRunExchange, call_next: PluginRunNext[Any]
     ) -> HarnessRunResult[str | None]:
@@ -1541,6 +1548,10 @@ class AcpTurn(AbstractHarnessPlugin):
                 )
                 if self.persist is not None and active != saved:
                     await self.persist(active)
+                if opening_session and commands and saved is not None and commands == saved.commands:
+                    # A cold command read was empty until the peer opened. Restoring
+                    # the same catalog makes it visible without changing durable state.
+                    self._notify_commands()
                 resident.usage_coverage = active.peer_usage_coverage
 
                 if self.prewarm:
@@ -1656,11 +1667,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         # Publish commands with the live Session view. Durable Session
                         # state is selected at the existing prompt boundaries.
                         turn.session = turn.session.model_copy(update={"commands": acp_commands(runtime)})
-                        if self.update_commands is not None:
-                            try:
-                                self.update_commands()
-                            except Exception:
-                                get_logger(__name__).warning("Could not publish ACP command hint", exc_info=True)
+                        self._notify_commands()
                     await publish()
 
                 child_transcripts: dict[str, AcpRunStream] = {}

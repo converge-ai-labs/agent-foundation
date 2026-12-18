@@ -4,6 +4,7 @@ import { createTransport } from "../transport/client";
 import {
   disablePush,
   enablePush,
+  pushActivityInterval,
   pushSubscriptionId,
   reportPushActivity,
 } from "./push";
@@ -369,5 +370,69 @@ it("shares a twelve-minute heartbeat across tabs and recovers a removed subscrip
     ).toHaveLength(1);
   } finally {
     peer.close();
+  }
+});
+
+it.each([false, true])(
+  "resends the old scope after a lost acknowledgement (blocked storage: %s)",
+  async (blockedStorage) => {
+    const scopes: string[] = [];
+    fetchMock.mockImplementation(async (request: Request) => {
+      if (request.method === "GET") return Response.json({ public_key: key });
+      expect(request.method).toBe("PUT");
+      scopes.push((await request.json()).scope);
+      if (scopes.length === 2)
+        throw new TypeError("response lost after commit");
+      return Response.json({ subscription_id: "subscription-one" });
+    });
+    writePreference("notifications.scope", "bot");
+    await enablePush(transport);
+    if (blockedStorage) {
+      const set = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key,
+        value,
+      ) {
+        if (key.endsWith("push-fingerprint")) throw new Error("write blocked");
+        set.call(this, key, value);
+      });
+      vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+        throw new Error("removal blocked");
+      });
+    }
+    writePreference("notifications.scope", "all");
+    await expect(enablePush(transport, false)).rejects.toThrow();
+    writePreference("notifications.scope", "bot");
+    await enablePush(transport, false);
+    expect(scopes).toEqual(["bot", "all", "bot"]);
+  },
+);
+
+it("reports a heartbeat on each interval even with nonzero response latency", async () => {
+  await enablePush(transport);
+  vi.useFakeTimers();
+  try {
+    const starts: number[] = [];
+    const start = Date.now();
+    fetchMock.mockImplementation(async () => {
+      starts.push(Date.now() - start);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return new Response(null, { status: 204 });
+    });
+    const { signal } = new AbortController();
+    const initial = reportPushActivity(transport, signal);
+    const interval = setInterval(() => {
+      void reportPushActivity(transport, signal);
+    }, pushActivityInterval);
+    try {
+      await vi.advanceTimersByTimeAsync(pushActivityInterval * 2 + 300);
+      await initial;
+    } finally {
+      clearInterval(interval);
+    }
+    expect(starts).toEqual([0, pushActivityInterval, 2 * pushActivityInterval]);
+  } finally {
+    vi.useRealTimers();
   }
 });

@@ -1,6 +1,7 @@
 """Exercise transaction and cancellation boundaries with the real SQLite writer."""
 
 import asyncio
+import sqlite3
 from pathlib import Path
 from threading import Event, get_ident
 
@@ -9,13 +10,13 @@ from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage.database import open_database, short_session, write_transaction
 from anyio import CancelScope, fail_after, wait_all_tasks_blocked
 from sqlalchemy import event, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
-@pytest.mark.parametrize("abort_batch", [False, True])
-async def test_group_write_acknowledges_only_committed_rows(tmp_path: Path, abort_batch: bool) -> None:
+@pytest.mark.parametrize("abort_batch", [None, "constraint", "full"])
+async def test_group_write_acknowledges_only_committed_rows(tmp_path: Path, abort_batch: str | None) -> None:
     loop_thread = get_ident()
     threads = set()
     commits = 0
@@ -36,13 +37,18 @@ async def test_group_write_acknowledges_only_committed_rows(tmp_path: Path, abor
 
         def hold(db):
             threads.add(get_ident())
+            if abort_batch == "full":
+                pages = db.scalar(text("PRAGMA page_count"))
+                assert db.scalar(text(f"PRAGMA max_page_count = {pages + 2}")) == pages + 2
             occupied.set()
             assert release_writer.wait(5)
 
         def fail(db):
             db.execute(text("INSERT INTO sample VALUES (2)"))
-            if abort_batch:
+            if abort_batch == "constraint":
                 db.execute(text("INSERT OR ROLLBACK INTO sample VALUES (1)"))
+            if abort_batch == "full":
+                db.execute(text("INSERT INTO sample VALUES (zeroblob(1048576))"))
             raise ValueError("failed item")
 
         def insert(db, value):
@@ -73,8 +79,14 @@ async def test_group_write_acknowledges_only_committed_rows(tmp_path: Path, abor
                 rows = list(await db.scalars(text("SELECT value FROM sample ORDER BY value")))
             assert len(threads) == 1 and loop_thread not in threads
             if abort_batch:
-                assert all(isinstance(result, SQLAlchemyError) for result in results)
+                expected = OperationalError if abort_batch == "full" else IntegrityError
+                for result in results:
+                    assert isinstance(result, expected)
+                    if abort_batch == "full":
+                        assert result.orig.sqlite_errorcode == sqlite3.SQLITE_FULL
                 assert commits == 1 and rows == []
+                release_commit.set()
+                assert await write_transaction(database.sessions, lambda db: insert(db, 4)) == 4
             else:
                 assert results[0] == 1 and results[2] == 3 and isinstance(results[1], ValueError)
                 assert commits == 2 and rows == [1, 3]

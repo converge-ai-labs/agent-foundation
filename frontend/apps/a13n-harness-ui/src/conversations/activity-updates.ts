@@ -114,6 +114,7 @@ export function applyActivityUpdates(
   ids: string[],
   actionIds?: ReadonlySet<string>,
   overlap?: (query: Query, ids: string[]) => void,
+  before?: ReadonlyMap<Query, number>,
 ) {
   const refresh = (query: Query, affected: string[]) =>
     scheduleRefresh(
@@ -210,11 +211,12 @@ export function applyActivityUpdates(
       }
     }
     if (!affected.length) continue;
-    // Benign pagination overlap needs a fresh row, not a fresh collection.
+    // A list fetch can publish newer rows and finish while the lookup is in flight.
+    // A benign overlap needs a fresh row, not a fresh collection.
     if (
-      query.state.fetchStatus === "fetching" &&
-      !reconcile.length &&
-      overlap
+      overlap &&
+      ((before && before.get(query) !== query.state.dataUpdateCount) ||
+        (query.state.fetchStatus === "fetching" && !reconcile.length))
     ) {
       overlap(query, affected);
       continue;
@@ -371,6 +373,9 @@ export function refreshActivity(
     const observedAt = Date.now();
     batch.nextAt = observedAt + cadenceMs;
     if (!queries.length && !entries.some(([, value]) => value.tracker)) return;
+    const before = new Map(
+      queries.map((query) => [query, query.state.dataUpdateCount]),
+    );
     try {
       const rows = await result(
         transport.client.POST("/api/threads/activity/lookup", {
@@ -379,18 +384,28 @@ export function refreshActivity(
       );
       if (!current()) return;
       batch.failures = 0;
-      applyActivityUpdates(client, rows, ids, actionIds, (query, affected) => {
-        const requeue = () => {
-          if (
-            !current() ||
-            client.getQueryCache().get(query.queryHash) !== query
-          )
-            return;
-          for (const id of affected) dirty(id, undefined, "observation");
-          schedule();
-        };
-        void query.promise?.then(requeue, requeue);
-      });
+      applyActivityUpdates(
+        client,
+        rows,
+        ids,
+        actionIds,
+        (query, affected) => {
+          const requeue = () => {
+            if (
+              !current() ||
+              client.getQueryCache().get(query.queryHash) !== query
+            )
+              return;
+            for (const id of affected) dirty(id, undefined, "observation");
+            schedule();
+          };
+          const pending = query.promise;
+          if (query.state.fetchStatus === "fetching" && pending)
+            void pending.then(requeue, requeue);
+          else requeue();
+        },
+        before,
+      );
       if (queries.some((query) => query.queryKey[13] === true)) {
         for (const { thread } of rows) {
           // Worker membership belongs to its owner's projection. Looking up the
