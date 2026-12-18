@@ -1,0 +1,155 @@
+---
+title: Service mit App-Plugins erweitern
+description: Erstelle und installiere vertrauenswürdige Python-App-Plugins, um Service um eigene APIs, Console-Seiten, Datenbanktabellen, Harness-Plugins und Metriken zu erweitern.
+---
+
+App-Plugins erweitern Service um fachliche APIs (`/api/v1/apps/<app_id>/...`), regelmäßige Hintergrundaufgaben pro Organisation, Factorys für Harness-Plugins, PostgreSQL-Tabellen und Seiten in der Console. Sie nutzen die bestehende Authentifizierung, die Workspaces und die Laufzeit für KI-Agenten von Service.
+
+> [!IMPORTANT]
+> App-Plugins laufen im selben Prozess und mit den Berechtigungen von Service. Installiere identische Paketversionen in allen Prozessen mit den Rollen `control` und `worker` (oder `all`) und aktiviere jede App pro Organisation.
+
+## Eine App erstellen und lokal starten
+
+Erzeuge aus der [Vorlage für App-Plugins](https://github.com/converge-ai-labs/agent-foundation/tree/template/app-plugin) ein eigenständiges Projekt und starte den lokalen Stack:
+
+```bash
+uvx cookiecutter gh:converge-ai-labs/agent-foundation --checkout template/app-plugin
+cd my-service-app
+make dev
+```
+
+`make dev` startet PostgreSQL, Redis und S3, führt die Migrationen aus und startet Service mit Hot Reload. Melde dich in der Console an, öffne **Settings → Organization → App plugins** und aktiviere deine App. Unter [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin) findest du eine vollständige Referenzimplementierung.
+
+## Eine App-Definition registrieren
+
+Registriere unter `a13n_service.app_plugins` eine Factory ohne Argumente. Der Name des Einstiegspunkts muss mit `AppDefinition.app_id` übereinstimmen:
+
+```toml title="pyproject.toml"
+[project.entry-points."a13n_service.app_plugins"]
+"acme.reports" = "acme_reports.app:definition"
+```
+
+```python title="acme_reports/app.py"
+from a13n_service.app_definitions import AppDefinition
+from a13n_service.tenancy.app_plugins import app_router
+from a13n_service.tenancy.requests import Actor, WorkspaceId
+
+router = app_router("acme.reports")
+
+
+@router.get("/summary", name="get_acme_report_summary", openapi_extra={"x-a13n-mcp": True})
+async def summary(actor: Actor, workspace_id: WorkspaceId) -> dict[str, str]:
+    return {"workspace_id": workspace_id, "requested_by": actor.id}
+
+
+def definition() -> AppDefinition:
+    return AppDefinition(app_id="acme.reports", name="Reports", routers=(router,))
+```
+
+- **`factory_keys`:** Gib an, welche unter `a13n_harness.plugins` registrierten Factorys für Harness-Plugins deiner App gehören, zum Beispiel `factory_keys=frozenset({"acme.audit"})`. Siehe [Plugins und Erweiterungen](../a13n-harness/plugins.md#publish-a-plugin-factory).
+- **`OrganizationSweep` und `startup`:** Nutze `startup(runtime, stack)` für Ressourcen pro Prozess und `OrganizationSweep` für regelmäßige Hintergrundaufgaben in Organisationen, für die die App aktiviert ist. Die Aufgaben sind für den Betrieb mit mehreren Replikaten ausgelegt.
+
+## Das App-SDK im selben Prozess und Run Seals nutzen
+
+Importiere `a13n_service.app_sdk`, um native Threads und Zeitpläne sowie App-eigene Zugangsdaten für ausgehende Verbindungen in derselben Transaktion wie Änderungen an deinen Fachtabellen zu verwalten:
+
+- **Threads und Nachrichteneinreichung:** Rufe `threads.prepare_admission(session, runtime, workspace_id, principal_id, app_id=...)` auf, bevor du App-Zeilen sperrst. Rufe dann `threads.create_thread_in_transaction` oder `threads.submit_message_in_transaction` mit einem Servicekonto des Workspace auf, das die Berechtigung `run` hat. Mit `threads.update_thread_resources` aktualisierst du einen Root-Thread und seine untergeordneten Threads, die dieselbe Ausführungsumgebung nutzen.
+- **App-eigene Zugangsdaten für ausgehende Verbindungen:** Verwalte Tokens mit `egress.create_app_credential`, `rotate_app_credential` und `revoke_app_credential`. Für einen gemeinsamen Commit mit dem App-Zustand nutzt du die jeweiligen `*_in_transaction`-Varianten. Aktive Sessions werden nach dem Commit benachrichtigt.
+- **Egress-Bindungen für Threads:** Rufe `threads.update_app_egress_secrets` für einen inaktiven Teilbaum von Threads mit gemeinsamer Ausführungsumgebung auf. Übergib dazu `set_secrets` (`egress.SecretReference`) oder `remove_envs`. Bestehende Ziele und Geheimnisse anderer Eigentümer bleiben erhalten. Wenn du eine Bindung zum ersten Mal einrichtest, übergib `initial_destinations`, zum Beispiel `AllowlistDestinations(mode="allowlist", hosts=("api.example.com",))` aus `a13n_envd_client.eip.v1`.
+- **Run Seals:** Abonniere mit `RunSealSubscription(callback, timeout=5)` in `AppDefinition(run_seals=(...,))` Benachrichtigungen, wenn ein Run einen Endzustand oder `waiting` erreicht. Behandle diese Benachrichtigungen als Aufwecksignale mit At-least-once-/Best-effort-Semantik und gleiche den dauerhaft gespeicherten Zustand in einem `OrganizationSweep` ab.
+
+## Fachdaten dauerhaft speichern
+
+Verwalte App-Tabellen in PostgreSQL mit `AppDatabase` (Schema `public` mit eigenem Präfix für Tabellen und Migrationen). Per Join kannst du über denselben Verbindungspool auch auf native Service-Datensätze zugreifen:
+
+```python title="acme_reports/models.py"
+from a13n_service.app_database import AppDatabase
+from a13n_service.tenancy.tables import WorkspaceRow
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+database = AppDatabase("acme.reports", migrations="acme_reports:migrations")
+database.reference(WorkspaceRow.__table__)
+
+
+class Base(DeclarativeBase):
+    metadata = database.metadata
+
+
+class Note(Base):
+    __tablename__ = database.name("notes")
+    id: Mapped[int] = mapped_column(primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    body: Mapped[str]
+```
+
+Übergib `database=database` an `AppDefinition`. Erstelle und prüfe die Migrationen anschließend anhand der URL einer temporären PostgreSQL-Datenbank:
+
+```bash
+a13n-service apps db init --app acme.reports
+a13n-service apps db revision --app acme.reports -m "create notes" --scratch-url "$APP_TEST_POSTGRES_URL"
+a13n-service apps db check --app acme.reports --scratch-url "$APP_TEST_POSTGRES_URL"
+```
+
+Nutze für kurze asynchrone Abfragen `short_session(runtime.storage)` oder `transaction(runtime.storage)` aus `a13n_service.infra.db`. `control`, `all` oder `a13n-service migrate` bringen die Schemas des Service-Kerns und der installierten Apps auf den aktuellen Stand, bevor die `worker`-Replikate starten.
+
+## Eine Console-Seite hinzufügen
+
+Bündle einen ESM-Einstiegspunkt für das Frontend, wobei `@a13n/console` eine externe Abhängigkeit bleibt. Exportiere eine `AppContribution` als Default-Export und binde `Frontend` in `AppDefinition` ein:
+
+```tsx
+import { React, useApp, useQuery } from "@a13n/console";
+import type { AppContribution } from "@a13n/console";
+
+function ReportsPage() {
+  const app = useApp();
+  const summary = useQuery({
+    queryKey: app.queryKey("summary"),
+    queryFn: async ({ signal }) => (await app.request("/summary", { signal })).json(),
+  });
+  return <div>{summary.data?.workspace_id}</div>;
+}
+
+export default {
+  pages: [{ path: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
+} satisfies AppContribution;
+```
+
+```python
+from a13n_service.app_plugins import Frontend
+
+frontend = Frontend(
+    package="acme_reports", directory="static", entry="index.js", styles=("index.css",)
+)
+```
+
+Exportiere die TypeScript-Deklarationen für die Autovervollständigung im Editor und für `make typecheck`:
+
+```bash
+python -m a13n_service.console_sdk frontend/.console-sdk/index.d.ts
+```
+
+## Eigene Metriken erfassen
+
+Erfasse mit `opentelemetry-api` eigene fachliche Metriken unter dem Präfix deiner App. Service exportiert sie zusammen mit den Host-Metriken über den Endpunkt `/metrics`:
+
+```python
+from opentelemetry import metrics
+
+meter = metrics.get_meter("acme.reports")
+previews = meter.create_counter("acme.reports.previews", description="Report previews completed")
+```
+
+Begrenze die Anzahl möglicher Attributwerte. Workspace-, Benutzer- und Run-IDs, unveränderte URLs und Geheimnisse gehören nicht in Metrik-Labels.
+
+## Apps bereitstellen und aktivieren
+
+1. Installiere in jeder `control`- und `worker`-Umgebung exakt dieselben App-Wheel-Versionen. Führe `a13n-service migrate` aus, falls die automatische Migration deaktiviert ist.
+2. Optional kannst du Apps bei der Ersteinrichtung über `service.toml` aktivieren:
+
+```toml
+[plugins]
+bootstrap_enabled_apps = ["acme.reports"]
+```
+
+3. Aktiviere oder deaktiviere eine installierte App für eine Organisation unter **Settings → Organization → App plugins** oder über die API. Rufe dazu per `GET` den ETag der Organisation ab und sende dann `PUT /api/v1/organizations/{org_id}/app-plugins/acme.reports` mit `If-Match` und `{"enabled": true}`. Bereits angenommene Runs behalten bis zu ihrem Abschluss den Stand der aktivierten Apps bei, der bei ihrer Annahme festgehalten wurde.
