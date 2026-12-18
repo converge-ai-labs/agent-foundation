@@ -394,6 +394,21 @@ impl Computer {
     ) -> Result<(), EIPError> {
         // A live node read remains useful when projection is unavailable.
         let basis = self.accessibility_basis(id).ok();
+        Self::set_accessibility_projection(id, value, basis.as_ref())
+    }
+
+    pub(crate) fn unavailable_accessibility_projection(
+        id: &str,
+        value: &mut serde_json::Value,
+    ) -> Result<(), EIPError> {
+        Self::set_accessibility_projection(id, value, None)
+    }
+
+    fn set_accessibility_projection(
+        id: &str,
+        value: &mut serde_json::Value,
+        basis: Option<&Basis>,
+    ) -> Result<(), EIPError> {
         if let Some(nodes) = value
             .get_mut("nodes")
             .and_then(serde_json::Value::as_array_mut)
@@ -403,7 +418,6 @@ impl Computer {
                     serde_json::from_value::<AccessibilityNativeBounds>(value).ok()
                 });
                 let projection = basis
-                    .as_ref()
                     .and_then(|basis| {
                         bounds
                             .as_ref()

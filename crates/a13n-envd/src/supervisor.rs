@@ -11,6 +11,10 @@ use tokio::{
 const PROTOCOL_VERSION: u32 = 1;
 const MAX_PROTOCOL_LINE_BYTES: usize = 32 * 1024 * 1024;
 const CLEANUP_GRACE: Duration = Duration::from_secs(2);
+const EVENT_QUEUE_CAPACITY: usize = 16;
+// One start, one outstanding stdin ACK and one outstanding signal ACK (the
+// worker serializes each independently), plus the terminal and cleanup events.
+const RESERVED_CONTROL_EVENTS: usize = 5;
 const OUTPUT_CHUNK_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,7 +207,7 @@ pub(crate) async fn run_internal() -> io::Result<()> {
         }
     }
     let stdin = tokio::io::stdin();
-    let mut requests = BufReader::new(stdin);
+    let mut requests = RequestReader::new(BufReader::new(stdin));
     let mut stdout = tokio::io::stdout();
     write_event(
         &mut stdout,
@@ -213,7 +217,7 @@ pub(crate) async fn run_internal() -> io::Result<()> {
     )
     .await?;
 
-    let request = read_request(&mut requests).await?;
+    let request = requests.required().await?;
     let SupervisorRequest::Prepare { version, plan } = request else {
         return protocol_failure(&mut stdout, "prepare must be the first supervisor request").await;
     };
@@ -223,17 +227,17 @@ pub(crate) async fn run_internal() -> io::Result<()> {
     validate_plan(&plan)?;
     write_event(&mut stdout, &SupervisorEvent::Prepared).await?;
 
-    let request = read_request(&mut requests).await?;
+    let request = requests.required().await?;
     if !matches!(request, SupervisorRequest::Start) {
         return protocol_failure(&mut stdout, "start must follow prepare").await;
     }
     run_payload(plan, requests, stdout).await
 }
 
-async fn run_payload(
+async fn run_payload<R: AsyncBufRead + Unpin, W: AsyncWriteExt + Unpin>(
     plan: LaunchPlan,
-    requests: BufReader<tokio::io::Stdin>,
-    mut stdout: tokio::io::Stdout,
+    requests: RequestReader<R>,
+    mut stdout: W,
 ) -> io::Result<()> {
     let mut command = Command::new(&plan.executable);
     command
@@ -266,21 +270,41 @@ async fn run_payload(
             return Ok(());
         }
     };
-    let result = supervise_payload(plan, requests, stdout, &mut child, &tree).await;
+    let (events, mut outgoing) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+    let writer = async {
+        while let Some(event) = outgoing.recv().await {
+            write_event(&mut stdout, &event).await?;
+        }
+        Ok(())
+    };
+    tokio::pin!(writer);
+    let result = {
+        let control = supervise_payload(plan, requests, events, &mut child, &tree);
+        tokio::pin!(control);
+        tokio::select! {
+            biased;
+            result = &mut control => result,
+            result = &mut writer => result.and(Err(io::Error::other("supervisor event sink closed"))),
+        }
+    };
     if result.is_err() {
         // The worker can disappear during any event write, not only while
         // reading control EOF. An I/O failure must still terminate the group.
         force_tree(&tree, &mut child).await;
         let _ = child.wait().await;
         cleanup_tree(&tree, &mut child).await;
+        return result;
     }
-    result
+    // The payload has been reaped; do not stay alive waiting for an abandoned sink.
+    tokio::time::timeout(CLEANUP_GRACE, writer)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "supervisor event sink stalled"))?
 }
 
-async fn supervise_payload(
+async fn supervise_payload<R: AsyncBufRead + Unpin>(
     plan: LaunchPlan,
-    mut requests: BufReader<tokio::io::Stdin>,
-    mut stdout: tokio::io::Stdout,
+    mut requests: RequestReader<R>,
+    events: mpsc::Sender<SupervisorEvent>,
     child: &mut Child,
     tree: &CommandTree,
 ) -> io::Result<()> {
@@ -333,17 +357,12 @@ async fn supervise_payload(
                     complete: false,
                 });
             }
-            stream = stream_rx.recv() => {
-                if let Some(stream) = stream {
-                    stream_closures.observe(&stream);
-                    forward_stream_event(&mut stdout, stream).await?;
-                }
-            }
-            request = read_optional_request(&mut requests) => {
+            _ = queue_stream_event(&events, &mut stream_rx, &mut stream_closures), if !stream_closures.complete() => {}
+            request = requests.next() => {
                 match request? {
                     Some(SupervisorRequest::Signal { signal }) => {
                         let accepted = signal_tree(tree_id, signal, child).await;
-                        write_event(&mut stdout, &SupervisorEvent::SignalResult { accepted }).await?;
+                        queue_event(&events, SupervisorEvent::SignalResult { accepted })?;
                     }
                     Some(SupervisorRequest::Kill { reason }) => {
                         initial_delivery.abort();
@@ -380,9 +399,9 @@ async fn supervise_payload(
                         stop_reason = Some(StopReason::Shutdown);
                         start_allowed = false;
                         forced_cleanup_proven |= force_tree(tree, child).await;
-                        write_event(&mut stdout, &SupervisorEvent::ProtocolError {
+                        queue_event(&events, SupervisorEvent::ProtocolError {
                             message: "invalid request during initial stdin delivery".to_owned(),
-                        }).await?;
+                        })?;
                         break StdinDeliveryResult {
                             stdin: None,
                             accepted_bytes: 0,
@@ -407,16 +426,15 @@ async fn supervise_payload(
     };
     payload_stdin = initial_result.stdin;
     if start_allowed {
-        write_event(
-            &mut stdout,
-            &SupervisorEvent::Started {
+        queue_event(
+            &events,
+            SupervisorEvent::Started {
                 stdin_open: payload_stdin.is_some(),
                 accepted_stdin_bytes: initial_result.accepted_bytes,
                 initial_stdin_complete: initial_result.complete
                     && initial_result.accepted_bytes == initial_stdin_bytes,
             },
-        )
-        .await?;
+        )?;
     }
 
     let timeout = tokio::time::sleep_until(wall_deadline);
@@ -439,10 +457,10 @@ async fn supervise_payload(
                 });
                 stdin_delivery = None;
                 payload_stdin = delivered.stdin;
-                write_event(&mut stdout, &SupervisorEvent::StdinResult {
+                queue_event(&events, SupervisorEvent::StdinResult {
                     accepted_bytes: delivered.accepted_bytes,
                     open: payload_stdin.is_some(),
-                }).await?;
+                })?;
             }
             _ = &mut timeout, if stop_reason.is_none() => {
                 stop_reason = Some(StopReason::Timeout);
@@ -450,19 +468,13 @@ async fn supervise_payload(
                 close_payload_stdin(&mut payload_stdin).await;
                 forced_cleanup_proven |= force_tree(tree, child).await;
             }
-            stream = stream_rx.recv() => {
-                if let Some(stream) = stream {
-                    stream_closures.observe(&stream);
-                    forward_stream_event(&mut stdout, stream).await?;
-                }
-            }
-            request = read_optional_request(&mut requests) => {
+            request = requests.next(), if stop_reason.is_none() => {
                 match request? {
                     Some(SupervisorRequest::WriteStdin { data, close_after_write }) => {
                         if stdin_delivery.is_some() {
-                            write_event(&mut stdout, &SupervisorEvent::ProtocolError {
+                            queue_event(&events, SupervisorEvent::ProtocolError {
                                 message: "concurrent stdin delivery is invalid".to_owned(),
-                            }).await?;
+                            })?;
                         } else {
                             let bytes = decode_bytes(&data)?;
                             stdin_delivery = Some(tokio::spawn(deliver_stdin(
@@ -475,14 +487,14 @@ async fn supervise_payload(
                     Some(SupervisorRequest::CloseStdin) => {
                         abort_stdin_delivery(&mut stdin_delivery).await;
                         close_payload_stdin(&mut payload_stdin).await;
-                        write_event(&mut stdout, &SupervisorEvent::StdinResult {
+                        queue_event(&events, SupervisorEvent::StdinResult {
                             accepted_bytes: 0,
                             open: false,
-                        }).await?;
+                        })?;
                     }
                     Some(SupervisorRequest::Signal { signal }) => {
                         let accepted = signal_tree(tree_id, signal, child).await;
-                        write_event(&mut stdout, &SupervisorEvent::SignalResult { accepted }).await?;
+                        queue_event(&events, SupervisorEvent::SignalResult { accepted })?;
                     }
                     Some(SupervisorRequest::Kill { reason }) => {
                         stop_reason = Some(reason);
@@ -491,9 +503,9 @@ async fn supervise_payload(
                         forced_cleanup_proven |= force_tree(tree, child).await;
                     }
                     Some(SupervisorRequest::Prepare { .. } | SupervisorRequest::Start) => {
-                        write_event(&mut stdout, &SupervisorEvent::ProtocolError {
+                        queue_event(&events, SupervisorEvent::ProtocolError {
                             message: "invalid request after payload start".to_owned(),
-                        }).await?;
+                        })?;
                     }
                     None => {
                         stop_reason = Some(StopReason::Shutdown);
@@ -503,49 +515,43 @@ async fn supervise_payload(
                     }
                 }
             }
+            _ = queue_stream_event(&events, &mut stream_rx, &mut stream_closures), if !stream_closures.complete() => {}
         }
     };
     abort_stdin_delivery(&mut stdin_delivery).await;
     close_payload_stdin(&mut payload_stdin).await;
 
     let (exit_code, signal, native_signaled) = portable_exit_status(status);
-    write_event(
-        &mut stdout,
-        &SupervisorEvent::Terminal {
+    queue_event(
+        &events,
+        SupervisorEvent::Terminal {
             exit_code,
             signal,
             native_signaled,
             stop_reason,
         },
-    )
-    .await?;
+    )?;
 
     let cleanup_complete = forced_cleanup_proven || cleanup_tree(tree, child).await;
     let drain_deadline = tokio::time::sleep(CLEANUP_GRACE);
     tokio::pin!(drain_deadline);
     while !stream_closures.complete() {
         tokio::select! {
-            stream = stream_rx.recv() => {
-                match stream {
-                    Some(stream) => {
-                        stream_closures.observe(&stream);
-                        forward_stream_event(&mut stdout, stream).await?;
-                    }
-                    None => break,
-                }
-            }
+            _ = queue_stream_event(&events, &mut stream_rx, &mut stream_closures) => {}
             _ = &mut drain_deadline => break,
         }
     }
     let cleanup = classify_cleanup(cleanup_complete);
-    write_event(
-        &mut stdout,
-        &SupervisorEvent::Cleaned {
+    tokio::time::timeout(
+        CLEANUP_GRACE,
+        events.send(SupervisorEvent::Cleaned {
             cleanup,
             output_complete: stream_closures.complete(),
-        },
+        }),
     )
     .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "supervisor event sink stalled"))?
+    .map_err(io::Error::other)
 }
 
 fn classify_cleanup(cleanup_complete: bool) -> SupervisorCleanup {
@@ -596,25 +602,31 @@ where
     let _ = sender.send(StreamEvent::Closed(stream)).await;
 }
 
-async fn forward_stream_event<W: AsyncWriteExt + Unpin>(
-    writer: &mut W,
-    event: StreamEvent,
-) -> io::Result<()> {
-    match event {
-        StreamEvent::Data(stream, data) => {
-            write_event(
-                writer,
-                &SupervisorEvent::Output {
-                    stream,
-                    data: base64::engine::general_purpose::STANDARD.encode(data),
-                },
-            )
-            .await
-        }
-        StreamEvent::Closed(stream) => {
-            write_event(writer, &SupervisorEvent::StreamClosed { stream }).await
-        }
-    }
+fn queue_event(events: &mpsc::Sender<SupervisorEvent>, event: SupervisorEvent) -> io::Result<()> {
+    events.try_send(event).map_err(io::Error::other)
+}
+
+async fn queue_stream_event(
+    events: &mpsc::Sender<SupervisorEvent>,
+    streams: &mut mpsc::Receiver<StreamEvent>,
+    closures: &mut StreamClosures,
+) {
+    // Output can consume only the stream budget, even when the sink is stalled.
+    let Ok(mut slots) = events.reserve_many(RESERVED_CONTROL_EVENTS + 1).await else {
+        return;
+    };
+    let Some(stream) = streams.recv().await else {
+        return;
+    };
+    closures.observe(&stream);
+    let event = match stream {
+        StreamEvent::Data(stream, data) => SupervisorEvent::Output {
+            stream,
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+        },
+        StreamEvent::Closed(stream) => SupervisorEvent::StreamClosed { stream },
+    };
+    slots.next().expect("reserved event slot").send(event);
 }
 
 async fn deliver_stdin(
@@ -661,27 +673,43 @@ async fn close_payload_stdin(stdin: &mut Option<ChildStdin>) {
     }
 }
 
-async fn read_request<R: AsyncBufRead + Unpin>(reader: &mut R) -> io::Result<SupervisorRequest> {
-    read_optional_request(reader)
-        .await?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "supervisor control EOF"))
+struct RequestReader<R> {
+    reader: R,
+    // A losing select branch may already have consumed bytes from the reader.
+    partial: Vec<u8>,
 }
 
-async fn read_optional_request<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-) -> io::Result<Option<SupervisorRequest>> {
-    let Some(line) = read_bounded_line(
-        reader,
-        MAX_PROTOCOL_LINE_BYTES,
-        "supervisor request exceeds its byte limit",
-    )
-    .await?
-    else {
-        return Ok(None);
-    };
-    serde_json::from_slice(&line)
-        .map(Some)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid supervisor request"))
+impl<R: AsyncBufRead + Unpin> RequestReader<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            partial: Vec::new(),
+        }
+    }
+
+    async fn required(&mut self) -> io::Result<SupervisorRequest> {
+        self.next()
+            .await?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "supervisor control EOF"))
+    }
+
+    async fn next(&mut self) -> io::Result<Option<SupervisorRequest>> {
+        if !read_bounded_line(
+            &mut self.reader,
+            &mut self.partial,
+            MAX_PROTOCOL_LINE_BYTES,
+            "supervisor request exceeds its byte limit",
+        )
+        .await?
+        {
+            return Ok(None);
+        }
+        let request = serde_json::from_slice(&self.partial);
+        self.partial.clear();
+        request
+            .map(Some)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid supervisor request"))
+    }
 }
 
 pub(crate) async fn write_request<W: AsyncWriteExt + Unpin>(
@@ -694,15 +722,17 @@ pub(crate) async fn write_request<W: AsyncWriteExt + Unpin>(
 pub(crate) async fn read_event<R: AsyncBufRead + Unpin>(
     reader: &mut R,
 ) -> io::Result<Option<SupervisorEvent>> {
-    let Some(line) = read_bounded_line(
+    let mut line = Vec::new();
+    if !read_bounded_line(
         reader,
+        &mut line,
         MAX_PROTOCOL_LINE_BYTES,
         "supervisor event exceeds its byte limit",
     )
     .await?
-    else {
+    {
         return Ok(None);
-    };
+    }
     serde_json::from_slice(&line)
         .map(Some)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid supervisor event"))
@@ -710,18 +740,18 @@ pub(crate) async fn read_event<R: AsyncBufRead + Unpin>(
 
 async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     reader: &mut R,
+    line: &mut Vec<u8>,
     max_payload_bytes: usize,
     limit_message: &'static str,
-) -> io::Result<Option<Vec<u8>>> {
+) -> io::Result<bool> {
     let max_wire_bytes = max_payload_bytes
         .checked_add(2)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid line byte limit"))?;
-    let mut line = Vec::new();
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
             if line.is_empty() {
-                return Ok(None);
+                return Ok(false);
             }
             break;
         }
@@ -750,7 +780,7 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     if line.len() > max_payload_bytes {
         return Err(io::Error::new(io::ErrorKind::InvalidData, limit_message));
     }
-    Ok(Some(line))
+    Ok(true)
 }
 
 async fn write_event<W: AsyncWriteExt + Unpin>(
@@ -990,13 +1020,204 @@ mod tests {
 
         let error = tokio::time::timeout(
             Duration::from_millis(100),
-            read_bounded_line(&mut reader, 8, "line too long"),
+            read_bounded_line(&mut reader, &mut Vec::new(), 8, "line too long"),
         )
         .await
         .expect("line limit is enforced without waiting for EOF")
         .expect_err("overlong line is rejected");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(error.to_string(), "line too long");
+    }
+
+    #[tokio::test]
+    async fn stdout_event_does_not_discard_partial_control_frame() {
+        let (mut control, reader) = tokio::io::duplex(64);
+        let mut requests = RequestReader::new(BufReader::new(reader));
+        let (streams, mut stream_rx) = mpsc::channel(1);
+        let (events, mut event_rx) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let mut closures = StreamClosures::default();
+        control
+            .write_all(br#"{"type":"kill","reason":"#)
+            .await
+            .unwrap();
+        streams
+            .send(StreamEvent::Data(OutputStream::Stdout, b"hello".to_vec()))
+            .await
+            .unwrap();
+        tokio::select! {
+            biased;
+            _ = requests.next() => panic!("incomplete frame must be pending"),
+            () = queue_stream_event(&events, &mut stream_rx, &mut closures) => {}
+        }
+        assert!(matches!(
+            event_rx.recv().await,
+            Some(SupervisorEvent::Output { .. })
+        ));
+        control.write_all(b"\"kill\"}\n").await.unwrap();
+        assert!(matches!(
+            requests.next().await.unwrap(),
+            Some(SupervisorRequest::Kill {
+                reason: StopReason::Kill
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn stalled_output_leaves_room_for_both_control_acks_and_exit() {
+        let (events, mut sink) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let (streams, mut incoming) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let mut closures = StreamClosures::default();
+        queue_event(
+            &events,
+            SupervisorEvent::Started {
+                stdin_open: true,
+                accepted_stdin_bytes: 0,
+                initial_stdin_complete: true,
+            },
+        )
+        .unwrap();
+        for _ in 0..EVENT_QUEUE_CAPACITY {
+            streams
+                .try_send(StreamEvent::Data(OutputStream::Stdout, vec![b'x']))
+                .unwrap();
+        }
+        let mut queued_output = 0;
+        while tokio::time::timeout(
+            Duration::ZERO,
+            queue_stream_event(&events, &mut incoming, &mut closures),
+        )
+        .await
+        .is_ok()
+        {
+            queued_output += 1;
+        }
+        assert!(queued_output > 0);
+        for event in [
+            SupervisorEvent::SignalResult { accepted: true },
+            SupervisorEvent::StdinResult {
+                accepted_bytes: 0,
+                open: false,
+            },
+            SupervisorEvent::Terminal {
+                exit_code: Some(0),
+                signal: None,
+                native_signaled: false,
+                stop_reason: None,
+            },
+            SupervisorEvent::Cleaned {
+                cleanup: SupervisorCleanup::Complete,
+                output_complete: false,
+            },
+        ] {
+            queue_event(&events, event).unwrap();
+        }
+        assert!(matches!(
+            sink.recv().await,
+            Some(SupervisorEvent::Started { .. })
+        ));
+        for _ in 0..queued_output {
+            assert!(matches!(
+                sink.recv().await,
+                Some(SupervisorEvent::Output { .. })
+            ));
+        }
+        assert!(matches!(
+            sink.recv().await,
+            Some(SupervisorEvent::SignalResult { accepted: true })
+        ));
+        assert!(matches!(
+            sink.recv().await,
+            Some(SupervisorEvent::StdinResult { open: false, .. })
+        ));
+        assert!(matches!(
+            sink.recv().await,
+            Some(SupervisorEvent::Terminal {
+                stop_reason: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            sink.recv().await,
+            Some(SupervisorEvent::Cleaned { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    fn shell_plan(script: &str, wall_time_ms: u64) -> LaunchPlan {
+        LaunchPlan {
+            drop_supervisor_capabilities: false,
+            executable: "/bin/sh".into(),
+            arguments: vec!["-c".into(), script.into()],
+            cwd: std::env::current_dir().unwrap(),
+            environment: BTreeMap::new(),
+            initial_stdin: None,
+            keep_stdin_open: false,
+            wall_time_ms,
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wall_deadline_reaps_payload_even_when_event_sink_is_stalled() {
+        let (_control, reader) = tokio::io::duplex(64);
+        let (writer, _stalled) = tokio::io::duplex(1);
+        let plan = shell_plan("while :; do printf '%01024d' 0; done", 50);
+        let result = tokio::time::timeout(
+            Duration::from_secs(7),
+            run_payload(plan, RequestReader::new(BufReader::new(reader)), writer),
+        )
+        .await
+        .expect("stalled writer cannot prevent payload cleanup");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_is_processed_after_both_output_streams_close() {
+        let (mut control, reader) = tokio::io::duplex(256);
+        let (writer, sink) = tokio::io::duplex(4096);
+        let mut sink = BufReader::new(sink);
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let running = tokio::spawn(run_payload(
+                shell_plan("exec 1>&- 2>&-; exec /bin/sleep 30", 30_000),
+                RequestReader::new(BufReader::new(reader)),
+                writer,
+            ));
+            let mut closed = Vec::new();
+            while closed.len() < 2 {
+                if let SupervisorEvent::StreamClosed { stream } =
+                    read_event(&mut sink).await.unwrap().unwrap()
+                {
+                    closed.push(stream);
+                }
+            }
+            assert_ne!(closed[0], closed[1]);
+            write_request(
+                &mut control,
+                &SupervisorRequest::Kill {
+                    reason: StopReason::Kill,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                read_event(&mut sink).await.unwrap(),
+                Some(SupervisorEvent::Terminal {
+                    stop_reason: Some(StopReason::Kill),
+                    ..
+                })
+            ));
+            assert!(matches!(
+                read_event(&mut sink).await.unwrap(),
+                Some(SupervisorEvent::Cleaned {
+                    output_complete: true,
+                    ..
+                })
+            ));
+            running.await.unwrap().unwrap();
+        })
+        .await
+        .expect("closed pipe branches cannot starve kill");
     }
 
     #[test]

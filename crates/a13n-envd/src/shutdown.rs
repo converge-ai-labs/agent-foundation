@@ -60,6 +60,9 @@ pub(crate) async fn wait(supervised: bool) -> io::Result<()> {
     let mut signal = Signal::new()?;
     let parent_closed = async {
         use tokio::io::AsyncReadExt;
+        if crate::connect::launcher::enabled() {
+            return crate::connect::launcher::wait().await;
+        }
         if supervised {
             // Only the private supervised launch uses stdin as a lifetime pipe.
             // Ordinary HTTP/WS daemons must remain independent of stdin EOF.
@@ -68,10 +71,11 @@ pub(crate) async fn wait(supervised: bool) -> io::Result<()> {
         } else {
             std::future::pending::<()>().await;
         }
+        Ok(())
     };
     tokio::select! {
         _ = signal.recv() => {},
-        _ = parent_closed => {},
+        closed = parent_closed => closed?,
     }
     Ok(())
 }

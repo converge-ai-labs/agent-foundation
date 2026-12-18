@@ -128,6 +128,7 @@ struct Worker {
 pub(crate) struct Supervisor {
     ids: ShortIdAllocator,
     pending: Arc<Semaphore>,
+    mapping: Arc<Mutex<()>>,
     worker: Mutex<Option<Worker>>,
 }
 
@@ -136,17 +137,29 @@ impl Supervisor {
         Self {
             ids,
             pending: Arc::new(Semaphore::new(MAX_PENDING)),
+            mapping: Arc::new(Mutex::new(())),
             worker: Mutex::new(None),
         }
     }
 
     pub(crate) async fn close(&self) -> bool {
         self.pending.close();
-        let mut worker = self.worker.lock().await;
-        match worker.take() {
-            Some(mut worker) => worker.stop().await,
-            None => true,
-        }
+        let stopped = {
+            let mut worker = self.worker.lock().await;
+            match worker.take() {
+                Some(mut worker) => worker.stop().await,
+                None => true,
+            }
+        };
+        // Session cleanup bounds this wait. The native mapping keeps its slot
+        // until the blocking call actually returns, even after its waiter exits.
+        let _mapping = self.mapping.lock().await;
+        stopped
+    }
+
+    pub(crate) async fn mapping_slot(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let slot = self.mapping.clone().lock_owned().await;
+        (!self.pending.is_closed()).then_some(slot)
     }
 
     pub(crate) async fn call(

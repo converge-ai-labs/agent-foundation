@@ -1055,6 +1055,13 @@ impl Native {
         // breadth-first queue or loses its unenumerated suffix at a page limit.
         let sampled_at = now();
         let mut nodes = Vec::new();
+        let mut node_indices = HashMap::new();
+        let mut page = super::budget::TreeBudget::new(
+            &p["node"],
+            &sampled_at,
+            b.limit("max_result_bytes"),
+            b.projection_bytes,
+        )?;
         let mut visited = 0;
         let mut progressed = false;
         while !pending.is_empty() {
@@ -1081,15 +1088,21 @@ impl Native {
                 Ok(true) => {}
                 Err(_) if b.check().is_err() => break,
                 Ok(false) => {
-                    tree_remove_child(&mut nodes, &self.reference(candidate.clone())?, &stale());
+                    tree_remove_child(
+                        &mut nodes,
+                        &self.reference(candidate.clone())?,
+                        &stale(),
+                        &mut page,
+                        b,
+                    )?;
                     pending.pop();
                     progressed = true;
                     continue;
                 }
                 Err(err) if err.data.error_type == ErrorType::Conflict => {
                     let reference = self.reference(candidate.clone())?;
-                    tree_remove_child(&mut nodes, &reference, &err);
-                    tree_field_error(&mut nodes, &reference, "children", &err);
+                    tree_remove_child(&mut nodes, &reference, &err, &mut page, b)?;
+                    tree_field_error(&mut nodes, &reference, &err, &mut page, b)?;
                     pending.pop();
                     progressed = true;
                     continue;
@@ -1121,9 +1134,10 @@ impl Native {
                                 tree_field_error(
                                     &mut nodes,
                                     &self.reference(node)?,
-                                    "children",
                                     &err,
-                                );
+                                    &mut page,
+                                    b,
+                                )?;
                                 progressed = true;
                                 continue;
                             }
@@ -1145,22 +1159,13 @@ impl Native {
                     match child {
                         Ok(child) if !child.is_null() && !seen.contains(&child) => {
                             let reference = self.reference(child.clone())?;
-                            let parent_ref = self.reference(node.clone())?;
-                            if let Some(index) = nodes
-                                .iter()
-                                .position(|v: &Value| v["reference"] == parent_ref)
-                            {
-                                let children = nodes[index]["children"].as_array_mut().unwrap();
+                            if let Some(&index) = node_indices.get(&node) {
+                                let parent: &mut Value = &mut nodes[index];
+                                let children = parent["children"].as_array_mut().unwrap();
                                 if children.len() < b.limit("max_items").min(512) {
-                                    children.push(reference);
-                                    if !tree_fits(
-                                        &nodes,
-                                        &p["node"],
-                                        &sampled_at,
-                                        b.limit("max_result_bytes"),
-                                        b.projection_bytes,
-                                    ) {
-                                        nodes[index]["children"].as_array_mut().unwrap().pop();
+                                    if page.child(&reference, !children.is_empty())? {
+                                        children.push(reference);
+                                    } else {
                                         b.mark("byte_limit");
                                     }
                                 } else {
@@ -1171,7 +1176,13 @@ impl Native {
                         }
                         Err(_) if !advance => break,
                         Err(err) if err.data.error_type == ErrorType::Conflict => {
-                            tree_field_error(&mut nodes, &self.reference(node)?, "children", &err);
+                            tree_field_error(
+                                &mut nodes,
+                                &self.reference(node)?,
+                                &err,
+                                &mut page,
+                                b,
+                            )?;
                             progressed = true;
                         }
                         Err(err) => return Err(err),
@@ -1179,9 +1190,10 @@ impl Native {
                             tree_field_error(
                                 &mut nodes,
                                 &self.reference(node)?,
-                                "children",
                                 &stale(),
-                            );
+                                &mut page,
+                                b,
+                            )?;
                             progressed = true;
                         }
                         _ => {}
@@ -1209,7 +1221,7 @@ impl Native {
                             // A vanished object is absent from this live traversal.
                             // It must not discard observations of surviving siblings.
                             let reference = self.reference(node.clone())?;
-                            tree_remove_child(&mut nodes, &reference, &err);
+                            tree_remove_child(&mut nodes, &reference, &err, &mut page, b)?;
                             seen.insert(node);
                             progressed = true;
                             continue;
@@ -1228,15 +1240,7 @@ impl Native {
                     }
                     let count = sample["child_count"].as_i64().map(|n| n as i32);
                     if !find || matched? {
-                        nodes.push(sample);
-                        if !tree_fits(
-                            &nodes,
-                            &p["node"],
-                            &sampled_at,
-                            b.limit("max_result_bytes"),
-                            b.projection_bytes,
-                        ) {
-                            nodes.pop();
+                        if !page.node(&sample, !nodes.is_empty())? {
                             if nodes.is_empty() {
                                 return Err(error(
                                     ErrorType::QuotaExceeded,
@@ -1247,6 +1251,8 @@ impl Native {
                             b.mark("byte_limit");
                             break;
                         }
+                        node_indices.insert(node.clone(), nodes.len());
+                        nodes.push(sample);
                     }
                     seen.insert(node.clone());
                     progressed = true;
@@ -1313,24 +1319,6 @@ fn bound_collections(value: &mut Value, b: &Budget, tree: bool) {
             }
         }
     }
-}
-fn tree_fits(
-    nodes: &[Value],
-    root: &Value,
-    sampled_at: &str,
-    max: usize,
-    projection_bytes: usize,
-) -> bool {
-    // Reserve the actual envelope and the longest possible continuation ID
-    // before advancing native traversal past an emitted observation.
-    super::budget::result_bytes(
-        "computer.a11y_inspect",
-        &json!({"backend":"atspi","sampled_at":sampled_at,"nodes":nodes,
-        "completeness":{"complete":false,"reason":"byte_limit",
-            "continuation":{"root":root,"cursor_handle":"ac_ffffffffffffffff"}}}),
-        projection_bytes,
-    )
-    .is_ok_and(|bytes| bytes <= max)
 }
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
@@ -1412,23 +1400,56 @@ fn field_error(result: &mut Value, field: &str, e: &EIPError) {
         errors.push(json!({"field":field,"reason":reason}));
     }
 }
-fn tree_remove_child(nodes: &mut [Value], reference: &Value, err: &EIPError) {
+fn tree_remove_child(
+    nodes: &mut [Value],
+    reference: &Value,
+    err: &EIPError,
+    page: &mut super::budget::TreeBudget,
+    budget: &Budget,
+) -> Result<(), EIPError> {
     for parent in nodes {
-        if let Some(children) = parent["children"].as_array_mut()
-            && children.contains(reference)
-        {
+        if let Some(children) = parent["children"].as_array_mut() {
+            let before = children.len();
             children.retain(|child| child != reference);
-            field_error(parent, "children", err);
+            if before != children.len() {
+                page.remove_children(reference, before - children.len(), children.len())?;
+                tree_record_child_error(parent, err, page, budget)?;
+            }
         }
     }
+    Ok(())
 }
-fn tree_field_error(nodes: &mut [Value], reference: &Value, field: &str, err: &EIPError) {
+fn tree_field_error(
+    nodes: &mut [Value],
+    reference: &Value,
+    err: &EIPError,
+    page: &mut super::budget::TreeBudget,
+    budget: &Budget,
+) -> Result<(), EIPError> {
     if let Some(parent) = nodes
         .iter_mut()
         .find(|node| node["reference"] == *reference)
     {
-        field_error(parent, field, err);
+        tree_record_child_error(parent, err, page, budget)?;
     }
+    Ok(())
+}
+fn tree_record_child_error(
+    parent: &mut Value,
+    err: &EIPError,
+    page: &mut super::budget::TreeBudget,
+    budget: &Budget,
+) -> Result<(), EIPError> {
+    let before = parent["field_errors"].as_array().map_or(0, Vec::len);
+    field_error(parent, "children", err);
+    if let Some(errors) = parent["field_errors"].as_array_mut()
+        && errors.len() > before
+        && !page.field_error(&errors[before], before != 0)?
+    {
+        errors.pop();
+        budget.mark("byte_limit");
+    }
+    Ok(())
 }
 fn bounds((x, y, w, h): (i32, i32, i32, i32), frame: &str) -> Value {
     json!({"frame":frame,"x":x,"y":y,"width":w.max(0),"height":h.max(0)})

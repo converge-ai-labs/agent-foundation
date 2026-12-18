@@ -563,38 +563,39 @@ fn default_state_directory() -> io::Result<PathBuf> {
 }
 
 fn load_or_create_credential(path: &Path) -> io::Result<String> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.open(path) {
-        Ok(mut file) => {
+    let token = match fs::read_to_string(path) {
+        Ok(token) => token,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let mut bytes = [0_u8; 32];
             getrandom::fill(&mut bytes)
                 .map_err(|_| io::Error::other("cannot generate pairing credential"))?;
             let token = hex(&bytes);
-            file.write_all(token.as_bytes())?;
-            file.sync_all()?;
-            Ok(token)
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let token = fs::read_to_string(path)?;
-            if token.len() != 64
-                || !token
-                    .bytes()
-                    .all(|value| value.is_ascii_hexdigit() && !value.is_ascii_uppercase())
-            {
-                return Err(invalid(
-                    "saved pairing credential is invalid; it was not replaced",
-                ));
+            let parent = path
+                .parent()
+                .ok_or_else(|| invalid("pairing credential has no parent"))?;
+            let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+            temporary.write_all(token.as_bytes())?;
+            temporary.as_file().sync_all()?;
+            match temporary.persist_noclobber(path) {
+                Ok(_) => return Ok(token),
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    fs::read_to_string(path)?
+                }
+                Err(error) => return Err(error.error),
             }
-            Ok(token)
         }
-        Err(error) => Err(error),
+        Err(error) => return Err(error),
+    };
+    if token.len() != 64
+        || !token
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(invalid(
+            "saved pairing credential is invalid; it was not replaced",
+        ));
     }
+    Ok(token)
 }
 
 fn save_profile(path: &Path, profile: &HostProfile) -> io::Result<()> {
@@ -657,6 +658,30 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_pairing_starts_read_the_same_complete_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credential");
+        let gate = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let workers = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        gate.wait();
+                        load_or_create_credential(&path).unwrap()
+                    })
+                })
+                .collect::<Vec<_>>();
+            let tokens = workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>();
+            let stored = fs::read_to_string(&path).unwrap();
+            assert_eq!(stored.len(), 64);
+            assert!(tokens.iter().all(|token| token == &stored));
+        });
+    }
 
     #[test]
     fn targets_keep_credentials_off_urls_and_require_remote_tls() {

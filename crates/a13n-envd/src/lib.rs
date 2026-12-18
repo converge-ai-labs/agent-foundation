@@ -202,11 +202,11 @@ pub fn run_from_environment() -> Result<(), Box<dyn Error + Send + Sync>> {
         expanded.extend(arguments.into_iter().skip(2));
         arguments = expanded;
     }
-    if arguments
+    let launcher = arguments
         .first()
         .is_some_and(|value| value == "connect-service")
-        && arguments.iter().any(|value| value == "--launcher")
-    {
+        && arguments.iter().any(|value| value == "--launcher");
+    if launcher {
         arguments.retain(|value| value != "--launcher");
         connect::launcher::enable()?;
     }
@@ -240,7 +240,26 @@ pub fn run_from_environment() -> Result<(), Box<dyn Error + Send + Sync>> {
             .build()?;
         let options = arguments.into_iter().skip(1).collect();
         let config = if service_connection {
-            runtime.block_on(connect::service::prepare(options))?
+            let prepared = runtime.block_on(async {
+                if !launcher {
+                    return connect::service::prepare(options).await.map(Some);
+                }
+                tokio::select! {
+                    biased;
+                    closed = connect::launcher::wait() => { closed?; Ok(None) },
+                    prepared = connect::service::prepare(options) => prepared.map(Some),
+                }
+            })?;
+            let Some(mut config) = prepared else {
+                runtime.shutdown_background();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "Console pairing cancelled: launcher closed",
+                )
+                .into());
+            };
+            config.launcher = launcher;
+            config
         } else {
             runtime.block_on(connect::prepare(options))?
         };
@@ -267,6 +286,9 @@ fn run(config: config::Config) -> Result<(), Box<dyn Error + Send + Sync>> {
         execution::management::enter(config)?;
         unreachable!("management bootstrap reexecs or fails");
     }
+    if config.launcher {
+        connect::launcher::enable()?;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -285,7 +307,15 @@ fn run(config: config::Config) -> Result<(), Box<dyn Error + Send + Sync>> {
 
 async fn serve(config: config::Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     if config.computer_use {
-        computer::startup::prepare(config.computer_use_permission_timeout).await?;
+        if config.launcher {
+            tokio::select! {
+                biased;
+                closed = connect::launcher::wait() => { closed?; return Ok(()); },
+                prepared = computer::startup::prepare(config.computer_use_permission_timeout) => prepared?,
+            }
+        } else {
+            computer::startup::prepare(config.computer_use_permission_timeout).await?;
+        }
     }
     let daemon = Arc::new(daemon::Daemon::new(&config)?);
     let listener = health::bind(&config.health).await?;

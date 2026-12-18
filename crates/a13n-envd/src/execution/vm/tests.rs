@@ -102,7 +102,9 @@ fn generation_recovery_preserves_invalid_records_and_ignores_unstarted_preparati
 #[test]
 fn generation_recovery_reclaims_sessions_before_deleting_shared_assets() {
     let parent = private_test_dir();
-    let generation = parent.path().join("generation-stale");
+    let generation = parent
+        .path()
+        .join("generation-0123456789abcdef0123456789abcdef");
     let session = generation.join("vms/session-stale");
     fs::create_dir_all(&session).unwrap();
     persist_backend(&session, eip::VmBackend::Microsandbox).unwrap();
