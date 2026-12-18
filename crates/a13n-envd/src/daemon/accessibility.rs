@@ -109,12 +109,11 @@ impl Session {
                     "invalid native accessibility result",
                 )
             })?;
-            supervisor
-                .commit_read(&epoch, deadline, || {
-                    operation.finish(&result, None).map_err(map_ledger_error)?;
-                    Ok(result)
-                })
-                .await
+            let _publication = supervisor
+                .validate_for_commit(&epoch, deadline, &operation)
+                .await?;
+            operation.finish(&result, None).map_err(map_ledger_error)?;
+            Ok(result)
         });
         drop(work);
         self.await_owned_operation(&id, owned).await

@@ -1190,17 +1190,18 @@ mod tests {
             peer.send(Message::Ping(vec![n].into())).await.unwrap();
         }
         peer.send(Message::text(serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session.open","params":{"expected_device_id":"env-test","expected_generation":generation,"configuration":{"working_directory":cwd},"required_methods":[]}}).to_string())).await.unwrap();
-        let mut opened = false;
-        for _ in 0..1000 {
-            if observed.resource_metrics().await.unwrap().sessions == 1 {
-                opened = true;
-                break;
+        let opened = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if observed.resource_metrics().await.unwrap().sessions == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            tokio::task::yield_now().await;
-        }
+        })
+        .await;
         gate.release();
         assert!(
-            opened,
+            opened.is_ok(),
             "session.open must dispatch while the earlier response is blocked"
         );
         let mut ids = Vec::new();

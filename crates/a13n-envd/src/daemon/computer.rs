@@ -218,10 +218,10 @@ impl Session {
             .map_err(|_| {
                 protocol_error(ErrorType::InternalError, "screen capture worker failed")
             })??;
-            check_computer_interruption(ledger.interruption(&operation_id))?;
+            let interrupted = || ledger.interruption(&operation_id);
             let size_bytes = bytes.len() as u64;
             let (reader, expires_at, observation) = transfers
-                .publish_image_reader(reservation, bytes, staging, || {
+                .publish_image_reader(reservation, bytes, staging, &interrupted, || {
                     computer.publish_observation(basis)
                 })
                 .map_err(map_transfer_error)?;
@@ -380,10 +380,10 @@ impl Session {
             .map_err(|_| {
                 protocol_error(ErrorType::InternalError, "screen capture worker failed")
             })??;
-            check_computer_interruption(ledger.interruption(&operation_id))?;
+            let interrupted = || ledger.interruption(&operation_id);
             let size_bytes = bytes.len() as u64;
             let (reader, expires_at, ()) = transfers
-                .publish_image_reader(reservation, bytes, staging, || ())
+                .publish_image_reader(reservation, bytes, staging, &interrupted, || ())
                 .map_err(map_transfer_error)?;
             let result = eip::ComputerZoomResult {
                 image,

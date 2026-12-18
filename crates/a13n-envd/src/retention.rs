@@ -82,6 +82,7 @@ struct OutputState {
     charge_full_allowance: bool,
     preview: Vec<u8>,
     attached: bool,
+    handoff_pins: usize,
     hidden: bool,
     released: bool,
 }
@@ -101,6 +102,18 @@ struct PairReservationState {
 #[derive(Clone)]
 pub(crate) struct LiveOutput {
     object: Arc<OutputObject>,
+}
+
+pub(crate) struct OutputHandoff(Arc<OutputObject>);
+
+impl Drop for OutputHandoff {
+    fn drop(&mut self) {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .handoff_pins -= 1;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,6 +332,7 @@ impl RetentionStore {
                     quota_bytes: 0,
                     charge_full_allowance: false,
                     preview: Vec::new(),
+                    handoff_pins: 0,
                     attached: true,
                     hidden: false,
                     released: false,
@@ -501,7 +515,7 @@ impl RetentionStore {
             if state.released || (state.hidden && !reclaim) {
                 return Err(RetentionError::InvalidSelector);
             }
-            if !state.producer_complete || state.attached {
+            if !state.producer_complete || state.attached || state.handoff_pins != 0 {
                 return Err(RetentionError::Conflict);
             }
         }
@@ -560,7 +574,7 @@ impl RetentionStore {
             .values()
             .filter_map(|object| {
                 let state = object.state.lock().unwrap_or_else(PoisonError::into_inner);
-                (state.producer_complete && !state.attached)
+                (state.producer_complete && !state.attached && state.handoff_pins == 0)
                     .then(|| (!state.hidden, state.last_access, object.reference.clone()))
             })
             .collect();
@@ -776,6 +790,15 @@ impl LiveOutput {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         (!state.preview.is_empty()).then(|| encoded(&state.preview))
+    }
+
+    pub(crate) fn pin_handoff(&self) -> OutputHandoff {
+        self.object
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .handoff_pins += 1;
+        OutputHandoff(self.object.clone())
     }
 
     pub(crate) fn hide(&self) {

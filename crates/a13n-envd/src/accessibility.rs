@@ -25,7 +25,7 @@ use tokio::{
 
 use crate::{
     eip::{DispatchStage, EIPError, ErrorType, RetryHint},
-    operation::{OperationInterruption, ShortIdAllocator},
+    operation::{OperationInterruption, OperationLease, ShortIdAllocator},
 };
 
 const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
@@ -126,6 +126,28 @@ struct Worker {
     output: ChildStdout,
 }
 
+pub(crate) struct ReadCommitGuard<'a> {
+    _worker: tokio::sync::MutexGuard<'a, Option<Worker>>,
+}
+
+fn check_read_deadline(operation: &OperationLease, deadline: Instant) -> Result<(), EIPError> {
+    match operation.interruption() {
+        Some(OperationInterruption::Cancelled) => Err(error(
+            ErrorType::Cancelled,
+            "accessibility page publication was cancelled",
+        )),
+        Some(OperationInterruption::TimedOut) => Err(error(
+            ErrorType::Timeout,
+            "accessibility page deadline expired",
+        )),
+        None if Instant::now() >= deadline => Err(error(
+            ErrorType::Timeout,
+            "accessibility page deadline expired",
+        )),
+        None => Ok(()),
+    }
+}
+
 pub(crate) struct Supervisor {
     ids: ShortIdAllocator,
     pending: Arc<Semaphore>,
@@ -203,27 +225,31 @@ impl Supervisor {
         .await
     }
 
-    pub(crate) async fn commit_read<T>(
+    pub(crate) async fn validate_for_commit(
         &self,
         epoch: &str,
         deadline: Instant,
-        commit: impl FnOnce() -> Result<T, EIPError>,
-    ) -> Result<T, EIPError> {
-        let mut slot = tokio::time::timeout_at(deadline, self.worker.lock())
-            .await
-            .map_err(|_| {
-                error(
-                    ErrorType::Timeout,
-                    "accessibility page waited for its helper",
-                )
-            })?;
+        operation: &OperationLease,
+    ) -> Result<ReadCommitGuard<'_>, EIPError> {
+        let deadline = deadline.min(operation.deadline().into());
+        check_read_deadline(operation, deadline)?;
+        let mut slot = tokio::select! {
+            biased;
+            () = operation.cancelled() => {
+                return Err(error(ErrorType::Cancelled, "accessibility page publication was cancelled"));
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                return Err(error(ErrorType::Timeout, "accessibility page waited for its helper"));
+            }
+            slot = self.worker.lock() => slot,
+        };
+        check_read_deadline(operation, deadline)?;
         if let Some(worker) = slot.as_mut()
             && worker.epoch == epoch
             && !self.pending.is_closed()
             && matches!(worker.child.try_wait(), Ok(None))
         {
-            // Hold the retirement lock through result publication.
-            return commit();
+            return Ok(ReadCommitGuard { _worker: slot });
         }
         Err(error(
             ErrorType::ProviderUnavailable,

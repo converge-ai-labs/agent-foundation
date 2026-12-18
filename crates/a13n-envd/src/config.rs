@@ -955,12 +955,14 @@ fn installation_state_path(runtime: &Path, state: Option<&Path>) -> Result<PathB
         let legacy = runtime.with_extension("state");
         if !sibling.join("device-id").exists()
             && legacy != runtime
+            && legacy != sibling
             && legacy.join("device-id").exists()
         {
-            legacy
-        } else {
-            sibling
+            return Err(ConfigError::new(
+                "legacy installation state is ambiguous; set installation_state_directory explicitly",
+            ));
         }
+        sibling
     };
     let state = canonical_prospective_path(&candidate)?;
     if runtime.starts_with(&state) || state.starts_with(&runtime) {
@@ -1449,7 +1451,7 @@ impl Error for ConfigError {}
 #[cfg(test)]
 mod tests {
     #[test]
-    fn installation_state_is_disjoint_and_keeps_the_legacy_identity() {
+    fn installation_state_is_disjoint_and_requires_explicit_legacy_ownership() {
         use super::installation_state_path;
         let root = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(root.path()).unwrap();
@@ -1461,14 +1463,21 @@ mod tests {
         assert!(installation_state_path(&runtime, Some(&root)).is_err());
         assert!(!runtime.exists());
 
-        let former_runtime = root.join("envd.runtime");
-        let old_state = former_runtime.with_extension("state");
-        let identity = crate::runtime::installation_identity(&old_state).unwrap();
-        let resolved = installation_state_path(&former_runtime, None).unwrap();
-        assert_eq!(resolved, old_state);
+        let first = root.join("envd");
+        let first_state = installation_state_path(&first, None).unwrap();
+        let first_id = crate::runtime::installation_identity(&first_state).unwrap();
+        let _first_runtime = crate::runtime::RuntimeState::prepare(&first).unwrap();
+        let second = root.join("envd.blue");
+        assert!(installation_state_path(&second, None).is_err());
+        let second_state = root.join("envd.blue.state");
+        let explicit = installation_state_path(&second, Some(&second_state)).unwrap();
+        let second_id = crate::runtime::installation_identity(&explicit).unwrap();
+        let _second_runtime = crate::runtime::RuntimeState::prepare(&second).unwrap();
+        assert_ne!(first_id, second_id);
+        assert_eq!(installation_state_path(&second, None).unwrap(), explicit);
         assert_eq!(
-            crate::runtime::installation_identity(&resolved).unwrap(),
-            identity
+            crate::runtime::installation_identity(&first_state).unwrap(),
+            first_id
         );
     }
 

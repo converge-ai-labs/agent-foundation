@@ -1013,6 +1013,10 @@ impl OperationLease {
             .deadline
     }
 
+    pub(crate) fn interruption(&self) -> Option<OperationInterruption> {
+        self.ledger.interruption(&self.operation_id)
+    }
+
     pub(crate) async fn cancelled(&self) {
         let signal = {
             let mut state = self

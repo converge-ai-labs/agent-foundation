@@ -1,33 +1,7 @@
 //! Private commands on the bootstrap socket; never accepted by public EIP carriers.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::time::{Duration, Instant, SystemTime};
-
-#[derive(Deserialize, Serialize)]
-pub(super) struct Budget {
-    remaining: Duration,
-    sampled_at: SystemTime,
-}
-
-impl Budget {
-    pub(super) fn until(deadline: Instant) -> Self {
-        Self {
-            sampled_at: SystemTime::now(),
-            remaining: deadline.saturating_duration_since(Instant::now()),
-        }
-    }
-
-    pub(super) fn deadline(self) -> Instant {
-        Instant::now() + self.remaining_at(SystemTime::now())
-    }
-
-    fn remaining_at(self, now: SystemTime) -> Duration {
-        // Deduct broker queueing and transit when the clocks agree. A guest
-        // clock behind the broker cannot give the request extra budget.
-        self.remaining
-            .saturating_sub(now.duration_since(self.sampled_at).unwrap_or_default())
-    }
-}
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -37,7 +11,7 @@ pub(super) enum Command {
         payload: Value,
         environment: std::collections::BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        budget: Option<Budget>,
+        remaining_ms: Option<u64>,
     },
     ResetTransfer {
         ticket: u64,
@@ -70,28 +44,51 @@ pub(super) struct Reply {
 /// Envelope overhead is bounded separately from the public request/response limit.
 pub(super) const ENVELOPE_BYTES: usize = 32768;
 
+pub(super) fn remaining_ms(deadline: Instant, now: Instant) -> u64 {
+    u64::try_from(deadline.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
+}
+
+pub(super) fn local_deadline(remaining_ms: u64, now: Instant) -> Instant {
+    now.checked_add(Duration::from_millis(remaining_ms))
+        .unwrap_or(now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn worker_budget_deducts_time_in_the_carrier_queue() {
-        let sampled_at = SystemTime::UNIX_EPOCH + Duration::from_secs(30);
-        let budget = || Budget {
-            sampled_at,
-            remaining: Duration::from_secs(3),
+    fn only_relative_time_crosses_the_worker_wire() {
+        let broker = Instant::now();
+        let deadline = broker + Duration::from_secs(4);
+        let frame = |now| Command::Request {
+            ticket: 1,
+            payload: Value::Null,
+            environment: Default::default(),
+            remaining_ms: Some(remaining_ms(deadline, now)),
         };
-        assert_eq!(
-            budget().remaining_at(sampled_at + Duration::from_secs(1)),
-            Duration::from_secs(2)
-        );
-        assert_eq!(
-            budget().remaining_at(sampled_at + Duration::from_secs(5)),
-            Duration::ZERO
-        );
-        assert_eq!(
-            budget().remaining_at(sampled_at - Duration::from_secs(1)),
-            Duration::from_secs(3)
-        );
+        let json = serde_json::to_value(frame(broker + Duration::from_secs(3))).unwrap();
+        assert_eq!(json["remaining_ms"], 1000);
+        assert!(json.get("sampled_at").is_none());
+        let Command::Request {
+            remaining_ms: Some(remaining),
+            ..
+        } = serde_json::from_value(json).unwrap()
+        else {
+            panic!("request budget")
+        };
+        // Unrelated worker clock origins, on either side of the broker sample,
+        // receive the same duration. No wall clock is sampled or serialized.
+        for worker in [
+            broker - Duration::from_secs(3600),
+            broker + Duration::from_secs(3600),
+        ] {
+            assert_eq!(
+                local_deadline(remaining, worker) - worker,
+                Duration::from_secs(1)
+            );
+        }
+        let expired = serde_json::to_value(frame(deadline)).unwrap();
+        assert_eq!(expired["remaining_ms"], 0);
     }
 }

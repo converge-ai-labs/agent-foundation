@@ -35,7 +35,7 @@ use crate::{
         OperationLedger, OwnedOperationResult, PendingAdmissionWait, PendingOperationGuard,
         ShortIdAllocator, canonical_request_digest, scope_carrier_attempt, take_delivery_handoff,
     },
-    process::{ExecutionManager, ProcessError, StartFailure, StartedProcess},
+    process::{ExecutionManager, ProcessError, StartFailure},
     resource::{ResourceError, ResourceRegistry},
     retention::{RetentionError, RetentionQuota, RetentionStore},
     transfer::{TransferError, TransferRegistry},
@@ -45,7 +45,7 @@ tokio::task_local! {
     static RESPONSE_BUDGET: u64;
     pub(crate) static REQUEST_DEADLINE: Instant;
     static TRANSFER_ROUTE_GENERATION: u64;
-    static PROCESS_WAIT_PIN: RefCell<Option<StartedProcess>>;
+    static PROCESS_WAIT_PIN: RefCell<Option<crate::process::ProcessWaitPin>>;
     static DEFERRED_HISTORY: RefCell<Option<OwnedRwLockReadGuard<()>>>;
 }
 
@@ -112,7 +112,7 @@ pub(crate) enum ResponseHandoff {
     Local {
         operation: Option<OperationDelivery>,
         _history: Option<OwnedRwLockReadGuard<()>>,
-        _process: Option<StartedProcess>,
+        _process: Option<crate::process::ProcessWaitPin>,
     },
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     Remote(crate::execution::worker::client::Handoff),
@@ -662,8 +662,9 @@ impl Daemon {
             let attaching = request.method == "session.attach";
             // The broker's public epoch also fences queued transfer opens inside
             // an isolated worker, where the private carrier itself never changes.
-            let route_bound =
-                carrier.authority == CarrierAuthority::Public || creates_transfer(&request.method);
+            let route_bound = carrier.authority == CarrierAuthority::Public
+                || attaching
+                || creates_transfer(&request.method);
             if route_bound
                 && ((attaching && epoch <= state.owner_epoch)
                     || (!attaching && epoch != state.owner_epoch))
@@ -4625,11 +4626,13 @@ impl EipSessionHandler for Session {
             BeginOutcome::New(operation) => operation,
         };
         let execution = self.execution_manager()?;
-        let pinned = execution.pin(&params.handle).map_err(map_process_error)?;
+        let pinned = execution
+            .pin_wait(&params.handle)
+            .map_err(map_process_error)?;
         let process = tokio::select! {
             biased;
             () = operation.cancelled() => return Err(protocol_error(ErrorType::Cancelled, "process wait was cancelled")),
-            result = execution.wait_started(&pinned, params.condition, operation.deadline()) => result.map_err(map_process_error)?,
+            result = execution.wait_started(&pinned.started, params.condition, operation.deadline()) => result.map_err(map_process_error)?,
         };
         let result = eip::ProcessWaitResult { process };
         operation.finish(&result, None).map_err(map_ledger_error)?;
@@ -6286,6 +6289,7 @@ mod tests {
         use crate::eip::{DataFrame, DataFrameKind};
         let mut config = Config::for_test("env-test");
         config.computer_use = true;
+        config.session_idle_timeout = Duration::from_secs(30);
         config.limits.max_concurrent_file_transfers = 1;
         config.limits.max_file_transfer_records = 1;
         let fixture = Fixture::new(&config, 7);
@@ -6359,6 +6363,53 @@ mod tests {
                 .await;
             assert!(closed.get("result").is_some(), "{closed}");
         }
+    }
+
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[tokio::test]
+    #[ignore = "requires a native X11 display (run under Xvfb)"]
+    async fn observe_and_zoom_recheck_interruptions_at_publication() {
+        let mut config = Config::for_test("env-test");
+        config.computer_use = true;
+        config.session_idle_timeout = Duration::from_secs(30);
+        let fixture = Fixture::new(&config, 7);
+        initialize(&fixture).await;
+        let baseline = fixture
+            .call(
+                "computer.observe",
+                json!({"context":{"operation_id":"first-basis"},"max_dimension":256}),
+            )
+            .await;
+        let basis = baseline["result"]["observation"]["observation_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{baseline}"));
+        let quota_before = fixture.filesystem.staging_usage();
+        for method in ["computer.observe", "computer.zoom"] {
+            let id = format!("{method}-cancelled-at-publication");
+            let ledger = fixture.operations.clone();
+            let target = id.clone();
+            fixture.transfers.before_next_image_publication(move || {
+                assert_eq!(
+                    ledger.cancel(&target),
+                    crate::eip::OperationCancelStatus::CancellationRequested
+                );
+            });
+            let mut params = json!({"context":{"operation_id":id},"max_dimension":256});
+            if method == "computer.zoom" {
+                params["observation_id"] = json!(basis);
+                params["region"] = json!({"left":0,"top":0,"right":64,"bottom":64});
+            }
+            let cancelled = fixture.call(method, params).await;
+            assert_eq!(
+                cancelled["error"]["data"]["error_type"], "cancelled",
+                "{cancelled}"
+            );
+            assert_eq!(fixture.filesystem.staging_usage(), quota_before);
+        }
+        let zoomed = fixture.call("computer.zoom", json!({"context":{"operation_id":"zoom-with-original-basis"},
+            "observation_id":basis,"max_dimension":256,"region":{"left":0,"top":0,"right":64,"bottom":64},
+        })).await;
+        assert!(zoomed["result"]["reader"].is_string(), "{zoomed}");
     }
 
     #[tokio::test]
@@ -6537,9 +6588,70 @@ mod tests {
             !execution.needs_local_record(),
             "C must be able to reserve a record"
         );
-        assert!(execution.pin(&a_handle).is_err(), "A was reclaimed");
-        assert!(execution.pin(&handle).is_ok());
+        assert!(execution.pin_wait(&a_handle).is_err(), "A was reclaimed");
+        assert!(execution.pin_wait(&handle).is_ok());
         assert!(futures_util::poll!(&mut waiting).is_pending());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn waiting_response_pins_released_process_outputs_until_handoff() {
+        let tree = TempTree::new();
+        let mut config = Config::for_test("env-test");
+        config.runtime =
+            Some(crate::runtime::RuntimeState::prepare(&tree.child("runtime")).unwrap());
+        config.command = Some(serde_json::from_value(json!({
+            "full_control":false,"base_environment":{},"trusted_executable_roots":[],"shell_profiles":[],
+            "max_arguments":16,"max_argument_bytes":4096,"max_environment_entries":16,"max_environment_bytes":4096,
+        })).unwrap());
+        config.limits.max_spool_objects = 2;
+        let fixture = Fixture::new(&config, 7);
+        initialize(&fixture).await;
+        let execution = fixture.execution.as_ref().unwrap();
+        let process = execution
+            .test_completed_start(0, b"output awaiting delivery")
+            .await
+            .info(execution)
+            .unwrap();
+        let waited = fixture.handle_payload_for_carrier(&request(json!(20), "process.wait", json!({
+            "context":{"operation_id":"hold-wait-handoff"},"handle":process.handle,"condition":"tree_cleaned",
+        }))).await;
+        let (payload, handoff) = waited.into_parts();
+        let reply: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(
+            reply["result"]["process"]["handle"], process.handle.0,
+            "{reply}"
+        );
+        let released = fixture
+            .call(
+                "process.release",
+                json!({
+                    "context":{"operation_id":"release-before-handoff"},"handle":process.handle,
+                }),
+            )
+            .await;
+        assert_eq!(released["result"]["released"], true, "{released}");
+        assert!(execution.pin_wait(&process.handle).is_err());
+        let needed = || fixture.retention.pair_deficit().0;
+        let pressure = || fixture.reclaim_history(super::HistoryResource::Spool, &needed);
+        pressure().await;
+        assert_eq!(fixture.retention.quota().1, 2);
+        for output in [
+            &process.output.stdout.reference,
+            &process.output.stderr.reference,
+        ] {
+            let data = fixture
+                .call(
+                    "output.read",
+                    json!({"context":{"operation_id":format!("held-{}",output.0)},
+                "reference":output,"start_offset":0}),
+                )
+                .await;
+            assert!(data.get("result").is_some(), "{data}");
+        }
+        handoff.unwrap().complete();
+        pressure().await;
+        assert_eq!(fixture.retention.quota().1, 0);
     }
 
     #[tokio::test]

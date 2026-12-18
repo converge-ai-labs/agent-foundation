@@ -141,6 +141,11 @@ pub(crate) struct StartedProcess {
     record: Arc<ProcessRecord>,
 }
 
+pub(crate) struct ProcessWaitPin {
+    pub(crate) started: StartedProcess,
+    _outputs: [crate::retention::OutputHandoff; 2],
+}
+
 pub(crate) struct StartFailure {
     pub(crate) error: ProcessError,
     pub(crate) started: Option<StartedProcess>,
@@ -669,8 +674,23 @@ impl ExecutionManager {
         record.info(&self.inner)
     }
 
-    pub(crate) fn pin(&self, handle: &ProcessHandle) -> Result<StartedProcess, ProcessError> {
-        self.record(handle).map(|record| StartedProcess { record })
+    pub(crate) fn pin_wait(&self, handle: &ProcessHandle) -> Result<ProcessWaitPin, ProcessError> {
+        // Pin both outputs while explicit process release is still excluded.
+        let state = self.state();
+        let record = state
+            .records
+            .get(&handle.0)
+            .filter(|record| record.exposed)
+            .ok_or(ProcessError::NotFound)?;
+        Ok(ProcessWaitPin {
+            started: StartedProcess {
+                record: record.clone(),
+            },
+            _outputs: [
+                record.stdout.output.pin_handoff(),
+                record.stderr.output.pin_handoff(),
+            ],
+        })
     }
 
     async fn wait(
@@ -2026,7 +2046,7 @@ mod tests {
             manager: Arc::downgrade(&manager.inner),
         });
         let mut writer = manager.admit_start(&record, &|| Ok(())).await.unwrap();
-        assert!(manager.pin(&record.handle).is_ok());
+        assert!(manager.pin_wait(&record.handle).is_ok());
         let budget = Duration::from_secs(5);
         let mut draining = std::pin::pin!(manager.drain(budget, StopReason::Shutdown));
         // Drain has now captured the published record and attempted its first kill.

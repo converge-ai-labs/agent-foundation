@@ -343,10 +343,8 @@ impl Session {
         let relayed = remote
             .client
             .request_with_budget(payload, environment, Some(deadline));
-        let response = if matches!(
-            request.method.as_str(),
-            "output.read" | "port.inspect" | "port.wait" | "computer.describe" | "process.wait"
-        ) {
+        let read_only = response_read_only(&request.method);
+        let response = if read_only {
             let response = tokio::time::timeout_at(deadline.into(), relayed)
                 .await
                 .map_err(|_| map_ledger_error(LedgerError::DeadlineExpired))?;
@@ -360,7 +358,7 @@ impl Session {
             if state.lifecycle != SessionState::Closed {
                 state.lifecycle = SessionState::NotReady;
             }
-            if response_read_only(&request.method) {
+            if read_only {
                 protocol_error(ErrorType::NotReady, "isolated worker disconnected")
             } else {
                 let mut error =

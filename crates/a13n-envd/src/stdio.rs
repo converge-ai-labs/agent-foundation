@@ -225,16 +225,34 @@ where
     written
 }
 
-pub(crate) async fn writer_loop<W>(
+pub(crate) async fn writer_loop<W: AsyncWrite + Unpin>(
+    writer: W,
+    controls: mpsc::Receiver<ControlResponse>,
+    data: mpsc::Receiver<DataFrame>,
+    max_control_bytes: usize,
+    max_data_bytes: usize,
+) -> io::Result<()> {
+    let controls = futures_util::stream::unfold(controls, |mut receiver| async move {
+        receiver.recv().await.map(|response| (response, receiver))
+    });
+    write_stream(
+        writer,
+        std::pin::pin!(controls),
+        data,
+        max_control_bytes,
+        max_data_bytes,
+    )
+    .await
+}
+
+pub(crate) async fn write_stream<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut controls: mpsc::Receiver<ControlResponse>,
+    mut controls: std::pin::Pin<&mut (dyn futures_util::Stream<Item = ControlResponse> + Send)>,
     mut data: mpsc::Receiver<DataFrame>,
     max_control_bytes: usize,
     max_data_bytes: usize,
-) -> io::Result<()>
-where
-    W: AsyncWrite + Unpin,
-{
+) -> io::Result<()> {
+    use futures_util::StreamExt;
     let mut control_open = true;
     let mut data_open = true;
     let mut control_burst = 0_usize;
@@ -255,7 +273,7 @@ where
         }
         tokio::select! {
             biased;
-            control = controls.recv(), if control_open => {
+            control = controls.next(), if control_open => {
                 match control {
                     Some(response) => {
                         write_outer_frame(

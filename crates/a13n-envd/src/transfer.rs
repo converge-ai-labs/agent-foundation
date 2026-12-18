@@ -46,6 +46,8 @@ struct TransferInner {
     max_duration: Duration,
     #[cfg(test)]
     max_operation_duration: Duration,
+    #[cfg(all(test, feature = "desktop", target_os = "linux"))]
+    before_image_publish: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
     selector_ids: ShortIdAllocator,
     screen_stream_slot: Arc<Semaphore>,
     active_producers: AtomicUsize,
@@ -292,6 +294,8 @@ impl TransferRegistry {
                 max_operation_duration: Duration::from_millis(
                     config.limits.max_operation_duration_ms,
                 ),
+                #[cfg(all(test, feature = "desktop", target_os = "linux"))]
+                before_image_publish: StdMutex::new(None),
                 selector_ids,
                 screen_stream_slot: Arc::new(Semaphore::new(1)),
                 active_producers: AtomicUsize::new(0),
@@ -407,8 +411,13 @@ impl TransferRegistry {
     ) -> Result<(FileReaderHandle, chrono::DateTime<chrono::Utc>), TransferError> {
         self.expire().await;
         let reservation = self.reserve_record()?;
-        self.publish_image_reader(reservation, bytes, staging, || ())
+        self.publish_image_reader(reservation, bytes, staging, &|| None, || ())
             .map(|(reader, expires, ())| (reader, expires))
+    }
+
+    #[cfg(all(test, feature = "desktop", target_os = "linux"))]
+    pub(crate) fn before_next_image_publication(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.inner.before_image_publish.lock().unwrap() = Some(Box::new(hook));
     }
 
     pub(crate) fn publish_image_reader<T>(
@@ -416,6 +425,7 @@ impl TransferRegistry {
         reservation: TransferReservation,
         bytes: Vec<u8>,
         mut staging: StagingReservation,
+        interrupted: &dyn Fn() -> Option<OperationInterruption>,
         publish: impl FnOnce() -> T,
     ) -> Result<(FileReaderHandle, chrono::DateTime<chrono::Utc>, T), TransferError> {
         if bytes.is_empty() || bytes.len() as u64 > self.inner.max_transfer_bytes {
@@ -451,8 +461,16 @@ impl TransferRegistry {
             cancellation,
             close_result: None,
         }));
-        let published =
-            reservation.insert_with(handle.clone(), TransferRecord::Reader(record), publish)?;
+        #[cfg(all(test, feature = "desktop", target_os = "linux"))]
+        if let Some(hook) = self.inner.before_image_publish.lock().unwrap().take() {
+            hook();
+        }
+        let published = reservation.insert_with(
+            handle.clone(),
+            TransferRecord::Reader(record),
+            interrupted,
+            publish,
+        )?;
         Ok((FileReaderHandle(handle), expires_at, published))
     }
 
@@ -1799,13 +1817,14 @@ impl TransferRegistry {
 
 impl TransferReservation {
     fn insert(self, handle: String, record: TransferRecord) -> Result<(), TransferError> {
-        self.insert_with(handle, record, || ())
+        self.insert_with(handle, record, &|| None, || ())
     }
 
     fn insert_with<T>(
         mut self,
         handle: String,
         record: TransferRecord,
+        interrupted: &dyn Fn() -> Option<OperationInterruption>,
         publish: impl FnOnce() -> T,
     ) -> Result<T, TransferError> {
         match &record {
@@ -1834,6 +1853,7 @@ impl TransferReservation {
         if state.records.contains_key(&handle) {
             return Err(TransferError::Conflict);
         }
+        check_screen_interruption(interrupted())?;
         state.reservations = state
             .reservations
             .checked_sub(1)
@@ -2614,6 +2634,7 @@ mod tests {
                 reservation,
                 vec![1],
                 filesystem.reserve_staging(1).unwrap(),
+                &|| None,
                 || panic!("geometry published for an old route")
             ),
             Err(TransferError::SessionClosed)
@@ -2623,6 +2644,7 @@ mod tests {
                 transfers.reserve_record().unwrap(),
                 vec![2],
                 filesystem.reserve_staging(1).unwrap(),
+                &|| None,
                 || "new basis",
             )
             .unwrap();
