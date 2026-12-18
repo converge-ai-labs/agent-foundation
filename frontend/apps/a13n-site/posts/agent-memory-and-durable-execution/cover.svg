@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 450" role="img" aria-label="A second worker resumes from a committed checkpoint. A fence stops a late write from the first worker.">
+  <path class="pf" d="M36 40H684M36 410H684M58 136H663M58 307H663"/>
+  <path class="pf dash" d="M80 102V338M164 102V338M248 102V338M332 102V338M416 102V338M500 102V338M584 102V338"/>
+  <text class="pt ink" x="58" y="87">attempt A</text>
+  <text class="pt" x="500" y="87" text-anchor="middle">lease lost</text>
+  <path class="pl" d="M58 136H332"/>
+  <circle class="fi" cx="80" cy="136" r="5"/>
+  <circle class="fi" cx="164" cy="136" r="5"/>
+  <circle class="fi" cx="332" cy="136" r="5"/>
+  <path class="pl dash" d="M332 136H486"/>
+  <path class="pl" d="M495 112V160M505 112V160"/>
+  <path class="pf" d="M571 123L597 149M597 123L571 149"/>
+  <path class="band" d="M218 113H278V266Q278 277 289 277H644V337H289Q218 337 218 266Z"/>
+  <path class="pa" d="M248 136V180M248 263V268Q248 307 287 307H651M638 296L651 307L638 318"/>
+  <circle class="fa" cx="248" cy="136" r="9"/>
+  <path class="pf" d="M205 194V273H277M211 187V267H284"/>
+  <path class="pl" d="M218 180H264L288 204V260H218ZM264 180V204H288M231 218H273M231 231H261M231 244H270"/>
+  <path class="pa" d="M232 198L238 204L250 191"/>
+  <circle class="fa" cx="332" cy="307" r="6"/>
+  <circle class="fa" cx="416" cy="307" r="6"/>
+  <circle class="fa" cx="500" cy="307" r="6"/>
+  <circle class="pa" cx="584" cy="307" r="18"/>
+  <path class="fa" d="M578 301H590V313H578Z"/>
+  <path class="pf" d="M298 220H322"/>
+  <text class="pt ink" x="334" y="226">checkpoint</text>
+  <text class="pt acc" x="332" y="372">attempt B</text>
+  <text class="pt" x="584" y="372" text-anchor="middle">same run</text>
+</svg>
