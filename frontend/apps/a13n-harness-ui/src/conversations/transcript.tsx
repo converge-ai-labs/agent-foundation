@@ -31,6 +31,7 @@ import {
   readCitations,
   type Citation,
 } from "a13n-ui/citations";
+import { observeNear } from "./observe-near";
 import { useTurnHistory } from "./queries";
 import {
   captureReadingAnchor,
@@ -1268,6 +1269,7 @@ function Rows({
             <MessageText
               text={row.text}
               citations={row.citations}
+              streaming={row.streaming && !row.truncated}
               previewHtml={!row.streaming && !row.truncated}
             />
           </AnnotatedReply>
@@ -1522,6 +1524,7 @@ export function ConversationTranscript({
   threadId: string;
   gap?: boolean;
 }) {
+  const { t } = useTranslation();
   const saved = useMemo(
     () =>
       savedRows(
@@ -1577,12 +1580,16 @@ export function ConversationTranscript({
     if (
       input.state !== "rejected" &&
       input.state !== "unknown" &&
+      input.state !== "unconfirmed" &&
       !observed.has(id)
     )
       rows.push({
         id,
         kind: "input",
         parts: input.parts,
+        status: input.steerReceipt
+          ? t("Accepted, waiting to appear")
+          : undefined,
       });
   }
   return (
@@ -1607,6 +1614,20 @@ export function ConversationTranscript({
         />
         {activity}
         {gap && <GapNotice />}
+        {localInputs.map(
+          (input) =>
+            input.state === "unconfirmed" &&
+            !observed.has(`input:${input.id}`) && (
+              <aside key={input.id}>
+                <InputContent
+                  threadId={threadId}
+                  parts={input.parts}
+                  status={t("Previous run · Delivery unconfirmed")}
+                  renderText={(text) => <MessageText text={text} />}
+                />
+              </aside>
+            ),
+        )}
       </CurrentFailureRun>
     </TerminalTurn>
   );
@@ -1753,6 +1774,7 @@ function TurnRows({
                 indexed.byTurn.get(group.turn.turn_id)!.length <
                   group.turn.end_position - group.turn.input_position
               }
+              deferHistory={index < groups.length - 1}
               loadDetails={loadDetails}
               onSavedEntries={onSavedEntries}
               continuation={continuation}
@@ -1781,6 +1803,7 @@ function TurnRows({
 }
 
 type TurnProps = {
+  deferHistory: boolean;
   pending?: PendingInteraction;
   running?: boolean;
   id: string;
@@ -1852,6 +1875,7 @@ const Turn = memo(
     before.missing === after.missing &&
     before.entries === after.entries &&
     before.loadDetails === after.loadDetails &&
+    before.deferHistory === after.deferHistory &&
     before.onSavedEntries === after.onSavedEntries &&
     before.continuation === after.continuation &&
     before.rows.length === after.rows.length &&
@@ -1859,6 +1883,7 @@ const Turn = memo(
 );
 
 function TurnHistory({
+  deferHistory,
   turn,
   entries,
   rows,
@@ -1866,6 +1891,7 @@ function TurnHistory({
   onSavedEntries,
   ...props
 }: {
+  deferHistory: boolean;
   pending?: PendingInteraction;
   running?: boolean;
   id: string;
@@ -1877,11 +1903,26 @@ function TurnHistory({
   continuation?: string | null;
   onSavedEntries?: (entries: Schema<"TranscriptEntry">[]) => void;
 }) {
+  const section = useRef<HTMLElement>(null);
+  // Older boundaries are already readable. Keep the latest turn eager, and
+  // once a reader reaches a turn keep its query active across scrolls.
+  const [seen, setSeen] = useState(!deferHistory);
+  const deferred =
+    props.missing &&
+    deferHistory &&
+    !seen &&
+    typeof IntersectionObserver !== "undefined";
+  useEffect(() => {
+    if (deferred)
+      return observeNear(section.current!, (visible) => {
+        if (visible) setSeen(true);
+      });
+  }, [deferred]);
   const history = useTurnHistory(
     props.threadId,
     continuation,
     turn,
-    props.missing,
+    props.missing && !deferred,
     entries,
   );
   useEffect(() => {
@@ -1934,6 +1975,7 @@ function TurnHistory({
   };
   return (
     <TurnSegments
+      section={section}
       {...props}
       turn={turn}
       rows={turn ? merged : rows}
@@ -2012,6 +2054,7 @@ function usePresentedRows(rows: Row[], complete: boolean) {
 }
 
 function TurnSegments({
+  section,
   id,
   turn,
   rows: sourceRows,
@@ -2024,6 +2067,7 @@ function TurnSegments({
   pending,
   running = false,
 }: {
+  section?: React.Ref<HTMLElement>;
   pending?: PendingInteraction;
   running?: boolean;
   id: string;
@@ -2162,7 +2206,12 @@ function TurnSegments({
     );
   });
   return (
-    <section data-turn-id={id} className={styles.turn} tabIndex={-1}>
+    <section
+      ref={section}
+      data-turn-id={id}
+      className={styles.turn}
+      tabIndex={-1}
+    >
       {visibleSegments.map((segment, segmentIndex) => {
         if (segment.kind === "gap")
           return (

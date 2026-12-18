@@ -515,6 +515,56 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  [
+    "unknown delivery",
+    { receipt_id: "r", accepted: false, delivery: "unknown" },
+    "unknown",
+  ],
+  ["rejection", { receipt_id: "r", accepted: false }, "rejected"],
+  ["mismatched receipt", { receipt_id: "other", accepted: true }, "unknown"],
+  ["lost response", null, "unknown"],
+] as const)(
+  "retains the draft after a steer with %s",
+  async (_, response, outcome) => {
+    const draft = new ThreadDraft();
+    draft.doc.getText("text").insert(0, "keep this");
+    draft.status = "Connected";
+    draft.receive({
+      draft_id: "d",
+      participant_id: "p",
+      participants: {},
+      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+    });
+    const POST = vi.fn().mockImplementation(async () => {
+      if (!response) throw new TypeError("connection lost");
+      return { data: response };
+    });
+    const transport = { client: { POST } } as unknown as Transport;
+    expect(
+      await submitDraft(draft, transport, "thread-one", "steer", {
+        receipt: "r",
+        preview: "accepted",
+      }),
+    ).toBe(false);
+    expect(POST).toHaveBeenCalledOnce();
+    expect(values(draft.doc).prompt).toBe("keep this");
+    expect(draft.submission.kind).toBe(outcome);
+    if (outcome === "unknown") {
+      const source = POST.mock.calls[0][1].body.source_id;
+      expect(draft.submission).toMatchObject({
+        receipt: "r",
+        sourceId: source,
+      });
+      draft.confirmSubmission(new Set(["other"]));
+      expect(draft.submission.kind).toBe("unknown");
+      draft.confirmSubmission(new Set([source]));
+      expect(draft.submission.kind).toBe("idle");
+    }
+    draft.doc.destroy();
+  },
+);
+
 it("uses distinct source identities for consecutive steering of one receipt and keeps previews out of shared state", async () => {
   const draft = new ThreadDraft();
   const POST = vi.fn().mockResolvedValue({
@@ -2795,5 +2845,80 @@ it.each(["pending", "unknown", "error"] as const)(
     expect(draft.mode).toBe("worktree");
     expect(end).not.toHaveBeenCalled();
     query.clear();
+  },
+);
+
+it("publishes composer controls only when the input state changes", () => {
+  const draft = new ThreadDraft();
+  const text = draft.doc.getText("text");
+  const empty = draft.getComposerSnapshot();
+  text.insert(0, "hi");
+  const plain = draft.getComposerSnapshot();
+  expect(plain).not.toBe(empty);
+  text.insert(2, " there");
+  draft.notify();
+  expect(draft.getComposerSnapshot()).toBe(plain);
+  text.insert(0, "/btw ");
+  const side = draft.getComposerSnapshot();
+  expect(side).not.toBe(plain);
+  const key = draft.addAttachment("pending");
+  const pending = draft.getComposerSnapshot();
+  expect(pending).not.toBe(side);
+  draft.doc.getMap("attachments").set(key, "failed");
+  expect(draft.getComposerSnapshot()).not.toBe(pending);
+  draft.doc.destroy();
+});
+
+it.each([true, false])(
+  "waits for ACP steer admission and reconciles exact early evidence (%s)",
+  async (early) => {
+    const draft = new ThreadDraft();
+    const text = draft.doc.getText("text");
+    text.insert(0, "Check this");
+    draft.status = "Connected";
+    draft.receive({
+      draft_id: "d",
+      participant_id: "p",
+      participants: {},
+      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+    });
+    let resolve!: (value: object) => void;
+    const POST = vi.fn().mockReturnValue(
+      new Promise<object>((done) => {
+        resolve = done;
+      }),
+    );
+    const attempt = submitDraft(
+      draft,
+      { client: { POST } } as unknown as Transport,
+      "t",
+      "steer",
+      { receipt: "r", preview: "accepted" },
+    );
+    const id = POST.mock.calls[0][1].body.source_id;
+    expect(draft.localInputs).toEqual([]);
+    expect(text.toString()).toBe("Check this");
+    draft.confirmSubmission(new Set([early ? id : "unrelated"]));
+    text.insert(text.length, " next");
+    resolve({ data: { receipt_id: "r", accepted: true } });
+    expect(await attempt).toBe(true);
+    if (!early) {
+      expect(draft.localInputs).toMatchObject([
+        {
+          id,
+          steerReceipt: "r",
+          state: "accepted",
+          parts: [{ text: "Check this" }],
+        },
+      ]);
+      draft.finishSteers("r");
+      expect(draft.localInputs[0].state).toBe("accepted");
+      draft.finishSteers("next-receipt");
+      expect(draft.localInputs[0].state).toBe("unconfirmed");
+      draft.confirmSubmission(new Set([id]));
+    }
+    expect(draft.localInputs).toEqual([]);
+    expect(text.toString()).toBe(" next");
+    draft.doc.destroy();
   },
 );

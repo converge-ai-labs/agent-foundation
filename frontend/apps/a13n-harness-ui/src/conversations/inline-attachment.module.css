@@ -1,0 +1,140 @@
+/* Attachment identities live in the editor text; widgets are their presentation. */
+.inlineAttachment {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  box-sizing: border-box;
+  height: 28px;
+  max-width: min(280px, calc(100% - 5px));
+  margin: 2px 4px 2px 1px;
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: 8px;
+  background: var(--a13n-surface);
+  font-family: inherit;
+  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  line-height: 1;
+  overflow: hidden;
+}
+.inlineAttachmentOpen,
+.inlineAttachmentRemove {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--harness-log-text);
+  font: inherit;
+  cursor: pointer;
+  padding: 0 7px;
+  min-width: 0;
+}
+.inlineAttachmentOpen:has(+ .inlineAttachmentRemove) {
+  padding-inline-end: 1px;
+}
+.inlineAttachmentOpen img {
+  width: 36px;
+  height: 100%;
+  object-fit: contain;
+}
+.inlineAttachmentOpen img[hidden] {
+  display: none;
+}
+.inlineAttachmentOpen span {
+  line-height: 1.4;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.inlineAttachmentRemove {
+  align-self: stretch;
+  color: var(--harness-log-text);
+  width: 24px;
+  justify-content: center;
+  padding: 0;
+  margin-inline-end: 2px;
+  flex-shrink: 0;
+}
+.inlineAttachment button:hover {
+  background: var(--a13n-hover);
+}
+.inlineAttachment button:focus-visible {
+  outline: 2px solid var(--a13n-signal);
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .inlineAttachment {
+    min-height: 46px;
+  }
+  .inlineAttachmentOpen,
+  .inlineAttachmentRemove {
+    min-width: 44px;
+  }
+}
+/* Reserve the same space through upload and thumbnail decoding. */
+.inlineAttachment[data-preview]:not(:has(img[data-failed])) {
+  width: 112px;
+  height: 60px;
+  border: 0;
+  border-radius: 7px;
+  outline: 1px solid var(--a13n-border-soft);
+  outline-offset: -1px;
+
+  .inlineAttachmentOpen {
+    width: 100%;
+    padding: 0;
+    cursor: zoom-in;
+  }
+  img {
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+  }
+  .inlineAttachmentOpen span {
+    display: none;
+  }
+  .inlineAttachmentRemove {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    width: 30px;
+    height: 30px;
+    margin: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  &:hover .inlineAttachmentRemove,
+  &:focus-within .inlineAttachmentRemove {
+    opacity: 1;
+    pointer-events: auto;
+    background: transparent;
+  }
+  @media (pointer: coarse) {
+    .inlineAttachmentRemove {
+      width: 44px;
+      height: 44px;
+      opacity: 1;
+      pointer-events: auto;
+      align-items: flex-start;
+      justify-content: flex-end;
+      padding: 5px;
+    }
+  }
+  @media (max-width: 640px) {
+    width: 96px;
+    height: 52px;
+  }
+}
+.inlineAttachment[data-selected] {
+  outline: 2px solid var(--a13n-signal);
+  outline-offset: -2px;
+}
+.inlineAttachment[data-selected]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--a13n-signal) 22%, transparent);
+  pointer-events: none;
+}

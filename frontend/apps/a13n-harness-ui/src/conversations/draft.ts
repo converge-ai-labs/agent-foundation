@@ -221,8 +221,24 @@ export class ThreadDraft {
     this.notify();
   }
 
+  // A live or saved source can arrive while its HTTP acknowledgement is pending.
+  observedSteer?: string;
   confirmSubmission(sources: ReadonlySet<string | undefined>) {
     const submission = this.submission;
+    if (
+      submission.kind === "pending" &&
+      submission.action === "steer" &&
+      submission.sourceId &&
+      sources.has(submission.sourceId)
+    )
+      this.observedSteer = submission.sourceId;
+    const retained = this.localInputs.filter(
+      (input) => !input.steerReceipt || !sources.has(input.id),
+    );
+    if (retained.length !== this.localInputs.length) {
+      this.localInputs = retained;
+      this.notify();
+    }
     if (
       submission.kind !== "unknown" ||
       !submission.sourceId ||
@@ -237,6 +253,21 @@ export class ThreadDraft {
     this.submission = { kind: "idle" };
     this.resolveUncertainCapture(true);
     this.notify();
+  }
+
+  finishSteers(activeReceipt: string | null | undefined) {
+    let changed = false;
+    for (const input of this.localInputs) {
+      if (
+        input.steerReceipt &&
+        input.state === "accepted" &&
+        input.steerReceipt !== activeReceipt
+      ) {
+        input.state = "unconfirmed";
+        changed = true;
+      }
+    }
+    if (changed) this.notify();
   }
 
   coordinatorUncertain = false;
@@ -269,6 +300,60 @@ export class ThreadDraft {
     };
   };
   getSnapshot = () => this.version;
+  // CodeMirror owns the text and selection. React needs only the input states
+  // used by controls, not an update on each local edit and server echo.
+  private composerSnapshot: unknown[] = [];
+  private composerVersion = -1;
+  getComposerSnapshot = () => {
+    if (this.version === this.composerVersion) return this.composerSnapshot;
+    this.composerVersion = this.version;
+    const text = this.doc.getText("text").toString();
+    const next = [
+      this.doc,
+      this.draftId,
+      this.status,
+      this.error,
+      this.errorRaw,
+      this.replacement,
+      this.mode,
+      this.coordinator,
+      this.coordinatorUncertain,
+      this.submission,
+      this.stop,
+      this.stop?.phase,
+      this.stop?.outcome,
+      this.annotations,
+      this.prediction?.continuation_id,
+      this.prediction?.text,
+      this.dismissedPrediction,
+      !text.length,
+      !!text.replace(inlinePattern, "").trim(),
+      text.startsWith("/") ? text.split(/\s/, 1)[0] : null,
+      ...this.getAttachmentSnapshot(),
+    ];
+    if (
+      next.length !== this.composerSnapshot.length ||
+      next.some((value, i) => value !== this.composerSnapshot[i])
+    )
+      this.composerSnapshot = next;
+    return this.composerSnapshot;
+  };
+  private attachmentSnapshot: unknown[] = [];
+  private attachmentVersion = -1;
+  getAttachmentSnapshot = () => {
+    if (this.version === this.attachmentVersion) return this.attachmentSnapshot;
+    this.attachmentVersion = this.version;
+    const next = attachmentSelections(this.doc).flatMap(({ key, id }) => {
+      const upload = this.uploads.get(key);
+      return [key, id, upload?.file, upload?.status];
+    });
+    if (
+      next.length !== this.attachmentSnapshot.length ||
+      next.some((value, i) => value !== this.attachmentSnapshot[i])
+    )
+      this.attachmentSnapshot = next;
+    return this.attachmentSnapshot;
+  };
   private historySnapshot = {
     submission: this.submission,
     inputs: [] as LocalInput[],

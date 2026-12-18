@@ -7,7 +7,15 @@ export type LocalInput = {
   id: string;
   action: "send" | "steer";
   parts: InputPart[];
-  state: "preparing" | "pending" | "accepted" | "rejected" | "unknown";
+  state:
+    | "preparing"
+    | "pending"
+    | "accepted"
+    | "rejected"
+    | "unknown"
+    | "unconfirmed";
+  // An ACP steer can be admitted before the peer receives it.
+  steerReceipt?: string;
 };
 
 // Only WebUI submissions carry a per-input source ID. Other producers use

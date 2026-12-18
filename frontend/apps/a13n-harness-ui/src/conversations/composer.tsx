@@ -106,7 +106,10 @@ import {
 } from "./submit-draft";
 import { ComposerDrafts } from "./composer-drafts";
 export { ComposerDrafts, submitDraft };
-export function useDraft(threadId: string, historyOnly = false) {
+export function useDraft(
+  threadId: string,
+  view: "all" | "history" | "composer" = "all",
+) {
   const drafts = useContext(ComposerDrafts);
   const shareId = useContext(TransportContext)?.shareId;
   let draft = drafts.get(threadId);
@@ -117,10 +120,40 @@ export function useDraft(threadId: string, historyOnly = false) {
   draft.bindAnnotations(threadId, shareId);
   useSyncExternalStore<unknown>(
     draft.subscribe,
-    historyOnly ? draft.getHistorySnapshot : draft.getSnapshot,
+    view === "history"
+      ? draft.getHistorySnapshot
+      : view === "composer"
+        ? draft.getComposerSnapshot
+        : draft.getSnapshot,
   );
   useTrackUnsent(threadId, draft, !isNewDraftId(threadId));
   return draft;
+}
+
+function SyncStatus({ draft }: { draft: ThreadDraft }) {
+  const { t } = useTranslation();
+  const visible = usePageVisible();
+  const synchronized = useSyncExternalStore(
+    draft.subscribe,
+    () => draft.synchronized,
+  );
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    setDelayed(false);
+    if (synchronized || !visible) return;
+    const timer = setTimeout(() => setDelayed(true), 700);
+    return () => clearTimeout(timer);
+  }, [synchronized, visible]);
+  if (!delayed || synchronized || !visible) return null;
+  return (
+    <span
+      role="status"
+      aria-label={t("Syncing edits…")}
+      title={t("Syncing edits…")}
+    >
+      <CircleNotch className={styles.threadRunning} aria-hidden="true" />
+    </span>
+  );
 }
 
 export function waitForSynchronization(
@@ -441,7 +474,7 @@ export function Composer({
   const sendShortcut = useComposerSendShortcut();
   const openSideQuestion = useContext(OpenSideQuestion);
   const sidePending = useRef(false);
-  const draft = useDraft(threadId);
+  const draft = useDraft(threadId, "composer");
   const localRef = useRef(local);
   localRef.current = local;
   const [dictating, setDictating] = useState(false);
@@ -463,7 +496,6 @@ export function Composer({
   const composing = useRef(false);
   const composerBusy = useRef(false);
   composerBusy.current = preparing || editingMessage || !!queuedInput?.pending;
-  const pageVisible = usePageVisible();
   useEffect(() => () => preparation.current?.abort(), [threadId]);
   useEffect(() => {
     if (disconnected) preparation.current?.abort(new SubmissionOfflineError());
@@ -632,23 +664,6 @@ export function Composer({
             ),
       staleTime: 10000,
     });
-  const [syncDelayed, setSyncDelayed] = useState(false);
-  const synchronized = draft.synchronized;
-  const showSyncStatus =
-    !local &&
-    !synchronized &&
-    !draft.replacement &&
-    !suppressConnectionNotice &&
-    !disconnected &&
-    !draft.error &&
-    !error &&
-    syncDelayed;
-  useEffect(() => {
-    setSyncDelayed(false);
-    if (synchronized || local || !pageVisible) return;
-    const timer = setTimeout(() => setSyncDelayed(true), 700);
-    return () => clearTimeout(timer);
-  }, [synchronized, draft.status, local, pageVisible]);
   const [imagePreview, setImagePreview] = useState<
     | { kind: "retained"; attachment: Schema<"ThreadAttachment"> }
     | { kind: "local"; file: File }
@@ -1121,7 +1136,12 @@ export function Composer({
             threadId,
             "detail",
           ])?.thread.configuration?.project_id ?? skillDefaults?.project_id,
-        retainSubmittedParts: !!externalAgent,
+        retainSubmittedParts: !!externalAgent && action === "send",
+        preview: externalAgent
+          ? action === "steer"
+            ? "accepted"
+            : "none"
+          : "immediate",
         onStart: (current) => {
           attempt = current;
           preparation.current = current;
@@ -1950,18 +1970,13 @@ export function Composer({
           </div>
           <div className={styles.composerActions}>
             <span className={styles.composerSync}>
-              {showSyncStatus && draft.status === "Connected" && (
-                <span
-                  role="status"
-                  aria-label={t("Syncing edits…")}
-                  title={t("Syncing edits…")}
-                >
-                  <CircleNotch
-                    className={styles.threadRunning}
-                    aria-hidden="true"
-                  />
-                </span>
-              )}
+              {!local &&
+                draft.status === "Connected" &&
+                !draft.replacement &&
+                !suppressConnectionNotice &&
+                !disconnected &&
+                !draft.error &&
+                !error && <SyncStatus draft={draft} />}
             </span>
             {!transport.shareId && !queuedInput && (
               <TaskOptions

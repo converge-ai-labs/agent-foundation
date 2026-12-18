@@ -412,7 +412,7 @@ function ConversationContent({
       },
       { replace: true },
     );
-  const draft = useDraft(threadId, true);
+  const draft = useDraft(threadId, "history");
   useDirectSubmissionRecovery(threadId, draft);
   const [selectedTurn, setSelectedTurn] = useState<string>();
   const [historyReset, setHistoryReset] =
@@ -755,7 +755,11 @@ function ConversationContent({
     () => reconcileSavedInputs(entries),
     [entries, reconcileSavedInputs, unknownSubmission],
   );
-  const latestLocalInput = draft.localInputs.at(-1)?.id;
+  // Only an immediate local action implies navigation intent. A later ACP
+  // acknowledgement must not move a reader who has navigated away since.
+  const latestLocalInput = draft.localInputs.findLast(
+    (input) => !input.steerReceipt,
+  )?.id;
   const previousLocalInput = useRef(latestLocalInput);
   useLayoutEffect(() => {
     if (latestLocalInput && latestLocalInput !== previousLocalInput.current) {
@@ -858,6 +862,41 @@ function ConversationContent({
     publications: publication?.messages,
   });
   const operation = detail.data?.thread.root_activity;
+  const hasSteerPreview = draft.localInputs.some((input) => input.steerReceipt);
+  const observingSteer =
+    draft.submission.kind === "pending" &&
+    draft.submission.action === "steer" &&
+    !!draft.submission.sourceId;
+  useLayoutEffect(() => {
+    // Stop acceptance is not a terminal observation. Wait for current detail
+    // and its corresponding history before retiring the old receipt.
+    if (
+      !hasSteerPreview ||
+      !operation ||
+      detail.isFetching ||
+      !detail.isSuccess ||
+      !history.isSuccess ||
+      history.isPreviousHistory ||
+      history.isFetching ||
+      hasLater
+    )
+      return;
+    if (operation.state === "inactive" || operation.receipt_id)
+      draft.finishSteers(
+        operation.state === "inactive" ? null : operation.receipt_id,
+      );
+  }, [
+    draft,
+    hasSteerPreview,
+    operation,
+    detail.isFetching,
+    detail.isSuccess,
+    history.isSuccess,
+    history.isPreviousHistory,
+    history.isFetching,
+    hasLater,
+    draft.submission,
+  ]);
   const [lastReceipt, setLastReceipt] = useState<string | null>(null);
   useEffect(() => {
     if (display.snapshot)
@@ -929,7 +968,10 @@ function ConversationContent({
     setLastReceipt(receiptId);
     pendingPost.current = undefined;
     restoreScroll.current = "";
-    draft.localInputs = [input];
+    draft.localInputs = [
+      ...draft.localInputs.filter((item) => item.steerReceipt),
+      input,
+    ];
     draft.submission = { kind: "accepted", action: "send", receipt: receiptId };
     draft.notify();
     backToLatest();
@@ -1763,7 +1805,9 @@ function ConversationContent({
                   {t("Retry loading")}
                 </Button>
               )}
-              {unknownSubmission?.sourceId && (
+              {(unknownSubmission?.sourceId ||
+                observingSteer ||
+                hasSteerPreview) && (
                 <SubmissionEvidence threadId={threadId} draft={draft} />
               )}
               <>

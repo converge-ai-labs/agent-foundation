@@ -974,6 +974,52 @@ it("distinguishes inherited choices and sends an independent model without chang
   });
 });
 
+it.each(["direct", "promotion"])(
+  "keeps the first bubble through the %s route change",
+  async (mode) => {
+    const view = mount();
+    await fill();
+    if (mode === "promotion") await materialize();
+    const [alias, original] = activeNew();
+    const frames: boolean[] = [];
+    const sample = () => {
+      frames.push(
+        !!view.container
+          .querySelector('[data-harness-region="transcript"]')
+          ?.textContent?.includes("Build this"),
+      );
+    };
+    // Check the outgoing route too: React can commit it again between Send
+    // and the router's transition to the saved conversation.
+    const observer = new MutationObserver(sample);
+    await send();
+    sample();
+    observer.observe(view.container, { childList: true, subtree: true });
+    let frame = 0;
+    const tick = () => {
+      sample();
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    try {
+      await waitFor(() =>
+        expect(screen.getByLabelText("Location").textContent).toMatch(
+          /^\/threads\//,
+        ),
+      );
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+      expect(frames).not.toContain(false);
+      expect(drafts.has(alias)).toBe(false);
+      expect([...drafts.values()]).toContain(original);
+    } finally {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    }
+  },
+);
+
 it("keeps accepted input and the next prompt visible while the new chat loads", async () => {
   let resume!: () => void;
   let resumeHistory!: () => void;
@@ -3033,6 +3079,7 @@ it("blocks during ACP option updates, steers the active receipt, and refreshes w
     thread: threadState,
   };
   const actions: string[] = [];
+  let admit!: (response: Response) => void;
   const originalFetch = vi.mocked(globalThis.fetch).getMockImplementation()!;
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
@@ -3042,7 +3089,11 @@ it("blocks during ACP option updates, steers the active receipt, and refreshes w
       /\/(steer|cancel|submit)$/.test(pathname)
     ) {
       actions.push(pathname);
-      return json({ receipt_id: "receipt-live", accepted: false });
+      if (actions.length === 1)
+        return json({ receipt_id: "receipt-live", accepted: false });
+      return new Promise<Response>((resolve) => {
+        admit = resolve;
+      });
     }
     if (pathname === "/api/selectors")
       return json({
@@ -3166,6 +3217,18 @@ it("blocks during ACP option updates, steers the active receipt, and refreshes w
   );
   expect(drafts.get(id)!.doc.getText("text").toString()).toBe("Continue");
 
+  await waitFor(() => expect(steer.disabled).toBe(false));
+  await user.click(steer);
+  await waitFor(() => expect(actions).toHaveLength(2));
+  const waiting = "Accepted, waiting to appear";
+  expect(screen.queryByText(waiting)).toBeNull();
+  expect(drafts.get(id)!.doc.getText("text").toString()).toBe("Continue");
+  await act(async () =>
+    admit(json({ receipt_id: "receipt-live", accepted: true })),
+  );
+  await screen.findByText(waiting);
+  expect(drafts.get(id)!.doc.getText("text").toString()).toBe("");
+
   // Clear the submission feedback before checking the independent idle state.
   act(() => {
     const draft = drafts.get(id)!;
@@ -3188,6 +3251,8 @@ it("blocks during ACP option updates, steers the active receipt, and refreshes w
     "Chat status is unavailable or out of date. Refresh before sending.",
   );
   expect(screen.getByRole("button", { name: "Refresh chat" })).toBeTruthy();
+  await screen.findByText("Previous run · Delivery unconfirmed");
+  expect(screen.queryByText(waiting)).toBeNull();
   expect(
     (screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
       .disabled,

@@ -1419,6 +1419,8 @@
   "Turn off agent coordination": "关闭智能体协调",
   "Attach files": "添加附件",
   "Attach files - you can also paste or drop files": "添加附件 - 也可粘贴或拖放文件",
+  "Accepted, waiting to appear": "已接收，等待显示",
+  "Previous run · Delivery unconfirmed": "上次运行 · 未确认送达",
   "Syncing edits…": "正在同步编辑…",
   "Submitting": "正在提交",
   "Steer": "引导",

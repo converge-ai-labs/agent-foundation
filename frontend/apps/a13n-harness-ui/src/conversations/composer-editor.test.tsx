@@ -358,7 +358,7 @@ it("holds outside editor refreshes until CodeMirror has read the IME composition
         presence={() => {}}
         submit={() => {}}
         editor={editor}
-        attachments={{ ...context }}
+        attachments={{ ...context, metadata: new Map() }}
       />,
     );
   await act(async () => {});
@@ -375,7 +375,8 @@ it("holds outside editor refreshes until CodeMirror has read the IME composition
   act(() => frames.splice(0).forEach((frame) => frame(0)));
   expect(dispatch).toHaveBeenCalledTimes(1);
   rerender();
-  expect(dispatch).toHaveBeenCalledTimes(2);
+  // Recreating the same metadata map does not change any decorations.
+  expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
 it("moves by Chinese words in the composer without entering attachment tokens or changing the draft", async () => {

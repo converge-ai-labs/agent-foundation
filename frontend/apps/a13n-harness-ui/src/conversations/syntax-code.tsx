@@ -1,5 +1,14 @@
-import { memo, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { common, createLowlight } from "lowlight";
+import { observeNear } from "./observe-near";
 import styles from "./syntax-code.module.css";
 
 const highlighter = createLowlight(common);
@@ -30,12 +39,6 @@ export function codeLanguage(path = "") {
   );
 }
 function highlighted(source: string, language: string): CodeNode[] | undefined {
-  if (
-    source.length > 256 * 1024 ||
-    !language ||
-    !highlighter.registered(language)
-  )
-    return;
   try {
     return highlighter.highlight(language, source).children as CodeNode[];
   } catch {
@@ -60,6 +63,57 @@ function tokens(nodes: CodeNode[]): ReactNode {
     ),
   );
 }
+export const StreamingCode = createContext(false);
+
+// Process at most one visible block per frame across the transcript.
+const ready = new Set<() => void>();
+let frame: number | undefined;
+function schedule() {
+  if (frame !== undefined || !ready.size) return;
+  frame = requestAnimationFrame(() => {
+    frame = undefined;
+    const next = ready.values().next().value;
+    if (next) {
+      ready.delete(next);
+      next();
+    }
+    schedule();
+  });
+}
+function observeCode(element: HTMLElement, upgrade: () => void) {
+  function queue() {
+    ready.add(run);
+    schedule();
+  }
+  function pause() {
+    document.removeEventListener("selectionchange", queue);
+    ready.delete(run);
+    if (!ready.size && frame !== undefined) {
+      cancelAnimationFrame(frame);
+      frame = undefined;
+    }
+  }
+  function run() {
+    const selection = document.getSelection();
+    if (
+      selection &&
+      !selection.isCollapsed &&
+      selection.rangeCount &&
+      selection.getRangeAt(0).intersectsNode(element)
+    ) {
+      document.addEventListener("selectionchange", queue, { once: true });
+      return;
+    }
+    stop();
+    upgrade();
+  }
+  const stop = observeNear(element, (visible) => (visible ? queue() : pause()));
+  return () => {
+    stop();
+    pause();
+  };
+}
+
 export const SyntaxCode = memo(function SyntaxCode({
   source,
   language = "",
@@ -67,11 +121,31 @@ export const SyntaxCode = memo(function SyntaxCode({
   source: string;
   language?: string;
 }) {
-  const nodes = useMemo(
-    () => highlighted(source, language),
-    [source, language],
-  );
+  const streaming = useContext(StreamingCode);
+  const code = useRef<HTMLElement>(null);
+  const [result, setResult] = useState<{
+    source: string;
+    language: string;
+    content: ReactNode;
+  }>();
+  useEffect(() => {
+    if (
+      streaming ||
+      source.length > 256 * 1024 ||
+      !language ||
+      !highlighter.registered(language)
+    )
+      return;
+    return observeCode(code.current!, () => {
+      const nodes = highlighted(source, language);
+      if (nodes) setResult({ source, language, content: tokens(nodes) });
+    });
+  }, [source, language, streaming]);
   return (
-    <code className={styles.syntax}>{nodes ? tokens(nodes) : source}</code>
+    <code ref={code} className={styles.syntax}>
+      {result?.source === source && result.language === language
+        ? result.content
+        : source}
+    </code>
   );
 });
