@@ -12,8 +12,7 @@ export const ALL_SUPPORTED_LOCALES = [
 ] as const;
 export type Locale = (typeof ALL_SUPPORTED_LOCALES)[number];
 
-// Recognize staged translations without publishing them until the locale is enabled.
-export const activeLocales: readonly Locale[] = ["en", "zh-CN"];
+export const activeLocales: readonly Locale[] = [...ALL_SUPPORTED_LOCALES];
 export const defaultLocale = "en";
 export const i18n = defineI18n({
   languages: [...ALL_SUPPORTED_LOCALES],

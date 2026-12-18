@@ -1,5 +1,5 @@
 import { BLOG_PATH, blogPath } from "../blog/identity.ts";
-import { homePath, locales, type Locale } from "../src/locales.ts";
+import { docsPath, homePath, locales, type Locale } from "../src/locales.ts";
 
 function casings(locale: Locale) {
   return [...locale].reduce<string[]>(
@@ -24,14 +24,15 @@ export function localeRedirects(blogLocales: Locale[]) {
       const home = homePath(locale);
       exact.push(`/${variant} ${home} 301`);
       if (variant !== locale) exact.push(`/${variant}/ ${home} 301`);
-      if (!blogLocales.includes(locale)) continue;
-      const prefix = `${BLOG_PATH}${variant}`;
-      const index = blogPath(locale);
-      exact.push(`${prefix} ${index} 301`);
-      if (variant !== locale) {
+      const edition = (prefix: string, index: string, subpaths: boolean) => {
+        exact.push(`${prefix} ${index} 301`);
+        if (variant === locale) return;
         exact.push(`${prefix}/ ${index} 301`);
-        nested.push(`${prefix}/* ${index}:splat 301`);
-      }
+        if (subpaths) nested.push(`${prefix}/* ${index}:splat 301`);
+      };
+      edition(`/docs/${variant}`, docsPath(locale), locale.includes("-"));
+      if (blogLocales.includes(locale))
+        edition(`${BLOG_PATH}${variant}`, blogPath(locale), true);
     }
   }
   return [

@@ -8,12 +8,9 @@ import styles from "./provider-map.module.css";
 
 type Box = readonly [x: number, y: number, width: number, height: number];
 type Entry = readonly [label: string, brand: string, href?: string];
+type RegionName = "models" | "connections" | "environments" | "web";
 type Region = {
-  name: string;
-  label: string;
-  chinese: string;
-  more: string;
-  moreChinese: string;
+  name: RegionName;
   href: string;
   box: Box;
   columns: number;
@@ -27,16 +24,149 @@ const connectionGuide = "/a13n-service/tools#connections";
 const environmentGuide = "/environments/providers";
 const webGuide = "/a13n-service/tools#web-search-and-scrape";
 const repository = "https://github.com/converge-ai-labs/agent-foundation";
-const local = (locale: Locale, en: string, zh: string) =>
-  locale === "en" ? en : zh;
+
+const copy: Record<
+  Locale,
+  {
+    hint: string;
+    headline: string;
+    subtitle: string;
+    selfHost: string;
+    yourCloud: string;
+    caption: string;
+    githubRepository: string;
+    regions: Record<RegionName, { label: string; more: string }>;
+  }
+> = {
+  en: {
+    hint: "Scroll horizontally to explore. Select a component to open its docs.",
+    headline: "Bring your own stack",
+    subtitle: "Build agents. Run reliably at scale on your cloud.",
+    selfHost: "Self-host a13n",
+    yourCloud: "Your Cloud",
+    caption: "Open source & Self-hosted",
+    githubRepository: "GitHub repository",
+    regions: {
+      models: { label: "Models", more: "More models" },
+      connections: { label: "Connections", more: "More connections" },
+      environments: { label: "Environments", more: "More environments" },
+      web: { label: "Web Data", more: "More web tools" },
+    },
+  },
+  "zh-CN": {
+    hint: "左右滑动查看，点击组件打开对应文档。",
+    headline: "自由选择你的技术栈",
+    subtitle: "构建 agent，在自己的云上稳定运行并扩展规模。",
+    selfHost: "自行部署 a13n",
+    yourCloud: "你的云环境",
+    caption: "开源 · 自行部署",
+    githubRepository: "GitHub 仓库",
+    regions: {
+      models: { label: "模型", more: "更多模型" },
+      connections: { label: "应用连接", more: "更多应用连接" },
+      environments: { label: "执行环境", more: "更多执行环境" },
+      web: { label: "网页搜索与抓取", more: "更多网页工具" },
+    },
+  },
+  ja: {
+    hint: "横にスクロールして確認し、各コンポーネントを選択するとドキュメントが開きます。",
+    headline: "好みのスタックで構成",
+    subtitle: "エージェントを開発し、自社のクラウドで安定運用・拡張できます。",
+    selfHost: "a13n をセルフホスト",
+    yourCloud: "自社クラウド",
+    caption: "オープンソース · セルフホスト",
+    githubRepository: "GitHub リポジトリ",
+    regions: {
+      models: { label: "モデル", more: "モデル一覧" },
+      connections: { label: "アプリ連携", more: "連携一覧" },
+      environments: { label: "実行環境", more: "実行環境一覧" },
+      web: { label: "Web データ", more: "Web ツール一覧" },
+    },
+  },
+  ko: {
+    hint: "가로로 스크롤해 살펴보고, 구성 요소를 선택하면 해당 문서가 열립니다.",
+    headline: "원하는 스택을 자유롭게 연결",
+    subtitle: "에이전트를 구축하고 자체 클라우드에서 안정적으로 확장하세요.",
+    selfHost: "a13n 셀프 호스팅",
+    yourCloud: "자체 클라우드",
+    caption: "오픈 소스 · 셀프 호스팅",
+    githubRepository: "GitHub 저장소",
+    regions: {
+      models: { label: "모델", more: "더 많은 모델" },
+      connections: { label: "연동", more: "더 많은 연동" },
+      environments: { label: "실행 환경", more: "더 많은 실행 환경" },
+      web: { label: "웹 데이터", more: "더 많은 웹 도구" },
+    },
+  },
+  es: {
+    hint: "Desplázate horizontalmente para explorar. Selecciona un componente para abrir su documentación.",
+    headline: "Usa tu propio stack",
+    subtitle: "Crea agentes y ejecútalos de forma fiable a escala en tu nube.",
+    selfHost: "Autoalojar a13n",
+    yourCloud: "Tu nube",
+    caption: "Código abierto · Autoalojado",
+    githubRepository: "Repositorio de GitHub",
+    regions: {
+      models: { label: "Modelos", more: "Más modelos" },
+      connections: { label: "Conexiones", more: "Más conexiones" },
+      environments: { label: "Entornos", more: "Más entornos" },
+      web: { label: "Datos web", more: "Más herramientas web" },
+    },
+  },
+  "pt-BR": {
+    hint: "Role na horizontal para explorar. Selecione um componente para abrir a documentação.",
+    headline: "Use sua própria stack",
+    subtitle:
+      "Crie agentes e execute com confiabilidade em escala na sua nuvem.",
+    selfHost: "Auto-hospedar a13n",
+    yourCloud: "Sua nuvem",
+    caption: "Código aberto · Auto-hospedado",
+    githubRepository: "Repositório GitHub",
+    regions: {
+      models: { label: "Modelos", more: "Mais modelos" },
+      connections: { label: "Conexões", more: "Mais conexões" },
+      environments: { label: "Ambientes", more: "Mais ambientes" },
+      web: { label: "Dados web", more: "Mais ferramentas web" },
+    },
+  },
+  de: {
+    hint: "Horizontal scrollen zum Erkunden. Komponente wählen, um die Dokumentation zu öffnen.",
+    headline: "Mit deinem eigenen Stack",
+    subtitle:
+      "Baue Agenten und betreibe sie zuverlässig und skalierbar in deiner Cloud.",
+    selfHost: "a13n selbst hosten",
+    yourCloud: "Deine Cloud",
+    caption: "Open Source · Selbst gehostet",
+    githubRepository: "GitHub-Repository",
+    regions: {
+      models: { label: "Modelle", more: "Weitere Modelle" },
+      connections: { label: "Verbindungen", more: "Weitere Verbindungen" },
+      environments: { label: "Umgebungen", more: "Weitere Umgebungen" },
+      web: { label: "Web-Daten", more: "Weitere Web-Tools" },
+    },
+  },
+  fr: {
+    hint: "Faites défiler horizontalement pour explorer. Sélectionnez un composant pour ouvrir sa documentation.",
+    headline: "Apportez votre propre stack",
+    subtitle:
+      "Concevez des agents et exécutez-les de façon fiable à grande échelle sur votre cloud.",
+    selfHost: "Auto-héberger a13n",
+    yourCloud: "Votre cloud",
+    caption: "Open source · Auto-hébergé",
+    githubRepository: "Dépôt GitHub",
+    regions: {
+      models: { label: "Modèles", more: "Plus de modèles" },
+      connections: { label: "Connexions", more: "Plus de connexions" },
+      environments: { label: "Environnements", more: "Plus d’environnements" },
+      web: { label: "Données web", more: "Plus d’outils web" },
+    },
+  },
+};
+const t = (locale: Locale) => copy[locale] ?? copy.en;
 
 const regions: Region[] = [
   {
     name: "models",
-    label: "Models",
-    chinese: "模型",
-    more: "More models",
-    moreChinese: "更多模型",
     href: modelGuide,
     box: [32, 132, 400, 330],
     columns: 3,
@@ -75,10 +205,6 @@ const regions: Region[] = [
   },
   {
     name: "connections",
-    label: "Connections",
-    chinese: "应用连接",
-    more: "More connections",
-    moreChinese: "更多应用连接",
     href: connectionGuide,
     box: [32, 488, 400, 138],
     columns: 3,
@@ -98,10 +224,6 @@ const regions: Region[] = [
   },
   {
     name: "environments",
-    label: "Environments",
-    chinese: "执行环境",
-    more: "More environments",
-    moreChinese: "更多执行环境",
     href: environmentGuide,
     box: [784, 132, 384, 181],
     columns: 3,
@@ -128,10 +250,6 @@ const regions: Region[] = [
   },
   {
     name: "web",
-    label: "Web Data",
-    chinese: "网页搜索与抓取",
-    more: "More web tools",
-    moreChinese: "更多网页工具",
     href: webGuide,
     box: [784, 338, 384, 288],
     columns: 2,
@@ -301,6 +419,7 @@ function ProviderRegion({
 }) {
   const [x, y, width] = region.box;
   const cellWidth = (width - 24) / region.columns;
+  const labels = t(locale).regions[region.name];
   return (
     <g className={`${styles.region} ${styles[region.name]}`}>
       <Frame box={region.box} />
@@ -310,7 +429,7 @@ function ProviderRegion({
       />
       <Target
         href={region.href}
-        name={local(locale, region.label, region.chinese)}
+        name={labels.label}
         locale={locale}
         box={[x + 10, y + 8, width - 50, 30]}
       >
@@ -318,12 +437,12 @@ function ProviderRegion({
           <CategoryIcon name={region.name} />
         </g>
         <text x={x + 52} y={y + 31} className={styles.category}>
-          {local(locale, region.label, region.chinese)}
+          {labels.label}
         </text>
       </Target>
       <Target
         href={region.href}
-        name={local(locale, region.more, region.moreChinese)}
+        name={labels.more}
         locale={locale}
         box={[x + width - 40, y + 8, 30, 30]}
       >
@@ -393,15 +512,10 @@ export function ProviderMap({
   alt: string;
   locale?: Locale;
 }) {
+  const labels = t(locale);
   return (
     <figure className={styles.overview}>
-      <figcaption className={styles.hint}>
-        {local(
-          locale,
-          "Scroll horizontally to explore. Select a component to open its docs.",
-          "左右滑动查看，点击组件打开对应文档。",
-        )}
-      </figcaption>
+      <figcaption className={styles.hint}>{labels.hint}</figcaption>
       <div
         className={styles.scroll}
         role="region"
@@ -438,15 +552,11 @@ export function ProviderMap({
             </mask>
           </defs>
           <text x="36" y="64" className={styles.headline}>
-            {local(locale, "Bring your own stack", "自由选择你的技术栈")}
+            {labels.headline}
             <tspan fill="var(--signal)">.</tspan>
           </text>
           <text x="36" y="96" className={styles.subtitle}>
-            {local(
-              locale,
-              "Build agents. Run reliably at scale on your cloud.",
-              "构建 agent，在自己的云上稳定运行并扩展规模。",
-            )}
+            {labels.subtitle}
           </text>
           <rect
             x="438"
@@ -460,12 +570,12 @@ export function ProviderMap({
           <Frame box={[478, 280, 256, 185]} />
           <Target
             href="/a13n-service/get-started"
-            name={local(locale, "Self-host a13n", "自行部署 a13n")}
+            name={labels.selfHost}
             locale={locale}
             box={[484, 286, 244, 173]}
           >
             <text x="496" y="307" className={styles.cloud}>
-              {local(locale, "Your Cloud", "你的云环境")}
+              {labels.yourCloud}
             </text>
             <path d="M496 326h200l20 20v65H496z" className={styles.processor} />
             <svg
@@ -512,7 +622,7 @@ export function ProviderMap({
               textAnchor="middle"
               className={styles.caption}
             >
-              {local(locale, "Open source & Self-hosted", "开源 · 自行部署")}
+              {labels.caption}
             </text>
           </Target>
           {regions.map((region) => (
@@ -521,7 +631,7 @@ export function ProviderMap({
           <path d="M32 660h1136" className={styles.divider} />
           <Target
             href={repository}
-            name={local(locale, "GitHub repository", "GitHub 仓库")}
+            name={labels.githubRepository}
             locale={locale}
             box={[820, 667, 348, 30]}
           >

@@ -46,6 +46,65 @@ const kinds: Record<
   },
 };
 
+const calloutLabels: Record<Locale, Record<string, string>> = {
+  en: {
+    note: "Note",
+    tip: "Tip",
+    important: "Important",
+    warning: "Warning",
+    caution: "Caution",
+  },
+  "zh-CN": {
+    note: "说明",
+    tip: "提示",
+    important: "重要",
+    warning: "注意",
+    caution: "警告",
+  },
+  ja: {
+    note: "補足",
+    tip: "ヒント",
+    important: "重要",
+    warning: "注意",
+    caution: "警告",
+  },
+  ko: {
+    note: "참고",
+    tip: "팁",
+    important: "중요",
+    warning: "주의",
+    caution: "경고",
+  },
+  es: {
+    note: "Nota",
+    tip: "Consejo",
+    important: "Importante",
+    warning: "Advertencia",
+    caution: "Precaución",
+  },
+  "pt-BR": {
+    note: "Nota",
+    tip: "Dica",
+    important: "Importante",
+    warning: "Aviso",
+    caution: "Cuidado",
+  },
+  de: {
+    note: "Hinweis",
+    tip: "Tipp",
+    important: "Wichtig",
+    warning: "Warnung",
+    caution: "Achtung",
+  },
+  fr: {
+    note: "Note",
+    tip: "Astuce",
+    important: "Important",
+    warning: "Avertissement",
+    caution: "Attention",
+  },
+};
+
 export function Callout({
   type = "note",
   locale = "en",
@@ -56,14 +115,8 @@ export function Callout({
   children: ReactNode;
 }) {
   const kind = kinds[type] ?? kinds.note;
-  const labels: Record<string, string> = {
-    note: "说明",
-    tip: "提示",
-    important: "重要",
-    warning: "注意",
-    caution: "警告",
-  };
-  const label = locale === "zh-CN" ? (labels[type] ?? labels.note) : kind.label;
+  const labels = calloutLabels[locale] ?? calloutLabels.en;
+  const label = labels[type] ?? labels.note;
   const Icon = kind.icon;
   return (
     <div
