@@ -9,6 +9,8 @@ import json
 import os
 import re
 import runpy
+import subprocess
+import sys
 from pathlib import Path
 
 import a13n_logging
@@ -21,6 +23,8 @@ from a13n_harness_ui.content_plugins import ContentPluginManifest, ContentPlugin
 from a13n_harness_ui.interactive.commands import COMMANDS
 from markdown_it import MarkdownIt
 
+from scripts.docs.check_i18n_drift import META_NAMES, TRANSLATION_LOCALES, canonical_page, page_locale
+
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 # The home page is the site's landing page rather than a navigation entry.
@@ -31,7 +35,8 @@ def _pages(locale: str | None = None, folder: Path = DOCS) -> list[Path]:
     return sorted(
         path
         for path in folder.rglob("*")
-        if path.suffix in {".md", ".mdx"} and (locale is None or (".zh-CN." in path.name) == (locale == "zh-CN"))
+        if path.suffix in {".md", ".mdx"}
+        and (locale is None or (canonical_page(path) == path if locale == "en" else page_locale(path) == locale))
     )
 
 
@@ -46,7 +51,7 @@ def _front_matter(path: Path) -> tuple[dict[str, object], str]:
 
 def _navigation(folder: Path, locale: str = "en") -> list[Path]:
     """Pages reachable from a folder's meta.json, following Fumadocs page references."""
-    suffix = ".zh-CN" if locale == "zh-CN" else ""
+    suffix = f".{locale}" if locale != "en" else ""
     meta = folder / f"meta{suffix}.json"
     if not meta.is_file():
         return _pages(locale, folder)
@@ -70,11 +75,9 @@ def _navigation(folder: Path, locale: str = "en") -> list[Path]:
 
 
 def test_docs_contains_only_pages_and_navigation() -> None:
-    other = [
-        path
-        for path in DOCS.rglob("*")
-        if path.is_file() and path not in _pages() and path.name not in {"meta.json", "meta.zh-CN.json"}
-    ]
+    pages = set(_pages())
+    other = [path for path in DOCS.rglob("*") if path.is_file() and path not in pages and path.name not in META_NAMES]
+    assert all(canonical_page(path) == path or page_locale(path) in TRANSLATION_LOCALES for path in pages)
     assert not other, "docs/ holds Markdown pages and meta.json navigation only"
 
 
@@ -87,12 +90,12 @@ def test_every_page_has_title_and_description_front_matter() -> None:
         assert "h1" not in headings, f"{path} repeats its title as a heading"
 
 
-@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+@pytest.mark.parametrize("locale", ["en", *TRANSLATION_LOCALES])
 def test_every_page_has_exactly_one_navigation_entry(locale: str) -> None:
     listed = _navigation(DOCS, locale)
     assert len(listed) == len(set(listed)), [path for path in listed if listed.count(path) > 1]
-    home = DOCS / ("index.zh-CN.mdx" if locale == "zh-CN" else "index.mdx")
-    assert set(listed) == set(_pages(locale)) - {home}
+    home = DOCS / ("index.mdx" if locale == "en" else f"index.{locale}.mdx")
+    assert set(listed) - {home} == set(_pages(locale)) - {home}
 
 
 def test_harness_ui_documentation_stays_plain_markdown() -> None:
@@ -268,5 +271,90 @@ def test_logging_reference_covers_every_public_export() -> None:
 
 
 def test_chinese_documentation_covers_canonical_pages() -> None:
-    translated = {Path(str(path).replace(".zh-CN.", ".")) for path in _pages("zh-CN")}
+    translated = {canonical_page(path) for path in _pages("zh-CN")}
     assert translated == set(_pages("en"))
+
+
+@pytest.mark.parametrize("locale", ["en", *TRANSLATION_LOCALES])
+def test_localized_files_keep_their_locale_and_stay_out_of_english_bundles(tmp_path: Path, locale: str) -> None:
+    for extension in (".md", ".mdx"):
+        localized = tmp_path / f"guide.{locale}{extension}"
+        localized.touch()
+        if locale != "en":
+            assert _pages(locale, tmp_path) == [localized]
+        assert not _pages("en", tmp_path)
+        assert canonical_page(localized) == tmp_path / f"guide{extension}"
+        localized.unlink()
+    builder = runpy.run_path(str(ROOT / "packages/a13n-harness-ui/build_skills.py"))
+    files = ["guide.md", f"guide.{locale}.md", f"guide.{locale}.mdx", "meta.json", f"meta.{locale}.json"]
+    assert builder["_ignore_localized_docs"]("", files) == set(files[1:])
+
+
+def test_service_bundle_keeps_legacy_languages_and_excludes_new_site_translations(tmp_path: Path) -> None:
+    package = tmp_path / "packages/a13n-service"
+    (package / "a13n_service").mkdir(parents=True)
+    docs = tmp_path / "docs/a13n-service"
+    docs.mkdir(parents=True)
+    for locale in (None, "en", *TRANSLATION_LOCALES):
+        suffix = f".{locale}" if locale else ""
+        (docs / f"meta{suffix}.json").write_text("{}")
+        for extension in ("md", "mdx"):
+            (docs / f"guide{suffix}.{extension}").write_text("---\ntitle: Guide\n---\n\n## Test\n")
+    builder = runpy.run_path(str(ROOT / "packages/a13n-service/build_docs.py"))
+    bundle = json.loads(builder["prepare_docs"](package).read_text())
+    assert {entry["source"] for entry in bundle["sections"]} == {
+        "docs/a13n-service/guide.md",
+        "docs/a13n-service/guide.zh-CN.md",
+    }
+    assert {entry["language"] for entry in bundle["sections"]} == {"en", "zh-CN"}
+
+
+def test_i18n_drift_cli_reports_coverage_structure_and_git_recency(tmp_path: Path) -> None:
+    docs = tmp_path / "content/docs"
+    docs.mkdir(parents=True)
+    script = ROOT / "scripts/docs/check_i18n_drift.py"
+
+    def git(*args: str, date: str = "2026-01-01T00:00:00+00:00") -> None:
+        subprocess.run(
+            ("git", *args),
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            env={**os.environ, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date},
+        )
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            (sys.executable, str(script), "--docs-dir", str(docs), "--locale", "ja", *args),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    git("init")
+    git("config", "user.email", "tests@example.com")
+    git("config", "user.name", "Docs test")
+    original = docs / "guide.md"
+    localized = docs / "guide.ja.md"
+    original.write_text('---\ntitle: Example\n---\n\n## Heading\n\n<span id="stable"></span>\n')
+    localized.write_text(
+        '---\ntitle: 例\n---\n\n## 見出し\n\n<span id="stable"></span>\n\n```sh\n# not a heading\n```\n'
+    )
+    git("add", "content/docs")
+    git("commit", "-m", "Publish both pages")
+    result = run("--strict")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "ja: 1/1 pages (100.0%)" in result.stdout
+
+    original.write_text(original.read_text() + "\n### New section\n")
+    (docs / "other.mdx").write_text("## Other\n")
+    (docs / "orphan.ja.mdx").write_text("## 孤立\n")
+    git("add", "content/docs")
+    git("commit", "-m", "Update only one language in the same second")
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert "ja: 1/2 pages (50.0%)" in result.stdout
+    assert "heading/anchor mismatch: guide.ja.md" in result.stdout
+    assert "English updated later: guide.ja.md" in result.stdout
+    assert "missing English source: orphan.ja.mdx" in result.stdout
+    assert run("--strict").returncode == 1

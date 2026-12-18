@@ -157,3 +157,52 @@ test("Chinese API prose covers every canonical summary and description", async (
   };
   visit(document);
 });
+
+test("every supported locale has a complete UI catalog with matching placeholders", async () => {
+  const { uiTranslations } = await import("fumadocs-ui/i18n");
+  const { openapiTranslations } = await import("fumadocs-openapi/i18n");
+  const { ALL_SUPPORTED_LOCALES, messages } = await import("../lib/i18n.ts");
+  const keys = [
+    ...new Set([
+      ...uiTranslations().keys,
+      ...openapiTranslations().keys,
+      "Docs",
+      "English API reference",
+    ]),
+  ].sort();
+  const placeholders = (text: string) =>
+    (text.match(/\{\{?\w+\}\}?/g) ?? []).sort();
+  for (const locale of ALL_SUPPORTED_LOCALES) {
+    if (locale === "en") continue;
+    const catalog = JSON.parse(
+      await readFile(
+        new URL(`../lib/locales/ui.${locale}.json`, import.meta.url),
+        "utf8",
+      ),
+    );
+    assert.deepEqual(Object.keys(catalog).sort(), keys, locale);
+    for (const key of keys) {
+      assert.equal(typeof catalog[key], "string", `${locale}: ${key}`);
+      assert.ok(catalog[key].trim(), `${locale}: ${key}`);
+      assert.deepEqual(
+        placeholders(catalog[key]),
+        placeholders(key),
+        `${locale}: ${key}`,
+      );
+    }
+    assert.deepEqual(
+      Object.keys(messages[locale]).sort(),
+      Object.keys(messages.en).sort(),
+      locale,
+    );
+    assert.deepEqual(placeholders(messages[locale].prompt), ["{url}"], locale);
+    assert.equal(
+      localeUrl(`/${locale}/a13n-service/?q=1#run`, "en"),
+      "/a13n-service/?q=1#run",
+    );
+    assert.equal(
+      localeUrl("/a13n-service/?q=1#run", locale),
+      `/${locale}/a13n-service/?q=1#run`,
+    );
+  }
+});

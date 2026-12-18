@@ -158,5 +158,7 @@
   "Show Property(playground)": "显示属性",
   "Unset(playground)": "未设置",
   "Upload(playground)": "上传",
-  "Value in(schema UI)": "可选值"
+  "Value in(schema UI)": "可选值",
+  "Docs": "文档",
+  "English API reference": "API 参考（英文）"
 }

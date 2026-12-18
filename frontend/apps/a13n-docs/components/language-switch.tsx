@@ -8,20 +8,54 @@ import {
   MenuRadioItem,
   MenuTrigger,
 } from "a13n-ui";
+import { createContext, useContext, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { localeUrl, messages, type Locale } from "@/lib/i18n";
+import {
+  defaultLocale,
+  languages,
+  localeUrl,
+  messages,
+  type Locale,
+} from "@/lib/i18n";
 import { useLocale } from "./provider";
 
-const languages = {
-  en: { label: "English", compact: "EN" },
-  "zh-CN": { label: "简体中文", compact: "中文" },
-} satisfies Record<Locale, { label: string; compact: string }>;
+type PageLanguages = {
+  home: string;
+  availability: { common: Locale[]; exceptions: Record<string, Locale[]> };
+  homePage?: boolean;
+};
+const languagesContext = createContext<PageLanguages>({
+  home: "/",
+  availability: { common: [], exceptions: {} },
+});
+
+export function PageLanguagesProvider({
+  children,
+  ...value
+}: PageLanguages & { children: ReactNode }) {
+  return (
+    <languagesContext.Provider value={value}>
+      {children}
+    </languagesContext.Provider>
+  );
+}
+
+export function usePageLanguages() {
+  return useContext(languagesContext);
+}
 
 export function LanguageSwitch() {
-  const locale = useLocale();
+  const { availability, homePage } = usePageLanguages();
   const pathname = usePathname();
+  const path = homePage
+    ? "/"
+    : localeUrl(pathname, defaultLocale).replace(/\/$/, "") || "/";
+  const available = availability.exceptions[path] ?? availability.common;
+  const locale = useLocale();
   const router = useRouter();
   const current = languages[locale];
+
+  if (available.length < 2) return null;
 
   return (
     <Menu>
@@ -37,26 +71,27 @@ export function LanguageSwitch() {
           aria-hidden="true"
         />
       </MenuTrigger>
-      <MenuPopup align="end" sideOffset={8} className="w-32">
+      <MenuPopup align="end" sideOffset={8} className="min-w-36">
         <MenuRadioGroup
           aria-label={messages[locale].language}
           value={locale}
           onValueChange={(value) => {
-            if (value !== "en" && value !== "zh-CN") return;
-            if (value === locale) return;
+            const next = available.find((candidate) => candidate === value);
+            if (!next || next === locale) return;
+            const url = localeUrl(path, next);
             router.push(
-              `${localeUrl(pathname, value)}${window.location.search}${window.location.hash}`,
+              `${url}${window.location.search}${window.location.hash}`,
             );
           }}
         >
-          {Object.entries(languages).map(([value, language]) => (
+          {available.map((value) => (
             <MenuRadioItem
               key={value}
               value={value}
               closeOnClick
               className="min-h-10 cursor-pointer rounded-lg text-[13px] sm:min-h-10 sm:text-[13px] data-checked:bg-accent data-checked:font-medium"
             >
-              <span lang={value}>{language.label}</span>
+              <span lang={value}>{languages[value].label}</span>
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>

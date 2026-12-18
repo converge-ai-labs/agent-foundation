@@ -12,6 +12,10 @@ export const site = {
   branch: "main",
 };
 
+export function canonicalUrl(path: string) {
+  return `${site.url}${path.replace(/\/?$/, "/")}`;
+}
+
 /** Repository files served next to the pages, by published name. */
 export const referenceFiles = {
   "service-openapi.json": "proto/a13n-service/openapi.json",

@@ -1,7 +1,8 @@
+import { publishedUrl } from "@/lib/source";
 import { ArrowRight, CaretRight } from "@phosphor-icons/react/dist/ssr";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { type Locale, localeUrl, messages } from "@/lib/i18n";
+import { type Locale, messages } from "@/lib/i18n";
 import { icon } from "@/lib/icons";
 
 export { ProviderMap } from "./provider-map";
@@ -27,7 +28,7 @@ export function Intro({
         {children}
       </div>
       <Link
-        href={localeUrl(action.href, locale)}
+        href={publishedUrl(action.href, locale)}
         className="mt-7 inline-flex h-9 items-center gap-1.5 rounded-lg bg-fd-primary px-3.5 text-sm font-medium text-fd-primary-foreground transition-opacity duration-150 hover:opacity-90"
       >
         {action.text}
@@ -87,14 +88,14 @@ export function Product({
       </div>
       <div className="mt-auto flex items-center gap-4 text-[13px] font-medium">
         <Link
-          href={localeUrl(start, locale)}
+          href={publishedUrl(start, locale)}
           className="inline-flex items-center gap-1 hover:underline hover:underline-offset-4"
         >
           {messages[locale].getStarted}
           <ArrowRight className="size-3.5" />
         </Link>
         <Link
-          href={localeUrl(href, locale)}
+          href={publishedUrl(href, locale)}
           className="text-fd-muted-foreground transition-colors duration-150 hover:text-fd-foreground"
         >
           {messages[locale].overview}
@@ -126,7 +127,7 @@ export function Row({
 }) {
   return (
     <Link
-      href={localeUrl(href, locale)}
+      href={publishedUrl(href, locale)}
       className="group flex items-center gap-3 rounded-[10px] px-3.5 py-3 transition-colors duration-150 hover:bg-fd-accent"
     >
       <span className="min-w-0 flex-1">

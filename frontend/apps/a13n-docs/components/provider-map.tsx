@@ -1,8 +1,9 @@
+import { publishedUrl } from "@/lib/source";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { brands } from "a13n-ui/brand/brands";
 import { markGeometry } from "a13n-ui/brand/mark";
-import { type Locale, localeUrl } from "@/lib/i18n";
+import { type Locale } from "@/lib/i18n";
 import styles from "./provider-map.module.css";
 
 type Box = readonly [x: number, y: number, width: number, height: number];
@@ -171,7 +172,7 @@ function Target({
   const [x, y, width, height] = box;
   return (
     <Link
-      href={localeUrl(href, locale)}
+      href={publishedUrl(href, locale)}
       aria-label={name}
       className={styles.link}
     >
@@ -353,7 +354,7 @@ function ProviderRegion({
             height="34"
           >
             <Link
-              href={localeUrl(href ?? region.href, locale)}
+              href={publishedUrl(href ?? region.href, locale)}
               aria-label={label}
               title={label}
               className={styles.providerLink}

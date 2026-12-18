@@ -1,6 +1,7 @@
+import { publishedUrl } from "@/lib/source";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { type Locale, localeUrl } from "@/lib/i18n";
+import { type Locale } from "@/lib/i18n";
 import {
   ApiPort,
   CheckpointStore,
@@ -34,7 +35,11 @@ function Target({
 }) {
   const [x, y, width, height] = box;
   return (
-    <Link href={localeUrl(href, locale)} aria-label={name} className={s.link}>
+    <Link
+      href={publishedUrl(href, locale)}
+      aria-label={name}
+      className={s.link}
+    >
       <title>{name}</title>
       <rect
         x={x}
