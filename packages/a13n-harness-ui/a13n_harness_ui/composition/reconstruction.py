@@ -754,6 +754,10 @@ class AgentReconstructor:
                     {
                         "create_thread",
                         "create_worker",
+                        "post_to_inbox",
+                        "read_bot_note",
+                        "write_bot_note",
+                        "clear_bot_note",
                         "discover_connector_tools",
                         "describe_connector_tool",
                         "call_connector_tool",
@@ -762,6 +766,7 @@ class AgentReconstructor:
                     }
                 )
             if node.source_kind == "bot":
+                controls |= frozenset({"list_bot_notes", "read_project_memory"})
                 # Captured targets add Computer tools only after being opened.
                 # Valid deferred selectors remain allowlisted, not mandatory at step one.
                 controls |= ComputerToolset.available_names()

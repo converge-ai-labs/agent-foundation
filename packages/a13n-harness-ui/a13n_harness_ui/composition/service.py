@@ -228,7 +228,7 @@ class RunCompositionService:
         )
         if (
             self.connector_capture is not None
-            and value.root.source_kind not in {"live", "memory"}
+            and value.root.source_kind not in {"live", "memory", "computer"}
             and (app_root is None or app_root.base_agent_id is not None)
         ):
             value = value.model_copy(update={"connectors": await self.connector_capture()})

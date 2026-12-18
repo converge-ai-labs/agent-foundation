@@ -214,6 +214,7 @@ async def test_bot_uses_native_private_memory_and_restores_scope_cursors(
             names = {tool.name for tool in info.function_tools}
             if not memory_enabled:
                 assert "memory_file_create" not in names
+                assert "read_project_memory" not in names
                 yield "Memory is disabled; I can still discover the current workspace."
                 return
             assert "memory_file_create" in names

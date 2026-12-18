@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from a13n_harness_ui.bot_models import BOT_THREAD_ID, BotNote
+from a13n_harness_ui.bot_models import BOT_THREAD_ID, BotNote, is_bot_note_target
 from a13n_harness_ui.errors import ThreadError
 
 from .database import DatabaseSessions, short_session, transaction
@@ -22,10 +22,8 @@ async def _target(session: AsyncSession, thread_id: str) -> None:
         thread is None
         or thread.parent_thread_id is not None
         or thread.memory_scope is not None
-        or thread.schedule_id is not None
         or configuration is None
-        or configuration.agent_source_kind in {"live", "bot"}
-        or thread_id == BOT_THREAD_ID
+        or not is_bot_note_target(thread_id, configuration.agent_source_kind, scheduled=thread.schedule_id is not None)
     ):
         raise ThreadError("Bot Notes require an existing ordinary root Thread.", code="bot_note_target_invalid")
 

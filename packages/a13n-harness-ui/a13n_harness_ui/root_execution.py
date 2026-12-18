@@ -90,7 +90,7 @@ from a13n_harness_ui.composition import (
     ThreadCompositionSelection,
 )
 from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedAgentNode
-from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
+from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration, canonical_digest
 from a13n_harness_ui.conversation import ConversationExcerpt, ExcerptCollector, checkpoint_excerpt
 from a13n_harness_ui.diagnostics import exception_feedback
 from a13n_harness_ui.directory_aliases import local_root_aliases
@@ -396,6 +396,12 @@ class RootRunExecutor:
             sessions=self.acp_sessions,
             resource=node.resource,
             digest=acp_session_digest(node, cwd, workspaces[1:], thread_files, composition.role, composition),
+            policy_digest=canonical_digest(
+                {
+                    "generation_digest": composition.generation_digest,
+                    "connectors": [item.connector_id for item in composition.connectors],
+                }
+            ),
             setup=AcpSessionSetup(
                 cwd=cwd,
                 instructions=(*node.global_guidance, node.resource.instructions),
@@ -548,8 +554,7 @@ class RootRunExecutor:
             configuration, source, owner=owner.configuration if owner is not None else None
         )
         return replace(
-            ThreadCompositionSelection.from_configuration(thread.thread_id, effective),
-            app_key=thread.app_key,
+            ThreadCompositionSelection.from_thread(thread, configuration=effective),
             coordinator_configuration_version=owner.configuration.version if owner is not None else None,
         )
 
@@ -986,6 +991,13 @@ class RootRunExecutor:
             captured = captured.model_copy(update={"role": role, "coordinator_thread_id": owner})
             envelope = await self._store.objects.publish_model(object_kind=ObjectKind.run_composition, value=captured)
             published = PublishedRunComposition(value=captured, reference=envelope.ref)
+        if (retained_app or restart is not None) and published.value.bot_notes_enabled:
+            # Resuming captured dependencies does not restore revoked Bot Note access.
+            current = await self._configurations.current()
+            if current is None or not current.document.webui.bot.enabled:
+                published = await self._compositions.save(
+                    published.value.model_copy(update={"bot_notes_enabled": False})
+                )
         if restart is not None:
             await self._environments.validate_admission(published.value)
             previous_state = await self._store.usage.restore(thread_id=thread_id, state=previous_state)

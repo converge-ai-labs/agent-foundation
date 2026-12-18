@@ -16,6 +16,11 @@ class BotModel(BaseModel):
 BOT_THREAD_ID = "thread_bot"
 
 
+def is_bot_note_target(thread_id: str, source_kind: str, *, scheduled: bool = False) -> bool:
+    """Identify ordinary root kinds that can own a slot; callers also check root ownership."""
+    return not scheduled and thread_id != BOT_THREAD_ID and source_kind not in {"bot", "live", "memory", "computer"}
+
+
 class BotInput(BotModel):
     input_id: str = Field(min_length=1, max_length=128)
     source: Literal["user", "heartbeat", "connector", "automatic"]

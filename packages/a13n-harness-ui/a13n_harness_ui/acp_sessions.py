@@ -654,6 +654,7 @@ class _Resident:
     host_tools: AcpHostToolBridge
     resources: AsyncExitStack
     advertised_tools: frozenset[str] | None = None
+    policy_digest: str | None = None
     schedule_tools: bool = False
     catalog_generation: int = 0
     unrestored_options: frozenset[str] = frozenset()
@@ -1094,7 +1095,7 @@ class AcpSessions:
         interactive: bool = False,
         schedule_tools: bool = False,
         scratch: bool = False,
-    ) -> AsyncIterator[tuple[_Resident, Callable[[frozenset[str]], Awaitable[_Resident]]]]:
+    ) -> AsyncIterator[tuple[_Resident, Callable[[frozenset[str], str | None], Awaitable[_Resident]]]]:
         if self._closed:
             raise AcpError("acp_sessions_closed", "The ACP session owner is closed.")
         key = _catalog_key(resource, None if scratch else cwd)
@@ -1196,18 +1197,32 @@ class AcpSessions:
 
             active = resident or await open_resident(AcpHostToolBridge(()))
 
-            async def refresh_tools(tool_names: frozenset[str]) -> _Resident:
+            async def refresh_tools(tool_names: frozenset[str], policy_digest: str | None = None) -> _Resident:
                 nonlocal active
-                # Additions need a fresh setup catalog; the bound Run scope handles removals.
-                # Before the first prompt, keep explicit choices confirmed on this peer.
+                # Peers may cache setup and active discovery. Reopen on any tool
+                # addition, or when a configuration/Connector policy change removes
+                # tools; transient per-turn withholding (e.g. non-interactive
+                # follow-ups omitting Schedule tools) stays on the resident session
+                # and is fenced by the active Run scope.
+                if active.advertised_tools is None:
+                    return active
+                added = not tool_names.issubset(active.advertised_tools)
+                removed_by_policy = (
+                    policy_digest is not None
+                    and active.policy_digest is not None
+                    and policy_digest != active.policy_digest
+                    and (
+                        not active.advertised_tools.issubset(tool_names)
+                        or not active.host_tools.advertised_tool_names.issubset(tool_names)
+                    )
+                )
                 if (
                     channel is None
-                    and active.advertised_tools is not None
-                    and not tool_names.issubset(active.advertised_tools)
+                    and (added or removed_by_policy)
                     and (active.recoverable if saved_prompted else not saved_explicit_options)
                 ):
                     bridge = active.host_tools  # The prepared scope is bound to this bridge.
-                    await entry.retire("host_tools_added", discovery)
+                    await entry.retire("host_tools_added" if added else "host_tools_changed", discovery)
                     active = await open_resident(bridge)
                 return active
 

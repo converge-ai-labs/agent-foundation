@@ -6844,7 +6844,7 @@ async def open_harness_ui_app(
                                         bot=app.bot(),
                                     )
                                 ]
-                                if composition.root.source_kind != "live"
+                                if composition.root.source_kind not in {"live", "memory", "computer"}
                                 else []
                             ),
                         ]
