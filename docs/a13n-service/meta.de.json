@@ -1,0 +1,23 @@
+{
+  "title": "Service",
+  "description": "Selbst gehostete, mandantenfähige Agentenplattform",
+  "root": true,
+  "icon": "service",
+  "pages": [
+    "index",
+    "---Schnellstart---",
+    "get-started",
+    "use-platform",
+    "---Agenten erstellen und ausstatten---",
+    "skills",
+    "environments",
+    "computer-use",
+    "memory",
+    "---Anwendungen anbinden---",
+    "connect-application",
+    "---Bereitstellung und Betrieb---",
+    "mcp",
+    "---Architektur und Referenz---",
+    "architecture"
+  ]
+}

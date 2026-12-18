@@ -1,0 +1,13 @@
+{
+  "title": "Ausführungsumgebungen",
+  "description": "Dateien, Befehle und Sandboxes portabel nutzen",
+  "root": true,
+  "icon": "environments",
+  "pages": [
+    "index",
+    "---Schnellstart---",
+    "getting-started",
+    "---Envd-Daemon---",
+    "...../a13n-envd"
+  ]
+}

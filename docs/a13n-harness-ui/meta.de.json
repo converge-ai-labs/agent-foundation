@@ -1,0 +1,17 @@
+{
+  "title": "Harness UI",
+  "description": "Interaktive Arbeitsoberfläche im Terminal und Browser",
+  "root": true,
+  "icon": "harness-ui",
+  "pages": [
+    "index",
+    "---Erste Schritte---",
+    "setup",
+    "---Arbeitsoberfläche anpassen---",
+    "agents-and-subagents",
+    "---Skills, Plugins und Tools---",
+    "mcp",
+    "---Betrieb und Einbettung---",
+    "architecture"
+  ]
+}
