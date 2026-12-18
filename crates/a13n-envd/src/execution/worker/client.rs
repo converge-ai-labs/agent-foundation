@@ -1,5 +1,5 @@
 //! Bounded private RPC relay. Public response delivery acknowledges the worker's ledger.
-use super::wire::{Command, ENVELOPE_BYTES, Reply, remaining_ms};
+use super::wire::{Command, ENVELOPE_BYTES, Reply};
 use crate::{
     config::DaemonLimits,
     eip::DataFrame,
@@ -37,12 +37,10 @@ impl OutboundControl {
     }
 
     fn into_frame_at(mut self, now: std::time::Instant) -> ControlResponse {
-        if let Command::Request {
-            remaining_ms: remaining,
-            ..
-        } = &mut self.command
-        {
-            *remaining = self.deadline.map(|deadline| remaining_ms(deadline, now));
+        if let Command::Request { remaining, .. } = &mut self.command {
+            *remaining = self
+                .deadline
+                .map(|deadline| deadline.saturating_duration_since(now));
         }
         ControlResponse {
             payload: serde_json::to_vec(&self.command)
@@ -240,7 +238,7 @@ impl Client {
                 ticket,
                 payload,
                 environment,
-                remaining_ms: None,
+                remaining: None,
             },
             deadline,
         )
@@ -621,7 +619,7 @@ mod tests {
             ticket,
             payload: serde_json::Value::Null,
             environment: BTreeMap::new(),
-            remaining_ms: None,
+            remaining: None,
         };
         // First request is queued; the second cannot enter the one-slot command lane.
         let mut first = Box::pin(call_queued(&shared, 1, request(1), None));
@@ -676,29 +674,45 @@ mod tests {
             pending: Mutex::default(),
         };
         let admitted = Instant::now();
-        let enqueue = || Command::Request {
-            ticket: 1,
-            payload: serde_json::Value::Null,
-            environment: BTreeMap::new(),
-            remaining_ms: None,
-        };
-        let mut request = Box::pin(call_queued(
-            &shared,
-            1,
-            enqueue(),
-            Some(admitted + Duration::from_secs(5)),
-        ));
-        assert!(futures_util::poll!(&mut request).is_pending());
-        let outbound = outbound.try_recv().unwrap();
-        let frame = outbound.into_frame_at(admitted + Duration::from_secs(4));
-        let command: Command = serde_json::from_slice(&frame.payload).unwrap();
-        assert!(matches!(
-            command,
-            Command::Request {
-                remaining_ms: Some(1000),
+        let deadline = admitted + Duration::from_secs(5);
+        for (dequeue_at, expected) in [
+            (admitted + Duration::from_secs(4), Duration::from_secs(1)),
+            (
+                admitted + Duration::from_micros(4_999_100),
+                Duration::from_micros(900),
+            ),
+            (deadline, Duration::ZERO),
+            (deadline + Duration::from_micros(1), Duration::ZERO),
+        ] {
+            let command = Command::Request {
+                ticket: 1,
+                payload: serde_json::Value::Null,
+                environment: BTreeMap::new(),
+                remaining: None,
+            };
+            let mut request = Box::pin(call_queued(&shared, 1, command, Some(deadline)));
+            assert!(futures_util::poll!(&mut request).is_pending());
+            let frame = outbound.try_recv().unwrap().into_frame_at(dequeue_at);
+            let Command::Request {
+                remaining: Some(remaining),
                 ..
-            }
-        ));
+            } = serde_json::from_slice(&frame.payload).unwrap()
+            else {
+                panic!("expected request with budget");
+            };
+            let worker_now = Instant::now();
+            let worker_deadline = super::super::wire::local_deadline(remaining, worker_now);
+            assert_eq!(worker_deadline - worker_now, expected);
+            // Dropping the caller returns dedicated Finish capacity after dequeue.
+            drop(request);
+            assert!(matches!(
+                outbound.try_recv().unwrap().command,
+                Command::Finish {
+                    ticket: 1,
+                    delivered: false
+                }
+            ));
+        }
     }
 
     #[test]

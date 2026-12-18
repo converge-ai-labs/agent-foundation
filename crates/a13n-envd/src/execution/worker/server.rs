@@ -97,8 +97,8 @@ where
                     }
                     Some(InboundFrame::Control(bytes)) => {
                         match serde_json::from_slice::<Command>(&bytes).map_err(io::Error::other)? {
-                            Command::Request {ticket, payload, environment, remaining_ms} => {
-                                let deadline = remaining_ms.map(|ms| super::wire::local_deadline(ms, std::time::Instant::now()));
+                            Command::Request {ticket, payload, environment, remaining} => {
+                                let deadline = remaining.map(|remaining| super::wire::local_deadline(remaining, std::time::Instant::now()));
                                 if deliveries.contains_key(&ticket) { return Err(io::Error::other("duplicate worker ticket")); }
                                 let method = payload.get("method").and_then(serde_json::Value::as_str);
                                 let attaching = method == Some("session.attach");
@@ -315,7 +315,7 @@ mod tests {
         frame(Command::Request {
             ticket,
             environment: Default::default(),
-            remaining_ms: None,
+            remaining: None,
             payload: json!({"jsonrpc":"2.0", "id":ticket, "eip_session":"session-framing-1", "eip_owner_epoch":1, "method":method, "params":params}),
         })
     }
@@ -488,7 +488,7 @@ mod tests {
             frame(Command::Request {
                 ticket,
                 environment: Default::default(),
-                remaining_ms: None,
+                remaining: None,
                 payload: json!({"jsonrpc":"2.0","id":ticket,"eip_session":"session-framing-1","eip_owner_epoch":epoch,"method":"session.attach","params":{}}),
             })
         };
@@ -627,7 +627,7 @@ mod tests {
             .write_all(&frame(Command::Request {
                 ticket: 5,
                 environment: Default::default(),
-                remaining_ms: None,
+                remaining: None,
                 payload: json!({"jsonrpc":"2.0", "id":5, "eip_session":"session-framing-1",
                 "eip_owner_epoch":2, "method":"session.attach", "params":{}}),
             }))
