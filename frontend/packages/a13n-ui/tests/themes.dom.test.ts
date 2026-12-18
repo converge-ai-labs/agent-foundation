@@ -33,17 +33,33 @@ describe("shared theme catalog and resolution", () => {
     expect(css).toContain("--chart-1: var(--signal);");
   });
 
-  it("keeps preset labels untranslated and free of third-party product branding", () => {
+  it("localizes theme controls and descriptions while preserving preset names", () => {
     const forbidden = /\b(?:vs\s*code|github)\b/i;
     for (const item of BUILTIN_THEMES) {
       if (item.ref !== "core:light" && item.ref !== "core:dark") {
         expect(typeof item.label).toBe("string");
       }
-      for (const locale of ["en", "zh-CN", "hi"]) {
-        expect(themeText(item.label, locale)).not.toMatch(forbidden);
-        if (item.description) {
-          expect(themeText(item.description, locale)).not.toMatch(forbidden);
+      for (const locale of [
+        "en",
+        "zh-CN",
+        "hi",
+        "ja",
+        "ko",
+        "es",
+        "pt-BR",
+        "de",
+        "fr",
+      ]) {
+        const label = themeText(item.label, locale);
+        const description = themeText(item.description ?? "", locale);
+        expect(label).not.toMatch(forbidden);
+        expect(description).not.toMatch(forbidden);
+        if (locale === "en") continue;
+        if (typeof item.label !== "string") {
+          expect(label).not.toBe(themeText(item.label));
         }
+        expect(description).toBeTruthy();
+        expect(description).not.toBe(themeText(item.description ?? ""));
       }
     }
   });

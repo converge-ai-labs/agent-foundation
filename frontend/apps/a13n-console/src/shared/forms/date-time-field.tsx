@@ -1,4 +1,14 @@
-import { enUS, hi, zhCN } from "@daypicker/react/locale";
+import {
+  de,
+  enUS,
+  es,
+  fr,
+  hi,
+  ja,
+  ko,
+  ptBR,
+  zhCN,
+} from "@daypicker/react/locale";
 import {
   Button,
   Calendar,
@@ -13,12 +23,25 @@ import {
 import { CalendarDotsIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { matchBrowserLanguage, type DisplayLanguage } from "../../i18n/locales";
 import filterStyles from "./filter-popover.module.css";
 import {
   formatLocalDateTime,
   localTimeHasPassed,
   parseLocalDateTime,
 } from "../local-date-time";
+
+const calendarLocales = {
+  en: enUS,
+  "zh-CN": zhCN,
+  hi,
+  ja,
+  ko,
+  es,
+  "pt-BR": ptBR,
+  de,
+  fr,
+} satisfies Record<DisplayLanguage, typeof enUS>;
 
 const hours = Array.from({ length: 24 }, (_, index) => {
   const value = String(index).padStart(2, "0");
@@ -151,13 +174,7 @@ export function DateTimeField({
                     date,
                   ),
               }}
-              locale={
-                locale?.startsWith("zh")
-                  ? zhCN
-                  : locale?.startsWith("hi")
-                    ? hi
-                    : enUS
-              }
+              locale={calendarLocales[matchBrowserLanguage(locale) ?? "en"]}
               autoFocus
             />
             <div className="flex gap-2">

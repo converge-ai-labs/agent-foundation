@@ -4,6 +4,12 @@ const locales = [
   ["en", "English"],
   ["zh-CN", "简体中文", "zh"],
   ["hi", "हिन्दी"],
+  ["ja", "日本語"],
+  ["ko", "한국어"],
+  ["es", "Español"],
+  ["pt-BR", "Português (Brasil)", "pt"],
+  ["de", "Deutsch"],
+  ["fr", "Français"],
 ] as const;
 
 export type DisplayLanguage = (typeof locales)[number][0];
