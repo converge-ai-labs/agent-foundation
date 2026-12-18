@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="A selected line of context enters a model loop. A review gate precedes a terminal, and the result returns through a checkpoint.">
+  <path class="pf dash" d="M34 157H686M332 30V330"/>
+  <rect class="pf" x="76" y="100" width="122" height="108" rx="4"/>
+  <rect class="pf" x="66" y="110" width="122" height="108" rx="4"/>
+  <rect class="pl" x="56" y="120" width="122" height="108" rx="4"/>
+  <path class="pl thin" d="M73 139H113M73 175H153M73 191H126M73 207H144"/>
+  <rect class="band" x="63" y="148" width="106" height="18"/>
+  <path class="pa" d="M73 157H266M256 149L266 157L256 165"/>
+  <circle class="fa" cx="178" cy="157" r="5"/>
+  <circle class="band" cx="332" cy="157" r="58"/>
+  <circle class="pa" cx="332" cy="157" r="58"/>
+  <path class="pa thin" d="M301 157L332 126L363 157L332 188ZM301 157H363M332 126V188"/>
+  <circle class="fa" cx="332" cy="157" r="6"/>
+  <path class="pl" d="M390 157H431M493 157H548M539 149L548 157L539 165"/>
+  <path class="pa" d="M431 157L462 126L493 157L462 188ZM451 157L459 165L474 148"/>
+  <rect class="pl" x="555" y="110" width="112" height="94" rx="4"/>
+  <path class="pf" d="M555 132H667"/>
+  <circle class="fi" cx="568" cy="121" r="3"/>
+  <circle class="ff" cx="580" cy="121" r="3"/>
+  <path class="pl" d="M573 150L587 163L573 176M595 177H618"/>
+  <path class="pa" d="M611 204V258Q611 274 595 274H487M437 274H348Q332 274 332 258V224M324 233L332 224L340 233"/>
+  <rect class="band" x="437" y="254" width="50" height="40" rx="3"/>
+  <rect class="pa thin" x="437" y="254" width="50" height="40" rx="3"/>
+  <path class="pa thin" d="M447 265H477M447 274H477M447 283H465"/>
+  <text class="pt ink" x="127" y="81" text-anchor="middle">context</text>
+  <text class="pt acc" x="332" y="81" text-anchor="middle">model</text>
+  <text class="pt ink" x="462" y="111" text-anchor="middle">review</text>
+  <text class="pt ink" x="611" y="91" text-anchor="middle">tool</text>
+  <text class="pt acc" x="462" y="323" text-anchor="middle">checkpoint</text>
+</svg>

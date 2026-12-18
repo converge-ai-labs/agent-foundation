@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Three identical terminal commands reach a shared host kernel directly, through the gVisor Sentry, or through a guest kernel and KVM.">
+  <path class="pf dash" d="M247 34V271M473 34V271"/>
+  <text class="pt ink" x="134" y="45" text-anchor="middle">container</text>
+  <text class="pt ink" x="360" y="45" text-anchor="middle">gVisor</text>
+  <text class="pt ink" x="586" y="45" text-anchor="middle">microVM</text>
+  <rect class="pf" x="47" y="65" width="174" height="102" rx="5"/>
+  <rect class="pf" x="273" y="65" width="174" height="168" rx="5"/>
+  <rect class="pl thin" x="499" y="65" width="174" height="168" rx="5"/>
+  <path class="pl" d="M87 86H181V146H87ZM87 103H181M101 114L111 124L101 134M119 134H143M313 86H407V146H313ZM313 103H407M327 114L337 124L327 134M345 134H369M539 86H633V146H539ZM539 103H633M553 114L563 124L553 134M571 134H595"/>
+  <path class="fa" d="M97 92H102V97H97ZM323 92H328V97H323ZM549 92H554V97H549Z"/>
+  <path class="pa" d="M134 146V276M126 267L134 276L142 267M360 146V178M352 169L360 178L368 169M586 146V178M578 169L586 178L594 169"/>
+  <rect class="band" x="287" y="185" width="146" height="34" rx="2"/>
+  <rect class="pa thin" x="287" y="185" width="146" height="34" rx="2"/>
+  <path class="pa thin" d="M300 196H420M300 207H320M326 207H357M363 207H401"/>
+  <path class="pa dash" d="M360 219V276"/>
+  <path class="pa" d="M352 267L360 276L368 267"/>
+  <rect class="band" x="513" y="185" width="146" height="34" rx="2"/>
+  <path class="pa" d="M513 185H659V219H513ZM530 196V208M543 196V208M556 196V208M569 196V208M582 196V208M595 196V208M608 196V208M621 196V208M634 196V208"/>
+  <path class="pl thin" d="M586 233V250M531 250H641M531 258H641M586 258V283"/>
+  <rect class="ff" x="47" y="283" width="626" height="24"/>
+  <path class="pl" d="M47 283H673V307H47ZM61 295H112M123 295H200M211 295H232M243 295H355M366 295H454M465 295H513M524 295H627M638 295H659"/>
+  <text class="pt" x="360" y="335" text-anchor="middle">host kernel</text>
+</svg>

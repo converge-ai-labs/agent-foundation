@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="A Run spans two worker attempts. The first worker stops after committing a checkpoint. A second worker resumes at the committed pointer and seals the Run.">
+  <path class="pf" d="M53 57H667M53 298H667"/>
+  <path class="pf dash" d="M83 57V298M271 57V298M447 57V298M637 57V298"/>
+  <text class="pt ink" x="55" y="41">one Run</text>
+  <text class="pt" x="665" y="41" text-anchor="end">elapsed time</text>
+  <rect class="ff" x="83" y="91" width="274" height="42" rx="3"/>
+  <path class="pl" d="M83 112H357M74 103L83 112L74 121"/>
+  <circle class="fi" cx="83" cy="112" r="6"/>
+  <path class="pl thin" d="M125 103V121M143 103V121M198 103V121M216 103V121M234 103V121"/>
+  <path class="pl" d="M348 103L366 121M348 121L366 103"/>
+  <path class="pf dash" d="M373 112H637M83 248H431"/>
+  <path class="pa" d="M271 112V167M263 158L271 167L279 158"/>
+  <circle class="fa" cx="271" cy="112" r="6"/>
+  <rect class="band" x="234" y="175" width="250" height="25" rx="3"/>
+  <rect class="pa thin" x="234" y="175" width="250" height="25" rx="3"/>
+  <path class="pa thin" d="M250 187H313M323 187H376M386 187H402M412 187H468"/>
+  <path class="pa" d="M447 200V240M439 231L447 240L455 231"/>
+  <rect class="band" x="447" y="227" width="190" height="42" rx="3"/>
+  <path class="pa" d="M447 248H614M482 239V257M500 239V257M556 239V257M574 239V257"/>
+  <circle class="fa" cx="447" cy="248" r="6"/>
+  <circle class="pa" cx="637" cy="248" r="20"/>
+  <path class="pa" d="M627 248L634 255L647 240"/>
+  <text class="pt ink" x="96" y="81">worker A</text>
+  <text class="pt acc" x="359" y="221" text-anchor="middle">checkpoint</text>
+  <text class="pt acc" x="518" y="289">worker B</text>
+  <text class="pt" x="83" y="329" text-anchor="middle">claim</text>
+  <text class="pt" x="271" y="329" text-anchor="middle">commit</text>
+  <text class="pt" x="447" y="329" text-anchor="middle">resume</text>
+  <text class="pt" x="637" y="329" text-anchor="middle">seal</text>
+</svg>
