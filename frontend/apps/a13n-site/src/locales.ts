@@ -77,5 +77,4 @@ export const matchingLocale = (tag: string) =>
 
 export const homePath = (locale: Locale) =>
   locale === "en" ? "/" : `/${locale}/`;
-export const docsPath = (locale: Locale) =>
-  locale === "zh-CN" ? "/docs/zh-CN/" : "/docs/";
+export const docsPath = (locale: Locale) => `/docs${homePath(locale)}`;

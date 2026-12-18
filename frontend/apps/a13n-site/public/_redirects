@@ -36,9 +36,6 @@
 /docs/zh-CN/a13n-harness/tool-proxy /docs/zh-CN/a13n-harness/tool-search/ 301
 /docs/zh-CN/a13n-harness/tool-proxy/ /docs/zh-CN/a13n-harness/tool-search/ 301
 
-# Paths are case-sensitive, so the lowercase spelling of the Chinese locale goes to the same page.
-/docs/zh-cn /docs/zh-CN/ 301
-/docs/zh-cn/* /docs/zh-CN/:splat 301
 # @locale-redirects
 
 # Service API operations renamed since publication keep their old reference URLs.

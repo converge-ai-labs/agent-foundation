@@ -231,6 +231,20 @@ test("each landing page has localized metadata and reciprocal routes that work w
     expect(
       document.querySelector('.locale-switch [aria-current="page"]').lang,
     ).toBe(locale);
+    const docs = locale === "en" ? "/docs/" : `/docs/${locale}/`;
+    const links = [...document.querySelectorAll('a[href^="/docs/"]')].map(
+      (link) => link.getAttribute("href"),
+    );
+    expect(new Set(links)).toEqual(
+      new Set([
+        docs,
+        `${docs}a13n-harness/`,
+        `${docs}a13n-service/`,
+        `${docs}environments/`,
+        `${docs}a13n-harness-ui/`,
+        `${docs}overview/choose-your-path/`,
+      ]),
+    );
     const data = JSON.parse(
       document.querySelector('script[type="application/ld+json"]').textContent,
     )["@graph"];

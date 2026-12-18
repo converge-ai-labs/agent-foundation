@@ -439,6 +439,9 @@ test("a first translation activates its edition without advertising empty blog r
     expect(localized.headings[0].id).toBe("english-heading");
     const index = indexPage(posts[locale], locale, active);
     const article = postPage(localized, posts[locale]);
+    const docs = locale === "en" ? "/docs/" : `/docs/${locale}/`;
+    expect(index).toContain(`<a href="${docs}">`);
+    expect(article).toContain(`<a href="${docs}">`);
     const feed = rssFeed(posts[locale], locale);
     for (const edition of active) {
       const lang = localeInfo[edition].hreflang;

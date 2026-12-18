@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { test } from "node:test";
 import { createSearchAPI } from "fumadocs-core/search/server";
 import { staticClient } from "fumadocs-core/search/client/orama-static";
@@ -161,18 +161,25 @@ test("the sitemap lists every published page at its canonical URL, with breadcru
   }
 });
 
-test("unpublished locales have no export; partial locales have no translated API operations", async () => {
-  const operation = "a13n-service/api-reference/agents/create-agent/index.html";
-  const entries = await readdir(output);
+test("each partial edition exports exactly its translated pages", async () => {
   for (const locale of ALL_SUPPORTED_LOCALES) {
-    if (locale === defaultLocale) continue;
-    if (!activeLocales.includes(locale))
-      assert.ok(!entries.includes(locale), locale);
-    if (locale !== "zh-CN") {
-      await assert.rejects(stat(new URL(`${locale}/${operation}`, output)), {
-        code: "ENOENT",
-      });
-    }
+    if (locale === defaultLocale || locale === "zh-CN") continue;
+    const expected = sourcePages
+      .filter((path) => fileLocale(path) === locale)
+      .map((path) => `${pageDirectory(path)}index.html`);
+    assert.ok(expected.includes("index.html"), `${locale} needs a home page`);
+    const actual = (await files(new URL(`${locale}/`, output))).filter((path) =>
+      path.endsWith(".html"),
+    );
+    assert.deepEqual(actual.sort(), expected.sort(), locale);
+    const homeHtml = await readFile(
+      new URL(`${locale}/index.html`, output),
+      "utf8",
+    );
+    assert.ok(
+      !homeHtml.includes("自行部署") && !homeHtml.includes("对象存储"),
+      `${locale} home page leaked Simplified Chinese diagram labels`,
+    );
   }
 });
 
@@ -286,6 +293,20 @@ test("static search fetches only the selected published locale", async () => {
     (await readdir(searchPath)).sort(),
     [...activeLocales].sort(),
   );
+  const queries = {
+    en: ["workspace", "environment", "MCP"],
+    "zh-CN": ["工作空间", "环境", "agent", "MCP", "API key"],
+    ja: ["実行環境"],
+    ko: ["실행 환경"],
+    es: ["ejecución"],
+    "pt-BR": ["execução"],
+    de: ["Ausführungsumgebungen"],
+    fr: ["d’exécution"],
+  };
+  assert.deepEqual(Object.keys(queries).sort(), [...activeLocales].sort());
+  const otherLocales = activeLocales.filter(
+    (locale) => locale !== defaultLocale,
+  );
   const originalFetch = globalThis.fetch;
   const downloads = [];
   globalThis.fetch = async (url) => {
@@ -293,26 +314,25 @@ test("static search fetches only the selected published locale", async () => {
     return new Response(await readFile(new URL(url)));
   };
   try {
-    for (const [locale, queries] of [
-      ["zh-CN", ["工作空间", "环境", "agent", "MCP", "API key"]],
-      ["en", ["workspace", "environment", "MCP"]],
-    ]) {
+    for (const locale of activeLocales) {
       const from = new URL(locale, searchPath).href;
       const client = staticClient({ from });
-      for (const query of queries) {
+      for (const query of queries[locale]) {
         const results = await client.search(query);
         assert.ok(results.length > 0, `${locale}: ${query}`);
         assert.ok(
-          results.every(
-            (result) =>
-              result.url.startsWith("/zh-CN/") === (locale === "zh-CN"),
-          ),
+          results.every(({ url }) => {
+            const prefix = url.split(/[/?#]/, 2)[1];
+            return locale === defaultLocale
+              ? !otherLocales.includes(prefix)
+              : prefix === locale;
+          }),
           `${locale}: ${query} leaked another language`,
         );
       }
       assert.equal(downloads.filter((url) => url === from).length, 1, locale);
     }
-    assert.equal(downloads.length, 2);
+    assert.equal(downloads.length, activeLocales.length);
   } finally {
     globalThis.fetch = originalFetch;
   }
