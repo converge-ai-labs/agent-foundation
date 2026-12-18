@@ -140,6 +140,37 @@ async def test_pruning_collects_superseded_and_unselected_publications_without_s
         )
 
 
+@pytest.mark.parametrize("large_shard", [False, True], ids=["small-shard", "streaming-shard"])
+async def test_paused_payload_scan_releases_prefetched_directories(tmp_path, large_shard):
+    import os
+    from pathlib import Path
+
+    descriptors = Path("/proc/self/fd")
+    if not descriptors.is_dir():
+        pytest.skip("requires Linux descriptor inspection")
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        repo = store.tool_executions
+        await repo.save(execution())
+        root = (tmp_path / "objects" / ObjectKind.tool_execution.value).resolve()
+        shard = next(root.glob("*/*/*.json.zst")).parent
+        if large_shard:
+            for index in range(300):
+                (shard / f"other-{index}").touch()
+        assert await repo.prune(limit=3) == 0
+        assert repo._prune_scan is not None  # Paused within the shard.
+        directories = []
+        for fd in descriptors.iterdir():
+            try:
+                target = Path(os.readlink(fd))
+            except FileNotFoundError:
+                continue  # The descriptor for listing /proc/self/fd may already be closed.
+            if target.is_relative_to(root):
+                directories.append(target)
+        # Oversized shards continue streaming without pinning any ancestor directories.
+        assert directories == ([shard] if large_shard else [])
+        assert (await repo.get("thread-a", "exec-a")).result == "same result"
+
+
 async def test_collection_waits_for_in_flight_result_read_across_stores(tmp_path, monkeypatch):
     settings = StorageSettings(data_root=tmp_path)
     async with open_local_store(settings) as reader, open_local_store(settings) as collector:

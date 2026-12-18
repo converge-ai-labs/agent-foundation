@@ -163,6 +163,36 @@ async def test_web_https_proxy_does_not_require_destination_dns(monkeypatch: pyt
     assert requests[0].startswith(b"CONNECT proxy-only.test:443 HTTP/1.1")
 
 
+async def test_web_client_closes_transport_when_response_close_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_harness.capabilities import WebRequest
+    from a13n_harness_ui.capability_runtime import HttpWebPolicy, HttpxWebClient
+
+    redirect = httpx2.Response(302, headers={"location": "http://example.test/next"})
+
+    async def fail_close():
+        raise OSError("response close failed")
+
+    monkeypatch.setattr(redirect, "aclose", fail_close)
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: redirect), trust_env=False)
+    monkeypatch.setattr(httpx2, "AsyncClient", lambda **_: client)
+    request = WebRequest(
+        url="http://example.test/",
+        purpose="fetch",
+        deadline_seconds=2,
+        max_redirects=2,
+        max_response_bytes=1024,
+        max_header_count=128,
+        max_header_bytes=8192,
+        max_stream_chunk_bytes=1024,
+    )
+    try:
+        with pytest.raises(OSError, match="response close failed"):
+            await HttpxWebClient().request(request, policy=HttpWebPolicy())
+        assert client.is_closed
+    finally:
+        await client.aclose()
+
+
 @pytest.mark.parametrize("guard", [False, True])
 async def test_web_allowed_hosts_check_each_redirect_without_dns(monkeypatch: pytest.MonkeyPatch, guard: bool) -> None:
     from a13n_harness.capabilities import WebProviderError, WebRequest

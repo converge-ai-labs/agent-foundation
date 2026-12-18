@@ -207,6 +207,72 @@ async def test_multi_device_admission_is_atomic_and_checks_durable_work(tmp_path
         assert accepted.session_versions[second.device.id] == 1
 
 
+async def test_cancelled_session_return_releases_ownership_after_detach(tmp_path, monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from a13n_envd_client.eip.v1 import SessionConfiguration
+    from a13n_harness_ui.storage.ownership import OwnershipLocks
+
+    config = _write_configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config) as app:
+        thread = await app.create_thread()
+        service = app._root_runs._executor._environments
+        recipe = resource("http", "http://127.0.0.1:1")
+        owner = await service._session_owner(thread.thread_id, recipe.id)
+        async with owner.selection("configuration") as (previous, replacement):
+            await app._store.envd_sessions.select(
+                thread.thread_id, recipe.id, expected=previous, replacement=replacement
+            )
+        borrowed, start_return, returning, detached = (asyncio.Event() for _ in range(4))
+        competitor = OwnershipLocks(service._owners.directory)
+
+        @asynccontextmanager
+        async def borrow(*args, **kwargs):
+            try:
+                yield SimpleNamespace()
+            finally:
+                assert not await competitor.acquire(owner._identity)
+                detached.set()
+
+        monkeypatch.setattr(type(owner._recovery), "borrow", borrow)
+
+        async def use_session():
+            async with owner.borrow(
+                SimpleNamespace(),
+                version=replacement.version,
+                recipe=recipe,
+                original_session_id=None,
+                target="remote",
+                expected_device_id=recipe.id,
+                configuration=SessionConfiguration(),
+                required_methods=frozenset(),
+                expected_boundary=None,
+            ):
+                borrowed.set()
+                await start_return.wait()
+                returning.set()
+
+        task = asyncio.create_task(use_session())
+        try:
+            async with asyncio.timeout(5):
+                await borrowed.wait()
+                async with owner._lock:
+                    start_return.set()
+                    await returning.wait()
+                    task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert detached.is_set()
+            assert await competitor.acquire(owner._identity)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await competitor.close()
+
+
 @requires_envd
 @pytest.mark.parametrize("close_completed", [False, True])
 async def test_uncertain_retirement_retries_original_target_after_app_restart(tmp_path, monkeypatch, close_completed):
