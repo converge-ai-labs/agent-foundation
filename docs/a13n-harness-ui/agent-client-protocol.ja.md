@@ -1,0 +1,116 @@
+---
+title: ACP クライアントを Harness UI に接続する
+description: Zed や JetBrains で Harness UI を ACP v1 のエージェントとして使います。別プログラムから標準入出力で起動し、対話型の承認を省くこともできます。
+---
+
+macOS、Linux、Windows で `a13n-harness-ui acp` を実行すると、`stdin` と `stdout` を介して [Agent Client Protocol（ACP）](https://agentclientprotocol.com/) v1 を提供します。ローカルの Harness UI 設定を利用し、スレッドは SQLite に永続化します。診断情報は `stderr` に出力されます。
+
+## エディターを接続する
+
+macOS や Linux では `command -v a13n-harness-ui`、Windows PowerShell では `(Get-Command a13n-harness-ui).Source` を使って、実行ファイルの絶対パスを調べます。絶対パスで指定すれば、エディターで異なる `PATH` が使われていても起動できます。
+
+Zed では、設定にカスタムエージェントを追加します。
+
+```json
+{
+  "agent_servers": {
+    "Harness UI": {
+      "type": "custom",
+      "command": "/absolute/path/to/a13n-harness-ui",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+JetBrains AI Assistant では、カスタム ACP エージェントを追加します（`~/.jetbrains/acp.json` で設定するクライアントの場合）。
+
+```json
+{
+  "agent_servers": {
+    "Harness UI": {
+      "command": "/absolute/path/to/a13n-harness-ui",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+クライアントで **Harness UI** を選択します。**Set up Harness UI** が表示されたら選択し、ターミナルで Model の接続と Agent の設定を行ってから ACP セッションを再試行します。自分で `a13n-harness-ui acp --setup` を実行するか、[Harness UI のセットアップガイド](setup.md)に従っても設定できます。セットアップが完了したら短いプロンプトを送ります。対話モードでは、ツール実行の承認がエディターに転送され、**Allow once**（今回のみ許可）と **Reject once**（今回のみ拒否）から選べます。保存済みの権限ルールは変更されません。
+
+別の設定ツリーを指定するには、グローバルフラグを `acp` の前に置きます。
+
+```json
+"args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
+```
+
+`acp` と `acp --setup` は、どちらもグローバルフラグの `--config`、`--data-root`、`--no-update-check` に対応します。エディターとセットアップで同じ設定パスとデータパスを使ってください。ACP ではスレッドをプロトコル経由で選択し、設定済みの Agent と Environment のデフォルトを使うため、`--resume`、`--agent`、`--environment-mode`、`--environment-profile` を指定すると起動時に拒否されます。
+
+## 別のプログラムから実行する
+
+`stdin` と `stdout` をパイプに設定して `a13n-harness-ui acp --unattended` を起動し、そのパイプに ACP v1 クライアントを接続します。診断情報は `stderr` から読み取ってください。
+
+1. `initialize` を呼び出します。
+2. ワークスペースの絶対パスを `cwd` に指定して `session/new` を呼び出すか、既存のセッション ID と先頭に保存されたローカルルートを指定して `session/resume` を呼び出します。再開に失敗した場合はエラーを返し、新しいセッションは作成しません。
+3. `session/prompt` を送信します。応答を待ちながら `session/update` の通知を受け取り、実行中のターンを止めるには `session/cancel` を使います。ストリーミングされたテキストを最終回答として扱う前に、プロンプトへの最終結果を待ってください。
+
+無人モードでは、外部入力が必要なツールや、有効な権限が `ask` または `deny` のツールは公開されません。設定済みの MCP ツールなど、非対話のツールは通常の権限に従って使えます。Shell は権限で許可されていれば利用できますが、人によるレビューが必要と判定されたコマンドの呼び出しは失敗します。保留中の選択が保存されたスレッドでは、TUI または WebUI で解決するまで実行を開始できません。単発のヘッドレス実行には、常に無人で実行される [`a13n-harness-ui run`](command-reference.md#run) を使ってください。
+
+## a13n プロファイルを使う
+
+標準の ACP クライアントでも、ツールの進捗、ローカルワークスペースに対応づけられるファイル差分、セッションのタイトル、利用できるコマンド、観測済みの使用量を表示できます。ACP の通知、コンテキスト圧縮、サブエージェントに対応するクライアントは、`initialize` 時にそれらの機能を要求できます。
+
+### 現在のセッションを確認する
+
+対話型の ACP セッションで `/status`、`/context`、`/usage`、`/tools`、`/work`、`/subagents`、`/executions`、`/config` を入力します。これらのコマンドはモデルを呼び出したり履歴にメッセージを追加したりせず、現在のスレッドを読み取ります。`/usage root` はルート Agent の使用量に絞り、`/usage subagents` は子孫の使用量を表示します。無人のセッションでスラッシュコマンドを使うには、明示的な有効化が必要です。
+
+プログラムから確認するには、受理済みの `sessionId` を指定して `_a13n/inspect` を呼び出します。例えば `sections: ["context", "usage", "inventory"]` を指定すると、現在のコンテキスト占有量、スレッドで観測した累計使用量、インベントリが取得できます。同じリクエストで `transcript`、`savedOutput`、`childOutput` も取得できます。サーバーが返したカーソルと保存済み出力の対象を使用してください。プロンプトの実行中もスレッドを確認できます。
+
+### 構造化された更新をネゴシエートする
+
+`initialize` の応答は、`dev.a13n.harness-ui`（`version: 2`）とその機能を通知します。標準 ACP は引き続き `protocolVersion: 1` です。このプロファイルに対応するクライアントは `initialize` で次の `clientCapabilities` を送れます。
+
+```json
+{
+  "_meta": {
+    "dev.a13n.harness-ui": {
+      "version": 2,
+      "events": true,
+      "contextBreakdown": true,
+      "slashCommands": true
+    }
+  }
+}
+```
+
+リクエストの `version` は省略できます。指定する場合は `2` である必要があります。`events` を有効にすると、`_a13n/event`、使用量の詳細レポート、引用のパッチが送られます。引用のパッチは空の `agent_message_chunk` で、注釈先テキストのネイティブ `messageId` を含みます。`contextBreakdown` はテキストの文字数の内訳を追加します。`slashCommands` は無人セッションでローカルコマンドを有効にします。これらを指定しなくても、標準の ACP 更新を受け取り、`_a13n/inspect` で情報を取得できます。
+
+現在のコンテキストウィンドウと判明している米ドル建ての累計費用の表示には `usage_update` を使います。プロンプトの結果に含まれる `usage` は現在のターンの計測値です。プロファイルのメタデータに含まれるスレッドの合計値は、ルートと子孫の使用量を区別し、費用が不明なモデルも示します。使用量レポートのチャンクは変化を示すので、集計表示にはスレッドの合計値を使ってください。
+
+ID を使って追加指示を送るには、プロンプトの `_meta` のプロファイル名前空間に、新しい `turnId` とブロックごとの `inputIds` を指定します。`_a13n/input_accepted` は、入力が主リクエストに取り込まれたことを示します。`_a13n/steer` は `sessionId`、`turnId`、`inputId`、`text` で実行中のターンを指定します。接続が切れた場合や `delivery: "unknown"` の場合は、同じ追加指示を再送しないでください。成功時は、プロンプト結果のプロファイルメタデータに、確定した回答を示す `finalMessage` が利用可能な場合に含まれます。
+
+### セッション限定の stdio MCP サーバーを渡す
+
+`session/new` または `session/resume` の `mcpServers` に stdio の MCP エントリーを渡します。この指定は接続単位なので、再接続後は改めて送る必要があります。`--unattended` モードでは、クライアントが渡す stdio コマンドのうち、無人で起動しても信頼できるものを同じリクエストの `_meta["dev.a13n.harness-ui"]` に列挙します。この宣言で許可されるのは起動のみです。各ツールの呼び出しには設定済みの権限が適用され、MCP サーバーは elicitation を通じてユーザーに入力を求めることはできません。
+
+```json
+{
+  "cwd": "/absolute/path/to/workspace",
+  "mcpServers": [
+    { "name": "repo-tools", "command": "/absolute/path/to/mcp-server", "args": [], "env": [] }
+  ],
+  "_meta": {
+    "dev.a13n.harness-ui": {
+      "version": 2,
+      "unattendedSafeMcpServers": ["repo-tools"]
+    }
+  }
+}
+```
+
+無人モードで宣言されていないエントリーは起動せず、`_meta["dev.a13n.harness-ui"].omittedMcpServers`（`[{"name": "...", "reason": "unattended_safety_not_declared"}]`）で報告されます。
+
+Project、スレッド、Inbox の管理には、別途 [WebUI の管理用 MCP エンドポイント](http-api.md#manage-projects-threads-and-inbox-over-mcp)を利用してください。
+
+> [!WARNING]
+> ACP プロセスは Harness UI で設定した Environment 上で動きます。エディター側のサンドボックスルールは適用されません。stdio MCP コマンドは ACP のホスト上で直接実行されるため、信頼できるものだけを指定してください。
