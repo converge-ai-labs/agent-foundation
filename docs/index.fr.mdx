@@ -1,0 +1,63 @@
+---
+title: Agent Foundation (a13n)
+description: Développez des agents IA pour la production en Python avec Harness, collaborez dans vos dépôts avec Harness UI ou exploitez une plateforme d’équipe auto-hébergée avec Service.
+---
+
+<Intro title="Agent Foundation (a13n)" action={{ text: "Choisir votre parcours", href: "/overview/choose-your-path/" }}>
+
+Développez, exécutez et exploitez des agents IA sur votre propre infrastructure. Intégrez l’exécution directement dans une application Python, travaillez avec un agent dans votre terminal ou votre navigateur, ou déployez une plateforme partagée où votre équipe configure ses agents dans Console et les appelle via un SDK ou une API HTTP.
+
+</Intro>
+
+<RuntimeMap alt="Console et les clients SDK ou HTTP se connectent à l’API de Service. Le rôle de contrôle enregistre le travail dans PostgreSQL. Un worker acquiert un bail sur une exécution, la lance avec Harness et enregistre ses points de contrôle dans un stockage objet. Après expiration du bail, une autre tentative peut reprendre depuis un point de contrôle enregistré. Harness UI et les applications Python peuvent aussi intégrer Harness directement." />
+
+<Section title="Partir de votre objectif">
+<Rows>
+<Row title="Déployer une plateforme d’agents partagée" href="/a13n-service/get-started/">Lancez Service avec Docker Compose, connectez un modèle et exécutez votre premier agent dans Console</Row>
+<Row title="Utiliser les agents de votre équipe dans Console" href="/a13n-service/use-platform/">Discutez avec les agents, examinez les demandes d’approbation d’outils et créez des branches de conversation dans un déploiement de Service existant</Row>
+<Row title="Connecter votre application à Service" href="/a13n-service/connect-application/">Authentifiez-vous avec une clé API d’espace de travail, recevez les résultats en direct et reprenez des conversations via le SDK ou l’API HTTP</Row>
+<Row title="Développer un agent en Python" href="/a13n-harness/getting-started/">Associez des instructions, des outils typés et un état durable directement dans votre processus Python</Row>
+<Row title="Travailler avec un agent dans un dépôt" href="/a13n-harness-ui/setup/">Lancez Harness UI dans votre terminal ou votre navigateur, connectez un modèle et personnalisez vos compétences et sous-agents</Row>
+</Rows>
+</Section>
+
+<Section title="Produits">
+<Products>
+<Product icon="service" title="Service" audience="Ingénieurs plateforme et administrateurs d’équipe" href="/a13n-service/" start="/a13n-service/get-started/">
+
+Plateforme d’agents auto-hébergée et multilocataire. Créez des agents dans l’interface ou avec Agent Composer, gérez les rôles et les identifiants dans vos espaces de travail, planifiez les exécutions récurrentes, organisez les Memory Spaces partagés et poursuivez le travail accepté quand les clients se déconnectent.
+
+</Product>
+<Product icon="harness" title="Harness" audience="Développeurs Python" href="/a13n-harness/" start="/a13n-harness/getting-started/">
+
+SDK Python à intégrer dans vos applications. Composez un agent à partir d’instructions, d’outils Python typés, de serveurs MCP, de sous-agents et de CodeAct. Votre application garde la main sur le stockage, la politique d’accès et la transmission des résultats.
+
+</Product>
+<Product icon="harness-ui" title="Harness UI" audience="Développeurs et adeptes du DIY" href="/a13n-harness-ui/" start="/a13n-harness-ui/setup/">
+
+Atelier interactif dans le terminal et le navigateur pour travailler sur vos dépôts. Examinez les fichiers, réorientez les tâches en cours, échangez à l’oral en mode vocal Live et enrichissez votre workflow avec des sous-agents Markdown, des compétences et des Content Plugins.
+
+</Product>
+</Products>
+</Section>
+
+<Section id="providers-and-integrations" title="Fournisseurs et intégrations">
+<ProviderMap alt="Composez votre propre stack. Auto-hébergez a13n avec les modèles, environnements, fournisseurs de données web et connexions applicatives de votre choix." />
+</Section>
+
+<Section title="Composants de base">
+<Rows>
+<Row title="Environnements" href="/environments/">Un accès unifié aux fichiers, commandes, processus et bureaux, du répertoire local aux sandboxes cloud en passant par Docker</Row>
+<Row title="Envd" href="/a13n-envd/">Démon natif d’exécution qui fournit via EIP l’isolation du système, l’application des règles de trafic sortant, Computer Use et les métriques de la machine</Row>
+<Row title="Stream Protocol" href="/a13n-stream-protocol/">Convertit les flux d’exécution de Harness en événements AG-UI typés, avec rejeu déterministe depuis un point de contrôle</Row>
+<Row title="Journalisation" href="/a13n-logging/">Journaux JSON structurés et sortie console pour les bibliothèques et les exécutables Python</Row>
+</Rows>
+</Section>
+
+<Note>
+
+Ces guides suivent la branche `main` du dépôt. Avant de mettre à jour un déploiement, consultez les notes de version correspondant à la version installée.
+
+Retrouvez les distributions installables dans le [catalogue des paquets](overview/packages.md). Pour contribuer au dépôt, consultez le [guide de contribution](https://github.com/converge-ai-labs/agent-foundation/blob/main/CONTRIBUTING.md) et les [spécifications](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec) d’architecture.
+
+</Note>

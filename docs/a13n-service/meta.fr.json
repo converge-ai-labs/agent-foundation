@@ -1,0 +1,23 @@
+{
+  "title": "Service",
+  "description": "Plateforme d’agents auto-hébergée et multilocataire",
+  "root": true,
+  "icon": "service",
+  "pages": [
+    "index",
+    "---Premiers pas---",
+    "get-started",
+    "use-platform",
+    "---Composer et équiper des agents---",
+    "skills",
+    "environments",
+    "computer-use",
+    "memory",
+    "---Intégrer des applications---",
+    "connect-application",
+    "---Déployer et exploiter---",
+    "mcp",
+    "---Architecture et référence---",
+    "architecture"
+  ]
+}
