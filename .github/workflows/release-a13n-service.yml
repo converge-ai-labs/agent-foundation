@@ -113,11 +113,6 @@ jobs:
           )
           docker manifest inspect "$image" > /dev/null
 
-      - name: Prepare release version
-        env:
-          VERSION: ${{ needs.release-source.outputs.version }}
-        run: python scripts/prepare-release-version.py a13n-service "$VERSION"
-
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
         with:
@@ -136,8 +131,16 @@ jobs:
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
 
+      - name: Prepare the Console and Skill assets from the locked workspace
+        run: make a13n-service-assets
+
+      - name: Prepare release version
+        env:
+          VERSION: ${{ needs.release-source.outputs.version }}
+        run: python scripts/prepare-release-version.py a13n-service "$VERSION"
+
       - name: Build a13n Service Python distributions, which carry the Console
-        run: make a13n-service-python-build
+        run: make a13n-service-release-build
 
       - name: Verify a13n Service artifact scope
         env:
@@ -207,10 +210,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Prepare release version
-        env:
-          VERSION: ${{ needs.release-source.outputs.version }}
-        run: python3 scripts/prepare-release-version.py a13n-service "$VERSION"
+      - name: Download the published Service wheel build
+        if: matrix.name == 'a13n-service'
+        uses: actions/download-artifact@v4
+        with:
+          name: a13n-service-python-dist
+          path: ${{ runner.temp }}/service-dist
 
       - name: Set up QEMU for arm64
         uses: docker/setup-qemu-action@v3
@@ -252,6 +257,8 @@ jobs:
           build-args: |
             BUILD_VERSION=${{ needs.release-source.outputs.version }}
             BUILD_REVISION=${{ github.sha }}
+            ${{ matrix.name == 'a13n-service' && 'SERVICE_INSTALL_SOURCE=release-wheel' || '' }}
+          build-contexts: ${{ matrix.name == 'a13n-service' && format('service-wheel={0}/service-dist', runner.temp) || '' }}
           cache-from: type=gha,scope=release-${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=release-${{ matrix.name }}
 

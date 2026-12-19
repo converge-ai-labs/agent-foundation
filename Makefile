@@ -450,6 +450,10 @@ a13n-logging-python-build: ## Build only the logging Python distributions
 
 .PHONY: a13n-service-python-build
 a13n-service-python-build: sync a13n-service-assets ## Build only the Service Python distributions
+	@$(MAKE) a13n-service-release-build
+
+.PHONY: a13n-service-release-build
+a13n-service-release-build: ## Build Service from prepared assets and release metadata
 	@rm -rf dist
 	@uv build --package a13n-service --out-dir dist
 
