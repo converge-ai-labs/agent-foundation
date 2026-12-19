@@ -235,6 +235,10 @@ class HarnessState(BaseModel):
         envelope = self.model_dump_json(exclude={"message_history"}).encode()
         return b"".join((envelope[:-1], b',"message_history":', cast(bytes, self.message_history_json), b"}"))
 
+    def _detached_copy(self, **updates: Any) -> HarnessState:
+        """Share immutable encodings, but detach mutable extras and subclass fields."""
+        return self.model_copy(update=updates, deep=type(self) is not HarnessState or bool(self.model_extra))
+
     def fork(self, *, thread_id: str | None = None) -> HarnessState:
         """Copy portable continuation data into a distinct generated or Host-selected Thread."""
         from a13n_harness.capabilities.subagents import _fork_inline_subagent_state
@@ -242,14 +246,14 @@ class HarnessState(BaseModel):
         selected_thread_id = thread_id if thread_id is not None else _new_thread_id()
         if selected_thread_id == self.thread_id:
             raise ValueError("fork thread_id must differ from the source Thread")
-        return HarnessState(
+        forked = HarnessState(
             schema_version="1",
             thread_id=selected_thread_id,
-            message_history=self.message_history,
             agent_context_state=_fork_inline_subagent_state(self.agent_context_state),
             refs=self.refs,
             **(self.model_extra or {}),
         )
+        return forked._detached_copy(message_history_json=self.message_history_json)
 
 
 class AgentContextState:
