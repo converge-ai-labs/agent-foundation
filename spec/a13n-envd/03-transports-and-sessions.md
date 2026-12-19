@@ -38,7 +38,7 @@ The client reports the minimum local, proxy, Device and Session response limit i
 
 ## Binary Data-Frame Profile
 
-EIP 0.5 selects binary profile 1. Stdio and WebSocket share this network-byte-order frame; HTTP transfers use raw bodies instead.
+EIP 1.0 uses binary profile 1. Stdio and WebSocket share this network-byte-order frame; HTTP transfers use raw bodies instead.
 
 | Field               | Width | Contract                                                                         |
 | ------------------- | ----: | -------------------------------------------------------------------------------- |

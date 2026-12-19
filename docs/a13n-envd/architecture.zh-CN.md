@@ -1,14 +1,14 @@
 ---
 title: 深入内部：EIP 协议、沙箱工作进程与出站代理
 sidebarTitle: 内部架构解析
-description: 深入解析 a13n-envd 与 EIP 0.5——控制与二进制双平面帧复用、三类操作重放等级、磁盘分页输出缓冲、多平台内核沙箱与零泄密 HTTPS 出站代理。
+description: 深入解析 a13n-envd 与 EIP 1.0——控制与二进制双平面帧复用、三类操作重放等级、磁盘分页输出缓冲、多平台内核沙箱与零泄密 HTTPS 出站代理。
 ---
 
 本文解析 `a13n-envd`（Rust 守护进程）与 `a13n-envd-client`（Python 客户端）如何在 stdio、HTTPS 与反向 WebSocket 隧道之上，实现确定性断线重放、跨平台操作系统内核隔离，以及工作进程零明文接触的受控 HTTPS 凭据注入。日常配置与接口查阅请先阅读[安全隔离边界](isolation.md)、[会话出站网络控制](egress.md)及 [Python 客户端参考](python-client.md)。
 
-## 设备与会话分离及 EIP 0.5 双平面帧复用
+## 设备与会话分离及 EIP 1.0 双平面帧复用
 
-EIP 0.5 将**设备（Device）**（由 `device_id` 与重启递增的 `generation` 标识的单台 `a13n-envd` 进程）与其承载的多个独立**会话（Session）**（由 `session_id` 与 `owner_epoch` 标识）彻底解耦：
+EIP 1.0 将**设备（Device）**（由 `device_id` 与重启递增的 `generation` 标识的单台 `a13n-envd` 进程）与其承载的多个独立**会话（Session）**（由 `session_id` 与 `owner_epoch` 标识）彻底解耦：
 
 ```mermaid
 flowchart LR

@@ -74,8 +74,8 @@ Pare primeiro os daemons `a13n-envd` que usam o binário para evitar que novos w
 a13n-envd update --check
 a13n-envd update
 # Pin a specific client-matched version, reinstall, or switch flavors:
-a13n-envd update --version 1.2.3
-a13n-envd update --version 1.2.3 --variant slim
+a13n-envd update --version 1.0.0
+a13n-envd update --version 1.0.0 --variant slim
 ```
 
 Depois de atualizar no macOS, siga [Restaure as permissões do macOS](computer-use.md#restore-macos-permissions-after-an-upgrade) se o sistema voltar a pedir permissões de Gravação de Tela ou Acessibilidade. Para cargas em contêineres, veja [Imagem de sandbox](sandbox.md) (`<version>`, `<version>-vm`, `<version>-slim-vm`, `<version>-desktop-vm`), [Configuração do daemon](configuration.md) e [Limites de execução](isolation.md).

@@ -15,9 +15,9 @@ Utilisez Python 3.13 ou une version ultérieure :
 uv add a13n-envd-client
 ```
 
-Pour les images personnalisées et les points d’accès distants, utilisez des versions correspondantes du client et du démon natif. Recréez les environnements pour remplacer une ancienne image. Pour les exemples depuis les sources, utilisez le fichier de verrouillage du dépôt et le démon compilé depuis la même révision.
+Pour les images personnalisées et les points d’accès distants, utilisez des versions correspondantes du client et du démon natif. Pour les exemples depuis les sources, utilisez le fichier de verrouillage du dépôt et le démon compilé depuis la même révision.
 
-L’initialisation échange les fonctionnalités sans négocier d’anciennes variantes du protocole. L’interopérabilité entre versions dépend des schémas effectivement utilisés et des méthodes annoncées. L’espace de noms Python généré reste `eip.v1`, le profil de trame binaire reste `1` et l’identifiant du schéma EIP reste `0.5`. Pour utiliser `sandbox.mode: filesystem` sous Linux, utilisez Envd `0.9.0` ou ultérieur des deux côtés et choisissez une cible qui prend en charge Landlock.
+À l’initialisation, le client et le démon échangent leurs capacités. L’interopérabilité dépend des schémas utilisés pour les échanges et des méthodes annoncées par le démon. Le client utilise l’espace de noms Python généré `eip.v1` et le profil de trames de données binaires `1`. EIP `1.0` identifie le schéma source. Le client et le démon ne négocient ni ne comparent cet identifiant. Sous Linux, `sandbox.mode: filesystem` nécessite la prise en charge de Landlock ABI 3 ou supérieure sur la cible.
 
 ## Connexion à un démon HTTP existant
 

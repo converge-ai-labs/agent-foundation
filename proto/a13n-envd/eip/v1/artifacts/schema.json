@@ -13827,5 +13827,5 @@
   },
   "$id": "https://github.com/converge-ai-labs/agent-foundation/eip/v1/schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Environment Interaction Protocol 0.5"
+  "title": "Environment Interaction Protocol 1.0"
 }

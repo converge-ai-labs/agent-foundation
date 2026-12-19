@@ -12,13 +12,14 @@ mod tests {
 
     use super::{
         CpuTimeSeconds, DataFrame, DataFrameKind, DataResetStatus, DeviceMetricsParams,
-        DeviceMetricsResult, EIP_PROTO_PACKAGE, EIP_PROTOCOL_VERSION, EIPCallContext, EIPError,
-        EIPLimits, EIPServerInfo, EipValidate, EncodedBytes, EnvironmentReadinessParams,
-        EnvironmentReadinessResult, ErrorType, FileFindParams, FileSearchMatch, FileSearchParams,
-        FileSearchResult, FileStatParams, FileStatResult, InitializeParams, JsonRpcErrorResponse,
-        JsonRpcRequest, JsonRpcSuccessResponse, METHODS, OutputInfo, OutputReadParams,
-        OutputReference, ProcessWriteStdinParams, ReceiptGetParams, ShellExecParams, SystemInfo,
-        SystemMetrics, decode, decode_data_frame, encode, encode_data_frame,
+        DeviceMetricsResult, EIP_PROTO_PACKAGE, EIP_PROTOCOL_MAJOR, EIP_PROTOCOL_MINOR,
+        EIP_PROTOCOL_VERSION, EIPCallContext, EIPError, EIPLimits, EIPServerInfo, EipValidate,
+        EncodedBytes, EnvironmentReadinessParams, EnvironmentReadinessResult, ErrorType,
+        FileFindParams, FileSearchMatch, FileSearchParams, FileSearchResult, FileStatParams,
+        FileStatResult, InitializeParams, JsonRpcErrorResponse, JsonRpcRequest,
+        JsonRpcSuccessResponse, METHODS, OutputInfo, OutputReadParams, OutputReference,
+        ProcessWriteStdinParams, ReceiptGetParams, ShellExecParams, SystemInfo, SystemMetrics,
+        decode, decode_data_frame, encode, encode_data_frame,
     };
 
     fn assert_golden<T>(value: serde_json::Value)
@@ -197,7 +198,8 @@ mod tests {
 
     #[test]
     fn generated_registry_has_complete_v1_surface() {
-        assert_eq!(EIP_PROTOCOL_VERSION, "0.5");
+        assert_eq!(EIP_PROTOCOL_VERSION, "1.0");
+        assert_eq!((EIP_PROTOCOL_MAJOR, EIP_PROTOCOL_MINOR), (1, 0));
         assert_eq!(EIP_PROTO_PACKAGE, "a13n.agent_envd.eip.v1");
         assert_eq!(METHODS.len(), 148);
         assert!(

@@ -1,7 +1,7 @@
 {
   "info": {
     "title": "Environment Interaction Protocol",
-    "version": "0.5"
+    "version": "1.0"
   },
   "methods": [
     {
@@ -25,7 +25,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerA11yDescribeParams"
@@ -90,7 +90,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerA11yFindParams"
@@ -155,7 +155,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerA11yInspectParams"
@@ -213,7 +213,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerA11yRangeParams"
@@ -264,7 +264,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerA11yRangeReadParams"
@@ -315,7 +315,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerA11yReadParams"
@@ -359,7 +359,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerA11yRootsParams"
@@ -410,7 +410,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiCaretSetParams"
@@ -461,7 +461,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiComponentExtentsSetParams"
@@ -512,7 +512,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiComponentPositionSetParams"
@@ -563,7 +563,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiComponentSizeSetParams"
@@ -614,7 +614,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiDoActionParams"
@@ -665,7 +665,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiDocumentSelectionsSetParams"
@@ -716,7 +716,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiFocusParams"
@@ -767,7 +767,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiRangeScrollToParams"
@@ -818,7 +818,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiRangeScrollToPointParams"
@@ -869,7 +869,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiScrollToParams"
@@ -920,7 +920,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiScrollToPointParams"
@@ -971,7 +971,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiSelectionAddChildParams"
@@ -1022,7 +1022,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiSelectionAllParams"
@@ -1073,7 +1073,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiSelectionClearParams"
@@ -1124,7 +1124,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiSelectionRemoveChildParams"
@@ -1175,7 +1175,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiSelectionRemoveSelectedParams"
@@ -1226,7 +1226,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTableColumnSelectParams"
@@ -1277,7 +1277,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTableColumnUnselectParams"
@@ -1328,7 +1328,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTableRowSelectParams"
@@ -1379,7 +1379,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTableRowUnselectParams"
@@ -1430,7 +1430,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTextContentsSetParams"
@@ -1481,7 +1481,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTextCopyParams"
@@ -1532,7 +1532,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTextCutParams"
@@ -1583,7 +1583,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTextDeleteParams"
@@ -1634,7 +1634,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTextInsertParams"
@@ -1685,7 +1685,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTextPasteParams"
@@ -1736,7 +1736,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTextSelectionAddParams"
@@ -1787,7 +1787,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTextSelectionRemoveParams"
@@ -1838,7 +1838,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiTextSelectionSetParams"
@@ -1889,7 +1889,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAtspiValueSetParams"
@@ -1940,7 +1940,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXDisclosingSetParams"
@@ -1991,7 +1991,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXExpandedSetParams"
@@ -2042,7 +2042,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXFocusParams"
@@ -2093,7 +2093,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXFocusedWindowSetParams"
@@ -2144,7 +2144,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXMainSetParams"
@@ -2195,7 +2195,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXMinimizedSetParams"
@@ -2246,7 +2246,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXPerformActionParams"
@@ -2297,7 +2297,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXPositionSetParams"
@@ -2348,7 +2348,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXSelectedChildrenSetParams"
@@ -2399,7 +2399,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXSelectedColumnsSetParams"
@@ -2450,7 +2450,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXSelectedRowsSetParams"
@@ -2501,7 +2501,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXSelectedSetParams"
@@ -2552,7 +2552,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXSelectedTextSetParams"
@@ -2603,7 +2603,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXSizeSetParams"
@@ -2654,7 +2654,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXTextRangeSelectParams"
@@ -2705,7 +2705,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXTextRangesSelectParams"
@@ -2756,7 +2756,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXValueNumberSetParams"
@@ -2807,7 +2807,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXValueStringSetParams"
@@ -2858,7 +2858,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerAXVisibleTextRangeSetParams"
@@ -2916,7 +2916,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerClickParams"
@@ -2953,7 +2953,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileReaderCloseParams"
@@ -2990,7 +2990,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerCloseScreenStreamParams"
@@ -3020,7 +3020,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerDescribeParams"
@@ -3085,7 +3085,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerDragParams"
@@ -3129,7 +3129,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerMoveParams"
@@ -3173,7 +3173,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerObserveParams"
@@ -3231,7 +3231,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerOpenScreenStreamParams"
@@ -3268,7 +3268,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerPressKeysParams"
@@ -3305,7 +3305,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.3",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerReadClipboardParams"
@@ -3370,7 +3370,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerScrollParams"
@@ -3407,7 +3407,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerTypeTextParams"
@@ -3458,7 +3458,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIACollapseParams"
@@ -3509,7 +3509,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIADockSetParams"
@@ -3560,7 +3560,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAExpandParams"
@@ -3611,7 +3611,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAFocusParams"
@@ -3662,7 +3662,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAInvokeParams"
@@ -3713,7 +3713,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIALegacyDefaultActionParams"
@@ -3764,7 +3764,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIALegacySelectParams"
@@ -3815,7 +3815,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIALegacyValueSetParams"
@@ -3866,7 +3866,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIARangeAddSelectionParams"
@@ -3917,7 +3917,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIARangeRemoveSelectionParams"
@@ -3968,7 +3968,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIARangeScrollIntoViewParams"
@@ -4019,7 +4019,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIARangeSelectParams"
@@ -4070,7 +4070,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIARangeShowContextMenuParams"
@@ -4121,7 +4121,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIARangeValueSetParams"
@@ -4172,7 +4172,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIARealizeParams"
@@ -4223,7 +4223,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAScrollAmountParams"
@@ -4274,7 +4274,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAScrollIntoViewParams"
@@ -4325,7 +4325,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAScrollPercentParams"
@@ -4376,7 +4376,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIASelectionAddParams"
@@ -4427,7 +4427,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIASelectionRemoveParams"
@@ -4478,7 +4478,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIASelectionSelectParams"
@@ -4529,7 +4529,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAShowContextMenuParams"
@@ -4580,7 +4580,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAToggleParams"
@@ -4631,7 +4631,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIATransformMoveParams"
@@ -4682,7 +4682,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIATransformResizeParams"
@@ -4733,7 +4733,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIATransformRotateParams"
@@ -4784,7 +4784,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIATransformZoomParams"
@@ -4835,7 +4835,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIATransformZoomUnitParams"
@@ -4886,7 +4886,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAValueSetParams"
@@ -4937,7 +4937,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAViewSetParams"
@@ -4988,7 +4988,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAWindowCloseParams"
@@ -5039,7 +5039,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.5",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerUIAWindowStateSetParams"
@@ -5076,7 +5076,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.3",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerWriteClipboardParams"
@@ -5127,7 +5127,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.2",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ComputerZoomParams"
@@ -5149,7 +5149,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": true,
       "x-eip-error-family": "initialization",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/DeviceDescribeParams"
@@ -5186,7 +5186,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": true,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.2",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/DeviceMetricsParams"
@@ -5244,7 +5244,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": true,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/DirectoryListParams"
@@ -5295,7 +5295,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "session",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/EgressUpdateParams"
@@ -5325,7 +5325,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "common",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/EnvironmentDescribeParams"
@@ -5355,7 +5355,7 @@
       "x-eip-admission": "reconcile",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "common",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/EnvironmentReadinessParams"
@@ -5392,7 +5392,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileWriterAbortParams"
@@ -5429,7 +5429,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileReaderCloseParams"
@@ -5480,7 +5480,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileWriterCommitParams"
@@ -5531,7 +5531,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileCopyParams"
@@ -5617,7 +5617,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.4",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileDiscoverDocumentsParams"
@@ -5703,7 +5703,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileFindParams"
@@ -5761,7 +5761,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileListParams"
@@ -5812,7 +5812,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileMkdirParams"
@@ -5863,7 +5863,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileMoveParams"
@@ -5914,7 +5914,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileReaderOpenParams"
@@ -5972,7 +5972,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileWriterOpenParams"
@@ -6023,7 +6023,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FilePatchTextParams"
@@ -6088,7 +6088,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileReadTextParams"
@@ -6146,7 +6146,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileRemoveParams"
@@ -6274,7 +6274,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileSearchParams"
@@ -6318,7 +6318,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileStatParams"
@@ -6404,7 +6404,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.4",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileTreeParams"
@@ -6462,7 +6462,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/FileWriteTextParams"
@@ -6499,7 +6499,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": true,
       "x-eip-error-family": "initialization",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/InitializeParams"
@@ -6536,7 +6536,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "common",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/OperationCancelParams"
@@ -6594,7 +6594,7 @@
       "x-eip-admission": "reconcile",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "output",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/OutputReadParams"
@@ -6631,7 +6631,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "output",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/OutputReleaseParams"
@@ -6668,7 +6668,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/PortInspectParams"
@@ -6712,7 +6712,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "resource",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/PortWaitParams"
@@ -6749,7 +6749,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ProcessCloseStdinParams"
@@ -6786,7 +6786,7 @@
       "x-eip-admission": "reconcile",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ProcessInspectParams"
@@ -6823,7 +6823,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ProcessKillParams"
@@ -6860,7 +6860,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ProcessReleaseParams"
@@ -6897,7 +6897,7 @@
       "x-eip-admission": "reconcile",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
-      "x-eip-introduced": "0.4",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ProcessResolveStartParams"
@@ -6941,7 +6941,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ProcessSignalParams"
@@ -6978,7 +6978,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ProcessStartParams"
@@ -7022,7 +7022,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ProcessWaitParams"
@@ -7073,7 +7073,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "process",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ProcessWriteStdinParams"
@@ -7110,7 +7110,7 @@
       "x-eip-admission": "reconcile",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "common",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ReceiptGetParams"
@@ -7132,7 +7132,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "session",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/SessionAttachParams"
@@ -7154,7 +7154,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "session",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/SessionCloseParams"
@@ -7176,7 +7176,7 @@
       "x-eip-admission": "control",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "session",
-      "x-eip-introduced": "0.4",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/SessionDetachParams"
@@ -7198,7 +7198,7 @@
       "x-eip-admission": "keepalive",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "session",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/SessionKeepaliveParams"
@@ -7249,7 +7249,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": true,
       "x-eip-error-family": "session",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/SessionOpenParams"
@@ -7286,7 +7286,7 @@
       "x-eip-admission": "ordinary",
       "x-eip-device-scoped": false,
       "x-eip-error-family": "command",
-      "x-eip-introduced": "0.1",
+      "x-eip-introduced": "1.0",
       "x-eip-kind": "request_response",
       "x-eip-params-schema": {
         "$ref": "schema.json#/$defs/ShellExecParams"

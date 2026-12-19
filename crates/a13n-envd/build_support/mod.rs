@@ -6,6 +6,9 @@ use prost_reflect::{
     MessageDescriptor, MethodDescriptor, ReflectMessage,
 };
 
+const EIP_PROTOCOL_MAJOR: u32 = 1;
+const EIP_PROTOCOL_MINOR: u32 = 0;
+
 const PACKAGE: &str = "a13n.agent_envd.eip.v1";
 const TOOLING_MESSAGES: &[&str] = &[
     "EIPMethodOptions",
@@ -65,7 +68,9 @@ pub fn render(pool: &DescriptorPool) -> Result<String, String> {
          use serde::{Deserialize, Serialize};\n\n",
     );
     output.push_str(&format!(
-        "pub const EIP_PROTOCOL_VERSION: &str = \"0.5\";\n\
+        "pub const EIP_PROTOCOL_VERSION: &str = \"{EIP_PROTOCOL_MAJOR}.{EIP_PROTOCOL_MINOR}\";\n\
+         pub const EIP_PROTOCOL_MAJOR: u32 = {EIP_PROTOCOL_MAJOR};\n\
+         pub const EIP_PROTOCOL_MINOR: u32 = {EIP_PROTOCOL_MINOR};\n\
          pub const EIP_PROTO_PACKAGE: &str = \"{PACKAGE}\";\n\n"
     ));
     render_data_frame(&mut output, pool, &extensions)?;
@@ -1593,7 +1598,7 @@ fn method_records(
         }
         if record.kind != "request_response" {
             return Err(format!(
-                "EIP 0.4 method {} must use correlated request-response",
+                "EIP {EIP_PROTOCOL_MAJOR}.{EIP_PROTOCOL_MINOR} method {} must use correlated request-response",
                 record.jsonrpc_method
             ));
         }

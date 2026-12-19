@@ -31,449 +31,449 @@ option (eip_data_frame_profile) = {
 
 service EnvironmentInteractionProtocol {
   rpc ComputerA11yDescribe(ComputerA11yDescribeParams) returns (AccessibilityDescription) {
-    option (eip_method) = { jsonrpc_method: "computer.a11y_describe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.a11y_describe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerA11yRoots(ComputerA11yRootsParams) returns (AccessibilityTree) {
-    option (eip_method) = { jsonrpc_method: "computer.a11y_roots" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.a11y_roots" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerA11yInspect(ComputerA11yInspectParams) returns (AccessibilityTree) {
-    option (eip_method) = { jsonrpc_method: "computer.a11y_inspect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.a11y_inspect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerA11yFind(ComputerA11yFindParams) returns (AccessibilityTree) {
-    option (eip_method) = { jsonrpc_method: "computer.a11y_find" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.a11y_find" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerA11yRead(ComputerA11yReadParams) returns (AccessibilityContent) {
-    option (eip_method) = { jsonrpc_method: "computer.a11y_read" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.a11y_read" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerA11yRange(ComputerA11yRangeParams) returns (AccessibilityRangeResult) {
-    option (eip_method) = { jsonrpc_method: "computer.a11y_range" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.a11y_range" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerA11yRangeRead(ComputerA11yRangeReadParams) returns (AccessibilityRangeResult) {
-    option (eip_method) = { jsonrpc_method: "computer.a11y_range_read" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.a11y_range_read" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXDisclosingSet(ComputerAXDisclosingSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_disclosing_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_disclosing_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXExpandedSet(ComputerAXExpandedSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_expanded_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_expanded_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXFocus(ComputerAXFocusParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_focus" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_focus" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXFocusedWindowSet(ComputerAXFocusedWindowSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_focused_window_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_focused_window_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXMainSet(ComputerAXMainSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_main_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_main_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXMinimizedSet(ComputerAXMinimizedSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_minimized_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_minimized_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXPerformAction(ComputerAXPerformActionParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_perform_action" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_perform_action" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXPositionSet(ComputerAXPositionSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_position_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_position_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXSelectedChildrenSet(ComputerAXSelectedChildrenSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_selected_children_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_selected_children_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXSelectedColumnsSet(ComputerAXSelectedColumnsSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_selected_columns_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_selected_columns_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXSelectedRowsSet(ComputerAXSelectedRowsSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_selected_rows_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_selected_rows_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXSelectedSet(ComputerAXSelectedSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_selected_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_selected_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXSelectedTextSet(ComputerAXSelectedTextSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_selected_text_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_selected_text_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXSizeSet(ComputerAXSizeSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_size_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_size_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXTextRangeSelect(ComputerAXTextRangeSelectParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_text_range_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_text_range_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXTextRangesSelect(ComputerAXTextRangesSelectParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_text_ranges_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_text_ranges_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXValueNumberSet(ComputerAXValueNumberSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_value_number_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_value_number_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXValueStringSet(ComputerAXValueStringSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_value_string_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_value_string_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAXVisibleTextRangeSet(ComputerAXVisibleTextRangeSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.ax_visible_text_range_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.ax_visible_text_range_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIACollapse(ComputerUIACollapseParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_collapse" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_collapse" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIADockSet(ComputerUIADockSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_dock_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_dock_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAExpand(ComputerUIAExpandParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_expand" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_expand" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAFocus(ComputerUIAFocusParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_focus" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_focus" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAInvoke(ComputerUIAInvokeParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_invoke" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_invoke" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIALegacyDefaultAction(ComputerUIALegacyDefaultActionParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_legacy_default_action" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_legacy_default_action" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIALegacySelect(ComputerUIALegacySelectParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_legacy_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_legacy_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIALegacyValueSet(ComputerUIALegacyValueSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_legacy_value_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_legacy_value_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIARangeAddSelection(ComputerUIARangeAddSelectionParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_range_add_selection" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_range_add_selection" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIARangeRemoveSelection(ComputerUIARangeRemoveSelectionParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_range_remove_selection" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_range_remove_selection" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIARangeScrollIntoView(ComputerUIARangeScrollIntoViewParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_range_scroll_into_view" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_range_scroll_into_view" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIARangeSelect(ComputerUIARangeSelectParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_range_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_range_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIARangeShowContextMenu(ComputerUIARangeShowContextMenuParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_range_show_context_menu" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_range_show_context_menu" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIARangeValueSet(ComputerUIARangeValueSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_range_value_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_range_value_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIARealize(ComputerUIARealizeParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_realize" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_realize" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAScrollAmount(ComputerUIAScrollAmountParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_scroll_amount" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_scroll_amount" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAScrollIntoView(ComputerUIAScrollIntoViewParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_scroll_into_view" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_scroll_into_view" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAScrollPercent(ComputerUIAScrollPercentParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_scroll_percent" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_scroll_percent" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIASelectionAdd(ComputerUIASelectionAddParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_selection_add" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_selection_add" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIASelectionRemove(ComputerUIASelectionRemoveParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_selection_remove" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_selection_remove" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIASelectionSelect(ComputerUIASelectionSelectParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_selection_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_selection_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAShowContextMenu(ComputerUIAShowContextMenuParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_show_context_menu" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_show_context_menu" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAToggle(ComputerUIAToggleParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_toggle" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_toggle" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIATransformMove(ComputerUIATransformMoveParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_transform_move" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_transform_move" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIATransformResize(ComputerUIATransformResizeParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_transform_resize" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_transform_resize" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIATransformRotate(ComputerUIATransformRotateParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_transform_rotate" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_transform_rotate" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIATransformZoom(ComputerUIATransformZoomParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_transform_zoom" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_transform_zoom" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIATransformZoomUnit(ComputerUIATransformZoomUnitParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_transform_zoom_unit" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_transform_zoom_unit" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAValueSet(ComputerUIAValueSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_value_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_value_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAViewSet(ComputerUIAViewSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_view_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_view_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAWindowClose(ComputerUIAWindowCloseParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_window_close" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_window_close" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerUIAWindowStateSet(ComputerUIAWindowStateSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.uia_window_state_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.uia_window_state_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiCaretSet(ComputerAtspiCaretSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_caret_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_caret_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiComponentExtentsSet(ComputerAtspiComponentExtentsSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_component_extents_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_component_extents_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiComponentPositionSet(ComputerAtspiComponentPositionSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_component_position_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_component_position_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiComponentSizeSet(ComputerAtspiComponentSizeSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_component_size_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_component_size_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiDoAction(ComputerAtspiDoActionParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_do_action" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_do_action" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiDocumentSelectionsSet(ComputerAtspiDocumentSelectionsSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_document_selections_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_document_selections_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiFocus(ComputerAtspiFocusParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_focus" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_focus" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiRangeScrollTo(ComputerAtspiRangeScrollToParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_range_scroll_to" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_range_scroll_to" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiRangeScrollToPoint(ComputerAtspiRangeScrollToPointParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_range_scroll_to_point" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_range_scroll_to_point" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiScrollTo(ComputerAtspiScrollToParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_scroll_to" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_scroll_to" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiScrollToPoint(ComputerAtspiScrollToPointParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_scroll_to_point" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_scroll_to_point" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiSelectionAddChild(ComputerAtspiSelectionAddChildParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_selection_add_child" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_selection_add_child" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiSelectionAll(ComputerAtspiSelectionAllParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_selection_all" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_selection_all" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiSelectionClear(ComputerAtspiSelectionClearParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_selection_clear" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_selection_clear" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiSelectionRemoveChild(ComputerAtspiSelectionRemoveChildParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_selection_remove_child" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_selection_remove_child" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiSelectionRemoveSelected(ComputerAtspiSelectionRemoveSelectedParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_selection_remove_selected" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_selection_remove_selected" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTableColumnSelect(ComputerAtspiTableColumnSelectParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_table_column_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_table_column_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTableColumnUnselect(ComputerAtspiTableColumnUnselectParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_table_column_unselect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_table_column_unselect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTableRowSelect(ComputerAtspiTableRowSelectParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_table_row_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_table_row_select" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTableRowUnselect(ComputerAtspiTableRowUnselectParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_table_row_unselect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_table_row_unselect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTextContentsSet(ComputerAtspiTextContentsSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_text_contents_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_text_contents_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTextCopy(ComputerAtspiTextCopyParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_text_copy" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_text_copy" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTextCut(ComputerAtspiTextCutParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_text_cut" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_text_cut" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTextDelete(ComputerAtspiTextDeleteParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_text_delete" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_text_delete" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTextInsert(ComputerAtspiTextInsertParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_text_insert" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_text_insert" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTextPaste(ComputerAtspiTextPasteParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_text_paste" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_text_paste" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTextSelectionAdd(ComputerAtspiTextSelectionAddParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_text_selection_add" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_text_selection_add" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTextSelectionRemove(ComputerAtspiTextSelectionRemoveParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_text_selection_remove" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_text_selection_remove" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiTextSelectionSet(ComputerAtspiTextSelectionSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_text_selection_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_text_selection_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerAtspiValueSet(ComputerAtspiValueSetParams) returns (AccessibilityMutationResult) {
-    option (eip_method) = { jsonrpc_method: "computer.atspi_value_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.atspi_value_set" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
 
   rpc ComputerDescribe(ComputerDescribeParams) returns (ComputerDescribeResult) {
-    option (eip_method) = { jsonrpc_method: "computer.describe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.describe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerObserve(ComputerObserveParams) returns (ComputerObserveResult) {
-    option (eip_method) = { jsonrpc_method: "computer.observe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
+    option (eip_method) = { jsonrpc_method: "computer.observe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
   }
   rpc ComputerOpenScreenStream(ComputerOpenScreenStreamParams) returns (ComputerOpenScreenStreamResult) {
-    option (eip_method) = { jsonrpc_method: "computer.open_screen_stream" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
+    option (eip_method) = { jsonrpc_method: "computer.open_screen_stream" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
   }
   rpc ComputerCloseScreenStream(ComputerCloseScreenStreamParams) returns (ComputerCloseScreenStreamResult) {
-    option (eip_method) = { jsonrpc_method: "computer.close_screen_stream" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 5 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "computer.close_screen_stream" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT admission: ADMISSION_CLASS_CONTROL };
   }
   rpc ComputerZoom(ComputerZoomParams) returns (ComputerZoomResult) {
-    option (eip_method) = { jsonrpc_method: "computer.zoom" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 2 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
+    option (eip_method) = { jsonrpc_method: "computer.zoom" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
   }
   rpc ComputerCloseObservation(FileReaderCloseParams) returns (FileReaderCloseResult) {
-    option (eip_method) = { jsonrpc_method: "computer.close_observation" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "computer.close_observation" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT admission: ADMISSION_CLASS_CONTROL };
   }
   rpc ComputerClick(ComputerClickParams) returns (ComputerActionResult) {
-    option (eip_method) = { jsonrpc_method: "computer.click" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.click" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerMove(ComputerMoveParams) returns (ComputerActionResult) {
-    option (eip_method) = { jsonrpc_method: "computer.move" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.move" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerDrag(ComputerDragParams) returns (ComputerActionResult) {
-    option (eip_method) = { jsonrpc_method: "computer.drag" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.drag" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerScroll(ComputerScrollParams) returns (ComputerActionResult) {
-    option (eip_method) = { jsonrpc_method: "computer.scroll" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.scroll" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerTypeText(ComputerTypeTextParams) returns (ComputerActionResult) {
-    option (eip_method) = { jsonrpc_method: "computer.type_text" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.type_text" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerReadClipboard(ComputerReadClipboardParams) returns (ComputerReadClipboardResult) {
-    option (eip_method) = { jsonrpc_method: "computer.read_clipboard" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 3 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.read_clipboard" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerWriteClipboard(ComputerWriteClipboardParams) returns (ComputerWriteClipboardResult) {
-    option (eip_method) = { jsonrpc_method: "computer.write_clipboard" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 3 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.write_clipboard" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ComputerPressKeys(ComputerPressKeysParams) returns (ComputerActionResult) {
-    option (eip_method) = { jsonrpc_method: "computer.press_keys" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "computer.press_keys" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
 
   rpc Initialize(InitializeParams) returns (InitializeResult) {
-    option (eip_method) = { jsonrpc_method: "initialize" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_INITIALIZATION device_scoped: true };
+    option (eip_method) = { jsonrpc_method: "initialize" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_INITIALIZATION device_scoped: true };
   }
   rpc DeviceDescribe(DeviceDescribeParams) returns (DeviceDescribeResult) {
-    option (eip_method) = { jsonrpc_method: "device.describe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_INITIALIZATION device_scoped: true };
+    option (eip_method) = { jsonrpc_method: "device.describe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_INITIALIZATION device_scoped: true };
   }
   rpc DeviceMetrics(DeviceMetricsParams) returns (DeviceMetricsResult) {
-    option (eip_method) = { jsonrpc_method: "device.metrics" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 2 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
+    option (eip_method) = { jsonrpc_method: "device.metrics" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
   }
   rpc DirectoryList(DirectoryListParams) returns (DirectoryListResult) {
-    option (eip_method) = { jsonrpc_method: "directory.list" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
+    option (eip_method) = { jsonrpc_method: "directory.list" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
   }
   rpc SessionOpen(SessionOpenParams) returns (SessionOpenResult) {
-    option (eip_method) = { jsonrpc_method: "session.open" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION device_scoped: true };
+    option (eip_method) = { jsonrpc_method: "session.open" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_SESSION device_scoped: true };
   }
   rpc SessionAttach(SessionAttachParams) returns (SessionOpenResult) {
-    option (eip_method) = { jsonrpc_method: "session.attach" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "session.attach" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_CONTROL };
   }
   rpc SessionDetach(SessionDetachParams) returns (SessionDetachResult) {
-    option (eip_method) = { jsonrpc_method: "session.detach" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 4 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "session.detach" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_CONTROL };
   }
   rpc SessionKeepalive(SessionKeepaliveParams) returns (SessionKeepaliveResult) {
-    option (eip_method) = { jsonrpc_method: "session.keepalive" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_KEEPALIVE };
+    option (eip_method) = { jsonrpc_method: "session.keepalive" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_KEEPALIVE };
   }
   rpc EnvironmentReadiness(EnvironmentReadinessParams) returns (EnvironmentReadinessResult) {
-    option (eip_method) = { jsonrpc_method: "environment.readiness" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON admission: ADMISSION_CLASS_RECONCILE };
+    option (eip_method) = { jsonrpc_method: "environment.readiness" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_COMMON admission: ADMISSION_CLASS_RECONCILE };
   }
   rpc EnvironmentDescribe(EnvironmentDescribeParams) returns (EnvironmentDescribeResult) {
-    option (eip_method) = { jsonrpc_method: "environment.describe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON };
+    option (eip_method) = { jsonrpc_method: "environment.describe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_COMMON };
   }
   rpc FileStat(FileStatParams) returns (FileStatResult) {
-    option (eip_method) = { jsonrpc_method: "file.stat" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.stat" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileReadText(FileReadTextParams) returns (FileReadTextResult) {
-    option (eip_method) = { jsonrpc_method: "file.read_text" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.read_text" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileDiscoverDocuments(FileDiscoverDocumentsParams) returns (FileDiscoverDocumentsResult) {
-    option (eip_method) = { jsonrpc_method: "file.discover_documents" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 4 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.discover_documents" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileOpenReader(FileReaderOpenParams) returns (FileReaderOpenResult) {
-    option (eip_method) = { jsonrpc_method: "file.open_reader" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
+    option (eip_method) = { jsonrpc_method: "file.open_reader" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT };
   }
   rpc FileCloseReader(FileReaderCloseParams) returns (FileReaderCloseResult) {
-    option (eip_method) = { jsonrpc_method: "file.close_reader" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "file.close_reader" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_CLOSE transfer_direction: TRANSFER_DIRECTION_SERVER_TO_CLIENT admission: ADMISSION_CLASS_CONTROL };
   }
   rpc FileList(FileListParams) returns (FileListResult) {
-    option (eip_method) = { jsonrpc_method: "file.list" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.list" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileTree(FileTreeParams) returns (FileTreeResult) {
-    option (eip_method) = { jsonrpc_method: "file.tree" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 4 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.tree" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileFind(FileFindParams) returns (FileFindResult) {
-    option (eip_method) = { jsonrpc_method: "file.find" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.find" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileSearch(FileSearchParams) returns (FileSearchResult) {
-    option (eip_method) = { jsonrpc_method: "file.search" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.search" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileWriteText(FileWriteTextParams) returns (FileWriteTextResult) {
-    option (eip_method) = { jsonrpc_method: "file.write_text" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.write_text" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileOpenWriter(FileWriterOpenParams) returns (FileWriterOpenResult) {
-    option (eip_method) = { jsonrpc_method: "file.open_writer" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_CLIENT_TO_SERVER };
+    option (eip_method) = { jsonrpc_method: "file.open_writer" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_OPEN transfer_direction: TRANSFER_DIRECTION_CLIENT_TO_SERVER };
   }
   rpc FileCommitWriter(FileWriterCommitParams) returns (FileWriterCommitResult) {
-    option (eip_method) = { jsonrpc_method: "file.commit_writer" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_COMMIT transfer_direction: TRANSFER_DIRECTION_CLIENT_TO_SERVER };
+    option (eip_method) = { jsonrpc_method: "file.commit_writer" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_COMMIT transfer_direction: TRANSFER_DIRECTION_CLIENT_TO_SERVER };
   }
   rpc FileAbortWriter(FileWriterAbortParams) returns (FileWriterAbortResult) {
-    option (eip_method) = { jsonrpc_method: "file.abort_writer" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_ABORT transfer_direction: TRANSFER_DIRECTION_CLIENT_TO_SERVER admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "file.abort_writer" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE transfer_action: TRANSFER_ACTION_ABORT transfer_direction: TRANSFER_DIRECTION_CLIENT_TO_SERVER admission: ADMISSION_CLASS_CONTROL };
   }
   rpc FileMkdir(FileMkdirParams) returns (FileMkdirResult) {
-    option (eip_method) = { jsonrpc_method: "file.mkdir" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.mkdir" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FilePatchText(FilePatchTextParams) returns (FilePatchTextResult) {
-    option (eip_method) = { jsonrpc_method: "file.patch_text" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.patch_text" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileCopy(FileCopyParams) returns (FileCopyResult) {
-    option (eip_method) = { jsonrpc_method: "file.copy" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.copy" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileMove(FileMoveParams) returns (FileMoveResult) {
-    option (eip_method) = { jsonrpc_method: "file.move" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.move" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc FileRemove(FileRemoveParams) returns (FileRemoveResult) {
-    option (eip_method) = { jsonrpc_method: "file.remove" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "file.remove" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc ShellExec(ShellExecParams) returns (ShellExecResult) {
-    option (eip_method) = { jsonrpc_method: "shell.exec" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMAND };
+    option (eip_method) = { jsonrpc_method: "shell.exec" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_COMMAND };
   }
   rpc ProcessStart(ProcessStartParams) returns (ProcessStartResult) {
-    option (eip_method) = { jsonrpc_method: "process.start" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
+    option (eip_method) = { jsonrpc_method: "process.start" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_PROCESS };
   }
   rpc ProcessResolveStart(ProcessResolveStartParams) returns (ProcessStartResult) {
-    option (eip_method) = { jsonrpc_method: "process.resolve_start" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 4 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_RECONCILE };
+    option (eip_method) = { jsonrpc_method: "process.resolve_start" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_RECONCILE };
   }
   rpc ProcessInspect(ProcessInspectParams) returns (ProcessInspectResult) {
-    option (eip_method) = { jsonrpc_method: "process.inspect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_RECONCILE };
+    option (eip_method) = { jsonrpc_method: "process.inspect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_RECONCILE };
   }
   rpc ProcessWriteStdin(ProcessWriteStdinParams) returns (ProcessWriteStdinResult) {
-    option (eip_method) = { jsonrpc_method: "process.write_stdin" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
+    option (eip_method) = { jsonrpc_method: "process.write_stdin" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_PROCESS };
   }
   rpc ProcessCloseStdin(ProcessCloseStdinParams) returns (ProcessCloseStdinResult) {
-    option (eip_method) = { jsonrpc_method: "process.close_stdin" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
+    option (eip_method) = { jsonrpc_method: "process.close_stdin" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_PROCESS };
   }
   rpc ProcessSignal(ProcessSignalParams) returns (ProcessSignalResult) {
-    option (eip_method) = { jsonrpc_method: "process.signal" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
+    option (eip_method) = { jsonrpc_method: "process.signal" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_PROCESS };
   }
   rpc ProcessWait(ProcessWaitParams) returns (ProcessWaitResult) {
-    option (eip_method) = { jsonrpc_method: "process.wait" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS };
+    option (eip_method) = { jsonrpc_method: "process.wait" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_PROCESS };
   }
   rpc ProcessKill(ProcessKillParams) returns (ProcessKillResult) {
-    option (eip_method) = { jsonrpc_method: "process.kill" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "process.kill" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_CONTROL };
   }
   rpc ProcessRelease(ProcessReleaseParams) returns (ProcessReleaseResult) {
-    option (eip_method) = { jsonrpc_method: "process.release" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "process.release" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_PROCESS admission: ADMISSION_CLASS_CONTROL };
   }
   rpc PortInspect(PortInspectParams) returns (PortInspectResult) {
-    option (eip_method) = { jsonrpc_method: "port.inspect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "port.inspect" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc PortWait(PortWaitParams) returns (PortWaitResult) {
-    option (eip_method) = { jsonrpc_method: "port.wait" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_RESOURCE };
+    option (eip_method) = { jsonrpc_method: "port.wait" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE };
   }
   rpc OutputRead(OutputReadParams) returns (OutputReadResult) {
-    option (eip_method) = { jsonrpc_method: "output.read" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_OUTPUT admission: ADMISSION_CLASS_RECONCILE };
+    option (eip_method) = { jsonrpc_method: "output.read" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_OUTPUT admission: ADMISSION_CLASS_RECONCILE };
   }
   rpc OutputRelease(OutputReleaseParams) returns (OutputReleaseResult) {
-    option (eip_method) = { jsonrpc_method: "output.release" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_OUTPUT admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "output.release" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_TERMINAL_EVIDENCE introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_OUTPUT admission: ADMISSION_CLASS_CONTROL };
   }
   rpc OperationCancel(OperationCancelParams) returns (OperationCancelResult) {
-    option (eip_method) = { jsonrpc_method: "operation.cancel" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "operation.cancel" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_COMMON admission: ADMISSION_CLASS_CONTROL };
   }
   rpc ReceiptGet(ReceiptGetParams) returns (ReceiptGetResult) {
-    option (eip_method) = { jsonrpc_method: "receipt.get" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_COMMON admission: ADMISSION_CLASS_RECONCILE };
+    option (eip_method) = { jsonrpc_method: "receipt.get" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_ACTIVE_ONLY introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_COMMON admission: ADMISSION_CLASS_RECONCILE };
   }
   rpc EgressUpdate(EgressUpdateParams) returns (EgressUpdateResult) {
-    option (eip_method) = { jsonrpc_method: "egress.update" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION };
+    option (eip_method) = { jsonrpc_method: "egress.update" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_SESSION };
   }
   rpc SessionClose(SessionCloseParams) returns (SessionCloseResult) {
-    option (eip_method) = { jsonrpc_method: "session.close" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 0 introduced_minor: 1 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_CONTROL };
+    option (eip_method) = { jsonrpc_method: "session.close" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_SESSION admission: ADMISSION_CLASS_CONTROL };
   }
 }

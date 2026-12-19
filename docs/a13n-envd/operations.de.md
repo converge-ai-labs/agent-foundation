@@ -31,7 +31,7 @@ Sind alle drei Neustarts nach Abstürzen aufgebraucht oder kann ein angenommener
 Wenn du ein Release atomar am ursprünglichen Pfad der Binärdatei installiert hast, fordere mit demselben Konto einen Neustart auf die gewünschte Version an:
 
 ```sh
-a13n-envd restart --runtime-dir /run/a13n-envd-state --version 0.8.2
+a13n-envd restart --runtime-dir /run/a13n-envd-state --version 1.0.0
 ```
 
 Das Laufzeitverzeichnis stammt standardmäßig aus `A13N_ENVD_RUNTIME_DIR`. Der Befehl prüft die installierte Version, bevor er den alten Daemon stoppt. Läuft die ausgewählte Version bereits, ist der Befehl ohne weiteren Neustart erfolgreich; bei verlorener Quittung kannst du ihn deshalb erneut ausführen. Ein expliziter Neustart verbraucht das Budget für Absturzneustarts nicht und setzt es auch nicht zurück. Die Neustartquittung bestätigt, dass der gestartete Kindprozess mit der angeforderten Version kompiliert wurde. Prüfe vor dem Übergeben von Arbeit die authentifizierte EIP-Bereitschaft.

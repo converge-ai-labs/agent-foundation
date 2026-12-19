@@ -65,7 +65,7 @@ Zoom captures a fresh native-resolution image of the same target, maps the regio
 
 The result's `image` contains `source_observation_id`, `target_id`, `source_width`, `source_height`, `region`, `image_width`, `image_height`, MIME type and capture timestamp. It is auxiliary image metadata, not a new pointer observation. Zoom neither inserts a geometry reference nor extends the source reference's lifetime. Pointer input continues to use the original observation and full-frame coordinates. Zoom shows current content within the old geometric frame; it does not guarantee that application content is unchanged.
 
-Zoom uses active-only admission and the same Session-owned capture, staging reservation, byte limits and verified raw-reader lifecycle as observe. Its result also carries `reader`, `size_bytes` and `expires_at`; `computer.close_observation` closes this image reader without invalidating the source geometry. Exact `computer.zoom` and reader-close method availability governs support. Older peers retain their existing observe and input contracts without a thumbnail-enlargement fallback.
+Zoom uses active-only admission and the same Session-owned capture, staging reservation, byte limits and verified raw-reader lifecycle as observe. Its result also carries `reader`, `size_bytes` and `expires_at`; `computer.close_observation` closes this image reader without invalidating the source geometry. Zoom requires the daemon to advertise `computer.zoom` and `computer.close_observation`.
 
 ## Input
 
@@ -84,7 +84,7 @@ Text and keys act on current foreground focus and do not select a window or requ
 
 X11 does not advertise `computer.type_text`: temporary Unicode keyboard-map changes race application-side translation. It neither mutates the keymap nor substitutes clipboard paste. `computer.press_keys` resolves physical names through XKB, not layout-dependent keysyms or assumed numeric keycodes. A physical chord is not a literal-text substitute. Missing physical keys fail before dispatch.
 
-X11 scrolling uses XTEST wheel button pairs (4/5 vertical, 6/7 horizontal); steps are discrete wheel increments, not pixel distances. macOS retains pixel scrolling only. Unsupported units fail before pointer movement. New clients send `steps` only when the daemon explicitly advertises it; omission preserves older macOS pixel requests.
+X11 scrolling uses XTEST wheel button pairs (4/5 vertical, 6/7 horizontal); steps are discrete wheel increments, not pixel distances. macOS supports pixel scrolling only. Unsupported units fail before pointer movement. Clients send `steps` only when the daemon advertises it. The default unit is `pixels`.
 
 Windows uses physical scan-code chords, UTF-16 Unicode text events and discrete wheel steps (positive right/down), without a clipboard fallback. A CRLF pair produces one carriage-return event rather than two line-break events; standalone control characters and Unicode surrogate pairs are preserved. Unicode entry depends on the application's text-message handling; native insertion does not prove literal text reached a raw-input application. Required keys/buttons already held, or held modifiers during text entry, reject input before dispatch rather than clearing someone else's input state. Pointer buttons follow the system's primary/secondary button mapping. Coordinate conversion and capture use a scoped physical-pixel DPI context that is restored after each operation.
 
@@ -109,7 +109,7 @@ Known native preflight failures may carry controlled `safe_detail` values: `comp
 
 ## Compatibility and Invariants
 
-- Methods are additive, negotiated through exact availability; old daemons expose no computer family.
+- Clients check the advertised method names before using computer operations.
 - Computer authority is independent of file and shell access. Neither a cwd nor a file route confines GUI effects.
 - A screenshot is an observation, not a file path or authority to control a different mount.
 - Closing an observation reader releases image bytes without closing the desktop or its applications.

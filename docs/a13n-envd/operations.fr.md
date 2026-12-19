@@ -31,7 +31,7 @@ Si les trois remplacements après incident sont épuisés ou qu’un redémarrag
 Après avoir installé atomiquement la version au chemin de l’exécutable d’origine, demandez depuis le même compte un redémarrage vers la version voulue :
 
 ```sh
-a13n-envd restart --runtime-dir /run/a13n-envd-state --version 0.8.2
+a13n-envd restart --runtime-dir /run/a13n-envd-state --version 1.0.0
 ```
 
 Le répertoire d’exécution provient par défaut de `A13N_ENVD_RUNTIME_DIR`. La commande vérifie la version installée avant d’arrêter l’ancien démon. Si la version sélectionnée tourne déjà, la commande réussit sans redémarrer à nouveau : vous pouvez répéter la commande si son accusé est perdu. Un redémarrage explicite n’entame ni ne réinitialise le budget de remplacement après incident. L’accusé confirme que la version compilée du processus enfant correspond à celle demandée. Vérifiez l’état opérationnel via EIP authentifié avant de lancer du travail.

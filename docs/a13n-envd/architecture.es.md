@@ -1,12 +1,12 @@
 ---
 title: 'Arquitectura interna: protocolo EIP, workers aislados y proxy egress'
 sidebarTitle: Arquitectura interna
-description: 'Cómo funcionan a13n-envd y EIP 0.5: planos de control y de datos binarios, clases de repetición de operaciones, lectura paginada desde disco, sandboxes del sistema operativo e inyección de secretos en HTTPS con enrutamiento en el kernel.'
+description: 'Cómo funcionan a13n-envd y EIP 1.0: planos de control y de datos binarios, clases de repetición de operaciones, lectura paginada desde disco, sandboxes del sistema operativo e inyección de secretos en HTTPS con enrutamiento en el kernel.'
 ---
 
 Esta página explica cómo `a13n-envd` (daemon en Rust) y `a13n-envd-client` (cliente de Python) operan con archivos y procesos y realizan acciones en el escritorio gráfico por stdio, HTTPS y túneles WebSocket inversos. El diseño permite resolver de forma determinista los reintentos, aplicar aislamiento en el kernel del sistema operativo y gestionar el tráfico HTTPS saliente sin exponer secretos. Para configurar y usar Envd, consulta [Límites de ejecución](isolation.md), [Tráfico saliente de la sesión](egress.md) y la [referencia del cliente de Python](python-client.md).
 
-## Dispositivos, sesiones y tramas de doble plano en EIP 0.5
+## Dispositivos, sesiones y tramas de doble plano en EIP 1.0
 
 EIP distingue el **dispositivo** (un proceso `a13n-envd` en ejecución, identificado por `device_id` y por `generation`, que aumenta con cada reinicio) de las **sesiones** independientes (`session_id` y `owner_epoch`) que se multiplexan sobre él:
 

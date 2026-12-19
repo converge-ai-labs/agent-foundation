@@ -1487,7 +1487,7 @@ def test_unknown_method_is_rejected_as_unavailable() -> None:
             name="future.unknown",
             kind="request_response",
             replay_class="active_only",
-            introduced="0.2",
+            introduced="1.0",
             error_family="common",
             params_type=EnvironmentDescribeParams,
             result_type=EnvironmentDescribeResult,
