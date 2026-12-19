@@ -255,7 +255,8 @@ async def test_headless_shell_job_rejoins_and_only_explicitly_retries(tmp_path, 
     from a13n_service.providers.environments.sprites import desktop_install as install
 
     root = tmp_path / "job"
-    script = "sleep .2; exit 1"
+    finish = root / "finish"
+    script = "while [ ! -f finish ]; do sleep .01; done; exit 1"
     monkeypatch.setattr(install, "installation_script", lambda _: script)
 
     async def dispatch(attempt):
@@ -266,21 +267,28 @@ async def test_headless_shell_job_rejoins_and_only_explicitly_retries(tmp_path, 
         assert process.returncode == 0
         return output.decode().strip()
 
+    async def settle(attempt):
+        finish.touch()
+        # The runner writes status before releasing its lock; rejoin the same attempt until it settles.
+        async with asyncio.timeout(5):
+            while (state := await dispatch(attempt)) == "running":
+                await asyncio.sleep(0.01)
+        return state
+
     assert await dispatch("first") == "running"
-    assert await dispatch("first") == "running"
-    async with asyncio.timeout(5):
-        while (root / "status").read_text() != "failed":
-            await asyncio.sleep(0.02)
-    assert await dispatch("first") == "failed"
-    assert await dispatch("retry") == "running"
-    async with asyncio.timeout(5):
-        while (root / "status").read_text() != "failed":
-            await asyncio.sleep(0.02)
-    assert (root / "attempt").read_text() == "retry"
-    assert (root / "output").exists()
-    # A different frozen script cannot replace this target's preparation.
-    script = "exit 0"
-    assert await dispatch("other-revision") == "conflict"
+    try:
+        assert await dispatch("first") == "running"
+        assert await settle("first") == "failed"
+        finish.unlink()
+        assert await dispatch("retry") == "running"
+        assert await settle("retry") == "failed"
+        assert (root / "attempt").read_text() == "retry"
+        assert (root / "output").exists()
+        # A different frozen script cannot replace this target's preparation.
+        script = "exit 0"
+        assert await dispatch("other-revision") == "conflict"
+    finally:
+        finish.touch()
 
 
 async def test_completed_installation_survives_a_new_service_preparation_revision(monkeypatch):
