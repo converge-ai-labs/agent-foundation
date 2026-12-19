@@ -164,6 +164,31 @@ async def test_values_only_shaped_like_binary_content_stay_as_they_are() -> None
     assert await loader.resolve_context(exported.agent_context_state) == state.agent_context_state
 
 
+async def test_binary_lookalikes_do_not_hide_stored_content_on_reexport_or_restore() -> None:
+    store = MemoryStore()
+    messages = _messages(LARGE)
+    retained = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
+    saved = await RunStorage(store).export(_state(messages, retained=retained))
+    (ref,) = saved.refs
+
+    # Both the envelope and a Capability payload can carry unrelated kind/data fields.
+    wrapper = {"kind": "binary", "data": "public-metadata"}
+    payload = json.loads(saved.to_json_bytes())
+    entry = payload["agent_context_state"]["entries"]["retained"]
+    entry["data"] = {**wrapper, "messages": entry["data"]}
+    previous = HarnessState.model_validate_json(json.dumps({**payload, **wrapper}))
+    exported = await RunStorage(None).export(previous)
+    restored = HarnessState.model_validate_json(exported.to_json_bytes())
+
+    assert restored.refs == (ref,)
+    assert restored.model_extra == wrapper
+    loader = RunStorage(store)
+    resolved = await loader.resolve_messages(restored.message_history)
+    assert ModelMessagesTypeAdapter.dump_python(list(resolved), mode="json") == retained
+    context = await loader.resolve_context(restored.agent_context_state)
+    assert context.entries["retained"].data == {**wrapper, "messages": retained}
+
+
 async def test_run_state_references_large_prompt_content_and_the_model_sees_it_again() -> None:
     seen: list[list[bytes]] = []
 
@@ -230,12 +255,26 @@ async def test_a_run_keeps_the_state_fields_it_does_not_know(with_store: bool) -
 
     executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=respond))
     later = {"memory": {"note": "kept"}}
-    previous = HarnessState.model_validate(HarnessState.new().model_dump(mode="json") | later)
+    previous = HarnessState.model_validate_json(json.dumps(HarnessState.new().model_dump(mode="json") | later))
 
-    result = await executable.run(
+    stream = executable.stream(
         "hi", previous_state=previous, bindings=RunBindings.embedded(state_store=MemoryStore() if with_store else None)
     )
-    assert result.state is not None and result.state.model_extra == later
+    assert previous.model_extra is not None
+    previous.model_extra["memory"]["note"] = "caller edit"
+    async with stream:
+        async for _ in stream:
+            pass
+
+    assert stream.result is not None
+    result_state = stream.result.state
+    shutdown = await stream.export_state()
+    assert result_state is not None and result_state.model_extra == shutdown.model_extra == later
+    assert result_state.model_extra is not None and shutdown.model_extra is not None
+    result_state.model_extra["memory"]["note"] = "result edit"
+    shutdown.model_extra["memory"]["note"] = "shutdown edit"
+    assert stream.result.state is not None and stream.result.state.model_extra == later
+    assert (await stream.export_state()).model_extra == later
 
 
 async def test_inline_child_state_saves_to_the_store_and_a_fork_moves_it_on_load() -> None:

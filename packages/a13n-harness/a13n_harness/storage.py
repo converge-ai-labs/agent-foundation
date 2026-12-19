@@ -55,7 +55,7 @@ class RunStorage:
         # Unknown envelope fields still take the full generic traversal path.
         encoded = (state.message_history_json, state.agent_context_state.entries_json, state.environment_states_json)
         if not state.model_extra and all(isinstance(value, bytes) and b'"binary"' not in value for value in encoded):
-            return state.model_copy(update={"refs": children})
+            return state._detached_copy(refs=children)
         value = state.model_dump(mode="json")
         changed = False
         refs = {ref.key: ref for ref in children}
@@ -71,7 +71,7 @@ class RunStorage:
             if ref is not None:
                 refs[ref.key] = ref
         if not changed and not state.model_extra:
-            return state.model_copy(update={"refs": tuple(refs.values())})
+            return state._detached_copy(refs=tuple(refs.values()))
         return HarnessState.model_validate({**value, "refs": [ref.model_dump() for ref in refs.values()]})
 
     async def resolve_messages(
@@ -131,8 +131,8 @@ def _binary_parts(value: Any) -> Iterator[dict[str, Any]]:
         if isinstance(item, dict):
             if item.get("kind") == "binary" and isinstance(item.get("data"), str):
                 yield item
-            else:
-                pending.extend(item.values())
+            # A lookalike can wrap real content, even at the root of the envelope.
+            pending.extend(item.values())
         elif isinstance(item, list):
             pending.extend(item)
 

@@ -51,14 +51,6 @@ class SafeFailure(BaseModel):
         return _FAILURE_DETAILS_ADAPTER.validate_json(self.details_json)
 
 
-def _copy_state(state: HarnessState | None) -> HarnessState | None:
-    if state is None:
-        return None
-    if type(state) is HarnessState and not state.model_extra:
-        return state.model_copy()
-    return state.model_copy(deep=True)
-
-
 def _copy_usage_record(record: UsageRecord) -> UsageRecord:
     if type(record) is ModelUsageRecord:
         updates: dict[str, Any] = {}
@@ -178,7 +170,7 @@ class HarnessRunResult[OutputT]:
         self._status = status
         self._output = deepcopy(output)
         self._output_adapter = _output_adapter
-        self._state = _copy_state(state)
+        self._state = state._detached_copy() if state is not None else None
         self._usage = _copy_usage(usage)
         self._usage_records = tuple(_copy_usage_record(record) for record in usage_records)
         self._failure = (
@@ -209,7 +201,7 @@ class HarnessRunResult[OutputT]:
 
     @property
     def state(self) -> HarnessState | None:
-        return _copy_state(self._state)
+        return self._state._detached_copy() if self._state is not None else None
 
     @property
     def usage(self) -> RunUsageSummary:
