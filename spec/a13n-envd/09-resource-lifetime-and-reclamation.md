@@ -36,6 +36,8 @@ A `session_expired` or `session_not_found` response to attach or close establish
 
 After the Host settles retained borrowers, independently established owner loss or an explicit authorized reset permits the Host to checkpoint the exact stored binding as retired, including a binding already marked `retiring`. Only ordinary acquisition may then open a new Session. Exact recovery never opens a replacement. Legacy unversioned data projects to version 1 on read and is upgraded on save under the normal typed compare-and-swap. Unknown schema versions fail closed.
 
+Envd 0.12.0 omits responder identity from these errors. With that daemon over HTTP, a live Session can still be reattached and a successful close can still be confirmed; a subsequent missing or expired response cannot establish loss for a retained checkpoint. HTTP deployments that require automatic recovery or retirement must select a daemon that supplies the evidence before rolling out a Host that requires it. Service's default HTTP sandbox must satisfy the [release validation](../../CONTRIBUTING.md#releases).
+
 ## Session Cleanup
 
 Open/attached, detached, closing and closed are sufficient lifecycle distinctions. Initial readiness gates ordinary operations. Close, idle expiry and maximum-lifetime expiry atomically move the Session to closing; later keepalive or attach cannot resurrect it.
