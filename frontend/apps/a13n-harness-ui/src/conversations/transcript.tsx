@@ -81,12 +81,13 @@ const TerminalTurn = createContext<
 const CurrentFailureRun = createContext<string | null | undefined>(undefined);
 export { MessageText } from "./message-text";
 import type { Schema } from "../transport/client";
-import type {
-  ChildState,
-  ContextState,
-  DisplayBlock,
-  ExecutionOutcome,
-  FocusDisplay,
+import {
+  environmentStatus,
+  type ChildState,
+  type ContextState,
+  type DisplayBlock,
+  type ExecutionOutcome,
+  type FocusDisplay,
 } from "./stream";
 import { InputContent, type InputPart } from "./input-content";
 import { inputSource, type LocalInput } from "./local-input";
@@ -170,11 +171,34 @@ function acpActivity(
 function ActivityRow({ row }: { row: Extract<Row, { kind: "activity" }> }) {
   const { t } = useTranslation();
   const [dismissed, setDismissed] = useState(false);
+  if (row.environmentStatus) {
+    const { name, status } = row.environmentStatus;
+    const unavailable = status === "unavailable";
+    return (
+      <aside
+        className={styles.activityNotice}
+        data-severity={unavailable ? "warning" : "info"}
+        role="status"
+      >
+        <small>{unavailable ? t("Warning") : t("Information")}</small>
+        <strong>
+          {unavailable
+            ? t("Remote environment {{name}} is unavailable", { name })
+            : t("A new session is ready for {{name}}", { name })}
+        </strong>
+        <span>
+          {unavailable
+            ? t("Reconnect the device to use this mount in a later run.")
+            : t("Earlier commands were not replayed.")}
+        </span>
+      </aside>
+    );
+  }
   if (row.acp?.kind === "notice") {
     if (dismissed) return null;
     const { severity, title, description } = row.acp;
     return (
-      <aside className={styles.acpNotice} data-severity={severity}>
+      <aside className={styles.activityNotice} data-severity={severity}>
         <small>
           {severity === "error"
             ? t("Error")
@@ -350,6 +374,7 @@ type Row = {
       omitted?: boolean;
       execution?: ExecutionOutcome;
       recoveryOutcome?: string;
+      environmentStatus?: DisplayBlock["environmentStatus"];
       childName?: string;
       childState?: ChildState;
     }
@@ -597,6 +622,10 @@ function savedRows(
               ? "Agent plan"
               : part.kind,
           acp: acpActivity(part.metadata, part.value, part.text),
+          environmentStatus:
+            part.metadata?.["a13n.environment.status"] === true
+              ? environmentStatus(part.value)
+              : undefined,
           text: part.text ?? JSON.stringify(part.value, null, 2),
           omitted: part.value_omitted ?? undefined,
         });
@@ -776,6 +805,7 @@ function liveRows(
         text: [block.text, block.result].filter(Boolean).join("\n"),
         execution: block.execution,
         recoveryOutcome: block.recoveryOutcome,
+        environmentStatus: block.environmentStatus,
         childName: block.childName,
         childState: block.childState,
       });
@@ -2174,8 +2204,9 @@ function TurnSegments({
     }
     previousPosition = before;
   };
-  // Interactive cards start their own visible segment.
+  // Interactive cards and environment notices start their own visible segment.
   const standalone = (row?: Row) =>
+    (row?.kind === "activity" && row.environmentStatus !== undefined) ||
     row?.kind === "question" ||
     row?.kind === "question_receipt" ||
     row?.kind === "app_card" ||

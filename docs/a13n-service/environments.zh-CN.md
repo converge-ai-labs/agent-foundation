@@ -269,6 +269,8 @@ curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environments" \
 
 外部 HTTP 目标仅限注册主体使用。可通过 `PATCH /api/v1/environments/{id}`（携带 `If-Match`）轮换 Token 或更新地址。
 
+已注册的 Envd 设备在会话设置不变的情况下重启后，只要旧会话不再有任务占用，下次使用时 Service 就会开启新会话。如果 Service 无法继续观察先前的命令，会将其结果标记为未知。再次提交命令前，请先确认原命令是否已产生影响。
+
 ## 高级选项
 
 ### Kubernetes 沙箱

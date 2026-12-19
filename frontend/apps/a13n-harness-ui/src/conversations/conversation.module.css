@@ -3065,7 +3065,7 @@ div:has(+ .execution) > .assistantMessage {
   max-height: min(148px, calc(var(--visible-height, 100dvh) * 0.28));
 }
 
-.acpNotice {
+.activityNotice {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: baseline;
@@ -3076,27 +3076,27 @@ div:has(+ .execution) > .assistantMessage {
   font-size: var(--interface-size, 14px);
   overflow-wrap: anywhere;
 }
-.acpNotice small,
+.activityNotice small,
 .acpSession summary small {
   color: var(--a13n-secondary);
 }
-.acpNotice[data-severity="warning"] small {
+.activityNotice[data-severity="warning"] small {
   color: var(--a13n-warning-foreground, var(--a13n-secondary));
 }
-.acpNotice[data-severity="error"] small {
+.activityNotice[data-severity="error"] small {
   color: var(--destructive);
 }
-.acpNotice span {
+.activityNotice span {
   grid-column: 2 / -1;
   white-space: pre-wrap;
 }
-.acpNotice button {
+.activityNotice button {
   color: var(--a13n-secondary);
   min-inline-size: 28px;
   min-block-size: 28px;
 }
 @media (pointer: coarse) {
-  .acpNotice button {
+  .activityNotice button {
     min-inline-size: 44px;
     min-block-size: 44px;
   }

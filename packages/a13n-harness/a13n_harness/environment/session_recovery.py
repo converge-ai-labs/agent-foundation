@@ -23,7 +23,7 @@ from a13n_harness.environment._session_notifications import (
 from a13n_harness.environment._session_notifications import (
     envd_session_notifications as envd_session_notifications,
 )
-from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
+from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement, EnvdSessionConflict
 from a13n_harness.environment.models import EnvironmentError
 
 # Version 1 deliberately fixes the nested field set. New wire fields do not change stored fingerprints.
@@ -72,6 +72,11 @@ _LIMIT_FIELDS_V1 = frozenset(
     }
 )
 _SESSION_GONE = {ErrorType.SESSION_EXPIRED, ErrorType.SESSION_NOT_FOUND}
+SESSION_GENERATION_CHANGED = "envd_session_generation_changed"
+SESSION_GENERATION_LOST_MESSAGE = (
+    "The original command can no longer be supervised through this Device generation. "
+    "Its outcome and side effects are unknown. The command was not replayed or confirmed cancelled."
+)
 
 
 class RecoveryIdentityV1(BaseModel):
@@ -135,7 +140,7 @@ class RecoveryIdentityV1(BaseModel):
             or not set(current.available_methods).issubset(self.available_methods)
             or any(value > self.limits[name] for name, value in current.limits.items())
         ):
-            raise EIPSessionStateError("Recovered Session changed its immutable identity or widened its authority")
+            raise EnvdSessionConflict("Recovered Session changed its immutable identity or widened its authority")
 
 
 class SessionRecoveryRecord(BaseModel):
@@ -148,6 +153,16 @@ class SessionRecoveryRecord(BaseModel):
     descriptor: RecoveryIdentityV1 = Field(repr=False)
     configuration_digest: str
     status: Literal["active", "retiring", "retired"] = "active"
+
+    def is_previous_generation(self, device: EIPDeviceConnection, *, target: str, expected_device_id: str) -> bool:
+        """Recognize a new generation of the same authenticated Device and target, not proof of owner loss."""
+        current = device.descriptor
+        return (
+            self.status in {"active", "retiring"}
+            and self.target == target
+            and self.descriptor.device_id == current.device_id == expected_device_id
+            and self.descriptor.generation != current.generation
+        )
 
     @model_validator(mode="before")
     @classmethod
@@ -270,7 +285,18 @@ class EnvdSessionRecovery:
         replacement = None
         async with self._lock:
             if device.descriptor.device_id != expected_device_id:
-                raise EIPSessionStateError("Session context belongs to another Device")
+                raise EnvdSessionConflict("Session context belongs to another Device")
+            if (
+                original_session_id is not None
+                and self.state is not None
+                and self.state.descriptor.session_id == original_session_id
+                and self.state.is_previous_generation(device, target=target, expected_device_id=expected_device_id)
+            ):
+                raise EnvironmentError(
+                    SESSION_GENERATION_LOST_MESSAGE,
+                    code=SESSION_GENERATION_CHANGED,
+                    details={"dispatch_stage": "pre_dispatch"},
+                )
             self._check_original(original_session_id)
             if original_session_id is None:
                 configuration = await resolve_configuration(configuration)
@@ -285,7 +311,7 @@ class EnvdSessionRecovery:
                     await self._release()
             if self._session is not None:
                 if not self._compatible(device, target, digest):
-                    raise EIPSessionStateError("Active Session context has an incompatible binding")
+                    raise EnvdSessionConflict("Active Session context has an incompatible binding")
                 session = self._session
             else:
                 scope = AsyncExitStack()
@@ -294,14 +320,14 @@ class EnvdSessionRecovery:
                     session = None
                     previous = self.state
                     if previous is not None and previous.status == "retiring":
-                        raise EIPSessionStateError("Session retirement must finish before acquisition")
+                        raise EnvdSessionConflict("Session retirement must finish before acquisition")
                     if previous is not None and previous.status == "active" and previous.configuration_digest != digest:
-                        raise EIPSessionStateError("Session configuration changed; retire the current binding first")
+                        raise EnvdSessionConflict("Session configuration changed; retire the current binding first")
                     if compatible and previous is not None:
                         session = await self._attach(device, previous)
                     if session is None:
                         if previous is not None and previous.status == "active" and not compatible:
-                            raise EIPSessionStateError("Active Session belongs to another target or Device generation")
+                            raise EnvdSessionConflict("Active Session belongs to another target or Device generation")
                         if original_session_id is not None:
                             raise EnvironmentError(
                                 "The original Session is no longer available", code="environment_not_found"
@@ -313,7 +339,7 @@ class EnvdSessionRecovery:
                         )
                     scope.push_async_callback(session.detach)
                     if required_methods - set(session.descriptor.available_methods):
-                        raise EIPSessionStateError("Session does not expose the required methods")
+                        raise EnvdSessionConflict("Session does not expose the required methods")
                     if expected_boundary is not None:
                         expected_boundary.check(session.descriptor.boundary)
                     await self._save(
@@ -333,7 +359,7 @@ class EnvdSessionRecovery:
                     replacement = session.session_id
             try:
                 if required_methods - set(session.descriptor.available_methods):
-                    raise EIPSessionStateError("Session does not expose the required methods")
+                    raise EnvdSessionConflict("Session does not expose the required methods")
                 if expected_boundary is not None:
                     expected_boundary.check(session.descriptor.boundary)
             except BaseException:
@@ -431,8 +457,8 @@ class EnvdSessionRecovery:
     async def retire_after_reset(self, expected: SessionRecoveryRecord) -> None:
         """Checkpoint the exact binding after a Host-authorized reset or proven owner loss.
 
-        The Host verifies the evidence under its durable ownership and settles all
-        retained borrowers first. A newly observed Device generation is not evidence.
+        The Host establishes its authorization under durable ownership and settles all
+        retained borrowers first. A new generation does not prove owner loss.
         The expected record prevents stale authority from retiring a newer binding.
         """
         async with self._lock:

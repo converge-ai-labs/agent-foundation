@@ -93,6 +93,8 @@ a13n-envd connect https://your-webui-host.example.com --host work
 
 如需手动定义 HTTP 或反向 WebSocket 设备，可在 `devices/*.yaml` 中使用凭据引用（切勿写入明文 Token）。
 
+设备离线时，对话可以跳过设备上可选的技能和上下文继续运行。需要访问该设备文件或执行命令的请求仍指向原设备。重新连接设备后，发送下一条消息即可。如果原设备以相同配置重启，Harness UI 会在需要时开启新会话，并在对话中提示。先前的命令不会重新执行；如需重试，请先检查原命令的影响。
+
 ### 撤销设备
 
 在 **Settings → Environments → Devices** 中点击 **Revoke** 可立即吊销设备凭据，阻止后续连接；移除本地配置仅删除保存的条目，不会影响远程文件。

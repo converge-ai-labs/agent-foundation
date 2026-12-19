@@ -105,7 +105,10 @@ class EnvironmentChange(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     sequence: Annotated[int, Field(gt=0)]
-    kind: Literal["mounted", "replaced", "unmounted", "default_changed"]
+    kind: Literal["mounted", "replaced", "unmounted", "default_changed", "availability_changed"]
+    status: Literal["unavailable", "session_replaced"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     name: str | None = None
     previous_default: str | None = None
     current_default: str | None = None

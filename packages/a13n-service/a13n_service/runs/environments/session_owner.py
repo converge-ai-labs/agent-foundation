@@ -15,12 +15,13 @@ from a13n_harness.environment.session_recovery import (
     EnvdSessionRecovery,
     SessionConfigurationSource,
     SessionRecoveryRecord,
+    configuration_digest,
 )
 from a13n_logging import get_logger
 from anyio import CancelScope
 from sqlalchemy import select
 
-from a13n_service.infra.db import lock, transaction
+from a13n_service.infra.db import lock, short_session, transaction
 from a13n_service.runs.attempts import LeaseLost
 from a13n_service.runs.environments.bindings import SessionHead
 from a13n_service.runs.environments.egress import storage as credentials
@@ -28,6 +29,7 @@ from a13n_service.runs.environments.egress.state import Snapshot, SyncState
 from a13n_service.runs.environments.tables import ThreadExecutionContextRow, ThreadSessionBindingRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import EnvironmentMount
+from a13n_service.runs.tables import ToolExecutionRow
 from a13n_service.tenancy.authorize import WorkspaceScope
 
 logger = get_logger(__name__)
@@ -106,7 +108,11 @@ class SessionOwner:
                 version = replacement.session_version
                 if current is not None and version is not None:
                     if current.status == "retired":
-                        await credentials.retire(session, self.thread_id, self.key, version)
+                        if version == replacement.version:
+                            # The selection remains admitted; only the old native application is gone.
+                            await credentials.reset(session, self.thread_id, self.key, version)
+                        else:
+                            await credentials.retire(session, self.thread_id, self.key, version)
                     elif self._head.configuration.credential_references and (
                         previous is None
                         or (previous.descriptor.session_id, previous.descriptor.generation)
@@ -245,6 +251,24 @@ class SessionOwner:
             self.recovery.state = self._head.session
             await self.recovery.retire_after_reset(expected)
 
+    async def _require_no_retained_shell(self, session_id: str) -> None:
+        async with short_session(self.runtime.storage) as session:
+            pending = await session.scalar(
+                select(ToolExecutionRow.id)
+                .where(
+                    ToolExecutionRow.thread_id == self.thread_id,
+                    ToolExecutionRow.completed_at.is_(None),
+                    ToolExecutionRow.shell.contains({"process": {"session_id": session_id}}),
+                )
+                .limit(1)
+            )
+        if pending is not None:
+            raise EnvironmentError(
+                "The original Session has unfinished Shell supervision",
+                code="environment_busy",
+                details={"dispatch_stage": "pre_dispatch"},
+            )
+
     @asynccontextmanager
     async def borrow(
         self,
@@ -289,6 +313,28 @@ class SessionOwner:
                 configuration = configuration.model_copy(
                     update={"egress": EgressPolicy(destinations=AllowlistDestinations(mode="allowlist"))}
                 )
+            identity = (
+                mount.session_configuration.model_dump_json()
+                if mount.session_configuration.credential_references
+                else None
+            )
+            previous = self.recovery.state
+            if (
+                original_session_id is None
+                and head.session_version == mount.session_version
+                and previous is not None
+                and previous.configuration_digest == configuration_digest(configuration, identity=identity)
+                and previous.is_previous_generation(device, target=target, expected_device_id=expected_device_id)
+            ):
+                if self._users:
+                    raise EnvironmentError(
+                        "The Session still has active borrowers",
+                        code="environment_busy",
+                        details={"dispatch_stage": "pre_dispatch"},
+                    )
+                await self._require_no_retained_shell(previous.descriptor.session_id)
+                # The Service authorizes abandonment within the same registered binding. This is not native cancellation.
+                await self.recovery.retire_after_reset(previous)
             try:
                 session = await lifetime.enter_async_context(
                     self.recovery.borrow(
@@ -299,11 +345,7 @@ class SessionOwner:
                         required_methods=required_methods,
                         expected_boundary=expected_boundary,
                         original_session_id=original_session_id,
-                        configuration_identity=(
-                            mount.session_configuration.model_dump_json()
-                            if mount.session_configuration.credential_references
-                            else None
-                        ),
+                        configuration_identity=identity,
                     )
                 )
                 if mount.session_configuration.credential_references:

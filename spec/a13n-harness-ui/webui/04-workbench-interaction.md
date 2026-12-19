@@ -172,6 +172,8 @@ App-wide connection and configuration notices share one compact top banner; glob
 
 In owner and shared chat navigation, background read failures preserve previously displayed data and share one sidebar refresh notice. Its **Retry** repeats only the currently visible failed navigation reads, including result tracking, without sending read acknowledgements or replaying writes. An initial load failure appears within its unavailable section. A failed page load stays beside its pagination control, which repeats the same page request.
 
+Live and saved root transcripts surface a short, localized notice when a selected remote Device is unavailable or a new Session is ready after replacement. The notices are visible in the conversation flow without opening execution details; they do not change the selected default or require confirmation.
+
 Live and saved root transcripts hide native `finish_silently` and ACP `harness-host` `finish_silently` tool calls and results. A same-named private ACP tool remains visible. Retained execution history keeps the calls and results, and assistant text already shown stays visible.
 
 ## Task Notifications

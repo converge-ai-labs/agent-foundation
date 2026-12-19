@@ -6,11 +6,14 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from itertools import count
+from typing import Literal
 
 from a13n_logging import get_logger
 
+from a13n_harness.environment._session_notifications import _SESSION_REPLACEMENT_NOTIFIER, envd_session_notifications
 from a13n_harness.environment.commands import BoundProcessHandle
 from a13n_harness.environment.computer import ComputerCall
+from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.execution import EnvironmentConnector, EnvironmentExecution
 from a13n_harness.environment.models import (
     ENVIRONMENT_ACTION_DISPATCH,
@@ -58,6 +61,9 @@ class _MountExecution:
         self._accepting_activation = True
         self._retired = False
         self._cleanup_failure: BaseException | None = None
+        self._activation_failure: str | None = None
+        self._session_replaced = False
+        self._status_reported = False
 
     @property
     def source(self) -> EnvironmentSource:
@@ -85,9 +91,25 @@ class _MountExecution:
 
     @property
     def availability(self) -> EnvironmentAvailability:
-        return (
-            self._execution.availability if self._execution is not None else EnvironmentAvailability(status="preparing")
-        )
+        if self._execution is not None:
+            observed = self._execution.availability
+            if self._session_replaced and observed.status == "available" and observed.reason_code is None:
+                return observed.model_copy(update={"reason_code": "session_replaced"})
+            return observed
+        if self._activation_failure is not None:
+            return EnvironmentAvailability(status="unavailable", reason_code=self._activation_failure)
+        return EnvironmentAvailability(status="preparing")
+
+    def take_remote_status(self) -> Literal["unavailable", "session_replaced"] | None:
+        if self._status_reported or self.provider_key not in {"http_envd", "websocket_envd"}:
+            return None
+        if self._activation_failure in {"environment_unavailable", "environment_timeout"}:
+            self._status_reported = True
+            return "unavailable"
+        if self._session_replaced and self._execution is not None:
+            self._status_reported = True
+            return "session_replaced"
+        return None
 
     @property
     def operations(self) -> EnvironmentOperations:
@@ -167,7 +189,18 @@ class _MountExecution:
                 raise EnvironmentError("Source returned an invalid connector.", code="environment_provider_failure")
             if (connector.provider_key, connector.environment_id) != (self.provider_key, self.environment_id):
                 raise EnvironmentError("Source changed its selected target.", code="environment_stale_mount")
-            opened = await connector.open()
+            if self.provider_key in {"http_envd", "websocket_envd"}:
+                original_notifier = _SESSION_REPLACEMENT_NOTIFIER.get()
+
+                async def replaced(session_id: str) -> None:
+                    self._session_replaced = True
+                    if original_notifier is not None:
+                        await original_notifier(session_id)
+
+                with envd_session_notifications(replaced):
+                    opened = await connector.open()
+            else:
+                opened = await connector.open()
             if not _claim_execution(opened, self):
                 raise EnvironmentError("Environment execution is already owned.", code="environment_execution_reused")
             execution = opened
@@ -197,6 +230,16 @@ class _MountExecution:
             self.opened_order = next(_OPENING_ORDER)
             self._observe("ready")
         except BaseException as error:
+            if isinstance(error, EnvironmentProviderError):
+                self._activation_failure = error.transient_unavailability_code() or "environment_provider_failure"
+            elif isinstance(error, EnvironmentError):
+                self._activation_failure = (
+                    error.code
+                    if error.code in {"environment_unavailable", "environment_timeout", "environment_busy"}
+                    else "environment_activation_failed"
+                )
+            elif isinstance(error, Exception):
+                self._activation_failure = "environment_activation_failed"
             self._observe("failed", error)
             if execution is not None:
                 try:
@@ -247,7 +290,9 @@ def _validate_operation_facets(
     if operations.accessibility is not None:
         facet_families.add("computer")
     advertised_facets = set(descriptor.operation_families)
-    required_facets = availability.ready_families if availability.status == "preparing" else advertised_facets
+    required_facets = (
+        availability.ready_families if availability.status in {"preparing", "unavailable"} else advertised_facets
+    )
     if not facet_families <= advertised_facets or not required_facets <= facet_families:
         raise EnvironmentError(
             "Provider descriptor and operation facets disagree.",

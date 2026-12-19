@@ -73,6 +73,10 @@ class EnvdSessionConfiguration(BaseModel):
         )
 
 
+class EnvdSessionConflict(EIPSessionStateError):
+    """The selected binding or policy cannot admit this Session."""
+
+
 class EnvdBoundaryRequirement(BaseModel):
     """An expected effective Session boundary."""
 
@@ -92,7 +96,7 @@ class EnvdBoundaryRequirement(BaseModel):
                 self.privilege_gain_blocked is not None and actual.privilege_gain_blocked != self.privilege_gain_blocked
             )
         ):
-            raise EIPSessionStateError("Session execution boundary does not match the selected requirement")
+            raise EnvdSessionConflict("Session execution boundary does not match the selected requirement")
 
 
 class EnvdCredentialResolver(Protocol):

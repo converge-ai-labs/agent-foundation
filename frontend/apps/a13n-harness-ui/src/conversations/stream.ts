@@ -87,12 +87,29 @@ export type DisplayBlock = {
   contextDiagnostics?: string[];
   execution?: ExecutionOutcome;
   recoveryOutcome?: string;
+  environmentStatus?: EnvironmentStatus;
   childName?: string;
   childState?: ChildState;
 };
 type Payload = Record<string, unknown>;
 function object(value: unknown): value is Payload {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+type EnvironmentStatus = {
+  name: string;
+  status: "unavailable" | "session_replaced";
+};
+export function environmentStatus(
+  value: unknown,
+): EnvironmentStatus | undefined {
+  if (
+    object(value) &&
+    value.type === "environment_changed" &&
+    value.kind === "availability_changed" &&
+    typeof value.name === "string" &&
+    (value.status === "unavailable" || value.status === "session_replaced")
+  )
+    return { name: value.name, status: value.status };
 }
 function string(value: unknown) {
   return typeof value === "string" ? value : "";
@@ -999,6 +1016,23 @@ export class FocusDisplay {
     const value = object(event.value) ? event.value : {};
     const source = object(value.event) ? value.event : {};
     const payload = object(source.payload) ? source.payload : {};
+    const status =
+      name === "a13n.harness.context" ? environmentStatus(payload) : undefined;
+    if (status) {
+      const key = JSON.stringify([
+        scope,
+        "environment-status",
+        status.name,
+        payload.sequence,
+      ]);
+      setBlock(key, {
+        id: key,
+        kind: "activity",
+        text: "",
+        environmentStatus: status,
+      });
+      return;
+    }
     if (name === "a13n.text_citations") {
       const key = this.acpItemKey(
         scope,

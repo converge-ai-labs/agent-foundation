@@ -126,6 +126,16 @@ class EnvironmentProviderError(Exception):
         self.details = detached_details
         super().__init__(description)
 
+    def transient_unavailability_code(self) -> str | None:
+        """Translate a safe preparation failure for callers with a genuinely optional dependency."""
+        if self.certainty is not EnvironmentProviderOutcomeCertainty.NOT_DISPATCHED:
+            return None
+        if self.category is EnvironmentProviderErrorCategory.TIMEOUT:
+            return "environment_timeout"
+        if self.category is EnvironmentProviderErrorCategory.UNAVAILABLE:
+            return "environment_unavailable"
+        return None
+
     def safe_projection(self) -> EnvironmentProviderSafeError:
         return EnvironmentProviderSafeError(
             code=self.code,

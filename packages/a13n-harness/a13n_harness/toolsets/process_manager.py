@@ -31,6 +31,7 @@ from a13n_harness.environment.models import EnvironmentAction, EnvironmentError,
 from a13n_harness.environment.process_recovery import EnvdProcessState, ShellExecutionState, process_checkpoint
 from a13n_harness.environment.providers import BoundEnvironment, BoundProcessOperations
 from a13n_harness.environment.retention import EnvironmentOutputCapture, EnvironmentOutputPolicy
+from a13n_harness.environment.session_recovery import SESSION_GENERATION_CHANGED, SESSION_GENERATION_LOST_MESSAGE
 from a13n_harness.events import emit_capability_event
 from a13n_harness.tool_execution import (
     _OWNED_TOOL_EXECUTION,
@@ -384,6 +385,8 @@ class _ProcessController:
         try:
             process = recovery.result()
         except EnvironmentError as exc:
+            if exc.code == SESSION_GENERATION_CHANGED:
+                raise ToolExecutionLost(SESSION_GENERATION_LOST_MESSAGE) from exc
             if exc.code in {"environment_unavailable", "environment_timeout", "environment_busy"}:
                 runtime.suspend_shell(execution_id)
             raise ToolExecutionLost("The original Shell process is unavailable; do not replay its command.") from exc

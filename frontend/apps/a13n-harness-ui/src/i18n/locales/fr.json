@@ -1,4 +1,8 @@
 {
+  "Remote environment {{name}} is unavailable": "L’environnement distant {{name}} est indisponible",
+  "A new session is ready for {{name}}": "Une nouvelle session est prête pour {{name}}",
+  "Reconnect the device to use this mount in a later run.": "Reconnectez l’appareil pour utiliser ce montage lors d’une prochaine exécution.",
+  "Earlier commands were not replayed.": "Les commandes précédentes n’ont pas été réexécutées.",
   "Tool prefix": "Préfixe des outils",
   "Tool names": "Noms des outils",
   "Custom prefix": "Préfixe personnalisé",

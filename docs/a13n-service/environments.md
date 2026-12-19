@@ -269,6 +269,8 @@ curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environments" \
 
 External HTTP targets are private to the registering principal. Rotate the token or endpoint with `PATCH /api/v1/environments/{id}` and `If-Match`.
 
+When the same registered Envd Device restarts with unchanged Session settings, the next ordinary use opens a new Session once the previous one is no longer in use. If Service loses supervision of an earlier command, it reports the outcome as unknown. Check for side effects before submitting another command.
+
 ## Advanced options
 
 ### Kubernetes sandboxes

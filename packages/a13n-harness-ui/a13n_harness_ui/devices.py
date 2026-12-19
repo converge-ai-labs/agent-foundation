@@ -136,7 +136,7 @@ class DeviceConnections:
         key, token = await self._runtime_key(resource, token)
         if key not in self._http:
             runtime = HttpEnvdProviderRuntime(
-                resource.transport.configuration, HttpEnvdCredential(token=SecretStr(token))
+                resource.transport.configuration, HttpEnvdCredential(token=SecretStr(token)), verify_before_open=True
             )
             self._http[key] = runtime
             self._stack.push_async_callback(runtime.close)

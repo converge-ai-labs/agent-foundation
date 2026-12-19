@@ -1,4 +1,8 @@
 {
+  "Remote environment {{name}} is unavailable": "दूरस्थ परिवेश {{name}} उपलब्ध नहीं है",
+  "A new session is ready for {{name}}": "{{name}} के लिए नया सत्र तैयार है",
+  "Reconnect the device to use this mount in a later run.": "इस माउंट का किसी अगले रन में उपयोग करने के लिए डिवाइस दोबारा कनेक्ट करें।",
+  "Earlier commands were not replayed.": "पिछले कमांड दोबारा नहीं चलाए गए।",
   "Tool prefix": "टूल उपसर्ग",
   "Tool names": "टूल के नाम",
   "Custom prefix": "कस्टम उपसर्ग",

@@ -64,8 +64,8 @@ class Daemons:
                 port = probe.getsockname()[1]
         root = self.directory / f"{device_id}-{port}"
         workspace, runtime = root / "workspace", root / "runtime"
-        workspace.mkdir(parents=True)
-        runtime.mkdir()
+        workspace.mkdir(parents=True, exist_ok=True)
+        runtime.mkdir(exist_ok=True)
         (root / "token").write_text(token)
         config = root / "envd.json"
         values = {"default_working_directory": str(workspace), "full_control": True}
@@ -869,11 +869,13 @@ async def test_retained_shell_recovers_original_process_after_run_seals(
         await successor.executions.close()
 
 
-@pytest.mark.parametrize("lose_response,graceful", [(True, False), (False, True)])
+@pytest.mark.parametrize(
+    "lose_response,graceful,device_restarted", [(True, False, False), (False, True, False), (True, False, True)]
+)
 async def test_retained_shell_survives_worker_replacement(
-    service, daemons, scripted_model, runs_kit, tmp_path, lose_response, graceful
+    service, daemons, scripted_model, runs_kit, tmp_path, lose_response, graceful, device_restarted
 ):
-    """Two real workers share stores; native work survives drain or death and wakes the Agent."""
+    """Restored work is supervised by a successor Worker, with honest settlement on Device restart."""
     import signal
     import sys
     from contextlib import asynccontextmanager
@@ -1006,25 +1008,39 @@ Store.save = hold_response
             if graceful:
                 # Uvicorn re-raises the captured signal after lifespan shutdown.
                 assert first.returncode == -signal.SIGTERM, (tmp_path / "first.log").read_text()
+            if device_restarted:
+                await daemons.stop(daemon)
+                daemon = await daemons.start(daemon.device_id, port=daemon.port)
             async with asyncio.timeout(30):
                 while (await saved())[1] == owner:
                     assert successor.returncode is None
                     await asyncio.sleep(0.05)
-                (daemon.workspace / "finish").touch()
+                if not device_restarted:
+                    (daemon.workspace / "finish").touch()
                 while True:
                     result = await service.runtime.executions.result(thread_id, execution_id)
                     if result is not None and result.record.terminal:
                         break
                     await asyncio.sleep(0.05)
-            assert result.record.status == "succeeded", result.record.model_dump()
-            assert "original-result" in json.dumps(result.result)
-            assert (await saved())[2]["process"]["identity"] == identity
+            if device_restarted:
+                assert result.record.status == "lost", result.record.model_dump()
+                assert result.record.error is not None
+                assert "outcome and side effects are unknown" in result.record.error
+                assert (await saved())[2]["process"]["identity"] is None
+            else:
+                assert result.record.status == "succeeded", result.record.model_dump()
+                assert "original-result" in json.dumps(result.result)
+                assert (await saved())[2]["process"]["identity"] == identity
             assert (daemon.workspace / "admissions").read_text() == "admitted\n"
             deliveries = await outbox.claim(
                 service.runtime.storage, "tool_result", owner="control", limit=10, lease_seconds=60, max_attempts=12
             )
             assert len(deliveries) == 1
-            scripted_model.say("The original command completed after worker replacement.")
+            scripted_model.say(
+                "The outcome of the original command is unknown."
+                if device_restarted
+                else "The original command completed after worker replacement."
+            )
             await tool_results(service.runtime)(deliveries[0])
             await tool_results(service.runtime)(deliveries[0])
             async with asyncio.timeout(30):
@@ -1040,6 +1056,30 @@ Store.save = hold_response
                         assert continuation.status in {"accepted", "running"}, continuation.status
                     assert successor.returncode is None
                     await asyncio.sleep(0.05)
+            if device_restarted:
+                scripted_model.call(
+                    "shell_exec", {"command": "echo successor > recovered"}, call_id="call-new-generation"
+                )
+                scripted_model.say("A separate command completed on the new Session.")
+                response = await runs_kit.submit(
+                    service,
+                    thread_id,
+                    runs_kit.message(
+                        agent, "Start a separate command", options={"execution": {"tools": {"mode": "inline"}}}
+                    ),
+                )
+                assert response.status_code == 201, response.text
+                followup = response.json()["run"]["id"]
+                async with asyncio.timeout(30):
+                    while True:
+                        run = await runs_kit.get_run(service, followup)
+                        if run["status"] == "completed":
+                            break
+                        assert run["status"] in {"running", "accepted"}, run
+                        assert successor.returncode is None
+                        await asyncio.sleep(0.05)
+                assert (daemon.workspace / "recovered").read_text() == "successor\n"
+                assert (daemon.workspace / "admissions").read_text() == "admitted\n"
 
 
 async def test_thread_context_cache_restores_bindings_and_fences_checkpoints(
