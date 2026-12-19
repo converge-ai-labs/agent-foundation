@@ -48,6 +48,12 @@ Native work still settling keeps its accounting owner until cleanup is proved. A
 
 Native worker private directories have generation-owned recovery records containing their path and filesystem identity. Session close confirms directory removal after native termination. A cleanup failure retains its record for retry on Device startup. Recovery checks the directory identity before removal and never scans unrelated temporary directories. A Windows recovery record also identifies the outer Job so startup can check that no processes remain.
 
+### Evidence of Session loss
+
+A `session_expired` or `session_not_found` response to attach or close establishes native Session loss when the responder's Device ID and generation match the stored identity. When a legacy reply omits both fields, the Host may use the initialization identity only if the carrier stays bound to that responder, as with trusted stdio or one accepted reverse WebSocket. An HTTP route can switch responders between requests, so an earlier successful initialization or attach cannot establish who answered a later error. A partial or mismatched identity, or an HTTP error without identity, provides no evidence of loss for the stored binding.
+
+Envd 0.12.0 omits responder identity from these errors. With that daemon over HTTP, a live Session can still be reattached and a successful close can still be confirmed; a subsequent missing or expired response cannot establish loss for a retained checkpoint. HTTP deployments that rely on these responses for automatic recovery or retirement must select a daemon that supplies the evidence before rolling out a Host that requires it. Service's default HTTP sandbox must satisfy the [release validation](../../CONTRIBUTING.md#releases).
+
 ### VM Reclamation
 
 A VM Session owns its VM, private SDK storage and registered staging directories on read-write Host mounts. Its lifecycle task retains ownership across cancelled startup requests, guest failures and private-carrier loss. It first removes the SDK VM, then reclaims registered staging and private storage. Session capacity remains charged until physical reclamation succeeds; a guest cleanup acknowledgement alone cannot release Host storage charges. Failed cleanup remains owned and retryable without blocking sibling Session control.

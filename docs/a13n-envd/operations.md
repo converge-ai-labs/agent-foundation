@@ -40,6 +40,8 @@ The Host owns download, checksum verification and installation. Restart creates 
 
 If Session close reports incomplete private-directory cleanup, keep the Device runtime directory. On restart, Envd uses the previous generation’s records to verify and remove the remaining worker directories. A replaced directory stops recovery and is reported for inspection.
 
+**HTTP Session recovery.** Upgrade preinstalled Envd daemons to a compatible release that includes responder identity in missing and expired Session replies before rolling out the Host that requires it. Drain work before restarting. With Envd 0.12.0 over HTTP, an existing live Session can still be reattached and a successful close can still be confirmed. A later missing or expired reply leaves the previous Session binding unresolved: it cannot trigger a replacement or complete retirement. If the HTTP route changed and the original Session is still live, restore the route and retry. Otherwise, use the Host's supported reset procedure where available, or start new work on a new binding. A restarted daemon has a new generation and cannot confirm loss on behalf of the old one. Trusted stdio and a single accepted reverse WebSocket stream can still use legacy replies from the original generation.
+
 ## Plan output capacity before daemon launch
 
 Size output capacity for all concurrent commands and retained history. Standalone daemon defaults are:

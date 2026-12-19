@@ -212,7 +212,9 @@ Errors carry a bounded type, retry hint, dispatch stage and optional operation/c
 | -32060 | `conflict`              |
 | -32061 | `integrity_mismatch`    |
 
-A pre-handshake request returns `not_initialized`. A Session awaiting readiness or cleanup returns `not_ready`. Confirmed expiry returns `session_expired`; collected or unknown Session selectors return `session_not_found`, without permanent tombstones. An error after command ownership commits preserves available opaque resource references and bounded evidence while that Session exists.
+A pre-handshake request returns `not_initialized`. A Session awaiting readiness or cleanup returns `not_ready`. Confirmed expiry returns `session_expired`; collected or unknown Session selectors return `session_not_found`, without permanent tombstones. For these errors on `session.attach` and `session.close`, the daemon reports its own Device ID and generation in `error.data.device_id` and `error.data.generation`. Older responders may omit both fields.
+
+An error after command ownership commits preserves available opaque resource references and bounded evidence while that Session exists.
 
 ## Retry, Observation and Compatibility
 

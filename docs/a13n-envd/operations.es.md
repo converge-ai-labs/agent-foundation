@@ -40,6 +40,8 @@ El host se encarga de descargar el archivo, verificar su suma de comprobación e
 
 Si al cerrar la sesión se indica que quedó incompleta la limpieza de directorios privados, conserva el directorio de ejecución del dispositivo. Al reiniciar, Envd usa los registros de la generación anterior para verificar y eliminar los directorios de worker restantes. Si un directorio fue sustituido, detiene la recuperación y lo señala para su inspección.
 
+**Recuperación de sesiones por HTTP.** Antes de desplegar el Host que necesita identificar al daemon que responde, actualiza los daemons Envd preinstalados a una versión compatible que incluya esa identidad cuando la sesión no exista o haya caducado. Espera a que termine el trabajo activo antes de reiniciar. Con Envd 0.12.0 por HTTP, todavía puedes volver a conectar una sesión activa y confirmar un cierre correcto. Si una respuesta posterior indica que la sesión no existe o ha caducado, el vínculo anterior queda sin resolver: no se puede abrir un reemplazo ni completar la retirada. Si la ruta HTTP cambió y la sesión original sigue activa, restaura la ruta y vuelve a intentarlo. De lo contrario, usa el procedimiento de restablecimiento del Host si está disponible, o utiliza un vínculo nuevo para el trabajo nuevo. Un daemon reiniciado pertenece a una nueva generación y no puede confirmar la pérdida por la anterior. El stdio de confianza y una única conexión WebSocket inversa aceptada todavía pueden usar respuestas antiguas de la generación original.
+
 ## Planificar la capacidad de salida antes de iniciar el daemon
 
 Calcula la capacidad de salida para todos los comandos concurrentes y para el historial retenido. Estos son los valores predeterminados del daemon independiente:

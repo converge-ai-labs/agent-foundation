@@ -40,6 +40,8 @@ O Host gerencia o download, a verificação de checksum e a instalação. O rein
 
 Se o fechamento da sessão indicar limpeza incompleta dos diretórios privados, preserve o diretório de runtime do dispositivo. Ao reiniciar, Envd usa os registros da geração anterior para verificar e remover os diretórios restantes dos workers. Se um diretório tiver sido substituído, a recuperação é interrompida e a situação é registrada para inspeção.
 
+**Recuperação de sessões por HTTP.** Antes de implantar o Host que exige a identificação do daemon que respondeu, atualize os daemons Envd pré-instalados para uma versão compatível que inclua essa identidade quando a sessão não existir ou tiver expirado. Aguarde a conclusão do trabalho em andamento antes de reiniciar. Com o Envd 0.12.0 por HTTP, ainda é possível reconectar uma sessão ativa e confirmar um encerramento bem-sucedido. Uma resposta posterior de sessão ausente ou expirada deixa o vínculo anterior pendente: ela não permite abrir uma sessão substituta nem concluir a desativação do vínculo. Se a rota HTTP mudou e a sessão original ainda está ativa, restaure a rota e tente novamente. Caso contrário, use o procedimento de redefinição do Host, se disponível, ou inicie o novo trabalho com um novo vínculo. Após o reinício, o daemon pertence a uma nova geração e não pode confirmar a perda de uma sessão pela geração anterior. O stdio confiável e uma única conexão WebSocket reversa aceita ainda podem usar respostas legadas da geração original.
+
 ## Planeje a capacidade de saída antes de iniciar o daemon
 
 Dimensione a capacidade de saída para todos os comandos concorrentes e o histórico retido. Os padrões do daemon independente são:

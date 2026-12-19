@@ -593,6 +593,16 @@ async def test_http_checkpoint_attaches_live_session_or_opens_after_close(binary
         if closed:
             await original.close()
         restored = http_runtime(endpoint)
+        if closed:
+            with pytest.raises(EnvironmentError, match="original Session") as failure:
+                async with restored.open_session(
+                    expected_device_id=NATIVE_ID,
+                    required_methods=frozenset(),
+                    session_recovery=recovery.exact(original.session_id),
+                ):
+                    pytest.fail("Exact recovery cannot open a replacement")
+            assert failure.value.code == "environment_not_found"
+            assert recovery.state is not None and recovery.state.descriptor.session_id == original.session_id
         async with restored.open_session(
             expected_device_id=NATIVE_ID, required_methods=frozenset(), session_recovery=recovery
         ) as binding:
@@ -688,6 +698,84 @@ async def test_http_recovery_does_not_retire_a_different_generation(binary, tmp_
         ) as successor:
             assert successor.session.session_id != original.session_id
             assert successor.session.descriptor.generation != saved.descriptor.generation
+
+
+@pytest.mark.parametrize("action", ["recover", "exact", "retire_on_attach", "retire_on_close"])
+async def test_cached_http_recovery_ignores_session_loss_from_a_switched_responder(
+    binary, tmp_path, http_runtime, monkeypatch, action
+):
+    import httpx2
+    from a13n_envd_client import EIPSessionStateError
+    from a13n_envd_client.eip.v1 import ErrorType
+    from a13n_envd_client.errors import EIPMethodError
+    from a13n_harness.environment.session_recovery import EnvdSessionRecovery
+
+    first_dir, second_dir = tmp_path / "first", tmp_path / "second"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    first_port = free_port()
+    endpoint = f"http://127.0.0.1:{first_port}"
+    diverted_method = "session.close" if action == "retire_on_close" else "session.attach"
+    retiring = action.startswith("retire")
+
+    async with daemon(binary, first_dir, "http", f"127.0.0.1:{first_port}"):
+        second_port = free_port()
+        async with daemon(binary, second_dir, "http", f"127.0.0.1:{second_port}"):
+            runtime = http_runtime(endpoint)
+            device = await runtime.acquire_device(expected_device_id=NATIVE_ID)
+            other = await http_runtime(f"http://127.0.0.1:{second_port}").acquire_device(expected_device_id=NATIVE_ID)
+            assert other.descriptor.generation != device.descriptor.generation
+            recovery = EnvdSessionRecovery()
+
+            def borrow(owner):
+                return runtime.open_session(
+                    expected_device_id=NATIVE_ID, required_methods=frozenset(), session_recovery=owner
+                )
+
+            async with borrow(recovery) as binding:
+                session_id = binding.session.session_id
+            assert recovery.state is not None
+            previous = recovery.state
+
+            original_send = httpx2.AsyncClient.send
+            observed = []
+            switched = True
+
+            async def route(self, request, *args, **kwargs):
+                if request.url.port == first_port:
+                    method = json.loads(request.content)["method"]
+                    observed.append(method)
+                    if switched and method == diverted_method:
+                        # Only this RPC is routed to the second real daemon. The
+                        # cached Device and its original descriptor stay in use.
+                        request.url = request.url.copy_with(port=second_port)
+                return await original_send(self, request, *args, **kwargs)
+
+            monkeypatch.setattr(httpx2.AsyncClient, "send", route)
+            with pytest.raises(EIPSessionStateError, match="original Device generation") as failure:
+                if retiring:
+                    await recovery.retire(device, target=endpoint)
+                else:
+                    owner = recovery.exact(session_id) if action == "exact" else recovery
+                    async with borrow(owner):
+                        pytest.fail("A different responder cannot confirm Session loss")
+            assert isinstance(error := failure.value.__cause__, EIPMethodError)
+            assert error.error.data.error_type == ErrorType.SESSION_NOT_FOUND
+            assert error.error.data.device_id == other.descriptor.device_id
+            assert error.error.data.generation == other.descriptor.generation
+            assert observed.count(diverted_method) == 1
+            assert "initialize" not in observed and "device.describe" not in observed and "session.open" not in observed
+            assert recovery.state.status == ("retiring" if retiring else "active")
+            assert recovery.state.descriptor.session_id == session_id
+            assert recovery.state.descriptor.owner_epoch == previous.descriptor.owner_epoch + 1
+
+            switched = False
+            if retiring:
+                await recovery.retire(device, target=endpoint)
+                assert recovery.state.status == "retired"
+            else:
+                async with borrow(recovery.exact(session_id)) as restored:
+                    assert restored.session.session_id == session_id
 
 
 @pytest.mark.parametrize("failure", ["transport", "protocol"])

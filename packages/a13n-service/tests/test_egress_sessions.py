@@ -57,6 +57,8 @@ class Device:
                         error_type=eip.ErrorType.SESSION_NOT_FOUND,
                         retry_hint=eip.RetryHint.NEVER,
                         dispatch_stage=eip.DispatchStage.PRE_DISPATCH,
+                        device_id=self.descriptor.device_id,
+                        generation=self.descriptor.generation,
                     ),
                 )
             )

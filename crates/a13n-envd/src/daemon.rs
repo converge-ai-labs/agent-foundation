@@ -1089,7 +1089,20 @@ impl Daemon {
                     deadline = Some(selected.deadline);
                     Some(selected.session)
                 }
-                Err(error) => return error_response(error),
+                Err(mut error) => {
+                    if matches!(request.method.as_str(), "session.attach" | "session.close")
+                        && matches!(
+                            error.data.error_type,
+                            ErrorType::SessionNotFound | ErrorType::SessionExpired
+                        )
+                    {
+                        // This is evidence from this daemon's own registry, not an
+                        // identity echoed from the selector or a private worker reply.
+                        error.data.device_id = Some(self.descriptor.device_id.clone());
+                        error.data.generation = Some(self.descriptor.generation);
+                    }
+                    return error_response(error);
+                }
             }
         };
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -6971,6 +6984,8 @@ mod tests {
             expired["error"]["data"]["error_type"], "session_expired",
             "{expired}"
         );
+        assert_eq!(expired["error"]["data"]["device_id"], original.device_id);
+        assert_eq!(expired["error"]["data"]["generation"], original.generation);
         let response = fixture
             .device
             .handle_payload_for_carrier(
