@@ -155,6 +155,8 @@ The root also accepts `display.theme` (`auto` by default, or `dark`/`light`), `d
 
 The data root is a bootstrap locator resolved before parsing this tree: explicit `--data-root`, then `A13N_HARNESS_UI_DATA_ROOT`, then `<config-directory>/data`. It owns both local persistence and the installed Content Plugin catalog. It is deliberately absent from `a13n-harness-ui.yaml`, so an invalid root edit cannot hide the SQLite database that retains the prior accepted generation. Selecting another data root opens a distinct local workstation dataset and never implies migration.
 
+`config path` resolves both locations without parsing files. `config validate` loads the selected tree and checks its composition against the installed catalogs. Before the default YAML exists, validation and first startup use the same onboarding generation with installed Content Plugins. It reports the candidate's diagnostics and `candidate_generation_digest` when loaded. The compatibility field `accepted_generation_digest` is null: neither command opens the App, initializes storage, imports accounts, or selects a generation. `config show` and `config subagents` open the App and query the accepted generation.
+
 Relative process paths resolve from the root file's directory. Resource paths that represent Project roots must be explicit absolute paths after user expansion; their stored meaning never depends on the App's current working directory.
 
 ## Outbound HTTP Proxies

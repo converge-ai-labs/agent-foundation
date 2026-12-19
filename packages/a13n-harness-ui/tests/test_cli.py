@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -8,11 +9,75 @@ import a13n_harness_ui.cli as cli_module
 import a13n_harness_ui.cli_runtime as runtime_module
 import pytest
 from a13n_harness.providers.model.oauth import CodexLoginResult, GrokCredentials
+from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.cli import CliRequest, cli
 from a13n_harness_ui.errors import ConfigurationError
+from a13n_harness_ui.extensions import LOCAL_ENVD_ADAPTER_KEY
 from a13n_harness_ui.model_accounts import DEFAULT_GROK_OAUTH_SCOPE, GrokLoginRequest
 from click.testing import CliRunner
 from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
+
+from .app_test_support import _settings, _write_configuration
+from .test_subscription_accounts import _external
+
+
+def _config(root: Path, data: Path, action: str, *, exit_code: int = 0) -> dict:
+    result = CliRunner().invoke(
+        cli,
+        ["--config", str(root), "--data-root", str(data), "config", action, "--format", "json"],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == exit_code, result.output
+    return json.loads(result.stdout)
+
+
+def test_config_checks_do_not_bootstrap_the_app(tmp_path: Path) -> None:
+    _external(tmp_path / "isolated-home")
+    data = tmp_path / "state"
+    root = tmp_path / "a13n-harness-ui.yaml"
+    root.write_text("not: [valid\n")
+    assert _config(root, data, "path") == {"configuration_path": str(root.resolve()), "data_root": str(data.resolve())}
+    assert _config(root, data, "validate", exit_code=1)["valid"] is False
+    _write_configuration(tmp_path)
+    result = _config(root, data, "validate")
+    assert result["valid"] and result["candidate_generation_digest"]
+    assert result["accepted_generation_digest"] is None
+    assert not data.exists()
+
+    async def start() -> None:
+        async with open_harness_ui_app(_settings(data), configuration_path=root) as app:
+            assert (await app.status()).accepted_generation_digest == result["candidate_generation_digest"]
+            assert (await app.subscription_accounts.get("acct-codex-default")).upstream_account_id == "upstream-codex"
+
+    asyncio.run(start())
+
+
+@pytest.mark.anyio
+async def test_validate_preserves_the_accepted_generation_until_startup_with_another_yaml(tmp_path: Path) -> None:
+    root = _write_configuration(tmp_path)
+    data = tmp_path / "state"
+    other = tmp_path / "other"
+    other.mkdir()
+    candidate = _write_configuration(other, instructions="Other Agent").rename(other / "other.yaml")
+    async with open_harness_ui_app(_settings(data), configuration_path=root) as app:
+        original = await app.current_configuration()
+        assert original is not None
+        result = await asyncio.to_thread(_config, candidate, data, "validate")
+        assert result["candidate_generation_digest"] != original.source_digest
+        assert await app.current_configuration() == original
+        profile = candidate.parent / "extensions" / "custom.yaml"
+        profile.parent.mkdir()
+        profile.write_text(
+            'schema_version: "1"\nkind: environment_profile\nid: environment-custom\nname: Custom\n'
+            f"provider_key: absent_provider\nadapter_key: {LOCAL_ENVD_ADAPTER_KEY}\n"
+        )
+        invalid = await asyncio.to_thread(_config, candidate, data, "validate", exit_code=1)
+        assert invalid["error"]["code"] == "environment_provider_missing"
+        assert await app.current_configuration() == original
+
+    profile.unlink()
+    async with open_harness_ui_app(_settings(data), configuration_path=candidate) as restarted:
+        assert (await restarted.status()).accepted_generation_digest == result["candidate_generation_digest"]
 
 
 def test_click_reports_invalid_and_conflicting_options_as_usage_errors() -> None:

@@ -54,6 +54,18 @@ def resolve_harness_ui_data_root(path: Path | None = None, *, data_root: Path | 
     return resolved_data_root
 
 
+def resolve_harness_ui_settings_path(path: Path | None = None) -> Path:
+    """Resolve the root YAML location without opening a configuration or store."""
+    selected = (path or default_harness_ui_settings_path()).expanduser().resolve(strict=False)
+    if selected.suffix != ".yaml":
+        raise ConfigurationError(
+            "Harness UI configuration must use lower-case .yaml.",
+            code="settings_path_invalid",
+            details={"path": str(selected)},
+        )
+    return selected
+
+
 async def load_harness_ui_settings(
     path: Path | None = None,
     *,
@@ -62,13 +74,7 @@ async def load_harness_ui_settings(
     """Select the config path, bootstrap data root, and load one complete generation."""
 
     explicit = path is not None
-    selected = (path or default_harness_ui_settings_path()).expanduser().resolve(strict=False)
-    if selected.suffix != ".yaml":
-        raise ConfigurationError(
-            "Harness UI configuration must use lower-case .yaml.",
-            code="settings_path_invalid",
-            details={"path": str(selected)},
-        )
+    selected = resolve_harness_ui_settings_path(path)
     resolved_data_root = resolve_harness_ui_data_root(selected, data_root=data_root)
 
     candidate_error: ConfigurationError | None = None
@@ -125,4 +131,5 @@ __all__ = [
     "default_harness_ui_settings_path",
     "ensure_default_directories",
     "load_harness_ui_settings",
+    "resolve_harness_ui_settings_path",
 ]

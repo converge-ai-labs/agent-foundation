@@ -14,6 +14,8 @@ a13n-harness-ui config validate
 
 Chemin racine par défaut : `~/.a13n-harness-ui/a13n-harness-ui.yaml`. Pour utiliser une autre arborescence, passez `--config /path/to/a13n-harness-ui.yaml` avant la sous-commande.
 
+`config path` résout les chemins sans lire le YAML. `config validate` vérifie les fichiers sélectionnés et les extensions installées. Aucune de ces commandes ne démarre l’App, n’importe d’identifiants ni ne modifie le répertoire de données. `config show` et `config subagents` démarrent l’App et lisent la configuration acceptée.
+
 | Répertoire ou fichier de ressources | Contenu                                                                                                                   |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `models/*.yaml`                     | [Connexions aux fournisseurs, identifiants et paramètres des requêtes](models-and-authentication.md#model-file-reference) |

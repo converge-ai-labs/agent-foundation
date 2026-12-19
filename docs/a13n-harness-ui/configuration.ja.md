@@ -14,6 +14,8 @@ a13n-harness-ui config validate
 
 デフォルトのルートのパスは `~/.a13n-harness-ui/a13n-harness-ui.yaml` です。別の設定ツリーを使うには、サブコマンドの前に `--config /path/to/a13n-harness-ui.yaml` を指定します。
 
+`config path` は YAML を読み込まずにパスを解決します。`config validate` は指定した設定ファイルとインストール済みの拡張機能を検証します。どちらのコマンドも App の起動、ログイン情報の取り込み、データディレクトリの変更は行いません。`config show` と `config subagents` は App を起動し、受け入れ済みの設定を読み込みます。
+
 | リソースのディレクトリ・ファイル | 管理する設定                                                                                               |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `models/*.yaml`                  | [プロバイダーへの接続、認証情報、リクエスト設定](models-and-authentication.md#model-file-reference)        |

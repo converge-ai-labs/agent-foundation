@@ -14,6 +14,8 @@ a13n-harness-ui config validate
 
 기본 루트 경로는 `~/.a13n-harness-ui/a13n-harness-ui.yaml`입니다. 다른 설정 트리를 사용하려면 하위 명령 앞에 `--config /path/to/a13n-harness-ui.yaml`을 지정합니다.
 
+`config path`는 YAML을 읽지 않고 경로만 확인합니다. `config validate`는 지정한 설정 파일과 설치된 확장 기능을 검사합니다. 두 명령 모두 App을 시작하거나 로그인 정보를 가져오거나 데이터 디렉터리를 변경하지 않습니다. `config show`와 `config subagents`는 App을 시작하고 승인된 설정을 읽습니다.
+
 | 리소스 디렉터리 또는 파일    | 포함 내용                                                                                   |
 | ---------------------------- | ------------------------------------------------------------------------------------------- |
 | `models/*.yaml`              | [제공업체 연결, 자격 증명, 요청 설정](models-and-authentication.md#model-file-reference)    |
