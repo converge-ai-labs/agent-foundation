@@ -64,8 +64,8 @@ class Daemons:
                 port = probe.getsockname()[1]
         root = self.directory / f"{device_id}-{port}"
         workspace, runtime = root / "workspace", root / "runtime"
-        workspace.mkdir(parents=True)
-        runtime.mkdir()
+        workspace.mkdir(parents=True, exist_ok=True)
+        runtime.mkdir(exist_ok=True)
         (root / "token").write_text(token)
         config = root / "envd.json"
         values = {"default_working_directory": str(workspace), "full_control": True}
@@ -414,8 +414,14 @@ async def test_every_connection_expects_the_registered_device(service, daemons, 
     assert (await runs_kit.get_run(service, follow.json()["run"]["id"]))["status"] == "completed"
     version, policy, after = await binding()
     assert (version, policy, after.version) == (before_version, before_policy, before.version)
-    # Reconfiguration is not a confirmed loss response from the original generation.
-    assert after.session == before.session
+    # The probe did not change the binding. A new ordinary request can use the
+    # authenticated Device's successor Session after the transport moves.
+    assert after.session is not None
+    assert after.session_version == before.session_version
+    assert after.session.configuration_digest == before.session.configuration_digest
+    assert after.session.descriptor.device_id == before.session.descriptor.device_id
+    assert after.session.descriptor.generation != before.session.descriptor.generation
+    assert after.session.descriptor.session_id != before.session.descriptor.session_id
 
 
 async def test_reverse_device_real_envd_export_cross_replica_query_and_revocation(service, tmp_path, monkeypatch):
@@ -869,11 +875,13 @@ async def test_retained_shell_recovers_original_process_after_run_seals(
         await successor.executions.close()
 
 
-@pytest.mark.parametrize("lose_response,graceful", [(True, False), (False, True)])
+@pytest.mark.parametrize(
+    "lose_response,graceful,device_restarted", [(True, False, False), (False, True, False), (True, False, True)]
+)
 async def test_retained_shell_survives_worker_replacement(
-    service, daemons, scripted_model, runs_kit, tmp_path, lose_response, graceful
+    service, daemons, scripted_model, runs_kit, tmp_path, lose_response, graceful, device_restarted
 ):
-    """Two real workers share stores; native work survives drain or death and wakes the Agent."""
+    """Restored work is supervised by a successor Worker, with honest settlement on Device restart."""
     import signal
     import sys
     from contextlib import asynccontextmanager
@@ -1006,25 +1014,39 @@ Store.save = hold_response
             if graceful:
                 # Uvicorn re-raises the captured signal after lifespan shutdown.
                 assert first.returncode == -signal.SIGTERM, (tmp_path / "first.log").read_text()
+            if device_restarted:
+                await daemons.stop(daemon)
+                daemon = await daemons.start(daemon.device_id, port=daemon.port)
             async with asyncio.timeout(30):
                 while (await saved())[1] == owner:
                     assert successor.returncode is None
                     await asyncio.sleep(0.05)
-                (daemon.workspace / "finish").touch()
+                if not device_restarted:
+                    (daemon.workspace / "finish").touch()
                 while True:
                     result = await service.runtime.executions.result(thread_id, execution_id)
                     if result is not None and result.record.terminal:
                         break
                     await asyncio.sleep(0.05)
-            assert result.record.status == "succeeded", result.record.model_dump()
-            assert "original-result" in json.dumps(result.result)
-            assert (await saved())[2]["process"]["identity"] == identity
+            if device_restarted:
+                assert result.record.status == "lost", result.record.model_dump()
+                assert result.record.error is not None
+                assert "outcome and side effects are unknown" in result.record.error
+                assert (await saved())[2]["process"]["identity"] is None
+            else:
+                assert result.record.status == "succeeded", result.record.model_dump()
+                assert "original-result" in json.dumps(result.result)
+                assert (await saved())[2]["process"]["identity"] == identity
             assert (daemon.workspace / "admissions").read_text() == "admitted\n"
             deliveries = await outbox.claim(
                 service.runtime.storage, "tool_result", owner="control", limit=10, lease_seconds=60, max_attempts=12
             )
             assert len(deliveries) == 1
-            scripted_model.say("The original command completed after worker replacement.")
+            scripted_model.say(
+                "The outcome of the original command is unknown."
+                if device_restarted
+                else "The original command completed after worker replacement."
+            )
             await tool_results(service.runtime)(deliveries[0])
             await tool_results(service.runtime)(deliveries[0])
             async with asyncio.timeout(30):
@@ -1471,19 +1493,23 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
             assert expected_notice in following_tool_results(again)
             next_result = await scripted_model.request()
             assert expected_notice not in following_tool_results(next_result)
+            (reopened,) = service.runtime.client_sessions.scopes.values()
             if reconnect == "restart":
-                assert not service.runtime.client_sessions.scopes
+                # A fresh call may prepare a successor, but the stale call was not replayed.
+                assert reopened.session.generation != before[0]
+                assert reopened.session.session_id != before[1]
+                assert reopened.session.descriptor.device_id == scope.session.descriptor.device_id
                 async with transaction(service.runtime.storage) as db:
-                    assert (await db.get_one(ThreadSessionBindingRow, binding)).head == original_head
+                    current_head = (await db.get_one(ThreadSessionBindingRow, binding)).head
+                assert current_head["version"] == current_head["session_version"] == original_head["session_version"]
+                assert current_head["session"]["descriptor"]["session_id"] == reopened.session.session_id
             else:
-                (reopened,) = service.runtime.client_sessions.scopes.values()
                 assert (reopened.session.generation, reopened.session.session_id) == before
             finish.set()
             await asyncio.wait_for(running, 30)
             run = await runs_kit.get_run(service, first["run"]["id"])
             assert run["status"] == "completed", run["failure"]
-            expected_lines = ["reverse-ok"] if reconnect == "restart" else ["reverse-ok", "again"]
-            assert (workspace / "proof.txt").read_text().splitlines() == expected_lines
+            assert (workspace / "proof.txt").read_text().splitlines() == ["reverse-ok", "again"]
             assert not any((workspace / path).exists() for path in ("missed", "cached", "stale"))
             assert not service.runtime.client_sessions.scopes
 

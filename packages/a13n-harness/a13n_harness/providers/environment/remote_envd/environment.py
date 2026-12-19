@@ -5,6 +5,7 @@ from contextlib import AbstractAsyncContextManager
 from pydantic import BaseModel
 
 from a13n_harness.environment.attachments import EIPSessionBinding
+from a13n_harness.environment.envd_policy import EnvdSessionConflict
 from a13n_harness.environment.errors import EnvironmentProviderError, provider_error
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as Category
 from a13n_harness.environment.models import (
@@ -113,6 +114,8 @@ class RemoteEnvdExecution(ExecutionBackend):
                 error.__cause__ = cleanup_error
             if not isinstance(error, Exception) or isinstance(error, (EnvironmentError, EnvironmentProviderError)):
                 raise
+            if isinstance(error, EnvdSessionConflict):
+                raise provider_error(self.provider_key, "provider_session_conflict", Category.CONFLICT) from error
             raise provider_error(self.provider_key, "provider_session_failed", Category.UNAVAILABLE) from error
 
     async def check_ready(self, operations: frozenset[EnvironmentOperationFamily]) -> None:

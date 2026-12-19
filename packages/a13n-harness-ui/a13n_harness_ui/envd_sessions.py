@@ -21,6 +21,7 @@ from a13n_harness.providers.environment.local_envd.configuration import LocalEnv
 from a13n_harness.tool_execution import current_execution
 from anyio import CancelScope, fail_after
 
+from a13n_harness_ui.configuration.models import DeviceResource
 from a13n_harness_ui.storage.envd_sessions import EnvdSessionRepository, SessionBindingHead, SessionTarget
 from a13n_harness_ui.storage.ownership import OwnershipLocks
 
@@ -114,7 +115,10 @@ class SessionBinding:
 
     async def _checkpoint(self, state: SessionRecoveryRecord) -> None:
         assert self._head is not None
-        await self._save(self._head.model_copy(update={"session": state}))
+        update: dict[str, object] = {"session": state}
+        if state.status == "active":
+            update["session_selection_digest"] = self._head.configuration_digest
+        await self._save(self._head.model_copy(update=update))
 
     async def _retire(self) -> None:
         assert self._head is not None
@@ -151,6 +155,23 @@ class SessionBinding:
             if original_session_id is None:
                 configuration = await resolve_configuration(configuration)
                 previous = head.session
+                digest = configuration_digest(configuration)
+                if (
+                    previous is not None
+                    and previous.configuration_digest == digest
+                    and (
+                        head.session_selection_digest is None
+                        or head.session_selection_digest == head.configuration_digest
+                    )
+                    and isinstance(recipe, DeviceResource)
+                    and isinstance(head.session_target, DeviceResource)
+                    and head.session_target.model_dump(exclude={"name"}) == recipe.model_dump(exclude={"name"})
+                    and previous.is_previous_generation(device, target=target, expected_device_id=expected_device_id)
+                ):
+                    await self._idle(acquiring=True)
+                    # This Host authorizes replacing this binding; the old daemon's outcome remains unknown.
+                    await self._recovery.retire_after_reset(previous)
+                    previous = self._recovery.state
                 replace = replace or (
                     previous is not None
                     and (
@@ -158,7 +179,7 @@ class SessionBinding:
                         or (
                             previous.status == "active"
                             and (
-                                previous.configuration_digest != configuration_digest(configuration)
+                                previous.configuration_digest != digest
                                 or (
                                     isinstance(head.session_target, LocalEnvdLaunchConfiguration)
                                     and previous.descriptor.device_id != device.descriptor.device_id

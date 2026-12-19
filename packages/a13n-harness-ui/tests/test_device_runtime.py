@@ -15,6 +15,7 @@ import pytest
 import uvicorn
 from a13n_envd_client import EIPDeviceConnection
 from a13n_harness import RunBindings
+from a13n_harness.model_context import user_prompt_content
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.composition.models import ResolvedEnvironmentBinding
 from a13n_harness_ui.configuration.models import DeviceResource
@@ -23,7 +24,7 @@ from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, En
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus
 from a13n_harness_ui.webui import create_webui
-from pydantic_ai.messages import ToolReturnPart
+from pydantic_ai.messages import TextContent, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
@@ -125,9 +126,9 @@ async def ephemeral_http_daemon(tmp_path, *, full_control=False):
 async def _daemon_process(tmp_path, carrier, *, endpoint, monitoring=None, full_control=False):
     executable = Path(os.environ["A13N_ENVD_TEST_BINARY"]).resolve()
     root = tmp_path / "remote"
-    root.mkdir()
-    (root / "alpha").mkdir()
-    (root / "beta").mkdir()
+    root.mkdir(exist_ok=True)
+    (root / "alpha").mkdir(exist_ok=True)
+    (root / "beta").mkdir(exist_ok=True)
     credential = tmp_path / "credential"
     credential.write_text(TOKEN)
     config = tmp_path / "envd.json"
@@ -477,6 +478,155 @@ async def test_root_runs_use_remote_tools_skills_and_continue_session(
             assert (await app.get_thread(thread.thread_id)).continuation_id is not None
             assert (await app.device_info(recipe.id)).available
             assert captures[0].environment_bindings == captures[1].environment_bindings
+
+
+@requires_envd
+@pytest.mark.parametrize("carrier", ["http", "websocket"])
+async def test_optional_remote_is_offline_then_recovers_on_the_same_device(tmp_path, monkeypatch, carrier):
+    monkeypatch.setenv("DEVICE_TOKEN", TOKEN)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    endpoint = f"http://127.0.0.1:{port}"
+    recipe = resource(carrier, endpoint)
+    if carrier == "http":
+        recipe = DeviceResource.model_validate(
+            {
+                **recipe.model_dump(mode="json"),
+                "transport": {"kind": "http", "configuration": {"endpoint": endpoint, "request_timeout": 2.0}},
+            }
+        )
+    requests = []
+
+    async def model(messages, info):
+        prefix = "Current Environment mounts (trusted dynamic context):\n"
+        latest_mount_context = next(
+            item.content.removeprefix(prefix)
+            for message in reversed(messages)
+            for part in reversed(message.parts)
+            if isinstance(part, UserPromptPart)
+            for item in reversed(user_prompt_content(part))
+            if isinstance(item, TextContent) and item.content.startswith(prefix)
+        )
+        requests.append((info.instructions or "", json.loads(latest_mount_context)))
+        yield "The run reached the model."
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    async def wait_for_daemon(app):
+        async with asyncio.timeout(10):
+            if carrier == "websocket":
+                while not (await app.device_info(recipe.id)).available:
+                    await asyncio.sleep(0.02)
+                return
+            while True:
+                try:
+                    _, writer = await asyncio.open_connection("127.0.0.1", port)
+                except ConnectionRefusedError:
+                    await asyncio.sleep(0.02)
+                else:
+                    writer.close()
+                    await writer.wait_closed()
+                    return
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with app_listener(tmp_path, recipe) as (app, _, ws):
+        daemon_endpoint = endpoint if carrier == "http" else ws
+        agent = tmp_path / "agents/assistant.yaml"
+        await app.mutate_configuration(
+            relative_path="agents/assistant.yaml",
+            request=ResourceMutationRequest(
+                content=agent.read_text()
+                + "capabilities:\n  - capability: skills\n"
+                + "  - capability: dynamic_environment\n    configuration: {files_enabled: true}\n"
+            ),
+        )
+        thread = await app.create_thread(defaults=NewThreadDefaults(project_id="project-main"))
+        selection = EnvironmentBindingSelection(
+            device_id=recipe.id, alias="build", working_directory=device_path(tmp_path / "remote")
+        )
+        selected = EnvironmentSelectionPatch(environment_bindings=(selection,), default_environment="build")
+        repository = app._store.envd_sessions
+
+        async def submit(prompt, environment=selected):
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt, environment=environment)
+            async with asyncio.timeout(30):
+                operation = await app.wait_root_operation(receipt.receipt_id)
+            assert operation.status is RootOperationStatus.completed, operation
+            assert operation.outcome.execution.output == "The run reached the model."
+            return await app.inspect_operation_configuration(receipt.receipt_id)
+
+        async with daemon(tmp_path, carrier, endpoint=daemon_endpoint) as root:
+            skill = root / ".agents/skills/build-fixture/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text(
+                "---\nname: build-fixture\ndescription: Read the build fixture.\n---\n\nBuild instructions.\n"
+            )
+            await wait_for_daemon(app)
+            await submit("Start on the remote Device")
+        previous = await repository.get(thread.thread_id, recipe.id)
+        assert previous is not None and previous.session is not None
+        assert previous.version == previous.session_version == 1
+        assert "build-fixture" in requests[-1][0]
+
+        capture = await submit("Continue while the remote Device is offline")
+        assert capture.environment_bindings == (selection,)
+        assert capture.default_environment == "build"
+        assert await repository.get(thread.thread_id, recipe.id) == previous
+        instructions, mount_context = requests[-1]
+        (build,) = (mount for mount in mount_context["mounts"] if mount["name"] == "build")
+        assert "build-fixture" not in instructions
+        assert mount_context["default_mount"] == "build"
+        assert build["availability"] == "unavailable"
+
+        if carrier == "websocket":
+            await submit(
+                "Remove the remote Device", EnvironmentSelectionPatch(environment_bindings=(), default_environment=None)
+            )
+            removed = await repository.get(thread.thread_id, recipe.id)
+            assert removed is not None and removed.configuration_digest is None
+            assert removed.version == 2 and removed.session_version == 1
+            # A pre-fix installation never persisted the selection that opened the old Session.
+            await repository.select(
+                thread.thread_id,
+                recipe.id,
+                expected=removed,
+                replacement=removed.model_copy(
+                    update={
+                        "session_selection_digest": None,
+                        "session": removed.session.model_copy(update={"status": "retiring"}),
+                    }
+                ),
+            )
+
+        async with daemon(tmp_path, carrier, endpoint=daemon_endpoint):
+            await wait_for_daemon(app)
+            await submit("Continue after the Device restarts")
+            current = await repository.get(thread.thread_id, recipe.id)
+            assert current is not None and current.session is not None
+            assert current.version == current.session_version == (3 if carrier == "websocket" else 1)
+            assert current.session.status == "active"
+            assert current.session.descriptor.device_id == previous.session.descriptor.device_id
+            assert current.session.descriptor.generation != previous.session.descriptor.generation
+            assert current.session.descriptor.session_id != previous.session.descriptor.session_id
+            instructions, mount_context = requests[-1]
+            (build,) = (mount for mount in mount_context["mounts"] if mount["name"] == "build")
+            assert "build-fixture" in instructions
+            assert build["reason"] == "session_replaced"
+
+        def notices(entries):
+            return [
+                (part.value["name"], part.value["status"])
+                for entry in sorted(entries, key=lambda entry: entry.position)
+                for part in entry.parts
+                if part.metadata is not None
+                and (part.metadata.model_extra or {}).get("a13n.environment.status") is True
+            ]
+
+        expected = [("build", "unavailable"), ("build", "session_replaced")]
+        recent = await app.get_thread_conversation(thread_id=thread.thread_id)
+        assert notices(recent.entries) == expected
 
 
 @requires_envd

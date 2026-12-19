@@ -140,6 +140,21 @@ def _parts(item: Item) -> list[dict[str, Any]]:
         return []
     if not isinstance(event, dict):
         return []
+    if name == "a13n.harness.context":
+        payload = event.get("payload")
+        if (
+            isinstance(payload, dict)
+            and payload.get("type") == "environment_changed"
+            and payload.get("kind") == "availability_changed"
+        ):
+            return [
+                {
+                    "kind": "other",
+                    "display_id": item.id,
+                    "value": payload,
+                    "metadata": {"a13n.environment.status": True},
+                }
+            ]
     if name in {"a13n.context.handoff_summary", "a13n.context.compaction_summary"}:
         return [
             {
@@ -421,7 +436,9 @@ def _conversation_part(part: dict[str, Any]) -> bool:
     ):
         return True
     metadata = part.get("metadata") or {}
-    return any("question" in key or "inbox" in key for key in metadata)
+    return metadata.get("a13n.environment.status") is True or any(
+        "question" in key or "inbox" in key for key in metadata
+    )
 
 
 def _preview_entry(entry: TranscriptEntry) -> TranscriptEntry:

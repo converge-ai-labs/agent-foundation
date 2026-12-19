@@ -1429,6 +1429,17 @@ class CompositeBoundEnvironment(BoundEnvironment):
                                 current_default=self._snapshot.default_mount,
                             )
                         )
+                    if (status := refreshed.provider.take_remote_status()) is not None:
+                        self._journal.publish(
+                            EnvironmentChange(
+                                sequence=self._journal.current_sequence + 1,
+                                kind="availability_changed",
+                                name=current.public.name,
+                                previous_default=self._snapshot.default_mount,
+                                current_default=self._snapshot.default_mount,
+                                status=status,
+                            )
+                        )
 
     async def _ensure_provider_family(
         self,

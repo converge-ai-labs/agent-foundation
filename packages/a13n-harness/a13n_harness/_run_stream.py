@@ -350,6 +350,7 @@ def _environment_change_event(change: EnvironmentChange) -> HarnessExtensionEven
     payload = EnvironmentChangedPayload(
         sequence=change.sequence,
         kind=change.kind,
+        status=change.status,
         name=change.name,
         previous_default=change.previous_default,
         current_default=change.current_default,

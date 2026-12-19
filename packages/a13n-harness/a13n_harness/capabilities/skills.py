@@ -63,6 +63,7 @@ from a13n_harness.environment._ordered import map_ordered
 from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.archives import FileArchive
 from a13n_harness.environment.discovery import discover_documents
+from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.files import (
     FileBatchValue,
     FileCopyResult,
@@ -111,7 +112,14 @@ _READ_SKILL_TOOL = "read_skill"
 _READ_SKILL_ID = "tool/a13n-skills/read_skill"
 _DEFAULT_ENVIRONMENT_SKILL_ROOT = "/workspace/.agents/skills"
 _OPTIONAL_SOURCE_UNAVAILABLE_CODES = frozenset(
-    {"environment_not_found", "environment_selection_invalid", "environment_unsupported"}
+    {
+        "environment_not_found",
+        "environment_selection_invalid",
+        "environment_unsupported",
+        "environment_unavailable",
+        "environment_timeout",
+        "environment_busy",
+    }
 )
 _DEFAULT_MAX_SKILLS = 2048
 _MAX_SKILL_SELECTION = 10_000
@@ -830,6 +838,7 @@ class SkillManager:
         unavailable: dict[str, str] = {}
         initially_unresolved: dict[str, str] = {}
         selections: list[tuple[str, FileScopeSelection]] = []
+        captured: dict[str, FileScopeSelection] = {}
         live_roots = dict.fromkeys(
             root
             for source in self._sources
@@ -838,10 +847,21 @@ class SkillManager:
         )
         for root in live_roots:
             try:
-                selections.append((root, await environment.resolve_files(root)))
+                captured[root] = environment.select_files(root)
+            except EnvironmentError as exc:
+                unavailable[root] = initially_unresolved[root] = exc.code
+                continue
+            try:
+                ready = await environment.resolve_files(root)
             except EnvironmentError as exc:
                 unavailable[root] = exc.code
-                initially_unresolved[root] = exc.code
+            except EnvironmentProviderError as exc:
+                if (code := exc.transient_unavailability_code()) is None:
+                    raise
+                unavailable[root] = code
+            else:
+                captured[root] = ready
+                selections.append((root, ready))
 
         async with AsyncExitStack() as stack:
             routes: list[_SkillFileRoute] = []
@@ -856,6 +876,11 @@ class SkillManager:
                             details={"mount_id": selection.resolved_path.mount_id},
                         ) from exc
                     unavailable[root] = exc.code
+                    continue
+                except EnvironmentProviderError as exc:
+                    if (code := exc.transient_unavailability_code()) is None:
+                        raise
+                    unavailable[root] = code
                     continue
                 routes.append(_SkillFileRoute(root=root, selection=selection, files=files))
             pinned_files = _PinnedSkillFileOperator(routes, unavailable)
@@ -875,7 +900,7 @@ class SkillManager:
             bound = _bind_skill_catalog(catalog, resolve=resolve)
         _require_skill_scan_roots_current(
             environment,
-            selections=selections,
+            selections=tuple(captured.items()),
             initially_unresolved=initially_unresolved,
         )
         bound.require_current(environment)

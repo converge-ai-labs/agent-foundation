@@ -24,6 +24,8 @@ class SessionBindingHead(BaseModel):
     session: SessionRecoveryRecord | None = None
     session_version: int | None = None
     session_target: SessionTarget | None = None
+    # Selection that opened the native Session, retained across removal/reselection.
+    session_selection_digest: str | None = None
 
 
 class EnvdSessionRepository:
