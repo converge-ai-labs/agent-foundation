@@ -19,11 +19,16 @@ from a13n_harness import (
     ToolExecutionRuntime,
     format_external_completion_notice,
 )
-from a13n_harness.environment.errors import EnvironmentProviderError, EnvironmentProviderErrorCategory
+from a13n_harness.environment.errors import (
+    SESSION_GENERATION_CHANGED,
+    SESSION_GENERATION_LOST_MESSAGE,
+    EnvironmentProviderError,
+    EnvironmentProviderErrorCategory,
+)
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import EnvironmentRuntime
 from a13n_harness.execution_identity import format_execution_header
-from a13n_harness.tool_execution import ExternalExecutionState, StoredToolExecution
+from a13n_harness.tool_execution import ExternalExecutionState, StoredToolExecution, ToolExecutionLost
 from a13n_harness.toolsets.interaction import AskUserQuestionRequest
 from a13n_harness.toolsets.process_manager import recover_shell
 from a13n_logging import get_logger
@@ -335,6 +340,8 @@ class ToolExecutions:
                     bound, execution.shell, runtime=self.runtime, execution_id=record.execution_id
                 )
         except EnvironmentError as exc:
+            if exc.code == SESSION_GENERATION_CHANGED:
+                raise ToolExecutionLost(SESSION_GENERATION_LOST_MESSAGE) from exc
             if exc.code in {"environment_unavailable", "environment_timeout", "environment_busy"}:
                 self.runtime.suspend_shell(record.execution_id)
             raise

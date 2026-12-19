@@ -31,7 +31,6 @@ import {
   readCitations,
   type Citation,
 } from "a13n-ui/citations";
-import { observeNear } from "./observe-near";
 import { useTurnHistory } from "./queries";
 import {
   captureReadingAnchor,
@@ -82,12 +81,13 @@ const TerminalTurn = createContext<
 const CurrentFailureRun = createContext<string | null | undefined>(undefined);
 export { MessageText } from "./message-text";
 import type { Schema } from "../transport/client";
-import type {
-  ChildState,
-  ContextState,
-  DisplayBlock,
-  ExecutionOutcome,
-  FocusDisplay,
+import {
+  environmentStatus,
+  type ChildState,
+  type ContextState,
+  type DisplayBlock,
+  type ExecutionOutcome,
+  type FocusDisplay,
 } from "./stream";
 import { InputContent, type InputPart } from "./input-content";
 import { inputSource, type LocalInput } from "./local-input";
@@ -171,11 +171,34 @@ function acpActivity(
 function ActivityRow({ row }: { row: Extract<Row, { kind: "activity" }> }) {
   const { t } = useTranslation();
   const [dismissed, setDismissed] = useState(false);
+  if (row.environmentStatus) {
+    const { name, status } = row.environmentStatus;
+    const unavailable = status === "unavailable";
+    return (
+      <aside
+        className={styles.activityNotice}
+        data-severity={unavailable ? "warning" : "info"}
+        role="status"
+      >
+        <small>{unavailable ? t("Warning") : t("Information")}</small>
+        <strong>
+          {unavailable
+            ? t("Remote environment {{name}} is unavailable", { name })
+            : t("A new session is ready for {{name}}", { name })}
+        </strong>
+        <span>
+          {unavailable
+            ? t("Reconnect the device to use this mount in a later run.")
+            : t("Earlier commands were not replayed.")}
+        </span>
+      </aside>
+    );
+  }
   if (row.acp?.kind === "notice") {
     if (dismissed) return null;
     const { severity, title, description } = row.acp;
     return (
-      <aside className={styles.acpNotice} data-severity={severity}>
+      <aside className={styles.activityNotice} data-severity={severity}>
         <small>
           {severity === "error"
             ? t("Error")
@@ -351,6 +374,7 @@ type Row = {
       omitted?: boolean;
       execution?: ExecutionOutcome;
       recoveryOutcome?: string;
+      environmentStatus?: DisplayBlock["environmentStatus"];
       childName?: string;
       childState?: ChildState;
     }
@@ -598,6 +622,10 @@ function savedRows(
               ? "Agent plan"
               : part.kind,
           acp: acpActivity(part.metadata, part.value, part.text),
+          environmentStatus:
+            part.metadata?.["a13n.environment.status"] === true
+              ? environmentStatus(part.value)
+              : undefined,
           text: part.text ?? JSON.stringify(part.value, null, 2),
           omitted: part.value_omitted ?? undefined,
         });
@@ -777,6 +805,7 @@ function liveRows(
         text: [block.text, block.result].filter(Boolean).join("\n"),
         execution: block.execution,
         recoveryOutcome: block.recoveryOutcome,
+        environmentStatus: block.environmentStatus,
         childName: block.childName,
         childState: block.childState,
       });
@@ -1498,6 +1527,7 @@ export function ConversationTranscript({
   gap = false,
   turns = [],
   loadDetails = false,
+  sealedPrefixes,
   onSavedEntries,
   pending,
   activity,
@@ -1516,6 +1546,7 @@ export function ConversationTranscript({
   pending?: PendingInteraction;
   turns?: Schema<"TranscriptTurn">[];
   loadDetails?: boolean;
+  sealedPrefixes?: Record<string, number>;
   onSavedEntries?: (entries: Schema<"TranscriptEntry">[]) => void;
   entries: Schema<"TranscriptEntry">[];
   blocks: DisplayBlock[];
@@ -1607,6 +1638,7 @@ export function ConversationTranscript({
           localInputs={localInputs}
           threadId={threadId}
           loadDetails={loadDetails}
+          sealedPrefixes={sealedPrefixes}
           onSavedEntries={onSavedEntries}
           continuation={continuation}
           pending={pending}
@@ -1641,6 +1673,7 @@ function TurnRows({
   localInputs,
   threadId,
   loadDetails,
+  sealedPrefixes,
   onSavedEntries,
   continuation,
   pending,
@@ -1654,6 +1687,7 @@ function TurnRows({
   localInputs: LocalInput[];
   threadId: string;
   loadDetails: boolean;
+  sealedPrefixes?: Record<string, number>;
   onSavedEntries?: (entries: Schema<"TranscriptEntry">[]) => void;
   continuation?: string | null;
   running?: boolean;
@@ -1732,6 +1766,20 @@ function TurnRows({
     }
     groups.at(-1)!.rows.push(row);
   }
+  for (const turn of turns) {
+    if (!groups.some((group) => group.id === turn.turn_id)) {
+      const next = groups.findIndex(
+        (group) =>
+          (group.turn?.input_position ?? Infinity) > turn.input_position,
+      );
+      groups.splice(next < 0 ? groups.length : next, 0, {
+        id: turn.turn_id,
+        presentationKey: presentationKeys.get(turn.turn_id)!,
+        turn,
+        rows: [],
+      });
+    }
+  }
   if (!groups.length && pending)
     groups.push({
       id: "ungrouped",
@@ -1771,11 +1819,19 @@ function TurnRows({
               threadId={threadId}
               missing={
                 !!group.turn &&
-                indexed.byTurn.get(group.turn.turn_id)!.length <
-                  group.turn.end_position - group.turn.input_position
+                (indexed.byTurn.get(group.turn.turn_id)!.length <
+                  group.turn.end_position - group.turn.input_position ||
+                  indexed.byTurn
+                    .get(group.turn.turn_id)!
+                    .some((entry) => entry.preview))
               }
-              deferHistory={index < groups.length - 1}
               loadDetails={loadDetails}
+              seal={
+                group.turn &&
+                Object.entries(sealedPrefixes ?? {})
+                  .sort((a, b) => a[1] - b[1])
+                  .find(([, end]) => end >= group.turn!.end_position)?.[0]
+              }
               onSavedEntries={onSavedEntries}
               continuation={continuation}
             />
@@ -1803,7 +1859,6 @@ function TurnRows({
 }
 
 type TurnProps = {
-  deferHistory: boolean;
   pending?: PendingInteraction;
   running?: boolean;
   id: string;
@@ -1813,6 +1868,7 @@ type TurnProps = {
   missing: boolean;
   entries: Schema<"TranscriptEntry">[];
   loadDetails: boolean;
+  seal?: string;
   onSavedEntries?: (entries: Schema<"TranscriptEntry">[]) => void;
   continuation?: string | null;
 };
@@ -1875,7 +1931,7 @@ const Turn = memo(
     before.missing === after.missing &&
     before.entries === after.entries &&
     before.loadDetails === after.loadDetails &&
-    before.deferHistory === after.deferHistory &&
+    before.seal === after.seal &&
     before.onSavedEntries === after.onSavedEntries &&
     before.continuation === after.continuation &&
     before.rows.length === after.rows.length &&
@@ -1883,15 +1939,14 @@ const Turn = memo(
 );
 
 function TurnHistory({
-  deferHistory,
   turn,
   entries,
   rows,
   continuation,
   onSavedEntries,
+  seal,
   ...props
 }: {
-  deferHistory: boolean;
   pending?: PendingInteraction;
   running?: boolean;
   id: string;
@@ -1902,28 +1957,16 @@ function TurnHistory({
   missing: boolean;
   continuation?: string | null;
   onSavedEntries?: (entries: Schema<"TranscriptEntry">[]) => void;
+  seal?: string;
 }) {
   const section = useRef<HTMLElement>(null);
-  // Older boundaries are already readable. Keep the latest turn eager, and
-  // once a reader reaches a turn keep its query active across scrolls.
-  const [seen, setSeen] = useState(!deferHistory);
-  const deferred =
-    props.missing &&
-    deferHistory &&
-    !seen &&
-    typeof IntersectionObserver !== "undefined";
-  useEffect(() => {
-    if (deferred)
-      return observeNear(section.current!, (visible) => {
-        if (visible) setSeen(true);
-      });
-  }, [deferred]);
+  const [requested, setRequested] = useState(false);
   const history = useTurnHistory(
     props.threadId,
     continuation,
     turn,
-    props.missing && !deferred,
-    entries,
+    requested && !!turn,
+    seal,
   );
   useEffect(() => {
     if (history.data) onSavedEntries?.(history.data);
@@ -1970,8 +2013,11 @@ function TurnHistory({
         !savedInputs.has(row.id),
     ),
   ];
-  const retry = () => {
-    if (!history.isFetching) void history.retryRead();
+  const loadDetails = () => {
+    if (history.isFetching) return;
+    if (!requested) setRequested(true);
+    else if (history.isError && !history.data) void history.retryRead();
+    else if (history.hasNextPage) void history.fetchNextPage();
   };
   return (
     <TurnSegments
@@ -1981,9 +2027,15 @@ function TurnHistory({
       rows={turn ? merged : rows}
       entries={turn ? loaded : entries}
       missing={
-        !!turn && loaded.length < turn.end_position - turn.input_position
+        !!turn &&
+        (loaded.length < turn.end_position - turn.input_position ||
+          loaded.some((entry) => entry.preview))
       }
-      retry={retry}
+      retry={
+        !requested || history.isError || history.hasNextPage
+          ? loadDetails
+          : undefined
+      }
       loading={history.isFetching}
       error={history.error}
     />
@@ -2096,7 +2148,6 @@ function TurnSegments({
     ),
     !missing,
   );
-  const mountedExecution = useRef(new Set<string>());
   const complete =
     turn?.final_position != null &&
     rows.every((row) => row.position !== undefined || row.publication);
@@ -2123,7 +2174,9 @@ function TurnSegments({
       ? [row]
       : [],
   );
-  const positions = new Set(entries.map((entry) => entry.position));
+  const positions = new Set(
+    entries.filter((entry) => !entry.preview).map((entry) => entry.position),
+  );
   const segments: {
     id: string;
     kind: "visible" | "execution" | "gap";
@@ -2151,8 +2204,9 @@ function TurnSegments({
     }
     previousPosition = before;
   };
-  // Interactive cards start their own visible segment.
+  // Interactive cards and environment notices start their own visible segment.
   const standalone = (row?: Row) =>
+    (row?.kind === "activity" && row.environmentStatus !== undefined) ||
     row?.kind === "question" ||
     row?.kind === "question_receipt" ||
     row?.kind === "app_card" ||
@@ -2188,23 +2242,7 @@ function TurnSegments({
       });
   }
   appendGap(turn?.end_position ?? previousPosition);
-  // Wait for the whole saved turn before introducing execution segments, but
-  // keep mounted readers through live-to-saved cutover so inspection stays open.
-  const visibleSegments = segments.filter(
-    (segment) =>
-      segment.kind !== "execution" ||
-      !missing ||
-      !retry ||
-      mountedExecution.current.has(segment.id) ||
-      segment.rows.some((row) => row.position === undefined),
-  );
-  useLayoutEffect(() => {
-    mountedExecution.current = new Set(
-      visibleSegments
-        .filter((segment) => segment.kind === "execution")
-        .map((segment) => segment.id),
-    );
-  });
+  const visibleSegments = segments;
   return (
     <section
       ref={section}
@@ -2231,9 +2269,12 @@ function TurnSegments({
                     {t("Retry loading turn")}
                   </button>
                 </>
-              ) : (
-                t("Turn history is incomplete.")
-              )}
+              ) : retry ? (
+                <button type="button" onClick={retry}>
+                  {t("Show more")}
+                  {turn?.tool_count ? ` · ${turn.tool_count}` : ""}
+                </button>
+              ) : null}
             </div>
           );
         if (segment.kind === "visible")

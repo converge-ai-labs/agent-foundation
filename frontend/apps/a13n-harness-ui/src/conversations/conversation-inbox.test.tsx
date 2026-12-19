@@ -82,7 +82,7 @@ function renderJump(location: Schema<"InboxLocation">, toolCallId = callId) {
         ? location
         : path === "/api/threads/{thread_id}"
           ? { thread, continuation_id: null }
-          : path.endsWith("/transcript")
+          : path.endsWith("/conversation")
             ? transcript
             : path.endsWith("/links")
               ? { links: [] }

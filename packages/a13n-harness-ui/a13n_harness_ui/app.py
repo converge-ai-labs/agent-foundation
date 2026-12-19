@@ -2822,6 +2822,12 @@ class HarnessUiApp:
         scope = memory_scopes(self._require_configuration_path().parent, project_id)[-1]
         return DirectoryFileStore(scope.root)
 
+    async def get_thread_conversation(
+        self, *, thread_id: str, expected_continuation_id: str | None = None
+    ) -> TranscriptPage:
+        async with self._operation():
+            return await self._projections.conversation(thread_id, expected_continuation_id)
+
     async def get_thread_transcript(
         self,
         *,
@@ -2830,6 +2836,7 @@ class HarnessUiApp:
         cursor: str | None = None,
         limit: int = 50,
         turn_id: str | None = None,
+        before_position: int | None = None,
     ) -> TranscriptPage:
         async with self._operation():
             return await self._projections.transcript(
@@ -2838,6 +2845,7 @@ class HarnessUiApp:
                 cursor=cursor,
                 limit=limit,
                 turn_id=turn_id,
+                before_position=before_position,
             )
 
     async def get_thread_inputs(

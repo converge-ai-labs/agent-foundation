@@ -74,8 +74,8 @@ Detén primero los procesos de `a13n-envd` que usen ese binario para evitar que 
 a13n-envd update --check
 a13n-envd update
 # Pin a specific client-matched version, reinstall, or switch flavors:
-a13n-envd update --version 1.0.0
-a13n-envd update --version 1.0.0 --variant slim
+a13n-envd update --version 0.12.0
+a13n-envd update --version 0.12.0 --variant slim
 ```
 
 Tras actualizar en macOS, si vuelven a aparecer las solicitudes de grabación de pantalla o accesibilidad, sigue [Restaurar permisos de macOS](computer-use.md#restore-macos-permissions-after-an-upgrade). Para cargas de trabajo en contenedores, consulta [Imagen de sandbox](sandbox.md) (`<version>`, `<version>-vm`, `<version>-slim-vm`, `<version>-desktop-vm`), [Configuración del daemon](configuration.md) y [Límites de ejecución](isolation.md).

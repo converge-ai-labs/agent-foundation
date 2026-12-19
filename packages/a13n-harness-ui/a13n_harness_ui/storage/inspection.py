@@ -129,10 +129,12 @@ def _header_key(record: ThreadInspectionRecord | None) -> tuple[str, int] | None
 def _changed_rows(
     thread_id: str,
     data: InspectionData,
-    existing_digests: Sequence[tuple[int, str]],
+    existing_entries: Sequence[tuple[int, str, int]],
     turns: Sequence[tuple[int, str, int, int, str]],
-) -> tuple[list[dict[str, object]], list[int], list[dict[str, object]], list[dict[str, object]]]:
-    old_digests = dict(existing_digests)
+) -> tuple[list[dict[str, object]], list[int], list[dict[str, object]], list[dict[str, object]], int]:
+    old_entries = {position: (digest, size) for position, digest, size in existing_entries}
+    tail_start = data.entry_offset + len(data.entries)
+    byte_delta = -sum(size for position, _, size in existing_entries if position >= tail_start)
     old_turns = {position: InspectionTurn(turn_id, start, end, value) for position, turn_id, start, end, value in turns}
     compressor = zstandard.ZstdCompressor(level=1)
     changed_entries: list[dict[str, object]] = []
@@ -141,14 +143,17 @@ def _changed_rows(
     for position, value in enumerate(data.entries, data.entry_offset):
         raw = value.encode("utf-8")
         digest = blake2b(raw, digest_size=16).hexdigest()
-        if old_digests.get(position) == digest:
+        old_digest, old_size = old_entries.get(position, (None, 0))
+        if old_digest == digest:
             continue
+        compressed = compressor.compress(raw)
+        byte_delta += len(compressed) - old_size
         has_title, tool_call_ids = _entry_flags(value)
         changed_entries.append(
             {
                 "thread_id": thread_id,
                 "position": position,
-                "value_zstd": compressor.compress(raw),
+                "value_zstd": compressed,
                 "value_digest": digest,
                 "has_title_context": has_title,
             }
@@ -168,7 +173,7 @@ def _changed_rows(
         for position, turn in enumerate(data.turns, data.turn_offset)
         if old_turns.get(position) != turn
     ]
-    return changed_entries, changed_positions, changed_tool_calls, changed_turns
+    return changed_entries, changed_positions, changed_tool_calls, changed_turns, byte_delta
 
 
 class InspectionRepository:
@@ -241,10 +246,15 @@ class InspectionRepository:
                         and record.turn_count >= data.turn_offset
                     ):
                         return False
-                existing_digests = (
+                base_bytes = record.payload_bytes if same_version and record is not None else 0
+                existing_entries = (
                     (
                         await session.execute(
-                            select(TranscriptEntryRecord.position, TranscriptEntryRecord.value_digest).where(
+                            select(
+                                TranscriptEntryRecord.position,
+                                TranscriptEntryRecord.value_digest,
+                                func.length(TranscriptEntryRecord.value_zstd),
+                            ).where(
                                 TranscriptEntryRecord.thread_id == thread_id,
                                 TranscriptEntryRecord.position >= data.entry_offset,
                             )
@@ -275,17 +285,32 @@ class InspectionRepository:
                     if same_version
                     else ()
                 )
-            changed_entries, changed_positions, changed_tool_calls, changed_turns = await to_thread.run_sync(
-                _changed_rows, thread_id, data, existing_digests, turns
-            )
+            (
+                changed_entries,
+                changed_positions,
+                changed_tool_calls,
+                changed_turns,
+                byte_delta,
+            ) = await to_thread.run_sync(_changed_rows, thread_id, data, existing_entries, turns)
+            payload_bytes = base_bytes + byte_delta
             now = datetime.now(UTC)
 
             def persist(
                 session: Session,
                 *,
-                attempt=(previous, now, changed_entries, changed_positions, changed_tool_calls, changed_turns),
+                attempt=(
+                    previous,
+                    now,
+                    changed_entries,
+                    changed_positions,
+                    changed_tool_calls,
+                    changed_turns,
+                    payload_bytes,
+                ),
             ) -> bool | None:
-                previous, now, changed_entries, changed_positions, changed_tool_calls, changed_turns = attempt
+                previous, now, changed_entries, changed_positions, changed_tool_calls, changed_turns, payload_bytes = (
+                    attempt
+                )
                 thread = session.get(ThreadRecord, thread_id)
                 if thread is None or _selected_source(session, thread) != source_id:
                     return False
@@ -304,7 +329,7 @@ class InspectionRepository:
                     turn_count=data.turn_offset + len(data.turns),
                     metadata_json=data.metadata_json,
                     sealed_prefix_digest=data.sealed_prefix_digest,
-                    payload_bytes=0,
+                    payload_bytes=payload_bytes,
                     accessed_at=now,
                 )
                 session.execute(
@@ -318,6 +343,7 @@ class InspectionRepository:
                             "metadata_json": header.excluded.metadata_json,
                             "sealed_prefix_digest": header.excluded.sealed_prefix_digest,
                             "accessed_at": header.excluded.accessed_at,
+                            "payload_bytes": header.excluded.payload_bytes,
                         },
                     )
                 )
@@ -381,16 +407,6 @@ class InspectionRepository:
                     session.execute(tool_call, changed_tool_calls[start : start + 200])
                 for start in range(0, len(changed_turns), 100):
                     session.execute(turn, changed_turns[start : start + 100])
-                total_bytes = session.scalar(
-                    select(func.coalesce(func.sum(func.length(TranscriptEntryRecord.value_zstd)), 0)).where(
-                        TranscriptEntryRecord.thread_id == thread_id
-                    )
-                )
-                session.execute(
-                    update(ThreadInspectionRecord)
-                    .where(ThreadInspectionRecord.thread_id == thread_id)
-                    .values(payload_bytes=int(total_bytes or 0))
-                )
                 return True
 
             selected = await write_transaction(self._sessions, persist)
@@ -476,6 +492,8 @@ class InspectionRepository:
         upper: int | None = None,
         turn_id: str | None = None,
     ) -> tuple[str, ...]:
+        if lower is not None and upper is not None and position == 0 and turn_id is None:
+            return await self._turn_window(thread_id, source_id, lower, upper, limit)
         statement = (
             select(TranscriptTurnRecord.value_json)
             .join(ThreadInspectionRecord)
@@ -497,6 +515,36 @@ class InspectionRepository:
         if selected != source_id:
             raise ThreadError("The selected history changed.", code="thread_history_continuation_changed")
         return values
+
+    async def _turn_window(self, thread_id: str, source_id: str, lower: int, upper: int, limit: int) -> tuple[str, ...]:
+        # Turns have disjoint ranges. Only the nearest earlier input can cover
+        # the page start; seek it separately so a late page never scans its prefix.
+        turn = TranscriptTurnRecord
+        async with short_session(self._sessions) as session:
+            await session.execute(text("BEGIN"))
+            selected = await session.scalar(
+                select(ThreadInspectionRecord.source_id).where(ThreadInspectionRecord.thread_id == thread_id)
+            )
+            if selected != source_id:
+                raise ThreadError("The selected history changed.", code="thread_history_continuation_changed")
+            preceding = (
+                await session.execute(
+                    select(turn.value_json, turn.end_position)
+                    .where(turn.thread_id == thread_id, turn.input_position < lower)
+                    .order_by(turn.input_position.desc())
+                    .limit(1)
+                )
+            ).one_or_none()
+            prefix = (preceding.value_json,) if preceding is not None and preceding.end_position > lower else ()
+            if limit <= len(prefix):
+                return prefix[:limit]
+            values = await session.scalars(
+                select(turn.value_json)
+                .where(turn.thread_id == thread_id, turn.input_position >= lower, turn.input_position < upper)
+                .order_by(turn.input_position)
+                .limit(limit - len(prefix))
+            )
+            return (*prefix, *values)
 
     async def prune(
         self,

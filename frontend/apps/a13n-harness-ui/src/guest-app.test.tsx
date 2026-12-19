@@ -249,7 +249,7 @@ beforeEach(() => {
             ],
           },
         });
-      if (equivalent === prefix + "/threads/thread-one/transcript")
+      if (equivalent === prefix + "/threads/thread-one/conversation")
         return json({
           continuation_id: "saved",
           entries: [],

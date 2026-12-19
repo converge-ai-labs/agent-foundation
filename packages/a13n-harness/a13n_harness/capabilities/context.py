@@ -80,6 +80,7 @@ from a13n_harness.environment.bootstrap import (
     ProjectGuidanceObservation,
     WorkspaceOutlineObservation,
 )
+from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.files import FileOperator, FileTreeRequest
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError
 from a13n_harness.environment.providers import FileScopeSelection
@@ -303,13 +304,16 @@ class WorkspaceOutlineCapability(AbstractModelContextCapability):
                         )
                     if route:
                         self._live[selection] = content
-        except EnvironmentError as exc:
+        except (EnvironmentError, EnvironmentProviderError) as exc:
+            code = exc.code if isinstance(exc, EnvironmentError) else exc.transient_unavailability_code()
+            if code is None:
+                raise
             if not configuration.required:
                 return projection
             raise DefinitionError(
                 "Required workspace outline could not be loaded through the current Environment.",
                 code="workspace_outline_unavailable",
-                details={"root": configuration.root, "environment_code": exc.code},
+                details={"root": configuration.root, "environment_code": code},
             ) from exc
 
         block = ModelContextBlock(
@@ -614,6 +618,10 @@ class _FileContextRunCapability(FileContextCapability):
             observation = await read(env.files)
         except EnvironmentError as exc:
             observation = exc.code
+        except EnvironmentProviderError as exc:
+            if (code := exc.transient_unavailability_code()) is None:
+                raise
+            observation = code
         self._files[env.select_files(path)] = observation
         return observation
 
@@ -643,6 +651,10 @@ class _FileContextRunCapability(FileContextCapability):
             content = _render_project_guidance(await _project_guidance(context)) or empty
         except EnvironmentError as exc:
             content = f"Project guidance discovery is unavailable ({exc.code})."
+        except EnvironmentProviderError as exc:
+            if (code := exc.transient_unavailability_code()) is None:
+                raise
+            content = f"Project guidance discovery is unavailable ({code})."
         self._guidance[env.select_files(".")] = content
         return content
 

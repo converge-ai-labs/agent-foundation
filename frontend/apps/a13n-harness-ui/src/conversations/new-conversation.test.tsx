@@ -540,7 +540,7 @@ beforeEach(() => {
             receipt: { receipt_id: "receipt-one", thread_id: id },
             status: "completed",
           });
-        if (/^\/api\/threads\/[^/]+\/transcript$/.test(pathname)) {
+        if (/^\/api\/threads\/[^/]+\/conversation$/.test(pathname)) {
           await historyPaused;
           return json({
             continuation_id: "initial:one",
@@ -1053,7 +1053,9 @@ it("keeps accepted input and the next prompt visible while the new chat loads", 
   expect(document.activeElement).toBe(editor);
   expect(writes).toHaveLength(2);
   await act(async () => resume());
-  await waitFor(() => expect(reads).toContain(`/api/threads/${id}/transcript`));
+  await waitFor(() =>
+    expect(reads).toContain(`/api/threads/${id}/conversation`),
+  );
   expect(drafts.get(id)!.status).toBe("Connected");
   expect(screen.getByRole("textbox", { name: "Shared prompt" })).toBe(editor);
   expect(screen.getByText("Build this")).toBe(input);
@@ -1190,7 +1192,7 @@ it("keeps saved history at the real bottom after viewport resize without reclaim
     if (
       new URL(
         request instanceof Request ? request.url : String(request),
-      ).pathname.endsWith("/transcript")
+      ).pathname.endsWith("/conversation")
     )
       return json({
         continuation_id: "initial:one",
@@ -1368,9 +1370,11 @@ it("loads previous turns independently of complete turn loading, including a ret
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (request) => {
     const url = new URL((request as Request).url);
-    if (!url.pathname.endsWith("/transcript")) return original(request);
+    if (!/\/(conversation|transcript)$/.test(url.pathname))
+      return original(request);
     const cursor = url.searchParams.get("cursor") ?? "latest";
-    if (url.searchParams.has("turn_id"))
+    if (url.searchParams.has("turn_id")) {
+      requests.push("execution");
       return json({
         continuation_id: "initial:one",
         entries: Array.from({ length: 97 }, (_, index) => ({
@@ -1387,6 +1391,7 @@ it("loads previous turns independently of complete turn loading, including a ret
         })),
         next_cursor: "previous-turn",
       });
+    }
     requests.push(cursor);
     if (requests.filter((item) => item === "previous-turn").length === 1)
       return json(
@@ -1471,6 +1476,7 @@ it("loads previous turns independently of complete turn loading, including a ret
       name: "Load earlier messages in this turn",
     }),
   ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Show more/ }));
   const details = await screen.findByRole("button", {
     name: /Work log/,
   });
@@ -1484,7 +1490,7 @@ it("loads previous turns independently of complete turn loading, including a ret
   expect(work.closest("[hidden]")).toBeTruthy();
   fireEvent.scroll(reader);
   await act(async () => {});
-  expect(requests).toEqual(expectedRequests);
+  expect(requests).toEqual([...expectedRequests, "execution"]);
 });
 
 function mockConversationWindows() {
@@ -1505,7 +1511,8 @@ function mockConversationWindows() {
         continuation_id: "initial:one",
         turns: [turn(true), turn(false)],
       });
-    if (!url.pathname.endsWith("/transcript")) return original(request);
+    if (!/\/(conversation|transcript)$/.test(url.pathname))
+      return original(request);
     const old = url.searchParams.get("turn_id") === "old";
     return json({
       continuation_id: "initial:one",
@@ -1528,6 +1535,7 @@ function mockConversationWindows() {
       ],
       turns: [turn(old)],
       newer_cursor: old ? "later" : null,
+      earlier_turns_cursor: old ? null : "earlier",
     });
   });
 }
@@ -1536,6 +1544,7 @@ it("returns to the latest window when New output is clicked from a historical in
   mockConversationWindows();
   mount(`/threads/${id}`);
   await screen.findByText("Latest answer");
+  fireEvent.click(screen.getByRole("button", { name: "Load more inputs" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Input 1: Earlier task" }),
   );
@@ -2041,9 +2050,13 @@ it("reconciles steering, retries failed work-log reads and preserves mobile insp
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (request) => {
     const url = new URL((request as Request).url);
-    if (!url.pathname.endsWith("/transcript")) return original(request);
-    const cursor = url.searchParams.get("cursor");
+    if (!/\/(conversation|transcript)$/.test(url.pathname))
+      return original(request);
     const execution = url.searchParams.get("turn_id") === "current";
+    const cursor =
+      execution && url.searchParams.has("before_position")
+        ? "steps"
+        : url.searchParams.get("cursor");
     requests.push(
       execution
         ? `execution:${cursor ?? "latest"}`
@@ -2159,32 +2172,24 @@ it("reconciles steering, retries failed work-log reads and preserves mobile insp
       },
     },
   });
+  await screen.findByText("Current answer");
+  expect(requests).toEqual(["chat:latest"]);
+  fireEvent.click(screen.getAllByRole("button", { name: /Show more/ })[0]!);
   await waitFor(() =>
-    expect(
-      queries.getQueryState([
-        "thread",
-        id,
-        "turn-history",
-        "initial:one",
-        "current",
-      ])?.status,
-    ).toBe("error"),
+    expect(requests).toEqual(["chat:latest", "execution:latest"]),
   );
-  const retry = await screen.findByRole("button", {
-    name: "Retry loading turn",
-  });
-  expect(requests).toEqual([
-    "chat:latest",
-    "execution:latest",
-    "execution:steps",
-    "execution:latest",
-    "execution:steps",
-  ]);
+  fireEvent.click(
+    (await screen.findAllByRole("button", { name: /Show more/ }))[0]!,
+  );
+  const retry = (
+    await screen.findAllByRole("button", { name: "Retry loading turn" })
+  )[0]!;
+  expect(requests).toContain("execution:steps");
   expect(
     screen.getByText("Current answer").closest("[data-execution-reader]"),
   ).toBeNull();
-  // A failed complete-turn read cannot reveal a partial execution segment.
-  expect(screen.queryByRole("button", { name: /Work log/ })).toBeNull();
+  // Failure remains local to the missing page.
+  expect(screen.queryByText("Earlier execution work")).toBeNull();
   await act(async () => {
     const draft = drafts.get(id)!;
     draft.localInputs = [
@@ -2227,16 +2232,7 @@ it("reconciles steering, retries failed work-log reads and preserves mobile insp
     }),
   ).toBeNull();
   expect(screen.queryByRole("region", { name: "Work log" })).toBeNull();
-  expect(requests).toEqual([
-    "chat:latest",
-    "execution:latest",
-    "execution:steps",
-    "execution:latest",
-    "execution:steps",
-    "chat:previous-turn",
-    "execution:latest",
-    "execution:steps",
-  ]);
+  expect(requests.slice(-2)).toEqual(["chat:previous-turn", "execution:steps"]);
   const readsBeforeOpeningWorkLog = requests.length;
   const segments = screen.getAllByRole("button", {
     name: /Work log/,
@@ -2311,28 +2307,26 @@ it("keeps readable messages and an open execution reader through a multi-page ch
     output_position: 3,
     preview: "Long task",
   };
-  let finish!: () => void;
-  const pausedTurn = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
   let turnPages = 0;
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (request) => {
     const url = new URL((request as Request).url);
-    if (!url.pathname.endsWith("/transcript")) return original(request);
+    if (!/\/(conversation|transcript)$/.test(url.pathname))
+      return original(request);
     const replacement =
       url.searchParams.get("expected_continuation_id") === "C1";
-    const fullTurn = url.searchParams.has("turn_id");
-    if (fullTurn) {
+    if (url.searchParams.has("turn_id")) {
       turnPages++;
-      if (url.searchParams.has("cursor")) {
-        await pausedTurn;
-        return json({ entries: [input, progress, plan], next_cursor: null });
-      }
+      return json({
+        entries: url.searchParams.has("before_position")
+          ? [input, progress]
+          : [plan, output],
+      });
     }
     return json({
       continuation_id: replacement ? "C1" : null,
-      entries: replacement ? [output] : [input, progress, plan, output],
+      entries: [input, output],
+      sealed_prefixes: { sealed: 4 },
       boundary_entries: [input],
       turns: [turn],
       next_cursor: replacement ? "older" : null,
@@ -2341,6 +2335,11 @@ it("keeps readable messages and an open execution reader through a multi-page ch
     });
   });
   mount(`/threads/${id}`);
+  await screen.findByText("Current progress");
+  expect(turnPages).toBe(0);
+  fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+  await waitFor(() => expect(turnPages).toBe(1));
+  fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
   const message = await screen.findByText("Earlier progress");
   fireEvent.click(screen.getByRole("button", { name: /Work log/ }));
   const reader = screen.getByRole("region", { name: "Work log" });
@@ -2350,11 +2349,6 @@ it("keeps readable messages and an open execution reader through a multi-page ch
       continuation_id: "C1",
     });
   });
-  await waitFor(() => expect(turnPages).toBe(2));
-  expect(screen.queryByText("Loading turn…")).toBeNull();
-  expect(screen.getByText("Earlier progress")).toBe(message);
-  expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
-  await act(async () => finish());
   await waitFor(() =>
     expect(queries.getQueryData(["thread", id, "history", "C1"])).toBeTruthy(),
   );
@@ -2401,7 +2395,7 @@ it("acknowledges Agent changes without waiting for background detail or refetchi
   await waitFor(() => expect(agent().textContent).toContain("Writer"));
   expect(writes).toHaveLength(0);
   const historyReads = reads.filter((path) =>
-    path.endsWith("/transcript"),
+    path.endsWith("/conversation"),
   ).length;
   let release!: () => void;
   readPaused = new Promise<void>((resolve) => {
@@ -2435,7 +2429,7 @@ it("acknowledges Agent changes without waiting for background detail or refetchi
     expect(queries.getQueryState(["thread", id, "detail"])?.fetchStatus).toBe(
       "fetching",
     );
-    expect(reads.filter((path) => path.endsWith("/transcript"))).toHaveLength(
+    expect(reads.filter((path) => path.endsWith("/conversation"))).toHaveLength(
       historyReads,
     );
     expect(writes).toHaveLength(1);
@@ -2460,7 +2454,7 @@ it("publishes a saved title before a follow-up read and leaves history untouched
   const detailPath = `/api/threads/${id}`;
   const detailKey = ["thread", id, "detail"];
   const historyReads = () =>
-    reads.filter((path) => path.endsWith("/transcript")).length;
+    reads.filter((path) => path.endsWith("/conversation")).length;
   const savedTitle = () =>
     queries.getQueryData<Schema<"ThreadDetail">>(detailKey)?.thread.title;
   const renamed = {

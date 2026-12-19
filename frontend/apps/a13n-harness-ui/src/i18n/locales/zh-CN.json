@@ -1,4 +1,8 @@
 {
+  "Remote environment {{name}} is unavailable": "远程环境 {{name}} 不可用",
+  "A new session is ready for {{name}}": "{{name}} 的新会话已就绪",
+  "Reconnect the device to use this mount in a later run.": "重新连接设备，即可在后续运行中使用此挂载。",
+  "Earlier commands were not replayed.": "先前的命令未重新执行。",
   "Tool prefix": "工具前缀",
   "Tool names": "工具名称",
   "Custom prefix": "自定义前缀",

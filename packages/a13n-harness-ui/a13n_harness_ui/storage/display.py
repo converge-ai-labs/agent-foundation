@@ -22,6 +22,8 @@ class DisplayArchive(BaseModel):
     entry_offset: int = Field(default=0, ge=0)
     turn_offset: int = Field(default=0, ge=0)
     tail: DisplayHistory
+    recent_prefix: str | None = Field(default=None, exclude=True)
+    sealed_prefixes: dict[str, int] = Field(default_factory=dict, exclude=True)
 
 
 class DisplaySegment(BaseModel):
@@ -30,8 +32,8 @@ class DisplaySegment(BaseModel):
     display: DisplayHistory
 
 
-def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory, int, int] | None:
-    from a13n_harness_ui.display_projection import display_entries, display_turns
+def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory, int, int, str | None] | None:
+    from a13n_harness_ui.display_projection import optional_conversation_window
 
     items = archive.tail.items
     # Keep every part of the final input group and its response in the revisable
@@ -58,7 +60,8 @@ def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory, int
             "completed": tuple(key for key in archive.tail.completed if key not in prefix_ids),
         }
     )
-    return prefix, tail, len(display_entries(prefix)), len(display_turns(prefix))
+    recent, entry_count, turn_count = optional_conversation_window(prefix, archive.entry_offset, archive.recent_prefix)
+    return prefix, tail, entry_count, turn_count, recent.model_dump_json() if recent is not None else None
 
 
 async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -> DisplayArchive:
@@ -70,7 +73,7 @@ async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -
     split = await to_thread.run_sync(_split, archive)
     if split is None:
         return archive
-    prefix, tail, entries, turns = split
+    prefix, tail, entries, turns, recent = split
     reference = archive.prefix
     completed = set(prefix.completed)
     for start in range(0, len(prefix.items), 256):
@@ -85,11 +88,15 @@ async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -
             ),
         )
         reference = (await objects.publish_model(object_kind=ObjectKind.display_segment, value=segment)).ref
+    assert reference is not None
+    prefixes = {**archive.sealed_prefixes, reference.logical_digest: archive.entry_offset + entries}
     return DisplayArchive(
         prefix=reference,
         entry_offset=archive.entry_offset + entries,
         turn_offset=archive.turn_offset + turns,
         tail=tail,
+        recent_prefix=recent,
+        sealed_prefixes=dict(list(prefixes.items())[-4:]),
     )
 
 

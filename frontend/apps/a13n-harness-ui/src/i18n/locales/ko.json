@@ -1,4 +1,8 @@
 {
+  "Remote environment {{name}} is unavailable": "원격 환경 {{name}}을(를) 사용할 수 없습니다",
+  "A new session is ready for {{name}}": "{{name}}의 새 세션이 준비되었습니다",
+  "Reconnect the device to use this mount in a later run.": "다음 실행에서 이 마운트를 사용하려면 기기를 다시 연결하세요.",
+  "Earlier commands were not replayed.": "이전 명령은 다시 실행되지 않았습니다.",
   "Tool prefix": "도구 접두사",
   "Tool names": "도구 이름",
   "Custom prefix": "사용자 지정 접두사",

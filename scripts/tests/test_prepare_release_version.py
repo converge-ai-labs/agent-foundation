@@ -491,12 +491,12 @@ def test_mismatched_consumer_pins_are_blocked_without_writes(tmp_path: Path, com
 @pytest.mark.parametrize(
     ("component", "manifest", "dependency", "constraint"),
     [
-        ("a13n-harness", "a13n-harness", "a13n-envd-client", ">=0.11.0,<0.12.0"),
+        ("a13n-harness", "a13n-harness", "a13n-envd-client", ">=0.12.0,<0.13.0"),
         ("a13n-harness", "a13n-harness", "a13n-logging", ">=0.2.0,<0.3.0"),
         ("a13n-harness-ui", "a13n-harness-ui", "a13n-logging", ">=0.2.0,<0.3.0"),
         ("a13n-service", "a13n-service", "a13n-logging", ">=0.2.0,<0.3.0"),
-        ("a13n-service", "a13n-service", "a13n-envd-client", ">=0.11.0,<0.12.0"),
-        ("a13n-harness-ui", "a13n-harness-ui", "a13n-envd-client", ">=0.11.0,<0.12.0"),
+        ("a13n-service", "a13n-service", "a13n-envd-client", ">=0.12.0,<0.13.0"),
+        ("a13n-harness-ui", "a13n-harness-ui", "a13n-envd-client", ">=0.12.0,<0.13.0"),
     ],
 )
 def test_independent_dependency_ranges_are_injected_and_checked(

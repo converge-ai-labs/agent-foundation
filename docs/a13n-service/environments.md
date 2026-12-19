@@ -81,7 +81,7 @@ When `recipe.image` is omitted, Service uses its reviewed `ghcr.io/converge-ai-l
 
 | Service build                                         | Default tag |
 | ----------------------------------------------------- | ----------- |
-| Stable or RC                                          | `0.11.0`    |
+| Stable or RC                                          | `0.12.0`    |
 | Source (`0.0.0`, including local suffixes) or `.devN` | `dev`       |
 
 Set an explicit tag or digest to pin another image, and use `pull_policy` (`if_missing` or `never`) to control pulls. Existing instances keep their resolved image until recreated.
@@ -268,6 +268,10 @@ curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environments" \
 ```
 
 External HTTP targets are private to the registering principal. Rotate the token or endpoint with `PATCH /api/v1/environments/{id}` and `If-Match`.
+
+**Recovery after a restart (both connection methods).** After a brief disconnect, Service can resume the original Session. When the same registered Envd Device restarts with unchanged Session settings, the next use prepares a new Session once no tasks are using the old one.
+
+If Service can no longer supervise a command, it marks the execution as `lost`. The outcome and side effects are unknown. Service does not replay the command; verify its effects before retrying.
 
 ## Advanced options
 

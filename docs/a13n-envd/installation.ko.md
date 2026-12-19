@@ -74,8 +74,8 @@ $envdVersion = python -c "from importlib.metadata import version; import re; pri
 a13n-envd update --check
 a13n-envd update
 # Pin a specific client-matched version, reinstall, or switch flavors:
-a13n-envd update --version 1.0.0
-a13n-envd update --version 1.0.0 --variant slim
+a13n-envd update --version 0.12.0
+a13n-envd update --version 0.12.0 --variant slim
 ```
 
 macOS에서 업데이트한 뒤 화면 기록 또는 손쉬운 사용 권한 요청이 다시 나타나면 [macOS 권한 복원](computer-use.md#restore-macos-permissions-after-an-upgrade)을 따르세요. 컨테이너 워크로드는 [샌드박스 이미지](sandbox.md)(`<version>`, `<version>-vm`, `<version>-slim-vm`, `<version>-desktop-vm`), [데몬 구성](configuration.md), [실행 경계](isolation.md)를 참조하세요.

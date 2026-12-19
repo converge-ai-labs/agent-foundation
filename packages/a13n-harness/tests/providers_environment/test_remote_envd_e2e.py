@@ -643,6 +643,8 @@ async def test_http_recovery_late_close_fails_without_reopening_or_replaying(bin
 
 async def test_http_recovery_does_not_retire_a_different_generation(binary, tmp_path, http_runtime):
     from a13n_envd_client import EIPSessionStateError
+    from a13n_envd_client.eip.v1 import EgressMode
+    from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
     from a13n_harness.environment.session_recovery import EnvdSessionRecovery, EnvdSessionState
 
     address = f"127.0.0.1:{free_port()}"
@@ -650,8 +652,10 @@ async def test_http_recovery_does_not_retire_a_different_generation(binary, tmp_
     first_root, second_root = tmp_path / "first", tmp_path / "second"
     first_root.mkdir()
     second_root.mkdir()
+    restored = http_runtime(endpoint)
+    restored.verify_before_open = True
     async with daemon(binary, first_root, "http", address):
-        device = await http_runtime(endpoint).acquire_device(expected_device_id=NATIVE_ID)
+        device = await restored.acquire_device(expected_device_id=NATIVE_ID)
         original = await device.open_session()
         saved = EnvdSessionState.from_descriptor(
             target=endpoint,
@@ -660,14 +664,23 @@ async def test_http_recovery_does_not_retire_a_different_generation(binary, tmp_
         )
     async with daemon(binary, second_root, "http", address):
         recovery = EnvdSessionRecovery(saved)
-        restored = http_runtime(endpoint)
         with pytest.raises(EIPSessionStateError, match="another target or Device generation"):
             async with restored.open_session(
                 expected_device_id=NATIVE_ID, required_methods=frozenset(), session_recovery=recovery
             ):
                 pytest.fail("Another generation cannot confirm loss")
+        with pytest.raises(EnvironmentError) as lost:
+            async with restored.open_session(
+                expected_device_id=NATIVE_ID,
+                required_methods=frozenset(),
+                session_recovery=recovery.exact(original.session_id),
+            ):
+                pytest.fail("An exact borrow cannot recover on another generation")
+        assert lost.value.code == "envd_session_generation_changed"
+        assert lost.value.details == {"dispatch_stage": "pre_dispatch"}
         assert recovery.state == saved
         successor_device = await restored.acquire_device(expected_device_id=NATIVE_ID)
+        assert device.is_closed and successor_device is not device
         with pytest.raises(EIPSessionStateError, match="same Device generation"):
             await recovery.retire(successor_device, target=endpoint)
         retiring = recovery.state
@@ -683,6 +696,20 @@ async def test_http_recovery_does_not_retire_a_different_generation(binary, tmp_
                 session_recovery=recovery.exact(original.session_id),
             ):
                 pytest.fail("An exact borrow cannot open the reset binding")
+        retired = recovery.state
+        boundary = EnvdBoundaryRequirement(
+            sandbox=original.descriptor.boundary.sandbox,
+            egress=EgressMode.DENY if original.descriptor.boundary.egress != EgressMode.DENY else EgressMode.INHERIT,
+        )
+        with pytest.raises(EIPSessionStateError, match="boundary does not match"):
+            async with restored.open_session(
+                expected_device_id=NATIVE_ID,
+                required_methods=frozenset(),
+                expected_boundary=boundary,
+                session_recovery=recovery,
+            ):
+                pytest.fail("A new Session cannot broaden or change the selected boundary")
+        assert recovery.state == retired
         async with restored.open_session(
             expected_device_id=NATIVE_ID, required_methods=frozenset(), session_recovery=recovery
         ) as successor:
@@ -743,16 +770,21 @@ async def test_http_recovery_uses_current_credentials(binary, tmp_path, http_run
             )
         )
         restored = http_runtime(endpoint, token="invalid-current-token")
-        with pytest.raises(EnvironmentProviderError):
+        with pytest.raises(EnvironmentProviderError) as probe:
+            await restored.acquire_device(expected_device_id=NATIVE_ID)
+        assert probe.value.code == "provider_connection_failed"
+        with pytest.raises(EnvironmentProviderError) as denied:
             async with restored.open_session(
                 expected_device_id=NATIVE_ID, required_methods=frozenset(), session_recovery=recovery
             ):
                 pytest.fail("Checkpoint state must not bypass authentication")
+        assert denied.value.code == "provider_connection_denied"
+        assert denied.value.transient_unavailability_code() is None
         assert (await original.readiness()).ready
 
 
-@pytest.mark.parametrize("closed", [False, True])
-async def test_reverse_websocket_recovers_session_after_carrier_reconnect(binary, tmp_path, closed):
+@pytest.mark.parametrize(("closed", "interrupt_attach"), [(False, False), (True, False), (False, True)])
+async def test_reverse_websocket_recovers_session_after_carrier_reconnect(binary, tmp_path, closed, interrupt_attach):
     from a13n_harness.environment.session_recovery import EnvdSessionRecovery, EnvdSessionState
 
     async with WebSocketEnvdConnections() as hub:
@@ -776,7 +808,7 @@ async def test_reverse_websocket_recovers_session_after_carrier_reconnect(binary
                 if closed:
                     await original.close()
                 await socket.close()
-                await asyncio.wait_for(sockets.get(), 10)
+                replacement_socket = await asyncio.wait_for(sockets.get(), 10)
                 async with asyncio.timeout(10):
                     while True:
                         device = await hub.acquire_device(expected_device_id=NATIVE_ID)
@@ -784,11 +816,38 @@ async def test_reverse_websocket_recovers_session_after_carrier_reconnect(binary
                             break
                         await asyncio.sleep(0.01)
                 recovery = EnvdSessionRecovery(EnvdSessionState.model_validate_json(saved.model_dump_json()))
-                execution = await WEBSOCKET_ENVD.execution_connector(
-                    {},
-                    state=state(WEBSOCKET_ENVD),
-                    runtime=WebSocketEnvdProviderRuntime(hub),
-                    session_recovery=recovery,
+
+                def connector(borrower):
+                    return WEBSOCKET_ENVD.execution_connector(
+                        {},
+                        state=state(WEBSOCKET_ENVD),
+                        runtime=WebSocketEnvdProviderRuntime(hub),
+                        session_recovery=borrower,
+                    )
+
+                if interrupt_attach:
+
+                    async def interrupt_after_reserving_epoch(record):
+                        assert record.descriptor.session_id == saved.descriptor.session_id
+                        assert record.descriptor.owner_epoch > saved.descriptor.owner_epoch
+                        await replacement_socket.close()
+
+                    recovery.checkpoint = interrupt_after_reserving_epoch
+                    with pytest.raises(EnvironmentProviderError) as unavailable:
+                        await connector(recovery.exact(original.session_id)).open()
+                    assert unavailable.value.transient_unavailability_code() == "environment_unavailable"
+                    assert recovery.state is not None and recovery.state.status == "active"
+                    recovery.checkpoint = None
+                    await asyncio.wait_for(sockets.get(), 10)
+                    async with asyncio.timeout(10):
+                        while True:
+                            new_device = await hub.acquire_device(expected_device_id=NATIVE_ID)
+                            if new_device is not device:
+                                device = new_device
+                                break
+                            await asyncio.sleep(0.01)
+                execution = await connector(
+                    recovery.exact(original.session_id) if interrupt_attach else recovery
                 ).open()
                 try:
                     assert recovery.state is not None
@@ -1132,6 +1191,8 @@ async def test_session_context_shares_live_borrowers_and_restores_after_final_re
     context = EnvdSessionRecovery(checkpoint=checkpoint)
     async with daemon(binary, tmp_path, "http", endpoint.removeprefix("http://")):
         runtime = http_runtime(endpoint)
+        runtime.verify_before_open = True
+        device = await runtime.acquire_device(expected_device_id=NATIVE_ID)
 
         def borrow(recovery=context):
             return runtime.open_session(
@@ -1156,6 +1217,9 @@ async def test_session_context_shares_live_borrowers_and_restores_after_final_re
             async with borrow(EnvdSessionRecovery()) as unrelated:
                 assert unrelated.session.session_id != descriptor.session_id
         assert len(checkpoints) == 3  # Open, epoch reservation, attached descriptor.
+        assert await runtime.acquire_device(expected_device_id=NATIVE_ID) is device
+        await runtime.close()
+        assert device.is_closed
 
 
 @pytest.mark.parametrize("outcome", ["complete", "error", "cancel"])

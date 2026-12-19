@@ -15,6 +15,12 @@ from a13n_harness.environment._json import JsonBoundaryError, detach_json_object
 
 _CODE_PATTERN = re.compile(r"^[a-z][a-z0-9_.-]{0,127}$")
 
+SESSION_GENERATION_CHANGED = "envd_session_generation_changed"
+SESSION_GENERATION_LOST_MESSAGE = (
+    "The original command can no longer be supervised through this Device generation. "
+    "Its outcome and side effects are unknown. The command was not replayed or confirmed cancelled."
+)
+
 
 class EnvironmentProviderErrorCategory(StrEnum):
     INVALID = "invalid"
@@ -125,6 +131,16 @@ class EnvironmentProviderError(Exception):
         self.context = context or EnvironmentProviderErrorContext()
         self.details = detached_details
         super().__init__(description)
+
+    def transient_unavailability_code(self) -> str | None:
+        """Translate a safe preparation failure for callers with a genuinely optional dependency."""
+        if self.certainty is not EnvironmentProviderOutcomeCertainty.NOT_DISPATCHED:
+            return None
+        if self.category is EnvironmentProviderErrorCategory.TIMEOUT:
+            return "environment_timeout"
+        if self.category is EnvironmentProviderErrorCategory.UNAVAILABLE:
+            return "environment_unavailable"
+        return None
 
     def safe_projection(self) -> EnvironmentProviderSafeError:
         return EnvironmentProviderSafeError(

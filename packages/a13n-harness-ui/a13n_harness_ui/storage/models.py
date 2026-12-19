@@ -660,6 +660,7 @@ class TranscriptToolCallRecord(Base):
 
 class TranscriptTurnRecord(Base):
     __tablename__ = "transcript_turn"
+    __table_args__ = (Index("ix_transcript_turn_input", "thread_id", "input_position"),)
 
     thread_id: Mapped[str] = mapped_column(
         String(80), ForeignKey("thread_inspection.thread_id", ondelete="CASCADE"), primary_key=True

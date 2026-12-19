@@ -53,6 +53,16 @@ it("loads directory pages on demand and excludes steer and duplicate local input
         <InputNavigation
           threadId="one"
           continuation="C1"
+          turns={[
+            {
+              turn_id: "first",
+              input_position: 0,
+              end_position: 2,
+              preview: "First input",
+              output_preview: "First saved answer",
+            },
+          ]}
+          hasEarlier
           reader={createRef()}
           revision={1}
           onSelect={select}
@@ -114,10 +124,14 @@ it("loads directory pages on demand and excludes steer and duplicate local input
   expect(
     screen.getByRole("button", { name: "Input 2: Locally accepted text…" }),
   ).toBeTruthy();
-  expect(GET).toHaveBeenCalledTimes(1);
+  expect(GET).not.toHaveBeenCalled();
   expect(
     screen.queryByRole("button", { name: "Input 2: Second input" }),
   ).toBeNull();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Load more inputs" }),
+  );
+  await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
   fireEvent.click(
     await screen.findByRole("button", { name: "Load more inputs" }),
   );
@@ -162,6 +176,8 @@ it("keeps one reader observer while streaming revisions update the active input"
       >
         <InputNavigation
           threadId="one"
+          turns={[]}
+          hasEarlier={false}
           reader={reader}
           revision={revision}
           onSelect={() => {}}

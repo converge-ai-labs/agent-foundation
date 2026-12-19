@@ -495,7 +495,7 @@ def test_service_release_requires_its_reviewed_sandbox(
     assert jobs["publish-python"]["needs"] == "build-python"
     result, inspected = _shell_test_results[request.node.nodeid]  # type: ignore[misc]
     assert (result.returncode == 0) is available, result.stderr
-    assert inspected == "manifest inspect ghcr.io/converge-ai-labs/a13n-sandbox:0.11.0"
+    assert inspected == "manifest inspect ghcr.io/converge-ai-labs/a13n-sandbox:0.12.0"
 
 
 @pytest.mark.parametrize(

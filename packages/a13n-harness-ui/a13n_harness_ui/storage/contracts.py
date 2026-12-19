@@ -422,6 +422,7 @@ class ReferencedContinuation(ContinuationMetadata):
     checkpoint_id: str = Field(min_length=1)
     native_state: ObjectRef
     display: ObjectRef | None = None
+    conversation_json: str | None = None
 
     @model_validator(mode="after")
     def _payload_kinds(self) -> Self:

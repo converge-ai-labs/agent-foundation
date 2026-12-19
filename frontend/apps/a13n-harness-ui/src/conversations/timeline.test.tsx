@@ -9,6 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import type { Schema, Transport } from "../transport/client";
 import { GuestAccessContext, TransportContext } from "../transport/context";
 import "../i18n";
@@ -41,6 +42,19 @@ const local = (id = submission("1"), text = "Hello"): LocalInput => ({
 });
 const saved = (parts: Schema<"TranscriptPart">[], position = 0) =>
   ({ position, message_kind: "request", parts }) as Schema<"TranscriptEntry">;
+
+function renderTurnDetails(content: ReactNode, GET: ReturnType<typeof vi.fn>) {
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        {content}
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+}
 
 it.each(["send", "steer"] as const)(
   "echoes authored %s input before server evidence and keeps accepted/saved cutover stable",
@@ -349,30 +363,45 @@ it("keeps steering and all assistant prose visible between completed execution s
   );
 });
 
-it("marks missing chat history outside details without inventing an execution segment", () => {
-  render(
+it("opens missing chat history without inventing an execution segment", async () => {
+  const input = saved([{ kind: "user", text: "Original" }], 0);
+  const output = saved([{ kind: "assistant", text: "Final" }], 2);
+  const GET = vi.fn().mockResolvedValue({
+    data: {
+      entries: [
+        input,
+        saved([{ kind: "assistant", text: "Progress" }], 1),
+        output,
+      ],
+    },
+  });
+  renderTurnDetails(
     <ConversationTranscript
-      entries={[
-        saved([{ kind: "user", text: "Original" }], 0),
-        saved([{ kind: "assistant", text: "Final" }], 80),
-      ]}
+      entries={[input, output]}
       turns={[
         {
           turn_id: "round",
           input_position: 0,
-          end_position: 81,
-          final_position: 80,
+          end_position: 3,
+          final_position: 2,
           preview: "Original",
         },
       ]}
       blocks={[]}
       localInputs={[]}
       threadId="one"
+      continuation="C0"
+      loadDetails
     />,
+    GET,
   );
-  expect(screen.queryByRole("button", { name: /Work log/ })).toBeNull();
+  const gap = screen.getByRole("button", { name: "Show more" });
+  expect(gap.closest("[hidden]")).toBeNull();
+  expect(GET).not.toHaveBeenCalled();
+  fireEvent.click(gap);
+  expect(await screen.findByText("Progress")).toBeTruthy();
   expect(
-    screen.getByText("Turn history is incomplete.").closest("[hidden]"),
+    screen.queryByRole("button", { name: /Work log|Show more/ }),
   ).toBeNull();
   for (const text of ["Original", "Final"])
     expect(screen.getAllByText(text)).toHaveLength(1);
@@ -489,16 +518,28 @@ it("groups only adjacent notifications in order across saved/live cutover", () =
 
 it.each([false, true])(
   "keeps trailing saved-history gaps reachable before live output (%s)",
-  (live) => {
-    const view = render(
+  async (live) => {
+    const input = saved([{ kind: "user", text: "Prompt" }], 0);
+    const GET = vi.fn().mockResolvedValue({
+      data: {
+        entries: [
+          input,
+          saved([], 1),
+          saved([{ kind: "assistant", text: "Saved progress" }], 2),
+        ],
+      },
+    });
+    const view = renderTurnDetails(
       <ConversationTranscript
         threadId="one"
-        entries={[saved([{ kind: "user", text: "Prompt" }], 0), saved([], 1)]}
+        continuation="C0"
+        loadDetails
+        entries={[input, saved([], 1)]}
         turns={[
           {
             turn_id: "round",
             input_position: 0,
-            end_position: 4,
+            end_position: 3,
             preview: "Prompt",
           },
         ]}
@@ -509,11 +550,19 @@ it.each([false, true])(
         }
         localInputs={[]}
       />,
+      GET,
     );
-    const gap = screen.getByText("Turn history is incomplete.");
+    const gap = screen.getByRole("button", { name: "Show more" });
     expect(gap.closest("[hidden]")).toBeNull();
     if (live)
-      expect(view.container.textContent).toMatch(/incomplete.*Live progress/s);
+      expect(view.container.textContent).toMatch(/Show more.*Live progress/s);
+    expect(GET).not.toHaveBeenCalled();
+    fireEvent.click(gap);
+    expect(await screen.findByText("Saved progress")).toBeTruthy();
+    if (live)
+      expect(view.container.textContent).toMatch(
+        /Saved progress.*Live progress/s,
+      );
   },
 );
 
@@ -572,7 +621,7 @@ it("keeps turns separate when their inputs share a provenance source", () => {
   ).toContain("First plan");
 });
 
-it("keeps mobile inspection open while a saved long turn completes loading", async () => {
+it("keeps mobile inspection open through checkpoint cutover and a requested detail page", async () => {
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query === "(max-width: 700px)",
     addEventListener: vi.fn(),
@@ -586,10 +635,10 @@ it("keeps mobile inspection open while a saved long turn completes loading", asy
     previewInput(submission("2"), [
       "Change direction",
     ]) as Schema<"TranscriptPart">[],
-    100,
+    2,
   );
-  const activity = saved([{ kind: "thinking", text: "Latest plan" }], 101);
-  const output = saved([{ kind: "assistant", text: "Done" }], 102);
+  const activity = saved([{ kind: "thinking", text: "Latest plan" }], 3);
+  const output = saved([{ kind: "assistant", text: "Done" }], 4);
   let finish!: (value: unknown) => void;
   const GET = vi.fn(
     () =>
@@ -616,9 +665,7 @@ it("keeps mobile inspection open while a saved long turn completes loading", asy
           continuation={checkpoint ? "saved" : "initial"}
           entries={checkpoint ? [input, steering, activity, output] : [input]}
           turns={[
-            checkpoint
-              ? { ...turn, end_position: 103, final_position: 102 }
-              : turn,
+            checkpoint ? { ...turn, end_position: 5, final_position: 4 } : turn,
           ]}
           localInputs={[]}
           blocks={
@@ -645,26 +692,34 @@ it("keeps mobile inspection open while a saved long turn completes loading", asy
   });
   const dialog = screen.queryByRole("dialog");
   view.rerender(transcript(true));
-  await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
   expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
   expect(screen.getByRole("dialog")).toBe(dialog);
+  expect(GET).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+  await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button", { name: /Work log/ }));
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  expect(view.container.textContent).toContain("Loading turn…");
   await act(async () =>
     finish({
       data: {
         entries: [
           input,
-          ...Array.from({ length: 99 }, (_, index) => saved([], index + 1)),
+          saved([{ kind: "assistant", text: "Earlier progress" }], 1),
           steering,
           activity,
           output,
         ],
-        next_cursor: null,
       },
     }),
   );
   await waitFor(() =>
-    expect(view.container.textContent).not.toContain("Loading turn…"),
+    expect(view.container.textContent).toContain("Earlier progress"),
   );
+  expect(view.container.textContent).not.toContain("Loading turn…");
   expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
   expect(screen.getByRole("dialog")).toBe(dialog);
   expect(GET).toHaveBeenCalledTimes(1);
@@ -769,74 +824,53 @@ it("separates an unconfirmed ACP steer from the active run until its source appe
   expect(screen.getAllByText("Hello")).toHaveLength(1);
 });
 
-it("backfills the latest partial turn immediately and older turns only when approached", async () => {
-  let notify!: (entries: Partial<IntersectionObserverEntry>[]) => void;
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      constructor(callback: typeof notify) {
-        notify = callback;
-      }
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    },
-  );
-  const GET = vi.fn(() => new Promise(() => {}));
-  const queries = new QueryClient();
+it("loads only the partial turn whose disclosure was selected", async () => {
+  const GET = vi.fn().mockResolvedValue({ data: { entries: [] } });
   const turns = [0, 2].map((position) => ({
     turn_id: `turn-${position}`,
     input_position: position,
     end_position: position + 2,
     preview: `Task ${position}`,
   }));
-  const view = render(
-    <QueryClientProvider client={queries}>
-      <TransportContext value={{ client: { GET } } as unknown as Transport}>
-        <ConversationTranscript
-          threadId="one"
-          continuation="C0"
-          loadDetails
-          turns={turns}
-          entries={turns.map((turn) =>
-            saved(
-              [
-                {
-                  kind: "user",
-                  text: turn.preview,
-                  metadata: { display: true },
-                },
-              ],
-              turn.input_position,
-            ),
-          )}
-          localInputs={[]}
-          blocks={[]}
-        />
-      </TransportContext>
-    </QueryClientProvider>,
+  const view = renderTurnDetails(
+    <ConversationTranscript
+      threadId="one"
+      continuation="C0"
+      loadDetails
+      turns={turns}
+      entries={turns.map((turn) =>
+        saved(
+          [
+            {
+              kind: "user",
+              text: turn.preview,
+              metadata: { display: true },
+            },
+          ],
+          turn.input_position,
+        ),
+      )}
+      localInputs={[]}
+      blocks={[]}
+    />,
+    GET,
   );
+  const older = view.container.querySelector('[data-turn-id="turn-0"]')!;
+  const latest = view.container.querySelector('[data-turn-id="turn-2"]')!;
+  expect(older.textContent).toContain("Task 0");
+  expect(latest.textContent).toContain("Task 2");
+  const [olderDetails, latestDetails] = screen.getAllByRole("button", {
+    name: "Show more",
+  });
+  expect(GET).not.toHaveBeenCalled();
+  fireEvent.click(latestDetails);
   await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
-  expect(GET).toHaveBeenCalledWith(
-    expect.any(String),
-    expect.objectContaining({
-      params: expect.objectContaining({
-        query: expect.objectContaining({ turn_id: "turn-2" }),
-      }),
-    }),
-  );
-  const target = view.container.querySelector('[data-turn-id="turn-0"]')!;
-  expect(target.textContent).toContain("Task 0");
-  act(() => notify([{ target, isIntersecting: true }]));
+  expect(GET.mock.calls[0]?.[1].params.query).toMatchObject({
+    turn_id: "turn-2",
+  });
+  fireEvent.click(olderDetails);
   await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
-  expect(GET).toHaveBeenLastCalledWith(
-    expect.any(String),
-    expect.objectContaining({
-      params: expect.objectContaining({
-        query: expect.objectContaining({ turn_id: "turn-0" }),
-      }),
-    }),
-  );
-  view.unmount();
-  queries.clear();
+  expect(GET.mock.calls[1]?.[1].params.query).toMatchObject({
+    turn_id: "turn-0",
+  });
 });

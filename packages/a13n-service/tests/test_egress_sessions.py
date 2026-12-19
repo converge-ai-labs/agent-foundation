@@ -331,13 +331,18 @@ async def test_unknown_refresh_of_current_version_is_retried(prepared):
         assert not p.borrower.owner.sync_failed
 
 
-async def test_new_native_incarnation_cannot_inherit_previous_application_success(prepared, monkeypatch):
+@pytest.mark.parametrize("new_generation", [False, True])
+async def test_new_native_incarnation_cannot_inherit_previous_application_success(
+    prepared, monkeypatch, new_generation
+):
     p = prepared
     async with p.borrower.borrow(p.device, **p.options):
         original = p.device.session.session_id
     assert (await applied(p)).applied_credential_version == 1
-    # Recovery replaces a definitively missing Session on the same Device generation.
-    await p.device.session.close()
+    if new_generation:
+        p.device.descriptor.generation -= 1
+    else:
+        await p.device.session.close()
     open_session = p.device.open_session
 
     async def lost_response():
@@ -360,6 +365,18 @@ async def test_new_native_incarnation_cannot_inherit_previous_application_succes
         assert row.applied_session_id == restored.session_id
         assert row.applied_device_generation == Decimal(p.device.descriptor.generation)
         assert row.applied_credential_version == 1
+        if new_generation:
+            await rotate(p, "successor-token")
+            assert await p.synchronizer.scan() == 1
+            assert restored.values == {"GH_TOKEN": "successor-token"}
+            path = f"{p.service.api}/egress-credentials/{p.credential['id']}"
+            credential = await p.service.client.get(path)
+            revoked = await p.service.client.post(f"{path}/revoke", headers={"if-match": credential.headers["etag"]})
+            assert revoked.status_code == 202, revoked.text
+            assert await p.synchronizer.scan() == 1
+            assert restored.values == {}
+            row = await applied(p)
+            assert row.applied_credential_version == 3 and row.applied_session_id == restored.session_id
 
 
 async def test_revision_conflict_reloads_latest_value(prepared, monkeypatch):

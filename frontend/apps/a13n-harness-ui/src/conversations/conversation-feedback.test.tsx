@@ -273,7 +273,7 @@ it.each(["acp_catalog_unavailable", "acp_model_unavailable"])(
             outcome: null,
           },
         };
-      if (path === "/api/threads/{thread_id}/transcript")
+      if (path === "/api/threads/{thread_id}/conversation")
         return { data: { entries: [], turns: [], next_cursor: null } };
       if (path === "/api/threads/{thread_id}/work")
         return {
@@ -406,7 +406,7 @@ it("keeps owner and shared-route scroll positions separate for the same chat", a
           available_actions: [],
         },
       };
-    if (path === "/api/threads/{thread_id}/transcript")
+    if (path === "/api/threads/{thread_id}/conversation")
       return { data: { entries: [], turns: [], next_cursor: null } };
     throw new ApiError("Not part of this fixture", 404);
   });
@@ -521,7 +521,7 @@ it("never blocks a prompt-permitted guest on an ACP thread", async () => {
           available_actions: ["run"],
         },
       };
-    if (path === "/api/threads/{thread_id}/transcript")
+    if (path === "/api/threads/{thread_id}/conversation")
       return { data: { entries: [], turns: [], next_cursor: null } };
     if (path === "/api/threads/{thread_id}/work")
       return {
@@ -627,7 +627,7 @@ it.each(["conflict", "unknown", "shared"] as const)(
     let current = detail;
     const GET = vi.fn(async (path: string) => {
       if (path === "/api/threads/{thread_id}") return { data: current };
-      if (path === "/api/threads/{thread_id}/transcript")
+      if (path === "/api/threads/{thread_id}/conversation")
         return { data: { entries: [], turns: [], next_cursor: null } };
       throw new ApiError("Not part of this fixture", 404);
     });

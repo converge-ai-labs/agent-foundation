@@ -1,4 +1,8 @@
 {
+  "Remote environment {{name}} is unavailable": "リモート環境 {{name}} は利用できません",
+  "A new session is ready for {{name}}": "{{name}} の新しいセッションを利用できます",
+  "Reconnect the device to use this mount in a later run.": "次回以降の実行でこのマウントを使うには、デバイスを再接続してください。",
+  "Earlier commands were not replayed.": "以前のコマンドは再実行されていません。",
   "Tool prefix": "ツール名のプレフィックス",
   "Tool names": "ツール名",
   "Custom prefix": "カスタムプレフィックス",
