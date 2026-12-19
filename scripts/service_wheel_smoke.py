@@ -94,6 +94,42 @@ async def check_pair(endpoint: str, token: str) -> None:
         print(f"Read and released {offset} retained bytes in {len(expected)} pages (page limit {PAGE_SIZE} bytes).")
 
 
+async def check_session_recovery(endpoint: str, token: str) -> None:
+    from a13n_harness.environment.session_recovery import EnvdSessionRecovery, EnvdSessionState
+    from a13n_harness.providers.environment.remote_envd.configuration import (
+        HttpEnvdConnectionConfiguration,
+        HttpEnvdCredential,
+    )
+    from a13n_harness.providers.environment.remote_envd.http import HttpEnvdProviderRuntime
+    from pydantic import SecretStr
+
+    configuration = HttpEnvdConnectionConfiguration(endpoint=endpoint)
+    credential = HttpEnvdCredential(token=SecretStr(token))
+    required_methods = frozenset({"environment.readiness"})
+    async with asyncio.timeout(30), HttpEnvdProviderRuntime(configuration, credential) as runtime:
+        recovery = EnvdSessionRecovery()
+        async with runtime.open_session(
+            expected_device_id=DEVICE_ID, required_methods=required_methods, session_recovery=recovery
+        ) as binding:
+            original = binding.session
+            assert recovery.state is not None, "The original Session was not checkpointed"
+            checkpoint = recovery.state.model_dump_json()
+            await original.close()
+            assert original.is_closed and not original.detached, "The original Session was not closed"
+
+        # Restore a Host checkpoint without retaining a live borrower or retiring the binding.
+        recovered = EnvdSessionRecovery(EnvdSessionState.model_validate_json(checkpoint))
+        async with runtime.open_session(
+            expected_device_id=DEVICE_ID, required_methods=required_methods, session_recovery=recovered
+        ) as binding:
+            replacement = binding.session
+            assert replacement.generation == original.generation, "The Device generation changed"
+            assert replacement.session_id != original.session_id, "The closed Session was reused"
+            assert (await replacement.readiness()).ready, "The replacement Session was not ready"
+            await replacement.close()
+    print("Restored an HTTP checkpoint by replacing its closed Session on the same Device generation.")
+
+
 def check_sandbox(image: str, envd_version: str) -> None:
     name = f"a13n-service-wheel-smoke-{uuid4().hex}"
     docker(
@@ -120,7 +156,9 @@ def check_sandbox(image: str, envd_version: str) -> None:
         print(f"Testing {image} ({actual_version})", flush=True)
         wait_for_envd(port)
         token = docker("exec", name, "cat", "/var/lib/a13n-envd/http-token")
-        asyncio.run(check_pair(f"http://127.0.0.1:{port}", token))
+        endpoint = f"http://127.0.0.1:{port}"
+        asyncio.run(check_pair(endpoint, token))
+        asyncio.run(check_session_recovery(endpoint, token))
     finally:
         docker("rm", "--force", "--volumes", name)
 
