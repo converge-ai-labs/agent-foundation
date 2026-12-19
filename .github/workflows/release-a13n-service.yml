@@ -103,16 +103,6 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Verify reviewed sandbox release is published
-        run: |
-          image=$(python - <<'PY'
-          import runpy
-          release = runpy.run_path("packages/a13n-service/a13n_service/providers/environment/envd_release.py")
-          print(f"ghcr.io/converge-ai-labs/a13n-sandbox:{release['VERSION']}")
-          PY
-          )
-          docker manifest inspect "$image" > /dev/null
-
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
         with:
@@ -158,6 +148,7 @@ jobs:
           uv venv --python 3.13 "$env_path"
           uv pip install --no-sources --python "$env_path/bin/python" dist/a13n_service-*.whl
           "$env_path/bin/a13n-service" --help
+          "$env_path/bin/python" -I scripts/service_wheel_smoke.py
 
       - name: Upload Python distributions
         uses: actions/upload-artifact@v4

@@ -37,10 +37,6 @@ def _shared_image_stubs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
     dispatcher.write_text(
         "#!/bin/sh\n"
         'case "${MOCK_STUB_MODE:-}" in\n'
-        "  manifest)\n"
-        '    echo "$*" > "$MOCK_DOCKER_OUT"\n'
-        '    exit "${MOCK_DOCKER_EXIT:-0}"\n'
-        "    ;;\n"
         "  init)\n"
         '    echo "$3" >> "$MOCK_INIT_CALLS"\n'
         '    if [ "$3" = migrate ]; then exit "${MOCK_MIGRATION_STATUS:-0}"; fi\n'
@@ -68,7 +64,6 @@ def _shared_image_stubs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
 
     bins: dict[str, Path] = {}
     for key, command_name in (
-        ("manifest", "docker"),
         ("init", "a13n-service"),
         ("digest", "docker"),
         ("compose_check", "python3"),
@@ -89,7 +84,6 @@ _PARALLEL_SHELL_TESTS = frozenset(
         "test_development_images_publish_only_variant_dev_tags_without_smoke_or_sha_tags",
         "test_development_sandbox_publication_requires_both_binary_builds",
         "test_all_release_image_tags_follow_one_channel_policy",
-        "test_service_release_requires_its_reviewed_sandbox",
         "test_quickstart_initializer_propagates_failures",
         "test_sandbox_release_checks_each_variant_digest",
         "test_parallel_compose_checks_wait_for_both_and_propagate_failures",
@@ -125,11 +119,6 @@ def _shell_test_results(
         )
         for comp in ("a13n-service", "a13n-envd")
     }
-    service_release_gate = next(
-        step["run"]
-        for step in _load_yaml(".github/workflows/release-a13n-service.yml")["jobs"]["build-python"]["steps"]
-        if step["name"] == "Verify reviewed sandbox release is published"
-    )
     quickstart_init_cmd = _load_yaml("deploy/docker/compose/a13n-service-quickstart.yaml")["services"]["init"][
         "command"
     ]
@@ -220,24 +209,6 @@ def _shell_test_results(
             }
             subprocess.run(["bash", "-eu", "-c", release_tag_scripts[component]], env=env, check=True)
             return [line for line in output.read_text().splitlines() if line.startswith(image)]
-
-        if name == "test_service_release_requires_its_reviewed_sandbox":
-            output = work / "image"
-            env = {
-                **os.environ,
-                "MOCK_STUB_MODE": "manifest",
-                "MOCK_DOCKER_OUT": str(output),
-                "MOCK_DOCKER_EXIT": "0" if params["available"] else "1",
-                "PATH": f"{_shared_image_stubs['manifest']}{os.pathsep}{os.environ['PATH']}",
-            }
-            result = subprocess.run(
-                ["bash", "-eu", "-c", service_release_gate],
-                cwd=ROOT,
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            return result, output.read_text().strip()
 
         if name == "test_quickstart_initializer_propagates_failures":
             calls = work / "calls"
@@ -484,18 +455,28 @@ def test_service_release_publishes_both_architectures_and_pins_its_compose_image
     ]
 
 
-@pytest.mark.parametrize("available", [True, False])
-def test_service_release_requires_its_reviewed_sandbox(
-    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], available
-) -> None:
-    jobs = _load_yaml(".github/workflows/release-a13n-service.yml")["jobs"]
-    steps = jobs["build-python"]["steps"]
-    gate = next(step for step in steps if step["name"] == "Verify reviewed sandbox release is published")
-    assert steps.index(gate) < next(i for i, step in enumerate(steps) if step["name"] == "Prepare release version")
-    assert jobs["publish-python"]["needs"] == "build-python"
-    result, inspected = _shell_test_results[request.node.nodeid]  # type: ignore[misc]
-    assert (result.returncode == 0) is available, result.stderr
-    assert inspected == "manifest inspect ghcr.io/converge-ai-labs/a13n-sandbox:0.12.0"
+@pytest.mark.parametrize("pair_result", [0, 1])
+def test_service_wheel_smoke_propagates_pair_result(tmp_path: Path, pair_result: int) -> None:
+    steps = _load_yaml(".github/workflows/release-a13n-service.yml")["jobs"]["build-python"]["steps"]
+    gate = next(step["run"] for step in steps if "scripts/service_wheel_smoke.py" in step.get("run", ""))
+    bin_path = tmp_path / "service-wheel-smoke" / "bin"
+    bin_path.mkdir(parents=True)
+    for path, script in (
+        (tmp_path / "uv", "exit 0"),
+        (bin_path / "a13n-service", "exit 0"),
+        (bin_path / "python", 'printf "%s\\n" "$@"; exit "$PAIR_RESULT"'),
+    ):
+        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.chmod(0o755)
+    env = {
+        **os.environ,
+        "RUNNER_TEMP": str(tmp_path),
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "PAIR_RESULT": str(pair_result),
+    }
+    result = subprocess.run(["bash", "-eu", "-c", gate], env=env, text=True, capture_output=True, timeout=10)
+    assert result.returncode == pair_result, result.stderr
+    assert result.stdout.splitlines() == ["-I", "scripts/service_wheel_smoke.py"]
 
 
 @pytest.mark.parametrize(
