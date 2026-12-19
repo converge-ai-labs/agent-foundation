@@ -13,7 +13,6 @@ from typing import Annotated, Any, Literal, TypedDict, cast
 from a13n_harness import HarnessEvent, HarnessStreamEvent
 from a13n_harness.acp import acp_host_tool_name
 from a13n_harness.events import ToolProgressPayload
-from a13n_harness.tools._output import tool_execution_value
 from a13n_harness.tools.diagnostics import SYSTEM_FAILURE_METADATA_KEY
 from ag_ui.core import Event, TextPart, ToolCallArgsEvent, ToolCallResultEvent
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
@@ -27,7 +26,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 
-from a13n_stream_protocol import AUTHORED_INPUT_EVENT_NAMES, HarnessAguiStreamObserver, tool_result_content
+from a13n_stream_protocol import AUTHORED_INPUT_EVENT_NAMES, HarnessAguiStreamObserver
 from a13n_stream_protocol.citations import TEXT_CITATIONS_EVENT, project_citations
 from a13n_stream_protocol.fragments import CustomEventAssembler, FragmentState
 from a13n_stream_protocol.memory import MemorySource, memory_sources
@@ -397,24 +396,17 @@ def _occurred(payload: Mapping[str, object]) -> datetime:
     return datetime.fromtimestamp(timestamp / 1000, UTC) if isinstance(timestamp, int) else datetime.now(UTC)
 
 
-def _failed_tool_call(source: HarnessStreamEvent[Any]) -> tuple[str, str] | None:
-    """A tool result the observer does not present (retry prompts, denials): its call ID and message."""
-    if not isinstance(source, HarnessEvent):
-        return None
-    event = source.event
-    if not isinstance(event, FunctionToolResultEvent | OutputToolResultEvent):
-        return None
-    part = event.part
-    if isinstance(part, ToolReturnPart) and part.outcome == "success":
-        return None
-    value = tool_execution_value(part.content, part.metadata) if isinstance(part, ToolReturnPart) else part.content
-    content = tool_result_content(value)
-    message = (
-        content
-        if isinstance(content, str)
-        else json.dumps([item.model_dump(mode="json", by_alias=True) for item in content])
+def _tool_result_state(outcome: JsonValue, retry: bool) -> ItemState:
+    return "failed" if retry or outcome in ("failed", "denied", "interrupted", "retried") else "completed"
+
+
+def _tool_failure(value: JsonValue) -> dict[str, JsonValue]:
+    text = (
+        value
+        if isinstance(value, str)
+        else json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     )
-    return part.tool_call_id, message[:4096]
+    return {"code": "tool_failed", "message": text[:4096]}
 
 
 def bound_event(event: Event) -> Event:
@@ -692,24 +684,30 @@ class DisplayFold:
         *,
         sequence_progress: bool = True,
     ) -> list[Observed]:
-        """Give each event the next sequence and fold it. When `source` is a tool result the observer does not
-        present, its call's item fails and the last event reports it."""
+        """Fold sequenced events, using the source tool outcome only when the batch lacks it."""
         observed: list[Observed] = []
-        failed = _failed_tool_call(source) if source is not None else None
+        fallback = self._source_tool_outcome(source)
         last_index = len(events)
         for index, payload in enumerate(events, start=1):
             if sequence_progress or payload.get("name") not in TRANSIENT_EVENT_NAMES:
                 self.sequence += 1
-            patch = None if index == last_index and failed is not None else self._try_fast_append(payload)
+            patch = None if index == last_index and fallback is not None else self._try_fast_append(payload)
             if patch is None:
                 self._before.clear()
-                self._fold(payload)
-                if index == last_index and source is not None and failed is not None:
-                    self._fail_tool_call(
-                        *failed,
-                        at=_occurred(payload),
-                        subagent_run_id=source.run_id if source.run_id != self.observer.run_id else None,
-                    )
+                item = self._fold(payload)
+                if fallback is not None:
+                    if (
+                        item is not None
+                        and item.id == fallback[0]
+                        and (
+                            payload["type"] == "TOOL_CALL_RESULT"
+                            or item.content.get("outcome") is not None
+                            or item.content.get("retry") is True
+                        )
+                    ):
+                        fallback = None
+                    elif index == last_index:
+                        self._supplement_tool_outcome(*fallback, at=_occurred(payload))
                 changes = tuple(
                     change
                     for key, before in self._before.items()
@@ -1158,13 +1156,15 @@ class DisplayFold:
                 content["value"] = result_value
             else:
                 content["truncated"] = True
-            content["outcome"] = source.get("outcome")
-            content["retry"] = source.get("part_kind") == "retry-prompt" or content["outcome"] == "retried"
-            state = (
-                "failed"
-                if content["retry"] or content["outcome"] in {"failed", "denied", "interrupted"}
-                else "completed"
-            )
+            outcome = source.get("outcome")
+            retry = source.get("part_kind") == "retry-prompt" or outcome == "retried"
+            content["outcome"], content["retry"] = outcome, retry
+            state = _tool_result_state(outcome, retry)
+            if result and not native:
+                if state == "failed":
+                    content["failure"] = _tool_failure(result_value)
+                else:
+                    content.pop("failure", None)
         return self._put(key, "tool_call", state, content, at=_occurred(event))
 
     def _arguments(self, event: dict[str, Any], stream: JsonValue, text: str) -> Item:
@@ -1189,18 +1189,38 @@ class DisplayFold:
             content["subagentRunId"] = cast(JsonValue, event["subagentRunId"])
         return self._put(held.key, "observation", "completed", content, at=held.at)
 
-    def _fail_tool_call(
-        self, tool_call_id: str, message: str, *, at: datetime, subagent_run_id: str | None = None
-    ) -> Item | None:
-        key = item_id(
-            self.run_id, "tool_call", f"{subagent_run_id}:{tool_call_id}" if subagent_run_id else tool_call_id
-        )
+    def _source_tool_outcome(self, source: HarnessStreamEvent[Any] | None) -> tuple[str, str | None, bool] | None:
+        if not isinstance(source, HarnessEvent) or not isinstance(
+            source.event, FunctionToolResultEvent | OutputToolResultEvent
+        ):
+            return None
+        part = source.event.part
+        if isinstance(part, ToolReturnPart):
+            outcome = part.outcome
+            if outcome == "success":
+                return None
+            retry = outcome == "retried"
+        elif isinstance(part, RetryPromptPart):
+            outcome, retry = None, True
+        else:
+            return None
+        scope = source.run_id if source.run_id != (self.observer.run_id or self.run_id) else None
+        key = item_id(self.run_id, "tool_call", f"{scope}:{part.tool_call_id}" if scope else part.tool_call_id)
+        return key, outcome, retry
+
+    def _supplement_tool_outcome(self, key: str, outcome: str | None, retry: bool, *, at: datetime) -> None:
         self._flush_item(key)
         previous = self._items.get(key)
         if previous is None:
-            return None
-        content: dict[str, JsonValue] = {**previous.content, "failure": {"code": "tool_failed", "message": message}}
-        return self._put(key, "tool_call", "failed", content, at=at)
+            return
+        content: dict[str, JsonValue] = {**previous.content, "outcome": outcome, "retry": retry}
+        state = _tool_result_state(outcome, retry)
+        # Source-only evidence supplies disposition, not content omitted from the wire.
+        if state == "failed":
+            content["failure"] = _tool_failure(content.get("value", "Tool did not complete successfully."))
+        else:
+            content.pop("failure", None)
+        self._put(key, "tool_call", state, content, at=at)
 
     def _put(
         self,

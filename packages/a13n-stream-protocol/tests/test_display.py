@@ -20,10 +20,12 @@ from a13n_stream_protocol.display import (
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability, ModelFallback
 from pydantic_ai.messages import (
+    FunctionToolResultEvent,
     ModelMessage,
     ModelRequest,
     ModelResponse,
     ModelResponseRejectedEvent,
+    OutputToolResultEvent,
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
@@ -198,10 +200,117 @@ async def test_debug_state_uses_invocation_evidence_even_for_identical_json(owne
     assert DisplayFold.restore(fold.export()).items == fold.items
 
 
+@pytest.mark.parametrize(
+    ("result_type", "outcome", "expected_state"),
+    [
+        (FunctionToolResultEvent, "failed", "failed"),
+        (FunctionToolResultEvent, "denied", "failed"),
+        (FunctionToolResultEvent, "interrupted", "failed"),
+        (OutputToolResultEvent, "retried", "failed"),
+        (OutputToolResultEvent, "skipped", "completed"),
+    ],
+)
+def test_tool_outcome_matches_live_raw_replay_and_checkpoint(result_type, outcome, expected_state) -> None:
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    start = HarnessEvent(
+        thread_id="thread",
+        run_id="run",
+        sequence=1,
+        occurred_at=at,
+        event=PartEndEvent(index=0, part=ToolCallPart("lookup", {}, "same_call")),
+    )
+    live, replay = DisplayFold("run"), DisplayFold("run")
+    # The root and inline child reuse a provider call ID.
+    child_start = HarnessEvent(thread_id="thread", run_id="child", sequence=2, occurred_at=at, event=start.event)
+    for source in (start, child_start):
+        raw = live.events(source)
+        replay.fold(raw)
+        live.fold(raw, source)
+    root, child = live.items.values()
+    prefix = replay.export()
+
+    # Force framing for one case; raw replay must settle the item only after reassembly.
+    detail = "x" * 50_000 if outcome == "failed" else "Not executed"
+    part = ToolReturnPart("lookup", detail, "same_call", outcome=outcome)
+    source = HarnessEvent(thread_id="thread", run_id="child", sequence=3, occurred_at=at, event=result_type(part))
+    raw = live.events(source)
+    assert (len(raw) > 1) == (outcome == "failed")
+    expected = live.fold(raw, source)
+    assert replay.fold(raw) == expected
+    patch = expected[-1].item
+    assert patch is not None and len(patch.changes) == 1
+    assert replay.items == live.items
+    assert live.items[root.id] == root
+    item = live.items[child.id]
+    assert item.state == expected_state
+    assert item.content["outcome"] == outcome
+    assert item.content["retry"] is (outcome == "retried")
+    if expected_state == "failed":
+        assert item.content["failure"] == {"code": "tool_failed", "message": detail[:4096]}
+    else:
+        assert "failure" not in item.content
+
+    for cut in range(len(raw) + 1):
+        restored = DisplayFold.restore(prefix)
+        assert restored.fold(raw[:cut]) == expected[:cut]
+        snapshot = DisplaySnapshot.model_validate_json(restored.export().model_dump_json())
+        restored = DisplayFold.restore(snapshot)
+        assert restored.fold(raw[cut:]) == expected[cut:]
+        assert restored.export() == replay.export()
+
+
+def test_tool_failure_uses_only_the_public_result_content() -> None:
+    from a13n_harness.tools._output import _render_tool_return
+    from pydantic_ai import BinaryContent, ToolReturn
+
+    image = BinaryContent(b"private binary", media_type="image/png")
+    rendered = _render_tool_return(ToolReturn({"detail": "Not available"}, content=[image]))
+    part = ToolReturnPart("lookup", rendered.return_value, "call", metadata=rendered.metadata, outcome="failed")
+    source = HarnessEvent(
+        thread_id="thread",
+        run_id="run",
+        sequence=1,
+        occurred_at=datetime.now(UTC),
+        event=FunctionToolResultEvent(part, content="model-only extra"),
+    )
+    live, replay = DisplayFold("run"), DisplayFold("run")
+    raw = live.events(source)
+    assert replay.fold(raw) == live.fold(raw, source)
+    (item,) = live.items.values()
+    assert item.content["value"] == {"detail": "Not available"}
+    assert item.content["failure"] == {"code": "tool_failed", "message": '{"detail":"Not available"}'}
+    assert "model-only extra" not in item.model_dump_json()
+
+
+@pytest.mark.parametrize("wire_outcome", ["skipped", None])
+def test_source_tool_outcome_only_fills_missing_wire_evidence(wire_outcome: str | None) -> None:
+    source = HarnessEvent(
+        thread_id="thread",
+        run_id="run",
+        sequence=1,
+        occurred_at=datetime.now(UTC),
+        event=FunctionToolResultEvent(ToolReturnPart("lookup", "Source-only detail", "call", outcome="failed")),
+    )
+    fold = DisplayFold("run")
+    raw = fold.events(source)
+    # Simulate retained public evidence differing from the extra process-local source.
+    part = raw[0]["value"]["event"]["part"]
+    part["outcome"], part["content"] = wire_outcome, "Public detail"
+    fold.fold(raw, source)
+    (item,) = fold.items.values()
+    assert item.content["value"] == "Public detail"
+    if wire_outcome is None:
+        assert item.state == "failed"
+        assert item.content["outcome"] == "failed"
+        assert item.content["failure"] == {"code": "tool_failed", "message": "Public detail"}
+    else:
+        assert item.state == "completed"
+        assert item.content["outcome"] == wire_outcome
+        assert "failure" not in item.content
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_native_retry_result_remains_failed_across_snapshot_restore(legacy: bool) -> None:
-    from pydantic_ai.messages import FunctionToolResultEvent, ToolReturnPart
-
     events = HarnessAguiObserver().observe(
         HarnessEvent(
             thread_id="thread",
@@ -222,6 +331,7 @@ def test_native_retry_result_remains_failed_across_snapshot_restore(legacy: bool
     assert item.content["retry"] is True
     assert item.state == "failed"
     assert item.content["value"] == "Invalid arguments"
+    assert item.content["failure"] == {"code": "tool_failed", "message": "Invalid arguments"}
     assert item.content["outcome"] == (None if legacy else "retried")
     assert DisplayFold.restore(fold.export()).items == fold.items
 
