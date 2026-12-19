@@ -7,7 +7,7 @@ import ipaddress
 import json
 import re
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 
 import anyio
@@ -117,7 +117,8 @@ async def http_runtime(
 ) -> AsyncGenerator[HttpEnvdProviderRuntime]:
     if not runtime.profile.allow_plaintext_envd:
         raise provider_error(KEY, "kubernetes_plaintext_envd_denied", Category.DENIED)
-    async with endpoint(runtime, state, config) as address:
+    async with AsyncExitStack() as route:
+        address = await route.enter_async_context(endpoint(runtime, state, config))
         # The operator explicitly trusts this provider-private route. Grant only its
         # resolved origin, retaining Run host restrictions and every other HTTPS rule.
         policy = replace(
@@ -141,6 +142,7 @@ async def http_runtime(
             load_credential=credential,
             credential_cache=credential_cache,
             target_id=state.pod_uid or state.pod_name,
+            route=route,
         ) as carrier:
             yield carrier
 
