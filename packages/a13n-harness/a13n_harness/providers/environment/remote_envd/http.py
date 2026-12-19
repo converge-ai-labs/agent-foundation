@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import ssl
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -24,7 +24,7 @@ from a13n_harness.environment.envd_policy import (
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as Category
 from a13n_harness.environment.errors import provider_error
 from a13n_harness.environment.models import EnvironmentState
-from a13n_harness.environment.session_recovery import EnvdSessionBorrower
+from a13n_harness.environment.session_recovery import EnvdSessionBorrower, _ExecutionDevice
 from a13n_harness.http import outbound_tls_verify
 from a13n_harness.providers.authentication import Authentication, CredentialMode
 from a13n_harness.providers.environment._backend import ExecutionBackend
@@ -56,6 +56,9 @@ class HttpEnvdProviderRuntime:
 
     credential_resolver: EnvdCredentialResolver = field(default_factory=EnvironmentEnvdCredentialResolver, repr=False)
 
+    # Only a per-execution runtime can hand off its carrier. Host-supplied
+    # runtimes keep ownership across independent Sessions and discovery calls.
+    _execution_scope: AsyncExitStack | None = field(default=None, init=False, repr=False)
     _device: EIPDeviceConnection | None = field(default=None, init=False, repr=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _closed: bool = field(default=False, init=False)
@@ -88,13 +91,18 @@ class HttpEnvdProviderRuntime:
                     allow_plaintext_private_link=configuration.allow_plaintext_private_link,
                 )
                 try:
-                    self._device = await EIPDeviceConnection.initialize(
+                    connection = _ExecutionDevice if self._execution_scope is not None else EIPDeviceConnection
+                    self._device = await connection.initialize(
                         transport,
                         expected_device_id=expected_device_id,
                         initialization_timeout=configuration.initialization_timeout,
                         request_timeout=configuration.request_timeout,
                         max_in_flight=configuration.max_in_flight,
                     )
+                    if isinstance(self._device, _ExecutionDevice):
+                        assert self._execution_scope is not None
+                        self._execution_scope.push_async_callback(self._device.close)
+                        self._device.resources = self._execution_scope
                 except TimeoutError:
                     raise provider_error(HTTP_PROVIDER_KEY, "provider_connection_timeout", Category.TIMEOUT) from None
                 except Exception as error:
@@ -145,7 +153,9 @@ class HttpEnvdProviderRuntime:
 
     async def _shutdown(self) -> None:
         async with self._lock:
-            if self._device is not None:
+            if self._execution_scope is not None:
+                await self._execution_scope.aclose()
+            elif self._device is not None:
                 await self._device.close()
 
     async def __aenter__(self) -> HttpEnvdProviderRuntime:
@@ -172,7 +182,9 @@ def _backend_identity(configuration: BaseModel) -> str:
 async def _runtime(*, configuration: BaseModel, credential: BaseModel | None) -> HttpEnvdProviderRuntime:
     if not isinstance(configuration, HttpEnvdConnectionConfiguration) or not isinstance(credential, HttpEnvdCredential):
         raise TypeError("HTTP Envd requires HttpEnvdConnectionConfiguration and HttpEnvdCredential")
-    return HttpEnvdProviderRuntime(configuration, credential)
+    runtime = HttpEnvdProviderRuntime(configuration, credential)
+    runtime._execution_scope = AsyncExitStack()
+    return runtime
 
 
 def _construct(

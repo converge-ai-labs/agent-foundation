@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as Category
@@ -55,6 +55,7 @@ async def managed_http_runtime(
     load_credential: Callable[[], Awaitable[HttpEnvdCredential]],
     credential_cache: ManagedCredentialCache | None = None,
     target_id: str,
+    route: AsyncExitStack | None = None,
 ) -> AsyncGenerator[HttpEnvdProviderRuntime]:
     """Own a Device carrier on an already resolved, fixed target.
 
@@ -79,6 +80,7 @@ async def managed_http_runtime(
         if credential is None:
             credential = await load_credential()
         async with HttpEnvdProviderRuntime(connection, credential) as runtime:
+            runtime._execution_scope = route if route is not None else AsyncExitStack()
             yield runtime
     except BaseException:
         if credential_cache is not None:

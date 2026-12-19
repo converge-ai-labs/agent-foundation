@@ -7,7 +7,7 @@ import json
 import os
 import socket
 import sys
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -997,6 +997,127 @@ async def test_managed_defaults_reach_real_envd_commands_and_children(
             finally:
                 await execution.close()
         assert defaults == {"APP_MODE": "default ' $HOME 中文"}
+
+
+@pytest.mark.parametrize("first_to_close", ["carrier", "other"])
+async def test_owned_http_connectors_keep_the_shared_session_until_final_return(
+    binary, tmp_path, monkeypatch, first_to_close
+):
+    from a13n_harness.environment.session_recovery import EnvdSessionRecovery
+
+    address = f"127.0.0.1:{free_port()}"
+    recovery = EnvdSessionRecovery()
+    devices = []
+    acquire = HttpEnvdProviderRuntime.acquire_device
+
+    async def observe(runtime, **kwargs):
+        device = await acquire(runtime, **kwargs)
+        devices.append(device)
+        return device
+
+    monkeypatch.setattr(HttpEnvdProviderRuntime, "acquire_device", observe)
+
+    def connect():
+        return HTTP_ENVD.execution_connector(
+            {},
+            configuration={"endpoint": f"http://{address}"},
+            credential={"token": TOKEN},
+            environment_id=LOGICAL_ID,
+            state=state(HTTP_ENVD),
+            session_recovery=recovery,
+        )
+
+    async with daemon(binary, tmp_path, "http", address) as (_, workspace):
+        carrier = await connect().open()
+        try:
+            other = await connect().open()
+            try:
+                assert len(devices) == 2 and devices[0] is not devices[1]
+                assert carrier.descriptor.generation == other.descriptor.generation
+                assert recovery.state is not None
+                original = recovery.state.descriptor
+                exiting, survivor = (carrier, other) if first_to_close == "carrier" else (other, carrier)
+                processes = survivor.operations.processes
+                assert processes is not None
+                request = CommandRequest(
+                    command=ArgvCommand(executable=Path(sys.executable).resolve().name, arguments=("-c", "print(42)")),
+                    cwd=local_envd_path(workspace),
+                    output_policy=EnvironmentOutputPolicy(
+                        max_inline_bytes=128, max_output_bytes=4096, overflow="retain"
+                    ),
+                )
+                handle = (await processes.start(request)).process.handle
+                await processes.wait(handle, condition="tree_cleaned", timeout_seconds=5)
+                await exiting.close()
+                output = await processes.read_output(handle, policy=request.output_policy)
+                assert b"".join(chunk.data for chunk in output.stdout.chunks).strip() == b"42"
+                await processes.release(handle)
+                assert not devices[0].is_closed
+                if first_to_close == "other":
+                    assert devices[1].is_closed
+            finally:
+                await other.close()
+        finally:
+            await carrier.close()
+        assert all(device.is_closed for device in devices)
+        resumed = await connect().open()
+        try:
+            assert recovery.state is not None
+            assert recovery.state.descriptor.session_id == original.session_id
+            assert recovery.state.descriptor.owner_epoch == original.owner_epoch + 1
+        finally:
+            await resumed.close()
+
+
+@pytest.mark.parametrize("fail_checkpoint", [False, True])
+async def test_managed_http_route_follows_the_session_and_unwinds_on_failure(
+    binary, tmp_path, http_runtime, fail_checkpoint
+):
+    from a13n_harness.environment.session_recovery import EnvdSessionRecovery
+    from a13n_harness.providers.endpoint_policy import EndpointPolicy
+    from a13n_harness.providers.environment.remote_envd.managed import managed_http_runtime
+
+    async def credential():
+        return HttpEnvdCredential(token=SecretStr(TOKEN))
+
+    async def checkpoint(state):
+        if fail_checkpoint:
+            raise OSError("checkpoint failed")
+
+    address = f"127.0.0.1:{free_port()}"
+    endpoint = f"http://{address}"
+    recovery = EnvdSessionRecovery(checkpoint=checkpoint)
+    released = []
+
+    def borrow(runtime):
+        return runtime.open_session(
+            expected_device_id=NATIVE_ID, required_methods=frozenset(), session_recovery=recovery
+        )
+
+    async with daemon(binary, tmp_path, "http", address), AsyncExitStack() as survivor:
+        async with AsyncExitStack() as route:
+            route.callback(lambda: released.append(device.is_closed))
+            async with managed_http_runtime(
+                provider_key="kubernetes",
+                target_id=NATIVE_ID,
+                connection=HttpEnvdConnectionConfiguration(endpoint=endpoint),
+                endpoint_policy=EndpointPolicy(),
+                load_credential=credential,
+                route=route,
+            ) as runtime:
+                device = await runtime.acquire_device(expected_device_id=NATIVE_ID)
+                if fail_checkpoint:
+                    with pytest.raises(OSError, match="checkpoint failed"):
+                        async with borrow(runtime):
+                            pytest.fail("Failed acquisition exposed a Session")
+                else:
+                    async with borrow(runtime) as first:
+                        second = await survivor.enter_async_context(borrow(http_runtime(endpoint)))
+                        assert first.session is second.session
+        if not fail_checkpoint:
+            assert released == []
+            assert (await second.session.readiness()).ready
+    assert released == [True]
 
 
 async def test_session_context_shares_live_borrowers_and_restores_after_final_release(binary, tmp_path, http_runtime):

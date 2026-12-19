@@ -189,6 +189,12 @@ async def resolve_configuration(configuration: SessionConfigurationSource) -> Se
     return configuration if isinstance(configuration, SessionConfiguration) else await configuration()
 
 
+class _ExecutionDevice(EIPDeviceConnection):
+    """One execution's carrier, including any private route it needs."""
+
+    resources: AsyncExitStack
+
+
 class EnvdSessionBorrower(Protocol):
     def borrow(
         self,
@@ -311,6 +317,10 @@ class EnvdSessionRecovery:
                             configuration=configuration,
                             required_methods=tuple(sorted(required_methods)),
                         )
+                    # Only the opener owns the carrier used by this Session. Move its
+                    # cleanup beneath detach; later borrowers keep their own cleanup.
+                    if isinstance(device, _ExecutionDevice):
+                        scope.push_async_callback(device.resources.pop_all().aclose)
                     scope.push_async_callback(session.detach)
                     if required_methods - set(session.descriptor.available_methods):
                         raise EIPSessionStateError("Session does not expose the required methods")
