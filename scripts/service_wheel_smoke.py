@@ -4,15 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import time
+from http.client import HTTPConnection
 from importlib.metadata import version
 from uuid import uuid4
-
-from a13n_harness.environment.commands import ArgvCommand, CommandRequest
-from a13n_harness.environment.retention import EnvironmentOutputPolicy
-from a13n_harness.providers.endpoint_policy import EndpointPolicy
-from a13n_service.providers import envd
-from a13n_service.providers.environment.envd_release import VERSION as ENVD_VERSION
-from a13n_service.providers.environments.docker import default_image
 
 PAGE_SIZE = 4096
 DEVICE_ID = "service-wheel-smoke"
@@ -25,21 +20,32 @@ def docker(*args: str) -> str:
     return result.stdout.strip()
 
 
-async def wait_for_listener(port: int) -> None:
-    # Poll only for container startup; the installed consumer makes one protocol attempt.
-    async with asyncio.timeout(30):
-        while True:
-            try:
-                _, writer = await asyncio.open_connection("127.0.0.1", port)
-            except OSError:
-                await asyncio.sleep(0.1)
-            else:
-                writer.close()
-                await writer.wait_closed()
+def wait_for_envd(port: int) -> None:
+    # Docker can accept connections before Envd listens. Check the unauthenticated
+    # HTTP endpoint directly, without proxy settings or retries on authenticated EIP.
+    deadline = time.monotonic() + 30
+    while (remaining := deadline - time.monotonic()) > 0:
+        connection = HTTPConnection("127.0.0.1", port, timeout=min(1, remaining))
+        try:
+            connection.request("POST", "/eip/control")
+            with connection.getresponse() as response:
+                if response.status != 401:
+                    raise RuntimeError(f"Unexpected Envd readiness status: HTTP {response.status}, expected 401")
                 return
+        except OSError:
+            pass
+        finally:
+            connection.close()
+        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+    raise TimeoutError("Envd did not answer the HTTP readiness probe")
 
 
 async def check_pair(endpoint: str, token: str) -> None:
+    from a13n_harness.environment.commands import ArgvCommand, CommandRequest
+    from a13n_harness.environment.retention import EnvironmentOutputPolicy
+    from a13n_harness.providers.endpoint_policy import EndpointPolicy
+    from a13n_service.providers import envd
+
     connector = await envd.connect(
         endpoint, token, environment_id=DEVICE_ID, device_id=DEVICE_ID, policy=EndpointPolicy()
     )
@@ -112,7 +118,7 @@ def check_sandbox(image: str, envd_version: str) -> None:
         actual_version = docker("exec", name, "a13n-envd", "--version")
         assert actual_version == f"a13n-envd {envd_version}", actual_version
         print(f"Testing {image} ({actual_version})", flush=True)
-        asyncio.run(wait_for_listener(port))
+        wait_for_envd(port)
         token = docker("exec", name, "cat", "/var/lib/a13n-envd/http-token")
         asyncio.run(check_pair(f"http://127.0.0.1:{port}", token))
     finally:
@@ -120,6 +126,9 @@ def check_sandbox(image: str, envd_version: str) -> None:
 
 
 def main() -> None:
+    from a13n_service.providers.environment.envd_release import VERSION as ENVD_VERSION
+    from a13n_service.providers.environments.docker import default_image
+
     for distribution in ("a13n-service", "a13n-harness", "a13n-stream-protocol", "a13n-envd-client"):
         print(f"{distribution}=={version(distribution)}", flush=True)
     check_sandbox(default_image(), ENVD_VERSION)
