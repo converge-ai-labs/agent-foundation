@@ -87,7 +87,7 @@ from a13n_service.app_sdk import require_workspace_access, transaction
 from a13n_service.tenancy.requests import CurrentRuntime
 from pydantic import BaseModel
 
-from .models import Note
+from .models import Note, database
 
 
 class NoteCreate(BaseModel):
