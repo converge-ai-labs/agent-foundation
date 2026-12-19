@@ -25,6 +25,7 @@ import { useId, useState, type ComponentProps, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
+import { ApiError } from "../../service-client";
 import { data, ifMatch, rowTag, type Schema } from "../../shared/api";
 import { Confirm } from "../../shared/dialogs";
 import {
@@ -65,7 +66,7 @@ export function ConnectionDetails({
   const client = useClient(),
     { can, workspace } = useWorkspace(),
     { t } = useTranslation(),
-    [generation, setGeneration] = useState(0);
+    [authorizationGeneration, setAuthorizationGeneration] = useState(0);
   const query = useQuery<Schema["Connection"]>({
     queryKey: ["connections", workspace.id, connectionId],
     refetchInterval: (query) =>
@@ -81,9 +82,14 @@ export function ConnectionDetails({
         })
         .then(data),
   });
-  async function reload() {
-    await query.refetch();
-    setGeneration((value) => value + 1);
+  async function readLatest() {
+    const result = await query.refetch();
+    if (!result.isSuccess) throw result.error;
+    return result.data;
+  }
+  async function reloadAuthorization() {
+    const result = await query.refetch();
+    if (result.isSuccess) setAuthorizationGeneration((value) => value + 1);
   }
   const connection = query.data;
   const manage = can("write");
@@ -154,11 +160,11 @@ export function ConnectionDetails({
     >
       {query.isPending ? (
         <Loading variant="form" rows={4} />
-      ) : query.error ? (
+      ) : query.error && !connection ? (
         <ErrorNotice error={query.error} />
       ) : (
         connection && (
-          <div className={styles.panelBody} key={generation}>
+          <div className={styles.panelBody}>
             {!mcp && (
               <PendingSubscriptions
                 key={connection.id}
@@ -169,21 +175,28 @@ export function ConnectionDetails({
             {active === "events" ? (
               <ConnectorEvents connection={connection} />
             ) : !manage ? (
-              <ConnectionSettings connection={connection} reload={reload} />
+              <ConnectionSettings
+                connection={connection}
+                readLatest={readLatest}
+              />
             ) : (
               <>
-                {/* Details stays mounted so an unsaved name survives a tab visit. */}
+                {/* Details stays mounted across Authorization and Tools visits. */}
                 <div hidden={active !== "details"} className={styles.stack}>
-                  <ConnectionSettings connection={connection} reload={reload} />
+                  <ConnectionSettings
+                    connection={connection}
+                    readLatest={readLatest}
+                  />
                 </div>
                 {active === "setup" &&
                   (connection.type !== "mcp" ? (
                     <ConnectionSetup connection={connection} />
                   ) : (
                     <MCPAuthorization
+                      key={authorizationGeneration}
                       initial={connection}
-                      reload={reload}
-                      onConnectionChange={() => void reload()}
+                      reload={reloadAuthorization}
+                      onConnectionChange={() => void reloadAuthorization()}
                     />
                   ))}
                 {active === "tools" && <MCPTools connection={connection} />}
@@ -379,52 +392,75 @@ function AvailabilityConfirm({
   );
 }
 
+type ConnectionEdit =
+  | { name: string }
+  | { authority: McpAuthority }
+  | { tool_prefix: string | boolean };
+
 /** Connection identity and editable settings. */
 function ConnectionSettings({
   connection,
-  reload,
+  readLatest,
 }: {
   connection: Schema["Connection"];
-  reload: () => Promise<void>;
+  readLatest: () => Promise<Schema["Connection"]>;
 }) {
   const client = useClient(),
     cache = useQueryClient(),
     { can } = useWorkspace(),
     { t } = useTranslation(),
     nameId = useId(),
-    [name, setName] = useState(connection.name),
+    [editBasis, setEditBasis] = useState(connection),
+    [nameDraft, setNameDraft] = useState<string>(),
     [authority, setAuthority] = useState<McpAuthority>(),
     [prefixDraft, setPrefixDraft] = useState<string | boolean>();
-  const savedPrefix = connection.config.tool_prefix ?? true;
+  const manage = can("write");
+  // Keep the editable values and If-Match on the same snapshot; commands use the live row.
+  const basis = manage ? editBasis : connection;
+  const name = nameDraft ?? basis.name;
+  const savedPrefix = basis.config.tool_prefix ?? true;
   const prefix = prefixDraft ?? savedPrefix;
-  const mcpConfig = "url" in connection.config ? connection.config : undefined;
+  const mcpConfig = "url" in basis.config ? basis.config : undefined;
   const savedAuthority = mcpConfig?.authority ?? "operator";
   const save = useMutation({
-    mutationFn: (body: Schema["ConnectionUpdate"]) =>
+    mutationFn: (edit: ConnectionEdit) =>
       client
-        .workspace(connection.workspace_id)
+        .workspace(basis.workspace_id)
         .PATCH("/api/v1/connections/{connection_id}", {
-          params: { path: { connection_id: connection.id } },
-          headers: ifMatch(rowTag(connection)),
-          body,
+          params: { path: { connection_id: basis.id } },
+          headers: ifMatch(rowTag(basis)),
+          body:
+            "name" in edit ? edit : { config: { ...basis.config, ...edit } },
         })
         .then(data),
-    onSuccess: (updated, body) => {
-      cache.setQueryData(
-        ["connections", connection.workspace_id, connection.id],
-        updated,
+    onSuccess: (updated, edit) => {
+      setEditBasis(updated);
+      if ("name" in edit)
+        setNameDraft((current) =>
+          current === edit.name ? undefined : current,
+        );
+      else if ("authority" in edit) setAuthority(undefined);
+      else setPrefixDraft(undefined);
+      cache.setQueryData<Schema["Connection"]>(
+        ["connections", updated.workspace_id, updated.id],
+        (current) =>
+          current && current.version >= updated.version ? current : updated,
       );
       void cache.invalidateQueries({ queryKey: ["connections"] });
-      if (body.config && body.config.tool_prefix !== savedPrefix)
-        setPrefixDraft(undefined);
-      if (
-        body.config &&
-        "url" in body.config &&
-        body.config.authority !== mcpConfig?.authority
-      )
-        setAuthority(undefined);
     },
   });
+  const reload = useMutation({
+    mutationFn: readLatest,
+    onSuccess: (latest) => {
+      setEditBasis(latest);
+      setNameDraft(undefined);
+      setAuthority(undefined);
+      setPrefixDraft(undefined);
+      save.reset();
+    },
+  });
+  const stale = save.error instanceof ApiError && save.error.status === 412;
+  const saveDisabled = stale || save.isPending || reload.isPending;
   const check = useMutation({
     mutationFn: () => testConnection(client, connection),
     onSuccess: () => {
@@ -432,8 +468,7 @@ function ConnectionSettings({
     },
   });
   const lastCheck = connection.last_test;
-  const changed = name !== connection.name;
-  const manage = can("write");
+  const changed = name !== basis.name;
   return (
     <>
       {!connection.enabled && (
@@ -462,7 +497,7 @@ function ConnectionSettings({
               className={styles.inlineEdit}
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!save.isPending) save.mutate({ name });
+                if (changed && !saveDisabled) save.mutate({ name });
               }}
             >
               <Input
@@ -471,14 +506,15 @@ function ConnectionSettings({
                 required
                 value={name}
                 maxLength={128}
-                onChange={(event) => setName(event.target.value)}
+                disabled={reload.isPending}
+                onChange={(event) => setNameDraft(event.target.value)}
               />
               {changed && (
                 <Button
                   type="submit"
                   size="sm"
-                  disabled={save.isPending}
-                  loading={save.isPending && !!save.variables?.name}
+                  disabled={saveDisabled}
+                  loading={save.isPending && "name" in save.variables}
                 >
                   {t("Save")}
                 </Button>
@@ -508,7 +544,7 @@ function ConnectionSettings({
         {mcpConfig && (
           <McpAuthorityRow
             value={authority ?? savedAuthority}
-            disabled={save.isPending}
+            disabled={save.isPending || reload.isPending}
             onChange={manage ? setAuthority : undefined}
             action={
               manage &&
@@ -517,11 +553,9 @@ function ConnectionSettings({
                 <Button
                   type="button"
                   aria-label={t("Save server instructions setting")}
-                  disabled={save.isPending}
-                  loading={save.isPending && !!save.variables?.config}
-                  onClick={() =>
-                    save.mutate({ config: { ...mcpConfig, authority } })
-                  }
+                  disabled={saveDisabled}
+                  loading={save.isPending && "authority" in save.variables}
+                  onClick={() => save.mutate({ authority })}
                 >
                   {t("Save")}
                 </Button>
@@ -537,25 +571,23 @@ function ConnectionSettings({
             onSubmit={(event) => {
               event.preventDefault();
               if (
-                !save.isPending &&
+                !saveDisabled &&
                 prefix !== savedPrefix &&
                 validToolPrefix(prefix)
               )
-                save.mutate({
-                  config: { ...connection.config, tool_prefix: prefix },
-                });
+                save.mutate({ tool_prefix: prefix });
             }}
           >
             <ToolPrefixField
               value={prefix}
               onChange={setPrefixDraft}
-              disabled={save.isPending}
+              disabled={save.isPending || reload.isPending}
             />
             {prefix !== savedPrefix && (
               <Button
                 type="submit"
                 className="self-end"
-                disabled={save.isPending || !validToolPrefix(prefix)}
+                disabled={saveDisabled || !validToolPrefix(prefix)}
               >
                 {t("Save")}
               </Button>
@@ -573,7 +605,12 @@ function ConnectionSettings({
           </SettingsRow>
         </SettingsSection>
       )}
-      <ErrorNotice error={save.error} retry={() => void reload()} />
+      <ErrorNotice
+        error={save.error && (reload.error ?? save.error)}
+        retry={() => {
+          if (!reload.isPending && !save.isPending) reload.mutate();
+        }}
+      />
       <SettingsSection variant="outlined" title={t("Connection check")}>
         <SettingsRow
           label={t("Last check")}

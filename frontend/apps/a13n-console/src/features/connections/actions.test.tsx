@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
+import { ApiError } from "../../service-client";
 import { ConnectionDetails } from "./editor";
 
 const http = vi.hoisted(() => ({
@@ -52,7 +53,11 @@ it("submits a renamed Connection from the bottom action row", async () => {
   };
   cache.setQueryData(["connections", "ws_test", resource.id], resource);
   http.PATCH.mockResolvedValue({
-    data: { ...resource, name: "Renamed" },
+    data: { ...resource, name: "Renamed", version: 3 },
+    response: new Response(),
+  });
+  http.GET.mockResolvedValue({
+    data: { ...resource, name: "Renamed", version: 3 },
     response: new Response(),
   });
   render(
@@ -148,6 +153,197 @@ it("updates MCP instruction trust without saving an unrelated name draft", async
   );
   expect(name.value).toBe("Test connection draft");
   expect(trust.textContent).toContain("User context");
+  const renamed = { ...updated, name: "Test connection draft", version: 4 };
+  http.PATCH.mockResolvedValue({ data: renamed, response: new Response() });
+  http.GET.mockResolvedValue({ data: renamed, response: new Response() });
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(http.PATCH).toHaveBeenLastCalledWith(
+      "/api/v1/connections/{connection_id}",
+      {
+        params: { path: { connection_id: resource.id } },
+        headers: { "If-Match": '"connection_test:3"' },
+        body: { name: "Test connection draft" },
+      },
+    ),
+  );
+  cache.clear();
+});
+
+const editableConnection = {
+  id: "connection_test",
+  workspace_id: "ws_test",
+  name: "Shared tools",
+  type: "mcp",
+  status: "ready",
+  enabled: true,
+  version: 2,
+  auth: "none",
+  config: { url: "https://mcp.example", tools: ["search"] },
+  credential_configured: false,
+};
+
+function openEditableConnection() {
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const key = ["connections", "ws_test", editableConnection.id];
+  cache.setQueryData(key, editableConnection);
+  render(
+    <QueryClientProvider client={cache}>
+      <ConnectionDetails
+        connectionId={editableConnection.id}
+        onClose={vi.fn()}
+        onCleanup={vi.fn()}
+      />
+    </QueryClientProvider>,
+  );
+  return { cache, key, user: userEvent.setup() };
+}
+
+it.each(["name", "authority", "prefix"] as const)(
+  "rejects a stale draft of %s after a background refresh",
+  async (field) => {
+    const { cache, key, user } = openEditableConnection();
+    const name = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Name",
+    });
+    const choice = (name: string) => screen.getByRole("combobox", { name });
+    const saveLabel =
+      field === "authority" ? "Save server instructions setting" : "Save";
+    const saveButton = () => screen.getByRole("button", { name: saveLabel });
+    if (field === "name") {
+      await user.clear(name);
+      await user.type(name, "My draft");
+    } else {
+      const [label, option] =
+        field === "authority"
+          ? ["Server instructions", "User context"]
+          : ["Tool prefix", "None (raw names)"];
+      await user.click(choice(label));
+      await user.click(await screen.findByRole("option", { name: option }));
+    }
+
+    const latest = {
+      ...editableConnection,
+      name: field === "name" ? "Changed elsewhere" : editableConnection.name,
+      enabled: false,
+      config: { ...editableConnection.config, tools: ["lookup"] },
+      version: 3,
+    };
+    let remote = latest;
+    http.GET.mockImplementation(async () => ({
+      data: remote,
+      response: new Response(),
+    }));
+    http.PATCH.mockImplementation(async (_path, { headers }) => {
+      if (headers["If-Match"] !== `"connection_test:${remote.version}"`)
+        throw new ApiError(412, "precondition_failed", "Changed", {}, null);
+      remote = { ...remote, name: "New edit", version: 4 };
+      return { data: remote, response: new Response() };
+    });
+    await act(async () => {
+      await cache.refetchQueries({ queryKey: key });
+    });
+    await screen.findByRole("button", { name: "Enable" });
+    await user.click(saveButton());
+    await screen.findByText("This resource changed");
+    expect(http.PATCH).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/connections/{connection_id}",
+      {
+        params: { path: { connection_id: editableConnection.id } },
+        headers: { "If-Match": '"connection_test:2"' },
+        body:
+          field === "name"
+            ? { name: "My draft" }
+            : {
+                config: {
+                  ...editableConnection.config,
+                  ...(field === "authority"
+                    ? { authority: "user" }
+                    : { tool_prefix: false }),
+                },
+              },
+      },
+    );
+    expect(remote).toBe(latest);
+    if (field === "name") expect(name.value).toBe("My draft");
+    if (field === "authority")
+      expect(choice("Server instructions").textContent).toBe("User context");
+    if (field === "prefix")
+      expect(choice("Tool prefix").textContent).toBe("None (raw names)");
+    await user.click(saveButton());
+    expect(http.PATCH).toHaveBeenCalledOnce();
+
+    if (field === "name") {
+      http.GET.mockRejectedValueOnce(new Error("Temporarily offline"));
+      await user.click(screen.getByRole("button", { name: "Reload" }));
+      await screen.findByText("Temporarily offline");
+      expect(name.value).toBe("My draft");
+    }
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: saveLabel })).toBeNull(),
+    );
+    expect(name.value).toBe(latest.name);
+    await user.clear(name);
+    await user.type(name, "New edit");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(http.PATCH).toHaveBeenLastCalledWith(
+        "/api/v1/connections/{connection_id}",
+        {
+          params: { path: { connection_id: editableConnection.id } },
+          headers: { "If-Match": '"connection_test:3"' },
+          body: { name: "New edit" },
+        },
+      ),
+    );
+    cache.clear();
+  },
+);
+
+it("keeps a name typed during a pending save and uses the acknowledged version", async () => {
+  const { cache, key, user } = openEditableConnection();
+  const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+  const saved = { ...editableConnection, name: "First edit", version: 3 };
+  const latest = { ...saved, name: "Changed elsewhere", version: 4 };
+  let finishSave!: (value: { data: typeof saved }) => void;
+  const pendingSave = new Promise<{ data: typeof saved }>((resolve) => {
+    finishSave = resolve;
+  });
+  http.PATCH.mockReturnValueOnce(pendingSave).mockRejectedValueOnce(
+    new ApiError(412, "precondition_failed", "Changed", {}, null),
+  );
+  http.GET.mockResolvedValue({ data: latest, response: new Response() });
+  await user.clear(name);
+  await user.type(name, "First edit");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(http.PATCH).toHaveBeenCalledOnce());
+  await user.clear(name);
+  await user.type(name, "Next edit");
+  await act(async () => {
+    await cache.refetchQueries({ queryKey: key });
+  });
+  await screen.findByText(latest.name);
+  await act(async () => finishSave({ data: saved }));
+  await waitFor(() =>
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled,
+    ).toBe(false),
+  );
+  expect(name.value).toBe("Next edit");
+  expect(screen.getByText(latest.name)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("This resource changed");
+  expect(http.PATCH).toHaveBeenLastCalledWith(
+    "/api/v1/connections/{connection_id}",
+    {
+      params: { path: { connection_id: editableConnection.id } },
+      headers: { "If-Match": '"connection_test:3"' },
+      body: { name: "Next edit" },
+    },
+  );
   cache.clear();
 });
 
