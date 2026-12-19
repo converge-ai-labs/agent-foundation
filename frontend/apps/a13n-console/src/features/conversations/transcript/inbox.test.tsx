@@ -247,11 +247,15 @@ it("keeps a later page’s unavailable entries and blocks whole-queue reordering
     await screen.findByRole("button", { name: /Queued messages/ }),
   );
   expect(await screen.findByText("Second")).toBeTruthy();
-  expect(screen.getByText("Inbox entries unavailable")).toBeTruthy();
+  expect(screen.getByText(/Not all messages could be read/)).toBeTruthy();
+  expect(screen.getByText(/Reordering is paused/)).toBeTruthy();
+  const repair = screen.getByText("Repair details");
+  const details = repair.closest("details")!;
+  expect(details.open).toBe(false);
+  await user.click(repair);
+  expect(details.open).toBe(true);
   expect(screen.getByText(missingEntry.id)).toBeTruthy();
-  expect(
-    screen.getByText("Reordering requires all queued entries."),
-  ).toBeTruthy();
+  expect(screen.getByText(/Share these entry IDs/)).toBeTruthy();
   const move = screen.getAllByRole("button", { name: "Move message up" })[1]!;
   expect(move.hasAttribute("disabled")).toBe(true);
   await user.click(move);
@@ -276,7 +280,13 @@ it("shows repair information when no entry in the selected state is readable", a
   await user.click(
     await screen.findByRole("button", { name: /Queued messages/ }),
   );
-  expect(await screen.findByText(missingEntry.id)).toBeTruthy();
+  expect(
+    await screen.findByText("Not all messages could be read."),
+  ).toBeTruthy();
+  expect(screen.queryByText(/Reordering is paused/)).toBeNull();
+  expect(screen.getByText("Repair details").closest("details")!.open).toBe(
+    false,
+  );
   expect(screen.queryByText("No messages in this inbox state.")).toBeNull();
   expect(screen.queryByRole("button", { name: "Move message up" })).toBeNull();
 });

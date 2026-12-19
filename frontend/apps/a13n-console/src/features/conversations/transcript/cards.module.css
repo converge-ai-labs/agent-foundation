@@ -140,6 +140,15 @@
   font-size: var(--a13n-text-xs);
   line-height: 1.6;
 }
+.inboxRepair > summary {
+  width: fit-content;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.inboxRepair > p {
+  margin-top: 4px;
+}
 .inboxReferences {
   display: flex;
   flex-wrap: wrap;

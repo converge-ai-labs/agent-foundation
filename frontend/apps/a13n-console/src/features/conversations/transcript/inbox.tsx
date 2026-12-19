@@ -1,7 +1,4 @@
 import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
   Button,
   ChoiceField,
   DisclosureSection,
@@ -18,7 +15,6 @@ import {
   ArrowUpIcon,
   DotsThreeOutlineVerticalIcon,
   TrashIcon,
-  WarningIcon,
 } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../../auth/context";
@@ -164,10 +160,15 @@ export function ThreadInbox({
         />
         <ErrorToast error={reorder.error} />
         {!!unavailable.length && (
-          <Alert variant="warning">
-            <WarningIcon />
-            <AlertTitle>{t("Inbox entries unavailable")}</AlertTitle>
-            <AlertDescription>
+          <div className={styles.inboxNote}>
+            <p role="status">
+              {t("Not all messages could be read.")}
+              {editable && state === "queued" && !!items.length && (
+                <> {t("Reordering is paused.")}</>
+              )}
+            </p>
+            <details className={styles.inboxRepair}>
+              <summary>{t("Repair details")}</summary>
               <p>
                 {t(
                   "Share these entry IDs with your Service operator to repair the stored configuration.",
@@ -180,11 +181,8 @@ export function ThreadInbox({
                   </li>
                 ))}
               </ul>
-              {editable && state === "queued" && (
-                <p>{t("Reordering requires all queued entries.")}</p>
-              )}
-            </AlertDescription>
-          </Alert>
+            </details>
+          </div>
         )}
         {query.isPending ? (
           <Loading variant="list" rows={3} />
