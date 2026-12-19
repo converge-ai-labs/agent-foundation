@@ -14,9 +14,9 @@ a13n-harness-ui config validate
 
 Default root path: `~/.a13n-harness-ui/a13n-harness-ui.yaml`. Pass `--config /path/to/a13n-harness-ui.yaml` before any subcommand to use an alternate tree.
 
-`config path` resolves paths without reading YAML. `config validate` checks the candidate files and installed extensions. Neither command starts the App, imports logins, or changes the data root.
+`config path` resolves paths without reading YAML. `config validate` checks the candidate files and installed extensions. Neither command starts the App, imports logins, or changes the data root. `config show` and `config subagents` start the App and read the accepted configuration.
 
-Each data root belongs to one resolved YAML path. After upgrading, start the App with your original `--config` first. To run a different YAML file, select a separate data directory with `--data-root /path/to/other-data`.
+Each data root belongs to one resolved YAML path. After upgrading, start the App with your original `--config` first. To run a different YAML file, select a separate data directory with `--data-root /path/to/other-data`. Stop or upgrade every older App that writes to this data root. Older versions ignore the binding.
 
 | Resource directory / file    | Owns                                                                                                         |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------ |

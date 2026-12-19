@@ -126,7 +126,6 @@ from a13n_harness_ui.configuration import (
     canonical_digest,
     configuration_tree_fingerprint,
     delete_configuration_source,
-    empty_harness_ui_configuration,
     load_harness_ui_configuration,
     mutate_configuration_source,
     preview_external_subagent_import,
@@ -174,7 +173,6 @@ from a13n_harness_ui.configuration_inspection import (
     ThreadConfigurationInspection,
     captured_configuration,
 )
-from a13n_harness_ui.content_plugins import ContentPluginStore
 from a13n_harness_ui.device_pairing import DevicePairings
 from a13n_harness_ui.devices import DeviceAttachment, DeviceConnections, DeviceInfo, DeviceSummary
 from a13n_harness_ui.envd_runtime import EnvdRuntimeManager, EnvdStatus
@@ -397,7 +395,7 @@ from a13n_harness_ui.saved_output_models import (
 )
 from a13n_harness_ui.saved_outputs import SavedOutputs
 from a13n_harness_ui.settings import HarnessUiSettings
-from a13n_harness_ui.settings_loader import resolve_harness_ui_settings_path
+from a13n_harness_ui.settings_loader import load_onboarding_configuration, resolve_harness_ui_settings_path
 from a13n_harness_ui.setup import (
     EnvironmentReadiness,
     SetupProvider,
@@ -1381,8 +1379,7 @@ class HarnessUiApp:
 
     @property
     def configuration_root(self) -> Path | None:
-        path = self._configuration_path
-        return path.expanduser().resolve().parent if path is not None else None
+        return self._configuration_path.parent if self._configuration_path is not None else None
 
     @property
     def state(self) -> AppState:
@@ -1429,23 +1426,18 @@ class HarnessUiApp:
             return await self._configurations.current()
 
     async def _reload_configuration_from_path(self) -> None:
-        path = self._require_configuration_path()
-        if not path.exists():
-            if not self._configuration_seen:
-                return
-            diagnostic_changed = self._replace_candidate_error(
-                ConfigurationError(
+        generation_changed = False
+        try:
+            path = self._require_configuration_path()
+            if not path.exists():
+                if not self._configuration_seen:
+                    return
+                raise ConfigurationError(
                     "The Harness UI configuration root is unavailable.",
                     code="settings_unavailable",
                     details={"path": str(path)},
                 )
-            )
-            if diagnostic_changed:
-                await self._summary_hub.publish(kind="configuration")
-            return
-        self._configuration_seen = True
-        generation_changed = False
-        try:
+            self._configuration_seen = True
             candidate = await load_harness_ui_configuration(
                 path,
                 content_plugin_root=self._content_plugin_root,
@@ -1456,7 +1448,9 @@ class HarnessUiApp:
                 existing_groups=frozenset(candidate.subscription_groups),
             )
             if published:
-                candidate = await load_harness_ui_configuration(path, content_plugin_root=self._content_plugin_root)
+                candidate = await load_harness_ui_configuration(
+                    self._require_configuration_path(), content_plugin_root=self._content_plugin_root
+                )
             current = await self._store.configurations.current_digest()
             if candidate.source_digest != current:
                 await self._configurations.accept(
@@ -1467,6 +1461,8 @@ class HarnessUiApp:
             self._devices.update_monitoring_sources(candidate.devices.values())
             await self._devices.synchronize_registrations(candidate.devices.values())
             candidate_error: HarnessUiError | None = None
+        except AppStateError:
+            raise
         except HarnessUiError as exc:
             candidate_error = exc
         diagnostic_changed = self._replace_candidate_error(candidate_error)
@@ -1480,12 +1476,12 @@ class HarnessUiApp:
             await sleep(0.5)
             if self._state is not AppState.ready:
                 return
-            path = self._require_configuration_path()
-            if not self._configuration_seen and not path.exists():
-                continue
             # Fast unlocked fingerprint check avoids acquiring _configuration_lock
             # or touching SQLite on idle ticks when files have not changed.
             try:
+                path = self._require_configuration_path()
+                if not self._configuration_seen and not path.exists():
+                    continue
                 observed = await configuration_tree_fingerprint(
                     path,
                     content_plugin_root=self._content_plugin_root,
@@ -1498,10 +1494,10 @@ class HarnessUiApp:
             # External editors remain last-write-wins; this only avoids racing
             # our own SQLite head selection or observing our partial setup writes.
             async with self._configuration_lock:
-                path = self._require_configuration_path()
-                if not self._configuration_seen and not path.exists():
-                    continue
                 try:
+                    path = self._require_configuration_path()
+                    if not self._configuration_seen and not path.exists():
+                        continue
                     fingerprint = await configuration_tree_fingerprint(
                         path,
                         content_plugin_root=self._content_plugin_root,
@@ -5512,7 +5508,7 @@ class HarnessUiApp:
                 resolve_executable=self._resolve_sandbox_executable,
                 protected_roots=(
                     self._store.layout.root,
-                    *((self._configuration_path.expanduser().resolve().parent,) if self._configuration_path else ()),
+                    *((self._configuration_path.parent,) if self._configuration_path else ()),
                 ),
                 # Projectless setup probes only its exact Host-owned staging directory.
                 owned_probe_root=self._store.layout.staging if path == self._store.layout.staging else None,
@@ -6035,7 +6031,7 @@ class HarnessUiApp:
                 "This App lifetime has no editable configuration path.",
                 code="configuration_path_unavailable",
             )
-        return self._configuration_path
+        return _bound_configuration_path(self._configuration_path)
 
     @asynccontextmanager
     async def _operation(self) -> AsyncGenerator[None]:
@@ -6157,6 +6153,19 @@ class HarnessUiApp:
             )
 
 
+def _bound_configuration_path(path: Path) -> Path:
+    # Resolve aliases once at open. A later link at that destination must not redirect the App.
+    try:
+        if path.resolve() == path:
+            return path
+    except OSError as exc:
+        raise ConfigurationError("Cannot resolve the bound configuration path.", code="settings_unavailable") from exc
+    raise ConfigurationError(
+        "The bound YAML path now points elsewhere. Restore it or use --data-root for the other configuration.",
+        code="configuration_source_conflict",
+    )
+
+
 def _raise_startup_model_error(error: HarnessUiError | None) -> None:
     if error is None or error.code not in {"configuration_model_missing", "capability_model_missing"}:
         return
@@ -6249,7 +6258,7 @@ async def open_harness_ui_app(
             if configuration_path is not None and configuration_path.exists():
                 try:
                     candidate = await load_harness_ui_configuration(
-                        configuration_path,
+                        _bound_configuration_path(configuration_path),
                         content_plugin_root=store.layout.content_plugins,
                     )
                     candidate_error = None
@@ -6263,7 +6272,7 @@ async def open_harness_ui_app(
             )
             if candidate is not None and configuration_path is not None:
                 candidate = await load_harness_ui_configuration(
-                    configuration_path, content_plugin_root=store.layout.content_plugins
+                    _bound_configuration_path(configuration_path), content_plugin_root=store.layout.content_plugins
                 )
             _raise_startup_model_error(candidate_error)
             while await store.threads.has_legacy_working_directories():
@@ -6291,8 +6300,7 @@ async def open_harness_ui_app(
                         raise
                     candidate_error = exc
             elif current_digest is None and candidate_error is None:
-                content_plugins = await ContentPluginStore(store.layout.content_plugins).list()
-                empty = empty_harness_ui_configuration(content_plugins)
+                empty = await load_onboarding_configuration(store.layout.content_plugins)
                 await configurations.accept(empty, expected_current_digest=None)
 
             runtime_configuration = await configurations.current()

@@ -9,12 +9,13 @@ from pathlib import Path
 import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.cli import cli
-from a13n_harness_ui.configuration import load_harness_ui_configuration
-from a13n_harness_ui.errors import StoreConflictError
+from a13n_harness_ui.configuration import ResourceMutationRequest, load_harness_ui_configuration
+from a13n_harness_ui.errors import ConfigurationError, StoreConflictError
 from a13n_harness_ui.extensions import LOCAL_ENVD_ADAPTER_KEY
 from a13n_harness_ui.storage import ImmutableObjectStore, ObjectKind, StorageLayout
 from a13n_harness_ui.storage.migration import DatabaseMigrator
 from alembic import command
+from anyio import fail_after
 from click.testing import CliRunner
 
 from .app_test_support import _settings, _write_configuration
@@ -151,3 +152,43 @@ async def test_pathless_onboarding_does_not_claim_a_synthetic_filename(tmp_path:
     root.write_text('schema_version: "1"\n')
     async with open_harness_ui_app(settings, configuration_path=root) as app:
         assert await app.current_configuration() == await load_harness_ui_configuration(root)
+
+
+@pytest.mark.anyio
+async def test_bound_yaml_retarget_keeps_accepted_head_and_rejects_mutations(tmp_path: Path) -> None:
+    configuration = _write_configuration(tmp_path)
+    alias = tmp_path / "alias.yaml"
+    try:
+        alias.symlink_to(configuration)
+    except OSError as exc:
+        pytest.skip(f"Symlinks unavailable: {exc}")
+    other = tmp_path / "other" / configuration.name
+    other.parent.mkdir()
+    _write_configuration(other.parent, instructions="Different Agent")
+    other_contents = other.read_bytes()
+    settings = _settings(tmp_path / "state")
+    async with open_harness_ui_app(settings, configuration_path=alias) as app:
+        original = await app.current_configuration()
+        assert original is not None
+        async with app.summary_events() as events:
+            configuration.unlink()
+            configuration.symlink_to(other)
+            with fail_after(5):
+                while (await app.status()).candidate_error_code != "configuration_source_conflict":
+                    await events.receive()
+            assert app.configuration_root == configuration.parent.resolve()
+            assert await app.reload_configuration() == original
+            with pytest.raises(ConfigurationError, match="--data-root"):
+                await app.mutate_configuration(
+                    relative_path=configuration.name, request=ResourceMutationRequest(content='schema_version: "1"\n')
+                )
+            assert other.read_bytes() == other_contents
+            assert await app.current_configuration() == original
+            configuration.unlink()
+            _write_configuration(tmp_path, instructions="Repaired Agent")
+            with fail_after(5):
+                while (await app.status()).candidate_error_code is not None:
+                    await events.receive()
+            assert await app.current_configuration() == await load_harness_ui_configuration(configuration)
+    async with open_harness_ui_app(settings, configuration_path=configuration) as reopened:
+        assert await reopened.current_configuration() == await load_harness_ui_configuration(configuration)
