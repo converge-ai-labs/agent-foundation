@@ -52214,8 +52214,14 @@
             },
             "description": "Successful Response",
             "headers": {
+              "Cache-Control": {
+                "description": "No storage or reuse by HTTP caches.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "ETag": {
-                "description": "Strong entity tag for the resource version.",
+                "description": "Configuration version for If-Match; not a validator of the complete response.",
                 "schema": {
                   "type": "string"
                 }
@@ -52434,8 +52440,14 @@
             },
             "description": "Successful Response",
             "headers": {
+              "Cache-Control": {
+                "description": "No storage or reuse by HTTP caches.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "ETag": {
-                "description": "Strong entity tag for the resource version.",
+                "description": "Configuration version for If-Match; not a validator of the complete response.",
                 "schema": {
                   "type": "string"
                 }
@@ -52538,8 +52550,14 @@
             },
             "description": "Successful Response",
             "headers": {
+              "Cache-Control": {
+                "description": "No storage or reuse by HTTP caches.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "ETag": {
-                "description": "Strong entity tag for the resource version.",
+                "description": "Configuration version for If-Match; not a validator of the complete response.",
                 "schema": {
                   "type": "string"
                 }
@@ -53221,8 +53239,14 @@
             },
             "description": "Successful Response",
             "headers": {
+              "Cache-Control": {
+                "description": "No storage or reuse by HTTP caches.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "ETag": {
-                "description": "Strong entity tag for the resource version.",
+                "description": "Configuration version for If-Match; not a validator of the complete response.",
                 "schema": {
                   "type": "string"
                 }
@@ -53325,8 +53349,14 @@
             },
             "description": "Successful Response",
             "headers": {
+              "Cache-Control": {
+                "description": "No storage or reuse by HTTP caches.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "ETag": {
-                "description": "Strong entity tag for the resource version.",
+                "description": "Configuration version for If-Match; not a validator of the complete response.",
                 "schema": {
                   "type": "string"
                 }
@@ -55542,8 +55572,14 @@
             },
             "description": "Successful Response",
             "headers": {
+              "Cache-Control": {
+                "description": "No storage or reuse by HTTP caches.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "ETag": {
-                "description": "Strong entity tag for the resource version.",
+                "description": "Configuration version for If-Match; not a validator of the complete response.",
                 "schema": {
                   "type": "string"
                 }
@@ -55703,8 +55739,14 @@
             },
             "description": "Successful Response",
             "headers": {
+              "Cache-Control": {
+                "description": "No storage or reuse by HTTP caches.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "ETag": {
-                "description": "Strong entity tag for the resource version.",
+                "description": "Configuration version for If-Match; not a validator of the complete response.",
                 "schema": {
                   "type": "string"
                 }
@@ -55807,8 +55849,14 @@
             },
             "description": "Successful Response",
             "headers": {
+              "Cache-Control": {
+                "description": "No storage or reuse by HTTP caches.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "ETag": {
-                "description": "Strong entity tag for the resource version.",
+                "description": "Configuration version for If-Match; not a validator of the complete response.",
                 "schema": {
                   "type": "string"
                 }

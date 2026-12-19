@@ -40,7 +40,11 @@ RecordId = Annotated[str, Path(max_length=256)]
 
 
 @router.post(
-    "", responses=etag_responses(201), response_model=Memory, status_code=201, openapi_extra=mcp_operation("write")
+    "",
+    responses=etag_responses(201, configuration_only=True),
+    response_model=Memory,
+    status_code=201,
+    openapi_extra=mcp_operation("write"),
 )
 async def create_memory(
     response: Response, workspace_id: WorkspaceId, body: MemoryCreate, actor: Actor, runtime: CurrentRuntime
@@ -48,7 +52,7 @@ async def create_memory(
     result = await service.create_memory(
         runtime.storage, actor, workspace_id, body, settings=runtime.settings.memory, registry=runtime.registry
     )
-    return tagged(response, result)
+    return tagged(response, result, configuration_only=True)
 
 
 @router.get("", response_model=MemoryPage, openapi_extra=mcp_operation("read"))
@@ -84,15 +88,25 @@ async def list_memory_guidance_presets(
     return MemoryGuidancePresets(items=list(PRESETS), modules=list(MODULES))
 
 
-@router.get("/{memory_id}", responses=etag_responses(), response_model=Memory, openapi_extra=mcp_operation("read"))
+@router.get(
+    "/{memory_id}",
+    responses=etag_responses(configuration_only=True),
+    response_model=Memory,
+    openapi_extra=mcp_operation("read"),
+)
 async def get_memory(
     response: Response, workspace_id: WorkspaceId, memory_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Memory:
     result = await service.get_memory(runtime.storage, actor, workspace_id, memory_id, settings=runtime.settings.memory)
-    return tagged(response, result)
+    return tagged(response, result, configuration_only=True)
 
 
-@router.patch("/{memory_id}", responses=etag_responses(), response_model=Memory, openapi_extra=mcp_operation("write"))
+@router.patch(
+    "/{memory_id}",
+    responses=etag_responses(configuration_only=True),
+    response_model=Memory,
+    openapi_extra=mcp_operation("write"),
+)
 async def update_memory(
     response: Response,
     workspace_id: WorkspaceId,
@@ -105,7 +119,7 @@ async def update_memory(
     result = await service.update_memory(
         runtime.storage, actor, workspace_id, memory_id, body, if_match=if_match, settings=runtime.settings.memory
     )
-    return tagged(response, result)
+    return tagged(response, result, configuration_only=True)
 
 
 @router.delete("/{memory_id}", status_code=204, openapi_extra=mcp_operation("write"))

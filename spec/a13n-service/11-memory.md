@@ -107,6 +107,14 @@ A Space owns `{name, description, labels, enabled, organization: {enabled, model
 
 The managed Memory stays out of standalone Memory lists and rejects raw mounts, generic configuration updates and generic deletion. File and revision management uses the existing `/memories/{memory_id}/files` and `/revisions` APIs, with their existing permissions and CAS semantics, even while the Space is disabled. Disabling preserves files, revisions, bindings, policy and organization history. Space deletion requires `write`, `If-Match`, no Session binding and no unsealed Run with a frozen Space mount; it removes the backing files and revisions atomically and retains ordinary organization Run history.
 
+### Configuration tags
+
+Responses returning an individual Memory (`POST`, `GET`, `PATCH`) or Memory Space (`POST`, `GET`, `PATCH`) can include current file and history usage alongside configuration. Those counters can change through file operations without advancing the configuration version. Record Memory views can also include an inherited guide from Service settings.
+
+The standalone organization policy view (`GET`, `PUT`) includes scheduler status and consumed history alongside the saved policy. Its version tracks the policy and captured delegation. Scheduler progress leaves that version unchanged.
+
+These views retain their quoted configuration tag in `ETag` for `If-Match` on the corresponding configuration writes. The [v1 combined-view rule](10-api.md#preconditions) applies: these responses send `Cache-Control: no-store`, and the tag does not validate the whole view. Individual file writes use the file's own ETag.
+
 ### Session selection and Run views
 
 Agent `memory` defaults are `{enabled: false, spaces: []}`. A binding is `{name, space_id, access: "read" | "write"}` with write as the default. Names and Space IDs are unique within a selection. `POST /sessions` and `PATCH /sessions/{id}` accept these fields under workspace `run`; PATCH also requires the Session's `If-Match`. Omitted fields stay unchanged and an explicit `spaces` list replaces the entire selection, including an empty list. Referenced Spaces must belong to the workspace. Session selection lives in the Session's `memory` JSON, independently of Space configuration.
@@ -136,7 +144,7 @@ The `organize_memory_spaces` control sweep ([09](09-runtime.md#sweeps)) discover
 
 ## Automatic organization policies
 
-Spaces and standalone file Memories use the same scheduler and organization request executor. Each target has one automation owner: the Space owns its managed backing Memory, while a standalone Memory owns its policy directly. Standalone `GET /memories/{id}/organization` (`read`, admitted to MCP) returns `{id, policy, status, processed_history_runs, version}`; an unconfigured Memory has the disabled default policy and version zero. `PUT` (`write`, `If-Match`) replaces the policy and captures the configuring actor's execution delegation. Its ETag identifies policy configuration only; scheduler status and history consumption change independently. Repeating unchanged policy and authority preserves the version. Record Memories and managed backing Memories reject this standalone entry point.
+Spaces and standalone file Memories use the same scheduler and organization request executor. Each target has one automation owner: the Space owns its managed backing Memory, while a standalone Memory owns its policy directly. Standalone `GET /memories/{id}/organization` (`read`, admitted to MCP) returns `{id, policy, status, processed_history_runs, version}`; an unconfigured Memory has the disabled default policy and version zero. `PUT` (`write`, `If-Match`) replaces the policy and captures the configuring actor's execution delegation. The [configuration tag](#configuration-tags) stays the same when the policy and authority are unchanged. Record Memories and managed backing Memories reject this standalone entry point.
 
 The common policy includes `enabled`, nullable `model`, check interval, cooldown, trigger, optional `instructions` (1–16384 characters) and optional `history`. Omitted instructions use the saved-file organization task. Disabled policies preserve progress and accepted Runs. Standalone file triggers use the same counters, thresholds, cooldown, self-write exclusion and failure settlement as Spaces. Each target lock serializes policy updates and scheduler admission; overlapping control sweeps admit at most one automatic round per target. Automatic rounds write directly to the target; ad-hoc requests can select candidate output independently.
 

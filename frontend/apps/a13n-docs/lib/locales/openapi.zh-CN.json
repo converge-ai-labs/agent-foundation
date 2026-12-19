@@ -27,6 +27,8 @@
   "Retry an eligible trigger reconciliation.": "对可恢复的触发器重试协调操作。",
   "The unchanged default revision": "未发生变化的默认修订版本",
   "Strong entity tag for the resource version.": "资源版本的强实体标签。",
+  "Configuration version for If-Match; not a validator of the complete response.": "供 If-Match 使用的配置版本，不用于校验完整响应。",
+  "No storage or reuse by HTTP caches.": "HTTP 缓存不得存储或复用此响应。",
   "A native device credential, sent as `Bearer <token>` over HTTPS.": "原生设备凭证，通过 HTTPS 以 `Bearer <token>` 格式发送。",
   "Service pricing declaration; the HTTP field names the unit explicitly.": "Service 定价声明。HTTP 字段名称明确标示单位。",
   "Get Browser Bindings": "获取浏览器绑定列表",
