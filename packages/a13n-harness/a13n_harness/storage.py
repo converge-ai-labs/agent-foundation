@@ -1,10 +1,9 @@
 """A run's use of its Host state store.
 
 Exported state references what the store saved instead of holding it: each inline subagent state once its child
-ends, and each binary content part larger than the store's threshold, wherever the state holds it (its messages or
-a Capability's state, such as retained steering input). A binary content part is a JSON value that Pydantic AI reads
-as `BinaryContent` and writes back unchanged, so loading it again restores exactly what was saved; any other value,
-such as a tool result shaped like one, stays as it is. A saved content part stays where it was as binary content
+ends, and large binary content parts wherever the state holds them (its messages or a Capability's state, such as
+retained steering input). Only parts that round-trip unchanged through both Pydantic AI's `BinaryContent` and the
+stored placeholder are eligible. A saved content part stays where it was as binary content
 without data, its reference under `vendor_metadata["a13n.stored"]`, and loads again when a run restores the state:
 Capability state when the run's context is created, messages before the history reaches the model. Without a
 store, new child states and content stay inline and existing references stay in the export's closure.
@@ -45,7 +44,7 @@ class RunStorage:
         return HarnessState.model_validate_json(await self._require().load(stored))
 
     async def export(self, state: HarnessState) -> HarnessState:
-        """`state` with each large binary content part saved and referenced, and `refs` listing every saved value
+        """`state` with eligible large binary content saved and referenced, and `refs` listing every saved value
         it needs: those its retained inline children need, and its saved contents."""
         from a13n_harness.capabilities.subagents import _inline_subagent_refs
 
@@ -62,12 +61,16 @@ class RunStorage:
         for part in _binary_parts(value):
             ref = _reference(part)
             if ref is None and self.store is not None and len(part["data"]) > self.store.content_threshold:
+                metadata = part.get("vendor_metadata")
+                # A placeholder would restore {} as None or overwrite the caller's own key.
+                if isinstance(metadata, dict) and (not metadata or STORED in metadata):
+                    continue
                 data = _content(part)
                 if data is not None and len(data) > self.store.content_threshold:
                     ref = await self._save_content(data)
                     changed = True
                     part["data"] = ""
-                    part["vendor_metadata"] = {**(part["vendor_metadata"] or {}), STORED: ref.model_dump()}
+                    part["vendor_metadata"] = {**(metadata or {}), STORED: ref.model_dump()}
             if ref is not None:
                 refs[ref.key] = ref
         if not changed and not state.model_extra:

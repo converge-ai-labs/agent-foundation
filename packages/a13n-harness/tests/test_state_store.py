@@ -189,6 +189,32 @@ async def test_binary_lookalikes_do_not_hide_stored_content_on_reexport_or_resto
     assert context.entries["retained"].data == {**wrapper, "messages": retained}
 
 
+@pytest.mark.parametrize(
+    ("metadata", "stored"),
+    [(None, True), ({}, False), ({"keep": 1}, True), ({STORED: "user value"}, False)],
+)
+async def test_wrapped_content_only_uses_lossless_placeholders(metadata, stored: bool) -> None:
+    store = MemoryStore()
+    image = BinaryContent(LARGE, media_type="image/png", vendor_metadata=metadata)
+    messages = [ModelRequest(parts=[UserPromptPart([image])])]
+    wrapper = {
+        "kind": "binary",
+        "data": "metadata",
+        "messages": ModelMessagesTypeAdapter.dump_python(messages, mode="json"),
+    }
+    original = _state([], retained=wrapper)
+    exported = await RunStorage(store).export(original)
+    assert store.kinds() == (["content"] if stored else [])
+    assert len(exported.refs) == int(stored)
+
+    imported = HarnessState.model_validate_json(exported.to_json_bytes())
+    assert await RunStorage(None).export(imported) == exported
+    loader = RunStorage(store)
+    assert await loader.resolve_context(imported.agent_context_state) == original.agent_context_state
+    dropped = imported.model_copy(update={"agent_context_state": AgentContextStateSnapshot()})
+    assert (await loader.export(dropped)).refs == ()
+
+
 async def test_run_state_references_large_prompt_content_and_the_model_sees_it_again() -> None:
     seen: list[list[bytes]] = []
 
