@@ -671,6 +671,7 @@ async def test_child_completion_keeps_lane_and_admitted_authority(tmp_path, monk
             settled = await app._subagent_operator.wait_executions(
                 parent_thread_id=thread.thread_id, execution_id=first.execution_id, timeout_seconds=10
             )
+            await (await app._subagent_operator._wait_event(first.execution_id)).wait()
         expected_status = "cancelled" if change in {"stop", "stop_checkpoint", "stop_deferred"} else "succeeded"
         assert settled.executions[0].status == expected_status
         assert execution_id is not None
@@ -719,6 +720,21 @@ async def test_child_completion_keeps_lane_and_admitted_authority(tmp_path, monk
                     parent_thread_id=thread.thread_id, execution_id=continuation.execution_id, timeout_seconds=10
                 )
                 assert settled.executions[0].status == "succeeded"
+                # Terminal persistence precedes local cleanup, which may queue a final delivery refresh.
+                await (await app._subagent_operator._wait_event(continuation.execution_id)).wait()
+                owner = app._tool_executions
+                if owner.has_pending_work(child_id):
+                    delivery_settled = Event()
+                    on_settled = owner.settled
+                    assert on_settled is not None
+
+                    def observe_settlement(thread_id):
+                        on_settled(thread_id)
+                        if thread_id == child_id and not owner.has_pending_work(thread_id):
+                            delivery_settled.set()
+
+                    monkeypatch.setattr(owner, "settled", observe_settlement)
+                    await delivery_settled.wait()
         page = await app.query_child_executions(parent_thread_id=thread.thread_id)
         if change is None:
             assert accepted == [True]
