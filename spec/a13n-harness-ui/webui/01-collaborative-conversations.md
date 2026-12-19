@@ -123,15 +123,15 @@ Execution continues independently of browser presence. A browser may close its s
 
 ## Failure and Reconnect Behavior
 
-| Event                                              | Observable outcome                                                                                   |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Browser transport disconnect                       | Presence becomes unavailable; no automatic prompt submission, cancellation, or tool-input replay     |
-| Reconnect to the same instance                     | Synchronize the current persisted draft and query current operation evidence                         |
-| Live cursor no longer usable                       | Follow the owning stream reset/snapshot contract, not fabricated replay                              |
-| Another participant submits while edits arrive     | Preserve edits not captured in the submitted version; never blindly clear newer content              |
-| Admission fails or Thread is busy                  | Report rejection and preserve the draft; do not silently queue a root operation                      |
-| Server process restarts                            | Reload selected continuation; do not restore shared drafts, presence, receipts, or execution control |
-| Post-restart submission outcome is not established | Show uncertainty and require deliberate action; do not submit text automatically                     |
+| Event                                              | Observable outcome                                                                                                                                           |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Browser transport disconnect                       | Presence becomes unavailable; no automatic prompt submission, cancellation, or tool-input replay                                                             |
+| Reconnect to the same instance                     | Synchronize the current persisted draft and query current operation evidence                                                                                 |
+| Live cursor no longer usable                       | Follow the owning stream reset/snapshot contract, not fabricated replay                                                                                      |
+| Another participant submits while edits arrive     | Preserve edits not captured in the submitted version; never blindly clear newer content                                                                      |
+| Admission fails or Thread is busy                  | Report rejection and preserve the draft; do not silently queue a root operation                                                                              |
+| App restarts with the same data root               | Reload selected continuation and the saved shared draft with its identity and content; presence, operation receipts, and execution control do not carry over |
+| Post-restart submission outcome is not established | Show uncertainty and require deliberate action; do not submit text automatically                                                                             |
 
 While the listener is checking or unreachable, editors retain local text, composition, and newlines. Send, Steer, Stop, and Run retry enforce the same reachability guard for buttons and keyboard dispatch. A preparation interrupted before admission preserves its draft.
 
@@ -146,7 +146,7 @@ Uncertainty is not proof of rollback. A provider or tool operation might have ta
 03. Editing synchronization alone cannot start execution.
 04. Send uses existing root admission; CRDT synchronization adds no execution authority.
 05. Submission does not erase uncaptured edits or silently replace selected context with newer file content.
-06. Shared drafts are process-local and never authorize automatic execution after a restart.
+06. Saved shared draft identity and content survive process restart within the same data root. Presence and operation receipts are process-local. Draft recovery never authorizes automatic execution.
 07. Presence does not grant different permissions or establish verified identity.
 08. Shared control decisions use existing exact-receipt and exact-continuation authority.
 09. Page presence works without a draft and never changes another participant's navigation.
