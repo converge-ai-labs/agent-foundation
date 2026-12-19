@@ -309,7 +309,6 @@ def test_migration_history_clean_upgrade_and_schema_parity(tmp_path: Path) -> No
             "bot_note",
             "child_execution",
             "compaction",
-            "configuration_binding",
             "configuration_source",
             "current_configuration",
             "deleted_thread",

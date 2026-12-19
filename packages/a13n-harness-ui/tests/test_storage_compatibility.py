@@ -15,7 +15,6 @@ from a13n_harness_ui.storage import migration
 from a13n_harness_ui.storage.database import check_database
 from a13n_harness_ui.storage.metadata import harness_ui_metadata
 from a13n_harness_ui.storage.migration import DatabaseMigrator, DatabaseSchemaError
-from a13n_harness_ui.storage.repositories import ConfigurationRepository
 from a13n_harness_ui.surfaces import RootOperationStatus
 from alembic import command
 from alembic.script import ScriptDirectory
@@ -105,7 +104,6 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
             connection.execute(text("DROP TABLE thread_usage"))
             # Keep unrelated query/push tables on both sides of this comment-only fixture.
             for name in (
-                "configuration_binding",
                 "bot_state",
                 "bot_input",
                 "bot_message",
@@ -149,32 +147,9 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
     return older, metadata
 
 
-@pytest.mark.parametrize("upgrade", ["comments", "configuration_binding"])
-async def test_old_app_saves_run_across_new_app_migration_and_reconnects(tmp_path, monkeypatch, upgrade):
+async def test_old_app_saves_run_across_new_app_migration_and_reconnects(tmp_path, monkeypatch):
     configuration = _write_configuration(tmp_path)
-    if upgrade == "comments":
-        older, metadata = older_package(tmp_path, monkeypatch)
-    else:
-        older = tmp_path / "pre-binding"
-        shutil.copytree(migration.MIGRATIONS_PATH, older, ignore=shutil.ignore_patterns("versions", "__pycache__"))
-        (older / "versions").mkdir()
-        for revision in ScriptDirectory(str(migration.MIGRATIONS_PATH)).walk_revisions(head="dd917ec76698"):
-            shutil.copy2(revision.path, older / "versions")
-        metadata = MetaData()
-        for table in harness_ui_metadata().sorted_tables:
-            if table.name != "configuration_binding":
-                table.to_metadata(metadata)
-
-    def use_old_package(patch):
-        patch.setattr(migration, "MIGRATIONS_PATH", older)
-        patch.setattr(migration, "harness_ui_metadata", lambda: metadata)
-        if upgrade == "configuration_binding":
-            # Pre-binding startup never claimed a YAML path. Keep schema verification active.
-            async def without_binding(self, path):
-                pass
-
-            patch.setattr(ConfigurationRepository, "bind_source", without_binding)
-
+    older, metadata = older_package(tmp_path, monkeypatch)
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     started, release = Event(), Event()
 
@@ -189,13 +164,14 @@ async def test_old_app_saves_run_across_new_app_migration_and_reconnects(tmp_pat
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
     async with AsyncExitStack() as stack:
         with monkeypatch.context() as patch:
-            use_old_package(patch)
+            patch.setattr(migration, "MIGRATIONS_PATH", older)
+            patch.setattr(migration, "harness_ui_metadata", lambda: metadata)
             old = await stack.enter_async_context(open_harness_ui_app(settings, configuration_path=configuration))
             thread = await old.create_thread()
             receipt = await old.submit_thread(thread_id=thread.thread_id, prompt="Wait through migration")
             with fail_after(10):
                 await started.wait()
-        # This App applies the actual generated migration while the first
+        # This App applies the actual generated comment migration while the first
         # App still has a live Run and its original pooled SQLite connections.
         new = await stack.enter_async_context(open_harness_ui_app(settings, configuration_path=configuration))
         new_thread = await new.create_thread(title="New writer")
@@ -206,21 +182,18 @@ async def test_old_app_saves_run_across_new_app_migration_and_reconnects(tmp_pat
         assert "Saved across" in saved.model_dump_json()
         assert (await old.get_thread(new_thread.thread_id)).thread.title == "New writer"
         with monkeypatch.context() as patch:
-            use_old_package(patch)
+            patch.setattr(migration, "MIGRATIONS_PATH", older)
+            patch.setattr(migration, "harness_ui_metadata", lambda: metadata)
             await check_database(old._store.database)
             reopened = await stack.enter_async_context(open_harness_ui_app(settings, configuration_path=configuration))
             created = await reopened.create_thread(title="Older reconnect")
             assert (await new.get_thread(created.thread_id)).thread.title == "Older reconnect"
             assert await reopened.get_thread_transcript(thread_id=thread.thread_id) == saved
         async with new._store.database.engine.connect() as connection:
-            revision = (await connection.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            if upgrade == "comments":
-                assert revision == "20e4b84abfd1"
-                assert (await connection.execute(text("SELECT count(*) FROM output_comment"))).scalar_one() == 0
-            else:
-                assert revision == ScriptDirectory(str(migration.MIGRATIONS_PATH)).get_current_head()
-                bound = (await connection.execute(text("SELECT path FROM configuration_binding"))).scalar_one()
-                assert bound == str(configuration.resolve())
+            assert (
+                await connection.execute(text("SELECT version_num FROM alembic_version"))
+            ).scalar_one() == "20e4b84abfd1"
+            assert (await connection.execute(text("SELECT count(*) FROM output_comment"))).scalar_one() == 0
 
 
 def test_future_revision_with_required_schema_is_left_unchanged(tmp_path):

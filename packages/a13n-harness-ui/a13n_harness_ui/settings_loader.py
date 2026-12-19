@@ -11,7 +11,6 @@ from a13n_harness_ui.configuration import (
     empty_harness_ui_configuration,
     load_harness_ui_configuration,
 )
-from a13n_harness_ui.content_plugins import ContentPluginStore
 from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings, default_harness_ui_root
 
@@ -65,11 +64,6 @@ def resolve_harness_ui_settings_path(path: Path | None = None) -> Path:
             details={"path": str(selected)},
         )
     return selected
-
-
-async def load_onboarding_configuration(content_plugin_root: Path) -> LoadedHarnessUiConfiguration:
-    """Use the installed Content Plugins even before the default YAML exists."""
-    return empty_harness_ui_configuration(await ContentPluginStore(content_plugin_root).list())
 
 
 async def load_harness_ui_settings(

@@ -16,8 +16,6 @@ La ruta raíz predeterminada es `~/.a13n-harness-ui/a13n-harness-ui.yaml`. Pasa 
 
 `config path` resuelve las rutas sin leer el YAML. `config validate` comprueba los archivos seleccionados y las extensiones instaladas. Ninguno de los dos comandos inicia la App, importa credenciales ni modifica el directorio de datos. `config show` y `config subagents` inician la App y leen la configuración aceptada.
 
-Cada directorio de datos queda vinculado a una única ruta YAML resuelta. Usa el valor original de `--config` al iniciar la App por primera vez tras la actualización. Para usar otro archivo YAML, selecciona un directorio independiente con `--data-root /path/to/other-data`. Detén o actualiza todas las versiones anteriores de la App que escriban en este directorio, ya que ignoran la vinculación.
-
 | Directorio o archivo de recursos | Qué contiene                                                                                                                |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `models/*.yaml`                  | [Conexiones con proveedores, credenciales y ajustes de las solicitudes](models-and-authentication.md#model-file-reference)  |

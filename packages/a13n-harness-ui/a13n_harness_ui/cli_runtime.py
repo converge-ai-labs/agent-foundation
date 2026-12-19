@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.cli import CliRequest, OutputFormat
 from a13n_harness_ui.composition import AgentCompositionResolver
-from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
+from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration, empty_harness_ui_configuration
 from a13n_harness_ui.content_plugins import ContentPluginStore, InstalledContentPlugin
 from a13n_harness_ui.errors import ConfigurationError, HarnessUiError, ThreadError
 from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
@@ -31,7 +31,6 @@ from a13n_harness_ui.settings_loader import (
     HarnessUiSettingsSource,
     ensure_default_directories,
     load_harness_ui_settings,
-    load_onboarding_configuration,
     resolve_harness_ui_data_root,
     resolve_harness_ui_settings_path,
 )
@@ -124,7 +123,8 @@ async def _validate_configuration(source: HarnessUiSettingsSource, output_format
     if error is None:
         try:
             if candidate is None:
-                candidate = await load_onboarding_configuration(source.settings.storage.data_root / "content-plugins")
+                plugins = await ContentPluginStore(source.settings.storage.data_root / "content-plugins").list()
+                candidate = empty_harness_ui_configuration(plugins)
             catalog = HarnessUiExtensionCatalog(provider_plugins=source.settings.provider_plugins)
             AgentCompositionResolver(catalog).validate_generation(candidate, warnings=warnings)
         except HarnessUiError as exc:

@@ -16,8 +16,6 @@ Chemin racine par défaut : `~/.a13n-harness-ui/a13n-harness-ui.yaml`. Pour util
 
 `config path` résout les chemins sans lire le YAML. `config validate` vérifie les fichiers sélectionnés et les extensions installées. Aucune de ces commandes ne démarre l’App, n’importe d’identifiants ni ne modifie le répertoire de données. `config show` et `config subagents` démarrent l’App et lisent la configuration acceptée.
 
-Chaque répertoire de données est lié à un seul chemin YAML résolu. Au premier démarrage après une mise à niveau, conservez la valeur initiale de `--config`. Pour utiliser un autre fichier YAML, choisissez un répertoire distinct avec `--data-root /path/to/other-data`. Arrêtez ou mettez à niveau toutes les anciennes versions de l’App qui écrivent dans ce répertoire : elles ignorent cette association.
-
 | Répertoire ou fichier de ressources | Contenu                                                                                                                   |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `models/*.yaml`                     | [Connexions aux fournisseurs, identifiants et paramètres des requêtes](models-and-authentication.md#model-file-reference) |

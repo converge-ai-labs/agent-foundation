@@ -146,10 +146,6 @@ The conceptual groups are:
 | Child executions | Execution ID, child Run ID, segment index, saved status, composition, checkpoint, and failure                                           |
 | Environments     | Complete Thread/configuration/root binding key and current state reference                                                              |
 
-The first App with a [configuration path](01-configuration-and-resource-catalog.md#configuration-tree) binds the data root to that resolved path in one serialized SQLite transaction before importing accounts or using the current generation. The binding is independent of the generation head, including while the first configuration awaits repair. Concurrent opens can claim only the same path.
-
-Older databases retain only the selected root filename when indexed. The first path must match that name when present and supplies the missing directory. Upgrade all writers before relying on this check; older Apps ignore the binding. Existing generation references and captured Runs remain unchanged.
-
 Resource lookup rows are rebuildable projections of the accepted file generation. They accelerate queries but never authorize edits or survive as an alternate resource definition when the owning file is removed.
 
 One App serializes root admission per Thread and state changes per child execution. Separate local App processes can open the same store, but they do not share root receipts, active tasks, or control and do not take over one another's executions. Thread metadata and Thread configuration updates compare their independent expected integer versions; continuation, child checkpoint, accepted generation, and Environment state selection compare expected references. A mismatch fails explicitly and never overwrites the newer head.

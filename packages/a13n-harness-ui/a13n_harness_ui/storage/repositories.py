@@ -9,7 +9,6 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import batched
-from pathlib import Path
 from typing import Literal, TypedDict, cast
 
 from sqlalchemy import (
@@ -70,7 +69,6 @@ from .models import (
     AcceptedConfigurationRecord,
     ChildExecutionRecord,
     CompactionRecord,
-    ConfigurationBindingRecord,
     ConfigurationSourceRecord,
     CoordinatorRecord,
     CoordinatorWorkerRecord,
@@ -180,29 +178,6 @@ class ProjectModelPreferenceRepository:
 class ConfigurationRepository:
     def __init__(self, sessions: DatabaseSessions) -> None:
         self._sessions = sessions
-
-    async def bind_source(self, path: Path) -> None:
-        """Claim the resolved YAML path before startup can import accounts or use the shared head."""
-
-        def bind(session: Session) -> None:
-            binding = session.get(ConfigurationBindingRecord, 1)
-            if binding is None:
-                session.add(ConfigurationBindingRecord(singleton_id=1, path=str(path)))
-                return
-            expected = Path(binding.path)
-            if path == expected:
-                return
-            # Upgrades retain the known filename until the original path is supplied.
-            if expected == Path(path.name):
-                binding.path = str(path)
-                return
-            raise StoreConflictError(
-                f"This data root belongs to configuration {binding.path!r}. "
-                f"Use --data-root to select a separate data root for {str(path)!r}.",
-                code="configuration_source_conflict",
-            )
-
-        await write_transaction(self._sessions, bind)
 
     async def accept(
         self,
