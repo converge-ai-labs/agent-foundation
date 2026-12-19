@@ -74,6 +74,10 @@ _LIMIT_FIELDS_V1 = frozenset(
 _SESSION_GONE = {ErrorType.SESSION_EXPIRED, ErrorType.SESSION_NOT_FOUND}
 
 
+class CarrierBoundDeviceConnection(EIPDeviceConnection):
+    """A Device initialized on a stream that cannot switch responders (stdio or reverse WebSocket)."""
+
+
 class RecoveryIdentityV1(BaseModel):
     """Stable Host checkpoint of one native Session incarnation and its authority ceiling."""
 
@@ -417,7 +421,7 @@ class EnvdSessionRecovery:
                     try:
                         await session.close()
                     except EIPMethodError as error:
-                        if error.error.data.error_type not in _SESSION_GONE:
+                        if not _confirmed_session_loss(device, retiring.descriptor, error):
                             raise
                 except BaseException:
                     # A failure before dispatch can still leave the temporary
@@ -456,7 +460,7 @@ class EnvdSessionRecovery:
                 SessionSelector(identity.device_id, identity.generation, identity.session_id, epoch)
             )
         except EIPMethodError as error:
-            if error.error.data.error_type not in _SESSION_GONE:
+            if not _confirmed_session_loss(device, identity, error):
                 raise
             return None
         try:
@@ -471,6 +475,20 @@ class EnvdSessionRecovery:
         if self.checkpoint is not None:
             await self.checkpoint(state)
         self.state = state
+
+
+def _confirmed_session_loss(device: EIPDeviceConnection, identity: RecoveryIdentityV1, error: EIPMethodError) -> bool:
+    data = error.error.data
+    if data.error_type not in _SESSION_GONE:
+        return False
+    responder = (data.device_id, data.generation)
+    # A legacy response may omit both fields. Only a fixed stream ties that
+    # response to the initialization descriptor; an HTTP route can move mid-use.
+    if responder == (None, None) and isinstance(device, CarrierBoundDeviceConnection):
+        responder = (device.descriptor.device_id, device.descriptor.generation)
+    if responder != (identity.device_id, identity.generation):
+        raise EIPSessionStateError("The original Device generation did not confirm Session loss") from error
+    return True
 
 
 def configuration_digest(configuration: SessionConfiguration, *, identity: str | None = None) -> str:

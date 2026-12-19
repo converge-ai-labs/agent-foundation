@@ -22,7 +22,7 @@ from a13n_harness.environment.envd_policy import (
 )
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as Category
 from a13n_harness.environment.errors import provider_error
-from a13n_harness.environment.session_recovery import EnvdSessionBorrower
+from a13n_harness.environment.session_recovery import CarrierBoundDeviceConnection, EnvdSessionBorrower
 from a13n_harness.providers.environment.remote_envd.configuration import (
     RemoteEnvdConnectionConfiguration,
     RemoteEnvdStateData,
@@ -116,7 +116,7 @@ class WebSocketEnvdConnections:
     async def _serve(self, identity: str, entry: _Attachment, transport: AcceptedWebSocketTransport) -> None:
         configuration = self._configuration
         try:
-            entry.device = await EIPDeviceConnection.initialize(
+            entry.device = await CarrierBoundDeviceConnection.initialize(
                 transport,
                 expected_device_id=identity,
                 initialization_timeout=configuration.initialization_timeout,

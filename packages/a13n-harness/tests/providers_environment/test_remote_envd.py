@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
-from a13n_envd_client import EIPSessionStateError
+from a13n_envd_client import EIPDeviceConnection, EIPSessionStateError
 from a13n_envd_client.eip import v1 as eip
 from a13n_envd_client.errors import EIPMethodError
 from a13n_harness.environment.errors import EnvironmentProviderError
@@ -402,6 +403,33 @@ async def test_http_names_a_refusal_for_another_device_a_device_mismatch(monkeyp
         with pytest.raises(EnvironmentProviderError) as raised:
             await runtime.describe(expected_device_id=expected)
     assert raised.value.code == code
+
+
+@pytest.mark.parametrize("connection_type", [EIPDeviceConnection, module.CarrierBoundDeviceConnection])
+@pytest.mark.parametrize("responder", [(None, None), ("env-native", None), (None, 123), ("env-other", 123)])
+def test_session_loss_requires_a_complete_matching_responder_or_a_fixed_legacy_carrier(connection_type, responder):
+    from a13n_harness.environment.session_recovery import _confirmed_session_loss
+
+    identity = SimpleNamespace(device_id="env-native", generation=123)
+    device = Mock(spec=connection_type, descriptor=identity)
+    error = EIPMethodError(
+        eip.EIPError(
+            code=-32022,
+            message="session expired",
+            data=eip.EIPErrorData(
+                error_type="session_expired",
+                retry_hint="never",
+                dispatch_stage="pre_dispatch",
+                device_id=responder[0],
+                generation=responder[1],
+            ),
+        )
+    )
+    if connection_type is module.CarrierBoundDeviceConnection and responder == (None, None):
+        assert _confirmed_session_loss(device, identity, error)
+    else:
+        with pytest.raises(EIPSessionStateError, match="original Device generation"):
+            _confirmed_session_loss(device, identity, error)
 
 
 async def test_websocket_concurrent_shutdown_does_not_recancel_cleanup(monkeypatch):

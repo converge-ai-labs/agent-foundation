@@ -14,6 +14,7 @@ import anyio
 from a13n_envd_client import AcceptedWebSocketTransport, EIPDeviceConnection
 from a13n_envd_client.eip.v1 import DeviceDescriptor
 from a13n_envd_client.websocket import WebSocketConnection
+from a13n_harness.environment.session_recovery import CarrierBoundDeviceConnection
 from a13n_logging import exception_details, get_logger
 from pydantic import BaseModel, ConfigDict
 from redis.exceptions import RedisError
@@ -188,7 +189,7 @@ class Connections:
         renewal = asyncio.create_task(self._renew(connection), name="client-environment-connection-renewal")
         routing = None
         try:
-            device = await EIPDeviceConnection.initialize(
+            device = await CarrierBoundDeviceConnection.initialize(
                 AcceptedWebSocketTransport(
                     carrier,
                     max_request_bytes=self.config.message_bytes,
