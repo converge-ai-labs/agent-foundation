@@ -60,16 +60,13 @@ def definition() -> AppDefinition:
 
 ## 비즈니스 데이터 저장하기
 
-`AppDatabase`를 사용하면 PostgreSQL의 `public` 스키마에서 테이블과 마이그레이션에 별도의 접두사를 적용해 App 테이블을 관리하고, 같은 연결 풀에서 Service의 기본 테이블 행과 조인할 수 있습니다.
+`AppDatabase`로 App의 PostgreSQL 테이블과 마이그레이션을 관리합니다. 네이티브 리소스 ID는 App 테이블의 값으로 저장합니다. 이 노트는 Workspace ID를 인덱스가 있는 문자열로 저장합니다.
 
 ```python title="acme_reports/models.py"
 from a13n_service.app_database import AppDatabase
-from a13n_service.tenancy.tables import WorkspaceRow
-from sqlalchemy import ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 database = AppDatabase("acme.reports", migrations="acme_reports:migrations")
-database.reference(WorkspaceRow.__table__)
 
 
 class Base(DeclarativeBase):
@@ -79,8 +76,29 @@ class Base(DeclarativeBase):
 class Note(Base):
     __tablename__ = database.name("notes")
     id: Mapped[int] = mapped_column(primary_key=True)
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    workspace_id: Mapped[str] = mapped_column(index=True)
     body: Mapped[str]
+```
+
+`app_router`는 핸들러를 호출하기 전에 Workspace의 `read` 권한과 조직의 App 활성화 여부를 확인합니다. 노트를 추가하기 전에 `write` 권한을 명시적으로 확인하고 App 쿼리는 권한이 확인된 Workspace로 제한합니다. 읽기에는 `short_session`, 쓰기에는 `transaction`을 사용합니다. 두 함수 모두 `a13n_service.app_sdk`에서 가져옵니다.
+
+```python title="acme_reports/app.py (continued)"
+from a13n_service.app_sdk import require_workspace_access, transaction
+from a13n_service.tenancy.requests import CurrentRuntime
+from pydantic import BaseModel
+
+from .models import Note, database
+
+
+class NoteCreate(BaseModel):
+    body: str
+
+
+@router.post("/notes", name="create_acme_note", status_code=204)
+async def create_note(note: NoteCreate, actor: Actor, workspace_id: WorkspaceId, runtime: CurrentRuntime) -> None:
+    async with transaction(runtime.storage) as session:
+        await require_workspace_access(session, actor, workspace_id, "write")
+        session.add(Note(workspace_id=workspace_id, body=note.body))
 ```
 
 `AppDefinition`에 `database=database`를 전달한 뒤 테스트용 PostgreSQL URL을 사용해 마이그레이션을 작성하고 검증합니다.
@@ -91,7 +109,9 @@ a13n-service apps db revision --app acme.reports -m "create notes" --scratch-url
 a13n-service apps db check --app acme.reports --scratch-url "$APP_TEST_POSTGRES_URL"
 ```
 
-짧은 비동기 쿼리에는 `a13n_service.infra.db`의 `short_session(runtime.storage)` 또는 `transaction(runtime.storage)`을 사용합니다. `worker` 복제본이 시작되기 전에 `control`, `all` 또는 `a13n-service migrate`로 코어 및 설치된 App의 스키마를 업그레이드합니다.
+`worker` 복제본이 시작되기 전에 `control`, `all` 또는 `a13n-service migrate`로 코어 및 설치된 App의 스키마를 업그레이드합니다.
+
+네이티브 ORM 조인과 외래 키는 필요한 경우에만 사용합니다. `AppDatabase.reference(...)`를 사용하면 참조 대상 테이블의 마이그레이션 소유권을 가져오지 않고 네이티브 외래 키를 해석할 수 있습니다. 네이티브 테이블은 SDK 호환성 계약의 범위 밖입니다. App을 테스트한 Service 버전을 고정하고 두 업그레이드를 조율한 뒤, 대상 스키마에서 마이그레이션 이력과 업그레이드 경로를 검증합니다.
 
 ## Console 페이지 추가하기
 

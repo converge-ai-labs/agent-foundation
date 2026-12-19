@@ -1,13 +1,18 @@
-"""Workspace policy shared by App SDK writes."""
+"""Workspace access and App policy for the in-process SDK."""
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.errors import ServiceError, not_found
 from a13n_service.runs.runtime import Runtime
-from a13n_service.tenancy.access import lock_organization, principal_for, refuse_archived
+from a13n_service.tenancy.access import lock_organization, principal_for, refuse_archived, workspace_scope
 from a13n_service.tenancy.app_plugins import policy
-from a13n_service.tenancy.authorize import Principal, WorkspaceScope, authorize
+from a13n_service.tenancy.authorize import Principal, Verb, WorkspaceScope, authorize
 from a13n_service.tenancy.tables import OrganizationRow, WorkspaceRow
+
+
+async def require_workspace_access(session: AsyncSession, actor: Principal, workspace_id: str, verb: Verb) -> None:
+    """Require the actor's native workspace permission, including active workspace for writes."""
+    await workspace_scope(session, actor, workspace_id, verb)
 
 
 def require_transaction(session: AsyncSession) -> None:

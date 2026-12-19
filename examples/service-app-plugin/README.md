@@ -6,17 +6,20 @@ The frontend builds in its own Node project. Its only runtime import is `@a13n/c
 
 ## Build and install
 
-Start from a Service development environment with the App Plugins beta interfaces. From the repository root:
+Use Service from the same source checkout as the example. The wheel requires the workspace's `a13n-service==0.0.0`; that version identifies a source build, so keep both on the same revision. For a separately distributed App, pin the exact Service release you build and test against.
+
+From the repository root:
 
 ```bash
+uv sync --locked --all-packages
 pnpm --dir examples/service-app-plugin/frontend install --frozen-lockfile
 pnpm --dir examples/service-app-plugin/frontend build
-uv build --wheel --sdist --out-dir examples/service-app-plugin/dist examples/service-app-plugin
-uv pip install --python .venv/bin/python --no-deps examples/service-app-plugin/dist/acme_reports_app_example-0.1.0-py3-none-any.whl
+uv build --out-dir examples/service-app-plugin/dist examples/service-app-plugin
+uv pip install --python .venv/bin/python examples/service-app-plugin/dist/acme_reports_app_example-0.1.0-py3-none-any.whl
 uv run --no-sync pytest examples/service-app-plugin/tests -q
 ```
 
-The frontend output goes into `src/acme_reports/static/`. Hatch explicitly includes that ignored build directory in both the wheel and sdist. Rebuilding the wheel from the sdist uses those prebuilt files and requires no Node.js. `SpaceGrotesk-OFL.txt` accompanies the example's font.
+The frontend output goes into `src/acme_reports/static/`. Hatch includes those artifacts in the sdist, and `uv build` builds the wheel from the sdist using the prebuilt files. That step requires no Node.js. `SpaceGrotesk-OFL.txt` accompanies the example's font.
 
 Install the wheel into every Service process environment and restart Service. In a source checkout, use the prepared environment when starting the local workflow so dependency synchronization does not remove the extra installed example:
 

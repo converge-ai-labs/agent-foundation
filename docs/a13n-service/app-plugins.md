@@ -60,16 +60,13 @@ Import `a13n_service.app_sdk` to manage native Threads, Schedules, and App-owned
 
 ## Persist business data
 
-Use `AppDatabase` to manage App tables in PostgreSQL (`public` schema with an isolated table/migration prefix) and join native Service rows on the same pool:
+Use `AppDatabase` for your own PostgreSQL tables and migrations. Store native resource IDs as values in App tables; this note stores a Workspace ID as an indexed string:
 
 ```python title="acme_reports/models.py"
 from a13n_service.app_database import AppDatabase
-from a13n_service.tenancy.tables import WorkspaceRow
-from sqlalchemy import ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 database = AppDatabase("acme.reports", migrations="acme_reports:migrations")
-database.reference(WorkspaceRow.__table__)
 
 
 class Base(DeclarativeBase):
@@ -79,8 +76,29 @@ class Base(DeclarativeBase):
 class Note(Base):
     __tablename__ = database.name("notes")
     id: Mapped[int] = mapped_column(primary_key=True)
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    workspace_id: Mapped[str] = mapped_column(index=True)
     body: Mapped[str]
+```
+
+`app_router` checks workspace `read` and organization App enablement before calling the handler. Check `write` explicitly before inserting a note, and scope App queries to the authorized Workspace. Use `short_session` for reads and `transaction` for writes, both from `a13n_service.app_sdk`:
+
+```python title="acme_reports/app.py (continued)"
+from a13n_service.app_sdk import require_workspace_access, transaction
+from a13n_service.tenancy.requests import CurrentRuntime
+from pydantic import BaseModel
+
+from .models import Note, database
+
+
+class NoteCreate(BaseModel):
+    body: str
+
+
+@router.post("/notes", name="create_acme_note", status_code=204)
+async def create_note(note: NoteCreate, actor: Actor, workspace_id: WorkspaceId, runtime: CurrentRuntime) -> None:
+    async with transaction(runtime.storage) as session:
+        await require_workspace_access(session, actor, workspace_id, "write")
+        session.add(Note(workspace_id=workspace_id, body=note.body))
 ```
 
 Pass `database=database` to `AppDefinition`, then author and verify migrations against a scratch PostgreSQL URL:
@@ -91,7 +109,9 @@ a13n-service apps db revision --app acme.reports -m "create notes" --scratch-url
 a13n-service apps db check --app acme.reports --scratch-url "$APP_TEST_POSTGRES_URL"
 ```
 
-Use `short_session(runtime.storage)` or `transaction(runtime.storage)` from `a13n_service.infra.db` for short async queries. `control`, `all`, or `a13n-service migrate` upgrades Core and installed App schemas before `worker` replicas start.
+`control`, `all`, or `a13n-service migrate` upgrades Core and installed App schemas before `worker` replicas start.
+
+Native ORM joins and foreign keys are opt-in. Use `AppDatabase.reference(...)` to resolve a native foreign key without taking over migration ownership of that table. Native tables are outside the SDK compatibility contract: pin the Service version your App was tested against, coordinate both upgrades, and verify the migration history and the upgrade path against the target schema.
 
 ## Add a Console page
 

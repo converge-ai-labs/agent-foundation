@@ -18,6 +18,7 @@ from a13n_service.app_plugins import (
     Frontend,
     ThemeAsset,
 )
+from a13n_service.app_sdk import require_workspace_access
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session, transaction
@@ -29,6 +30,7 @@ from a13n_service.runs.execute import _plan
 from a13n_service.runs.tables import RunRow
 from a13n_service.settings import Settings
 from a13n_service.tenancy.app_plugins import app_router
+from a13n_service.tenancy.requests import Actor, CurrentRuntime, WorkspaceId
 from a13n_service.tenancy.tables import OrganizationRow
 from fastapi import Depends
 from sqlalchemy import select, update
@@ -74,7 +76,9 @@ async def apps_service(serve, monkeypatch, tmp_path):
         calls.append("dependency")
 
     @router.post("/report", name="create_test_report", dependencies=[Depends(dependency)])
-    async def report():
+    async def report(actor: Actor, workspace_id: WorkspaceId, runtime: CurrentRuntime):
+        async with short_session(runtime.storage) as session:
+            await require_workspace_access(session, actor, workspace_id, "write")
         calls.append("handler")
         return {"created": True}
 
@@ -248,6 +252,28 @@ async def test_guard_runs_before_dependencies_and_preserves_csrf_and_workspace_a
     assert service.calls == ["startup", "dependency", "handler"]
     # Public code is cached independently of business authority, as with core Console assets.
     assert (await service.client.get(frontend["entry"])).status_code == 200
+
+
+async def test_app_workspace_write_authority_is_stronger_than_route_admission(apps_service):
+    service = apps_service
+    await toggle(service, True)
+    path = f"/api/v1/apps/{APP_ID}/report"
+    headers = {"x-workspace-id": service.tenant.workspace_id}
+    async with AsyncExitStack() as stack:
+        viewer = await join(service, stack, "report-viewer@example.com", "viewer")
+        denied = await viewer.post(path, headers=headers)
+        assert denied.status_code == 403, denied.text
+    assert service.calls == ["startup", "dependency"]
+
+    allowed = await service.client.post(path)
+    assert allowed.status_code == 200, allowed.text
+    workspace = await service.client.get(service.workspace)
+    assert workspace.status_code == 200, workspace.text
+    archived = await service.client.post(f"{service.workspace}/archive", headers=if_match(workspace.json()))
+    assert archived.status_code == 200, archived.text
+    denied = await service.client.post(path)
+    assert denied.status_code == 422 and denied.json()["error"]["code"] == "disabled", denied.text
+    assert service.calls == ["startup", "dependency", "dependency", "handler", "dependency"]
 
 
 async def test_development_assets_override_only_the_selected_app(serve, service_app, monkeypatch, tmp_path):
