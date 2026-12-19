@@ -74,8 +74,8 @@ Arrêtez d’abord les démons `a13n-envd` qui utilisent ce binaire pour éviter
 a13n-envd update --check
 a13n-envd update
 # Pin a specific client-matched version, reinstall, or switch flavors:
-a13n-envd update --version 1.0.0
-a13n-envd update --version 1.0.0 --variant slim
+a13n-envd update --version 0.12.0
+a13n-envd update --version 0.12.0 --variant slim
 ```
 
 Après une mise à jour sur macOS, suivez [Rétablir les permissions macOS](computer-use.md#restore-macos-permissions-after-an-upgrade) si les demandes d’autorisation d’enregistrement de l’écran ou d’accessibilité réapparaissent. Pour les charges conteneurisées, consultez [Image de sandbox](sandbox.md) (`<version>`, `<version>-vm`, `<version>-slim-vm`, `<version>-desktop-vm`), [Configuration du démon](configuration.md) et [Périmètres d’exécution](isolation.md).

@@ -78,7 +78,7 @@ asyncio.run(main())
         try:
             assert child.stdout is not None
             with fail_after(10):
-                assert await child.stdout.receive() == b"ready\n"
+                assert (await child.stdout.receive()).rstrip(b"\r\n") == b"ready"
             assert not await contender.acquire("crashed")
             await cleanup.prune()
             assert len(list(root.iterdir())) == 1
