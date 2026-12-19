@@ -1387,3 +1387,133 @@ it("retains linked Agent and Skill scope through listing, ranking, pagination an
     }),
   );
 });
+
+it.each([false, true])(
+  "queries a custom metadata key absent from the current page (empty=%s)",
+  async (empty) => {
+    const user = typingUser();
+    const root = {
+      ...trace(),
+      attributes: { ...trace().attributes, scenario: "review" },
+    };
+    http.GET.mockImplementation(async (path, options) => {
+      if (isBackend(path)) return response(descriptor);
+      if (isSpans(path)) return response({ items: [], next_cursor: null });
+      const query = options.params.query;
+      if (path === "/api/v1/traces/search")
+        return response({
+          items: [{ root, cost_usd: null, duration_seconds: "1" }],
+          total: 1,
+          collected_at: "2026-09-11T00:00:00Z",
+          next_cursor: null,
+        });
+      return response({
+        items: query.cursor ? [root] : query.attribute || empty ? [] : [root],
+        next_cursor: query.attribute && !query.cursor ? "matching-next" : null,
+      });
+    });
+    mount(<TracesPage />);
+    if (empty) await screen.findByText("No traces in this range");
+    else await screen.findByRole("link", { name: "root" });
+    const queries = () =>
+      http.GET.mock.calls.filter(
+        ([path]) =>
+          path === "/api/v1/traces" || path === "/api/v1/traces/search",
+      );
+    await user.click(screen.getByRole("button", { name: "Metadata" }));
+    const key = screen.getByRole("combobox", { name: "Metadata key 1" });
+    await user.type(key, "run.label.order_id");
+    await user.tab();
+    expect(key).toHaveProperty("value", "run.label.order_id");
+    await user.type(
+      screen.getByRole("textbox", { name: "Metadata value 1" }),
+      "order:123",
+    );
+    await pause();
+    await waitFor(() =>
+      expect(queries().at(-1)![1].params.query).toMatchObject({
+        attribute: ["run.label.order_id:order:123"],
+        cursor: undefined,
+      }),
+    );
+    expect(key).toHaveProperty("value", "run.label.order_id");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() =>
+      expect(queries().at(-1)![1].params.query).toMatchObject({
+        attribute: ["run.label.order_id:order:123"],
+        cursor: "matching-next",
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: /^Sort by Duration/ }));
+    await waitFor(() => {
+      expect(queries().at(-1)![0]).toBe("/api/v1/traces/search");
+      expect(queries().at(-1)![1].params.query).toMatchObject({
+        attribute: ["run.label.order_id:order:123"],
+        cursor: undefined,
+      });
+    });
+    await user.click(screen.getByRole("button", { name: /Metadata/ }));
+    expect(
+      screen.getByRole("combobox", { name: "Metadata key 1" }),
+    ).toHaveProperty("value", "run.label.order_id");
+    await user.clear(screen.getByRole("combobox", { name: "Metadata key 1" }));
+    await pause();
+    await waitFor(() =>
+      expect(queries().at(-1)![1].params.query.attribute).toBeUndefined(),
+    );
+  },
+);
+
+it("retains a rejected metadata draft so the reader can correct it", async () => {
+  const user = typingUser();
+  http.GET.mockImplementation(async (path, options) => {
+    if (isBackend(path)) return response(descriptor);
+    if (
+      options.params.query?.attribute?.some((selector: string) =>
+        selector.startsWith("a13n."),
+      )
+    )
+      throw new ApiError(
+        400,
+        "invalid",
+        "Reserved attribute",
+        { field: "attribute" },
+        null,
+      );
+    return response({ items: [], next_cursor: null });
+  });
+  mount(<TracesPage />);
+  await screen.findByText("No traces in this range");
+  await user.click(screen.getByRole("button", { name: "Metadata" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Metadata key 1" }),
+    "a13n.skills.accessed",
+  );
+  await user.tab();
+  await user.type(
+    screen.getByRole("textbox", { name: "Metadata value 1" }),
+    "review",
+  );
+  await pause();
+  await screen.findByText("Reserved attribute");
+  expect(
+    screen.getByRole("combobox", { name: "Metadata key 1" }),
+  ).toHaveProperty("value", "a13n.skills.accessed");
+  expect(
+    screen.getByRole("textbox", { name: "Metadata value 1" }),
+  ).toHaveProperty("value", "review");
+  await user.clear(screen.getByRole("combobox", { name: "Metadata key 1" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Metadata key 1" }),
+    "workflow",
+  );
+  await user.tab();
+  await pause();
+  await waitFor(() =>
+    expect(screen.queryByText("Reserved attribute")).toBeNull(),
+  );
+  expect(
+    screen.getByRole("combobox", { name: "Metadata key 1" }),
+  ).toHaveProperty("value", "workflow");
+});

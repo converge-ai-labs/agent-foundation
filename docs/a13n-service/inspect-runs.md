@@ -20,7 +20,7 @@ A run's `usage_at_seal` captures usage when it ended. Late reports still enter `
 Configure a [trace backend](configuration.md#logs-metrics-and-traces), then open **Traces** in Console to investigate a slow, expensive or failed execution. Each attempt exports Harness spans, including inline children. Without a backend, trace queries return `503 unavailable`.
 
 1. Select a time range.
-2. Filter by run/thread/session or root attributes. Open **Agent and Skills** to narrow by recorded Agent ID and exact available/accessed Skill names; all conditions also apply to sorted searches and subsequent pages.
+2. Filter by run/thread/session or root attributes. Open **Agent and Skills** to narrow by recorded Agent ID and exact available/accessed Skill names; all conditions also apply to sorted searches and subsequent pages. In **Metadata**, type a root attribute name such as `run.label.order_id` or pick a suggestion from the current page. You can query a key even when it has not appeared on that page.
 3. Apply duration limits in seconds or cost limits in USD, then sort by **Duration**, **Cost** or **Started**.
 4. Open a trace and inspect the relevant spans and evidence.
 

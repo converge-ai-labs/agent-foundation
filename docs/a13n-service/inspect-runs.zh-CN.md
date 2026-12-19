@@ -20,7 +20,7 @@ description: 在 Console 中深入分析 Token 消耗、首字延迟（TTFT）�
 配置 [trace 后端](configuration.md#logs-metrics-and-traces)，再在 Console 打开 **Traces**，调查缓慢、昂贵或失败的执行。每次尝试导出 Harness span，包括内联子 agent。没有后端时，查询返回 `503 unavailable`。
 
 1. 选择时间范围。
-2. 按运行/线程/会话或根属性筛选。打开 **Agent 与 Skill**，按记录的 Agent ID、可用或已读取 Skill 的精确名称进一步筛选；排序搜索和后续分页也会保留全部条件。
+2. 按运行/线程/会话或根属性筛选。打开 **Agent 与 Skill**，按记录的 Agent ID、可用或已读取 Skill 的精确名称进一步筛选；排序搜索和后续分页也会保留全部条件。 在 **Metadata** 中可输入 `run.label.order_id` 等根属性名，也可选择当前页提供的建议；属性尚未在当前页出现时，仍可直接输入并查询。
 3. 设置以秒为单位的耗时限制或以 USD 为单位的费用限制，再按**耗时**、**费用**或**开始时间**排序。
 4. 打开 trace，检查相关 span 和证据。
 
