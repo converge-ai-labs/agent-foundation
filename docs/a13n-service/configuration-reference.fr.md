@@ -277,7 +277,7 @@ Les tableaux sont générés à partir de `Settings`. Les contributeurs qui modi
 | `provisioning.cloudflare.enabled`  | `A13N_PROVISIONING__CLOUDFLARE` (champ JSON `enabled`)  | booléen               | default=false                                                                                                                                                                           |
 | `provisioning.cloudflare.wrangler` | `A13N_PROVISIONING__CLOUDFLARE` (champ JSON `wrangler`) | chaîne                | format="path"; default="/usr/local/bin/wrangler"                                                                                                                                        |
 | `provisioning.cloudflare.regctl`   | `A13N_PROVISIONING__CLOUDFLARE` (champ JSON `regctl`)   | chaîne                | format="path"; default="/usr/local/bin/regctl"                                                                                                                                          |
-| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` (champ JSON `image`)    | chaîne                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:0.11.0-slim" |
+| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` (champ JSON `image`)    | chaîne                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:0.12.0-slim" |
 
 ## `memory`
 
