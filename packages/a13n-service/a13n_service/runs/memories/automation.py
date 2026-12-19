@@ -16,7 +16,7 @@ from a13n_service.runs.memories.organization_tables import FileOrganizationRow, 
 from a13n_service.runs.memories.spaces import status_view
 from a13n_service.runs.runtime import Runtime
 from a13n_service.tenancy.access import workspace_scope
-from a13n_service.tenancy.authorize import Principal, WorkspaceScope
+from a13n_service.tenancy.authorize import Principal, WorkspaceScope, same_authority
 
 
 async def _memory(
@@ -80,7 +80,7 @@ async def update(
         if row is None:
             row = FileOrganizationRow(memory_id=identifier, policy=value, authority=authority)
             session.add(row)
-        elif row.policy != value or row.authority != authority:
+        elif row.policy != value or not same_authority(row.authority, authority):
             row.policy, row.authority = value, authority
             row.version += 1
             row.next_check_at = None

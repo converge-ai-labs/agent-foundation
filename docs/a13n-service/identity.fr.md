@@ -21,6 +21,8 @@ Service authentifie les **identités** (comptes utilisateur et comptes de servic
 
 Les habilitations attribuées au niveau de l’organisation s’appliquent à tous ses espaces de travail et se cumulent avec les habilitations propres à chaque espace.
 
+Réservez `run` aux personnes et applications auxquelles vous faites confiance pour approuver les appels d’outils en attente dans les exécutions d’autres utilisateurs du même espace de travail. Un `runner` sans `write` peut approuver une demande de création d’agent. Vérifiez l’outil et ses arguments avant de donner votre accord. L’approbation vaut uniquement pour cet appel. À la reprise, l’exécution enregistre l’identité qui a donné son accord dans `resumed_by_id` et conserve l’identité d’origine (`principal_id`). Chaque action doit être autorisée à la fois par les droits enregistrés lors de l’acceptation de l’exécution et par les droits actuels de cette identité.
+
 ## Invitations, membres et habilitations
 
 ### Invitations

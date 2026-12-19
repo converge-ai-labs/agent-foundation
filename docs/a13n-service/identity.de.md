@@ -21,6 +21,8 @@ Service authentifiziert **Identitäten** (Benutzerkonten und automatisierte Dien
 
 Rollenzuweisungen auf Organisationsebene gelten in allen Workspaces der Organisation. Die Berechtigungen aus beiden Ebenen ergänzen sich.
 
+Vergeben Sie `run` nur an Personen oder Anwendungen, denen Sie die Freigabe ausstehender Tool-Aufrufe in den Läufen anderer Nutzer im selben Workspace anvertrauen. Ein `runner` kann auch ohne `write` die Erstellung eines Agenten freigeben. Prüfen Sie vor der Freigabe das Tool und seine Argumente. Die Freigabe gilt nur für diesen Aufruf. Der fortgesetzte Lauf erfasst die freigebende Identität in `resumed_by_id` und läuft unter der ursprünglichen Identität (`principal_id`). Jede Aktion muss sowohl bei der Annahme des Laufs als auch aktuell für diese Identität erlaubt sein.
+
 ## Einladungen, Mitglieder und Rollenzuweisungen
 
 ### Einladungen

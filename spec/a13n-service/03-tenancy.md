@@ -182,6 +182,8 @@ What each verb covers, by example (the owning chapters name the verb of each ope
 | write | creating, updating and retiring resources: agents and revisions, skills, templates, providers and models, connections and their authorization, assets, memories and the purge of a memory file's history |
 | admin | grants, invitations, service accounts and their keys, the workspace's API keys, workspace settings, webhook subscriptions, audit reads; at organization scope also workspaces and the organization       |
 
+Workspace `run` lets a caller [resume a waiting run](05-runs.md#waiting-cancel-and-fork) started by another principal. Approval applies to the pending call ID and its recorded arguments. Even a runner without `write` can approve a pending write. The successor records the caller in `resumed_by_id` and executes as the original principal, subject to both the accepted ceiling and that principal's current grants.
+
 `admin` covers people, keys and delivery configuration. A builder can configure external models and tools; the roles do not promise data-loss prevention against a builder or against an authorized run, and deployment network policy constrains outbound destinations independently of roles ([08](08-providers.md)). Private environments add an owner check to the workspace verb ([06](06-environments.md)).
 
 **Path resolution conceals other tenants.** Organizations and workspaces are named by ID alone. An organization path resolves only for a principal holding a grant in it, and a workspace path only to a workspace of one of the principal's organizations. Anything else is `not_found`, so a path never reveals another organization or its workspaces. Inside its own organization a principal can learn by ID that a workspace exists and be refused with `forbidden`. Globally unique IDs are never access control: lists, content reads, events, traces and replay lookups authorize their scope before resolving a supplied ID.
@@ -262,6 +264,8 @@ class ExecutionAuthority:       # conceptual; stored as JSON on inbox entries an
     workspace_id: str
     verbs: frozenset[Verb]      # the ceiling: the caller's verbs in the workspace at acceptance
 ```
+
+Two execution authorities match when their principal, organization, workspace and set of verbs match. The order of verbs in stored JSON has no significance.
 
 Accepting work requires `run` in the workspace and records the caller's verbs there, already narrowed by credential confinement. Successor and child runs inherit their parent's authority unchanged ([05](05-runs.md)). Every later use authorizes against both the ceiling and the principal's current status and grants, confined to the run's workspace: the ceiling must name the verb, the target must lie in its workspace, and the principal must currently hold the verb. Revoking grants or disabling the principal narrows or stops execution; a grant added later never widens it. An archived workspace stops execution: acceptance refuses it with `disabled`, so a queued or new entry fails in place, and attempt planning and every authority renewal treat it as lost authority, so a running run fails with `authority_revoked` within `worker.authority_seconds` ([05](05-runs.md#claim-heartbeat-and-authority)). Service tools and resource resolution during execution use this authority and the run's principal, never an identity of the worker.
 

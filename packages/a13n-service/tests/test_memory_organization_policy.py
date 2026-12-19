@@ -401,6 +401,19 @@ async def test_realtime_model_is_rejected_when_saving_organization_policies(serv
         assert "non-realtime" in refused.text
 
 
+async def test_space_policy_compares_the_configuring_authority_as_a_set(service, scripted_model, runs_kit):
+    from a13n_service.resources.memories.tables import MemorySpaceRow
+
+    policy = {"enabled": True, "model": await runs_kit.create_model(service, scripted_model)}
+    space = await create_space(service, organization=policy)
+    path = f"memory-spaces/{space['id']}"
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(MemorySpaceRow, space["id"])
+        row.authority = {**row.authority, "verbs": row.authority["verbs"][::-1]}
+    before = (await service.client.get(f"{service.api}/{path}")).json()
+    assert (await patch(service, path, organization=policy))["version"] == before["version"]
+
+
 async def test_standalone_policy_rechecks_model_and_coalesces_file_rounds(service, scripted_model, runs_kit):
     from a13n_service.runs.memories.organization_tables import FileOrganizationRow
 
@@ -414,8 +427,17 @@ async def test_standalone_policy_rechecks_model_and_coalesces_file_rounds(servic
     policy = {"enabled": True, "model": model, "cooldown_seconds": 0}
     configured = await service.client.put(url, headers={"If-Match": initial.headers["etag"]}, json=policy)
     assert configured.status_code == 200, configured.text
+    # An older process may have serialized the same set of verbs in a different order.
+    async with transaction(service.runtime.storage) as session:
+        state = await session.get_one(FileOrganizationRow, memory["id"])
+        previous = {**state.authority, "verbs": state.authority["verbs"][::-1]}
+        state.authority = previous
+        state.next_check_at = scheduled = await now(session)
     replay = await service.client.put(url, headers={"If-Match": configured.headers["etag"]}, json=policy)
     assert replay.headers["etag"] == configured.headers["etag"]
+    async with short_session(service.runtime.storage) as session:
+        state = await session.get_one(FileOrganizationRow, memory["id"])
+        assert state.authority == previous and state.next_check_at == scheduled
     await patch(service, f"models/{model}", enabled=False)
     await organize(service.runtime)
     blocked = await service.client.get(url)

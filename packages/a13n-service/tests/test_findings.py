@@ -761,6 +761,23 @@ async def enable_automation(service):
     return saved.headers["ETag"]
 
 
+async def test_automation_preserves_version_across_authority_verb_orders(service):
+    from a13n_service.infra.db import transaction
+    from a13n_service.runs.findings.tables import FindingAutomationRow
+
+    etag = await enable_automation(service)
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(FindingAutomationRow, service.tenant.workspace_id)
+        row.authority = {**row.authority, "verbs": row.authority["verbs"][::-1]}
+    replay = await service.client.put(
+        "/api/v1/finding-automation",
+        json={"enabled": True, "cadence_seconds": 3600},
+        headers={"If-Match": etag},
+    )
+    assert replay.status_code == 200, replay.text
+    assert replay.headers["ETag"] == etag
+
+
 async def test_automation_watermark_single_active_and_quiet_replay(service, scripted_model, runs_kit):
     import asyncio
 
