@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { createClient, type Client } from "../../../service-client";
-import { fixtureRun, fixtureSession, fixtureThread } from "./fixture";
+import { fixtureSession, fixtureThread } from "./fixture";
 import { ThreadInbox } from "./inbox";
 
 let client: Client;
@@ -48,14 +48,9 @@ const entry = (id: string, text: string) => ({
   finished_at: null,
 });
 
-function Location() {
-  return <output data-testid="location">{useLocation().pathname}</output>;
-}
-
 function mount(
   requests: Request[],
-  respond: (request: Request) => Response,
-  canRunNext = false,
+  respond: (request: Request) => Response | Promise<Response>,
 ) {
   client = createClient({
     baseUrl: "https://service.example",
@@ -68,23 +63,21 @@ function mount(
       return respond(request);
     },
   });
-  render(
-    <QueryClientProvider
-      client={
-        new QueryClient({
-          defaultOptions: {
-            queries: { retry: false },
-            mutations: { retry: false },
-          },
-        })
-      }
-    >
+  const cache = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  const view = (version: number) => (
+    <QueryClientProvider client={cache}>
       <MemoryRouter>
-        <ThreadInbox thread={fixtureThread()} canRunNext={canRunNext} />
-        <Location />
+        <ThreadInbox thread={fixtureThread({ version })} />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const { rerender } = render(view(4));
+  return (version: number) => rerender(view(version));
 }
 
 it("withdraws a pending message against the Thread it was read with", async () => {
@@ -109,6 +102,7 @@ it("withdraws a pending message against the Thread it was read with", async () =
     await screen.findByRole("button", { name: /Queued messages/ }),
   );
   expect(await screen.findByText("Queued input")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Run next message" })).toBeNull();
   const list = requests.find((request) => request.method === "GET")!;
   expect(new URL(list.url).searchParams.getAll("status")).toEqual(["pending"]);
   await user.click(
@@ -129,6 +123,7 @@ it("withdraws a pending message against the Thread it was read with", async () =
     "/api/v1/threads/thr_1/inbox/inb_1",
   );
   expect(removal.headers.get("If-Match")).toBe('"thr_1:4"');
+  expect(requests.filter(({ method }) => method !== "GET")).toEqual([removal]);
 });
 
 it("reorders pending messages as one order against the Thread", async () => {
@@ -158,84 +153,126 @@ it("reorders pending messages as one order against the Thread", async () => {
   expect(await order.json()).toEqual({ entry_ids: ["inb_2", "inb_1"] });
 });
 
-it("runs the next message of a paused Thread by withdrawing and resubmitting it", async () => {
-  const requests: Request[] = [];
-  const queued = {
-    ...entry("inb_1", "Try again"),
-    agent_revision_id: "rev_1",
-    options: { labels: { purpose: "retry" }, max_usage: { requests: 2 } },
-  };
-  mount(
-    requests,
-    (request) => {
-      if (request.method === "DELETE")
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it.each([false, true])(
+  "does not carry an in-flight order into a newer Thread version (paginated: %s)",
+  async (paginated) => {
+    const requests: Request[] = [];
+    const old = deferredResponse();
+    const current = deferredResponse();
+    const first = entry("inb_1", "First");
+    const second = entry("inb_2", "Second");
+    const third = entry("inb_3", "Third");
+    let originVersion = 4;
+    const setVersion = mount(requests, (request) => {
+      if (request.method === "PUT")
+        return Response.json(fixtureThread({ version: 6 }));
+      if (originVersion === 5) return current.promise;
+      if (paginated && !new URL(request.url).searchParams.has("cursor"))
         return Response.json({
-          thread: fixtureThread({ version: 5 }),
-          entry: { ...queued, status: "withdrawn" },
-          run: null,
+          items: [first, second],
+          next_cursor: "old_page",
         });
-      if (request.method === "POST")
-        return Response.json(
-          {
-            thread: fixtureThread({ version: 6 }),
-            entry: { ...queued, id: "inb_2", status: "assigned" },
-            run: fixtureRun({ id: "run_3", status: "accepted" }),
-          },
-          { status: 201 },
-        );
-      return Response.json({
-        items: [entry("inb_0", "Child result"), queued].map((item, index) =>
-          index === 0
-            ? { ...item, kind: "child_result", agent_id: null }
-            : item,
-        ),
-        next_cursor: null,
-      });
-    },
-    true,
-  );
+      return old.promise;
+    });
+    await waitFor(() => expect(requests).toHaveLength(paginated ? 2 : 1));
+    // A concurrent permutation arrives on the Thread stream while the prior
+    // inbox read (possibly its last page) is still unresolved.
+    originVersion = 5;
+    setVersion(5);
+    await waitFor(() => expect(requests).toHaveLength(paginated ? 3 : 2));
+    await act(async () =>
+      old.resolve(
+        Response.json({
+          items: paginated ? [third] : [first, second, third],
+          next_cursor: null,
+        }),
+      ),
+    );
+    expect(
+      screen.queryByRole("button", { name: /Queued messages/ }),
+    ).toBeNull();
+    current.resolve(
+      Response.json({ items: [second, first, third], next_cursor: null }),
+    );
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: /Queued messages/ }),
+    );
+    await screen.findByText("Third");
+    await user.click(
+      screen.getAllByRole("button", { name: "Move message up" })[2]!,
+    );
+    await waitFor(() =>
+      expect(requests.some(({ method }) => method === "PUT")).toBe(true),
+    );
+    const order = requests.find(({ method }) => method === "PUT")!;
+    expect(order.headers.get("If-Match")).toBe('"thr_1:5"');
+    expect(await order.json()).toEqual({
+      entry_ids: ["inb_2", "inb_3", "inb_1"],
+    });
+  },
+);
+
+const missingEntry = {
+  id: "inb_repair",
+  kind: "inbox_entry",
+  reason: "configuration_unavailable",
+};
+
+it("keeps a later page’s unavailable entries and blocks whole-queue reordering", async () => {
+  const requests: Request[] = [];
+  mount(requests, (request) => {
+    const cursor = new URL(request.url).searchParams.get("cursor");
+    return cursor
+      ? Response.json({
+          items: [],
+          unavailable: [missingEntry],
+          next_cursor: null,
+        })
+      : Response.json({
+          items: [entry("inb_1", "First"), entry("inb_2", "Second")],
+          next_cursor: "page_2",
+        });
+  });
   const user = userEvent.setup();
   await user.click(
     await screen.findByRole("button", { name: /Queued messages/ }),
   );
-  await screen.findByText("Try again");
-  expect(
-    screen.queryByText(
-      "Queued messages can run after the current run finishes and pending feedback is resolved.",
-    ),
-  ).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Run next message" }));
-  await waitFor(() =>
-    expect(screen.getByTestId("location").textContent).toBe(
-      "/workspace/sessions/ses_1/threads/thr_1/runs/run_3",
-    ),
+  expect(await screen.findByText("Second")).toBeTruthy();
+  expect(screen.getByText(/Not all messages could be read/)).toBeTruthy();
+  expect(screen.getByText(/Reordering is paused/)).toBeTruthy();
+  const repair = screen.getByText("Repair details");
+  const details = repair.closest("details")!;
+  expect(details.open).toBe(false);
+  await user.click(repair);
+  expect(details.open).toBe(true);
+  expect(screen.getByText(missingEntry.id)).toBeTruthy();
+  expect(screen.getByText(/Share these entry IDs/)).toBeTruthy();
+  const move = screen.getAllByRole("button", { name: "Move message up" })[1]!;
+  expect(move.hasAttribute("disabled")).toBe(true);
+  await user.click(move);
+  expect(requests.every(({ method }) => method === "GET")).toBe(true);
+  // A single-entry withdrawal remains available.
+  await user.click(
+    screen.getAllByRole("button", { name: "Queued message actions" })[0]!,
   );
-  const [withdrawal, submission] = requests.filter(
-    (request) => request.method !== "GET",
-  );
-  // A child result is never resubmitted: the first message is.
-  expect(withdrawal?.method).toBe("DELETE");
-  expect(new URL(withdrawal!.url).pathname).toBe(
-    "/api/v1/threads/thr_1/inbox/inb_1",
-  );
-  expect(withdrawal?.headers.get("If-Match")).toBe('"thr_1:4"');
-  expect(new URL(submission!.url).pathname).toBe("/api/v1/threads/thr_1/inbox");
-  expect(submission?.headers.get("Idempotency-Key")).toBe("resubmit:inb_1");
-  expect(await submission!.json()).toEqual({
-    kind: "message",
-    input: { content: [{ type: "text", text: "Try again" }] },
-    agent_id: "agt_1",
-    agent_revision_id: "rev_1",
-    delivery: "next_run",
-    options: { labels: { purpose: "retry" }, max_usage: { requests: 2 } },
-  });
+  expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeTruthy();
 });
 
-it("says when queued messages run while the Thread advances on its own", async () => {
+it("shows repair information when no entry in the selected state is readable", async () => {
   const requests: Request[] = [];
   mount(requests, () =>
     Response.json({
-      items: [entry("inb_1", "Later")],
+      items: [],
+      unavailable: [missingEntry],
       next_cursor: null,
     }),
   );
@@ -243,22 +280,20 @@ it("says when queued messages run while the Thread advances on its own", async (
   await user.click(
     await screen.findByRole("button", { name: /Queued messages/ }),
   );
-  await screen.findByText("Later");
   expect(
-    screen.getByText(
-      "Queued messages can run after the current run finishes and pending feedback is resolved.",
-    ),
+    await screen.findByText("Not all messages could be read."),
   ).toBeTruthy();
-  expect(
-    screen
-      .getByRole("button", { name: "Run next message" })
-      .hasAttribute("disabled"),
-  ).toBe(true);
+  expect(screen.queryByText(/Reordering is paused/)).toBeNull();
+  expect(screen.getByText("Repair details").closest("details")!.open).toBe(
+    false,
+  );
+  expect(screen.queryByText("No messages in this inbox state.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Move message up" })).toBeNull();
 });
 
 it("does not flash a queue while loading or show a known-empty queue", async () => {
   const requests: Request[] = [];
-  mount(requests, () => Response.json({ items: [], next_cursor: null }), false);
+  mount(requests, () => Response.json({ items: [], next_cursor: null }));
   expect(screen.queryByRole("button", { name: /Queued messages/ })).toBeNull();
   await waitFor(() =>
     expect(

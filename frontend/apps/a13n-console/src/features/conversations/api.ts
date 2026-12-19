@@ -6,7 +6,7 @@ import {
   replaceEqualDeep,
   type QueryClient,
 } from "@tanstack/react-query";
-import { allPages, data, type Schema } from "../../shared/api";
+import { allPagesWithUnavailable, data, type Schema } from "../../shared/api";
 
 export type SessionFilters = Omit<
   NonNullable<paths["/api/v1/sessions"]["get"]["parameters"]["query"]>,
@@ -392,12 +392,31 @@ export function conversationQueries(client: Client, workspaceId: string) {
             .then(data)
             .then((attempts) => attempts.items),
       }),
-    /** One Thread's inbox entries in the given states, in inbox order. */
-    inbox: (thread_id: string, status: Schema["EntryStatus"][]) =>
+    /** One Thread's inbox in the given states, including references that need repair. */
+    inbox: (
+      { id: thread_id, version }: Pick<Schema["ThreadView"], "id" | "version">,
+      status: Schema["EntryStatus"][],
+    ) =>
       queryOptions({
-        queryKey: [...keys.inbox(thread_id), status],
+        // Only pending entries are reordered against a Thread version. A read
+        // started against an older order must not supply a newer command.
+        queryKey: [
+          ...keys.inbox(thread_id),
+          status,
+          status.includes("pending") ? version : null,
+        ],
+        placeholderData: (
+          previousData:
+            | Pick<Required<Schema["EntryPage"]>, "items" | "unavailable">
+            | undefined,
+          previousQuery,
+        ) =>
+          previousQuery?.queryKey[3] === thread_id &&
+          previousQuery.queryKey[4] === status
+            ? previousData
+            : undefined,
         queryFn: ({ signal }) =>
-          allPages((cursor) =>
+          allPagesWithUnavailable((cursor) =>
             client
               .workspace(workspaceId)
               .GET("/api/v1/threads/{thread_id}/inbox", {
@@ -492,8 +511,9 @@ export function invalidateConversation(
 
 /**
  * Write a thread's state from its session stream: the thread and the runs it
- * names. A changed thread also marks the lists that hold it or its inbox
- * stale.
+ * names. A changed thread also marks its inbox reads stale. The filtered REST
+ * reads own membership and unavailable references by inbox state: the stream's
+ * open snapshot combines pending and assigned entries and can omit runs too.
  */
 export function applyThreadState(
   cache: QueryClient,

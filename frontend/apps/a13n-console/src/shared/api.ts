@@ -105,18 +105,31 @@ export async function allPages<T>(
     cursor?: string,
   ) => Promise<{ items: T[]; next_cursor?: string | null }>,
 ): Promise<T[]> {
+  return (await allPagesWithUnavailable(read)).items;
+}
+
+/** Read every page, including references to members that require repair. */
+export async function allPagesWithUnavailable<T>(
+  read: (cursor?: string) => Promise<{
+    items: T[];
+    unavailable?: Schema["UnavailableConfiguration"][];
+    next_cursor?: string | null;
+  }>,
+) {
   const items: T[] = [],
+    unavailable: Schema["UnavailableConfiguration"][] = [],
     seen = new Set<string>();
   let cursor: string | undefined;
   do {
     const page = await read(cursor);
     items.push(...page.items);
+    unavailable.push(...(page.unavailable ?? []));
     cursor = page.next_cursor ?? undefined;
     if (cursor && seen.has(cursor))
       throw new Error("The Service returned a repeated pagination cursor.");
     if (cursor) seen.add(cursor);
   } while (cursor);
-  return items;
+  return { items, unavailable };
 }
 /**
  * A table page of a collection the Service cannot search or filter: a filtered
