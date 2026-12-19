@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -11,7 +10,7 @@ from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
 import httpx2
-from anyio import CancelScope, CapacityLimiter, Event
+from anyio import CancelScope, CapacityLimiter, Event, create_task_group
 
 from a13n_harness_ui import github_link_status as github
 from a13n_harness_ui import gitlab_link_status as gitlab
@@ -110,6 +109,7 @@ class LinkStatus:
     ) -> None:
         self._clear_snapshots = clear_snapshots
         self._clearing: set[SnapshotMatcher] = set()
+        self.clear_epoch = 0
         self._github = github.Credentials(share_computer=share_computer)
         self._gitlab = gitlab.Credentials(share_computer=share_computer)
         self._statuses: OrderedDict[_Resource, LinkObservation] = OrderedDict()
@@ -147,8 +147,17 @@ class LinkStatus:
         return self.cached_observation(url).visible()
 
     async def observations(self, urls: Iterable[str]) -> list[LinkObservation | None]:
+        targets = tuple(urls)
+        results: list[LinkObservation | None] = [None] * len(targets)
         async with httpx2.AsyncClient(timeout=5, follow_redirects=False) as client:
-            return await asyncio.gather(*(self._observe(client, url) for url in urls))
+
+            async def probe(index: int, url: str) -> None:
+                results[index] = await self._observe(client, url)
+
+            async with create_task_group() as group:
+                for index, url in enumerate(targets):
+                    group.start_soon(probe, index, url)
+        return results
 
     async def statuses(self, urls: Iterable[str]) -> list[LinkArtifactView | None]:
         targets = tuple(urls)
@@ -301,6 +310,7 @@ class LinkStatus:
             # Once observed, redaction must finish even if the requesting view closes.
             with CancelScope(shield=True):
                 await self._clear_snapshots(matches_url)
+                self.clear_epoch += 1
         finally:
             self._clearing.remove(matches_url)
         return observation

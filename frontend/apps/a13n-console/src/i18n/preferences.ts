@@ -1,13 +1,17 @@
+import {
+  fallbackLanguage,
+  isLanguagePreference,
+  matchBrowserLanguage,
+  type DisplayLanguage,
+  type LanguagePreference,
+} from "./locales";
+
 const key = "a13n-console-language";
-export type DisplayLanguage = "en" | "zh-CN" | "hi";
-export type LanguagePreference = "system" | DisplayLanguage;
 
 export function readLanguagePreference(): LanguagePreference {
   try {
     const value = localStorage.getItem(key);
-    return value === "en" || value === "zh-CN" || value === "hi"
-      ? value
-      : "system";
+    return isLanguagePreference(value) ? value : "system";
   } catch {
     return "system";
   }
@@ -24,11 +28,10 @@ export function resolveLanguage(
         ? navigator.languages
         : [navigator.language];
   for (const language of languages) {
-    if (/^zh(?:-|$)/i.test(language)) return "zh-CN";
-    if (/^hi(?:-|$)/i.test(language)) return "hi";
-    if (/^en(?:-|$)/i.test(language)) return "en";
+    const match = matchBrowserLanguage(language);
+    if (match) return match;
   }
-  return "en";
+  return fallbackLanguage;
 }
 
 export function readLanguage(): DisplayLanguage {

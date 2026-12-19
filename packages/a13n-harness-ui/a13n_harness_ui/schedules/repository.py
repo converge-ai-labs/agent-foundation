@@ -8,11 +8,11 @@ from typing import cast
 from uuid import uuid4
 
 from sqlalchemy import delete, func, or_, select, tuple_, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from sqlalchemy.sql import ColumnElement
 
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
-from a13n_harness_ui.storage.database import DatabaseSessions, short_session, transaction
+from a13n_harness_ui.storage.database import DatabaseSessions, short_session, transaction, write_transaction
 from a13n_harness_ui.storage.models import (
     CoordinatorWorkerRecord,
     ScheduleOccurrenceRecord,
@@ -293,9 +293,9 @@ class ScheduleRepository:
         )
 
     async def mark_read(self, reads: tuple[ScheduleRead, ...]) -> None:
-        async with transaction(self._sessions) as session:
+        def persist(session: Session) -> None:
             for request in reads:
-                await session.execute(
+                session.execute(
                     update(OccurrenceRow)
                     .where(
                         OccurrenceRow.occurrence_id == request.occurrence_id,
@@ -304,6 +304,8 @@ class ScheduleRepository:
                     )
                     .values(read_revision=request.revision)
                 )
+
+        await write_transaction(self._sessions, persist)
 
     async def save(
         self,
@@ -315,7 +317,7 @@ class ScheduleRepository:
         created_via: CreatedVia = "webui",
         created_by_thread_id: str | None = None,
     ) -> ScheduleView:
-        async with transaction(self._sessions) as session:
+        def persist(session: Session) -> ScheduleView:
             if schedule_id is None:
                 row = S(
                     schedule_id=f"sch_{uuid4().hex}",
@@ -329,7 +331,7 @@ class ScheduleRepository:
                     version=1,
                 )
             else:
-                row = await session.get(S, schedule_id)
+                row = session.get(S, schedule_id)
                 if row is None or row.delete_requested_at is not None:
                     raise _missing()
                 if row.version != expected_version:
@@ -340,22 +342,24 @@ class ScheduleRepository:
                     raise ScheduleError("A Schedule cannot change target mode.", code="schedule_target_mode_immutable")
                 if row.status == "completed":
                     raise _busy()
-                if command.target != _view(row).target and await self._unfinished(session, row.schedule_id):
+                if command.target != _view(row).target and self._unfinished(session, row.schedule_id):
                     raise _busy()
                 _change(row, now)
             if isinstance(command.target, ExistingThread):
-                await self._validate_thread(session, command.target.thread_id, enabled=command.status == "enabled")
+                self._validate_thread(session, command.target.thread_id, enabled=command.status == "enabled")
             _assign(row, command, now, initialize=schedule_id is None)
             if row.status == "enabled":
-                await self._check_capacity(session, row)
+                self._check_capacity(session, row)
             session.add(row)
-            await session.flush()
+            session.flush()
             return _view(row)
 
+        return await write_transaction(self._sessions, persist)
+
     @staticmethod
-    async def _validate_thread(session: AsyncSession, thread_id: str, *, enabled: bool) -> None:
-        thread = await session.get(ThreadRecord, thread_id)
-        configuration = await session.get(ThreadConfigurationRecord, thread_id)
+    def _validate_thread(session: Session, thread_id: str, *, enabled: bool) -> None:
+        thread = session.get(ThreadRecord, thread_id)
+        configuration = session.get(ThreadConfigurationRecord, thread_id)
         if (
             thread is None
             or thread.parent_thread_id is not None
@@ -365,7 +369,7 @@ class ScheduleRepository:
             or configuration is None
             or configuration.agent_source_kind in {"app", "live", "memory"}
             or (thread.hidden and thread_id != "thread_bot")
-            or await session.get(CoordinatorWorkerRecord, thread_id) is not None
+            or session.get(CoordinatorWorkerRecord, thread_id) is not None
         ):
             raise ScheduleError("Select an eligible root chat, Coordinator, or Bot.", code="schedule_target_ineligible")
         if enabled and thread.archived:
@@ -373,7 +377,7 @@ class ScheduleRepository:
 
     async def validate_thread(self, thread_id: str, *, enabled: bool = True) -> None:
         async with short_session(self._sessions) as session:
-            await self._validate_thread(session, thread_id, enabled=enabled)
+            await session.run_sync(self._validate_thread, thread_id, enabled=enabled)
 
     async def attached_count(self, thread_id: str) -> int:
         async with short_session(self._sessions) as session:
@@ -416,17 +420,15 @@ class ScheduleRepository:
             )
 
     @staticmethod
-    async def _check_capacity(session: AsyncSession, row: ScheduleRecord) -> None:
+    def _check_capacity(session: Session, row: ScheduleRecord) -> None:
         remaining = select(func.count()).select_from(S).where(S.status == "enabled", S.schedule_id != row.schedule_id)
-        if (await session.scalar(remaining) or 0) >= ACTIVE_INSTANCE_LIMIT:
+        if (session.scalar(remaining) or 0) >= ACTIVE_INSTANCE_LIMIT:
             raise ScheduleError("The instance has reached its enabled Schedule limit.", code="schedule_instance_limit")
         subject = row.target_thread_id or row.created_by_thread_id
         if (
             subject is not None
             and (
-                await session.scalar(
-                    remaining.where(func.coalesce(S.target_thread_id, S.created_by_thread_id) == subject)
-                )
+                session.scalar(remaining.where(func.coalesce(S.target_thread_id, S.created_by_thread_id) == subject))
                 or 0
             )
             >= ACTIVE_THREAD_LIMIT
@@ -434,22 +436,24 @@ class ScheduleRepository:
             raise ScheduleError("This chat has reached its enabled Schedule limit.", code="schedule_thread_limit")
 
     @staticmethod
-    async def _unfinished(session: AsyncSession, schedule_id: str) -> str | None:
-        return await session.scalar(
+    def _unfinished(session: Session, schedule_id: str) -> str | None:
+        return session.scalar(
             select(OccurrenceRow.occurrence_id).where(
                 OccurrenceRow.schedule_id == schedule_id, OccurrenceRow.finished_at.is_(None)
             )
         )
 
     async def expire(self, now: datetime) -> tuple[str, ...]:
-        async with transaction(self._sessions) as session:
-            result = await session.scalars(
+        def persist(session: Session) -> tuple[str, ...]:
+            result = session.scalars(
                 update(S)
                 .where(S.expires_at <= now, S.status.in_(("enabled", "paused")), S.delete_requested_at.is_(None))
                 .values(status="completed", reason="expired", next_at=None, version=S.version + 1, updated_at=now)
                 .returning(S.schedule_id)
             )
             return tuple(result)
+
+        return await write_transaction(self._sessions, persist)
 
     async def due(self, now: datetime) -> tuple[ScheduleView, ...]:
         async with short_session(self._sessions) as session:
@@ -468,8 +472,9 @@ class ScheduleRepository:
         anchor = schedule.interval_anchor_at or schedule.created_at
         due = latest_fire(schedule.rule, now=now, anchor=anchor, first=first)
         following = next_fire(schedule.rule, after=due, anchor=anchor)
-        async with transaction(self._sessions) as session:
-            row = await session.get(S, schedule.schedule_id)
+
+        def persist(session: Session) -> OccurrenceView | None:
+            row = session.get(S, schedule.schedule_id)
             # BEGIN IMMEDIATE serializes this compare-and-select across Apps.
             if row is None or row.version != schedule.version or row.status != "enabled" or row.next_at != first:
                 return None
@@ -480,31 +485,35 @@ class ScheduleRepository:
             reason = None
             if now - due > timedelta(seconds=row.max_lateness_seconds):
                 reason = "missed_deadline"
-            elif await self._unfinished(session, row.schedule_id):
+            elif self._unfinished(session, row.schedule_id):
                 reason = "overlap"
             row.last_processed_fire_at = due
             row.next_at = following
             if following is None:
                 _complete(row, "once_elapsed")
             _change(row, now)
-            return await self._insert(session, row, "timer", due, first, now, reason=reason)
+            return self._insert(session, row, "timer", due, first, now, reason=reason)
+
+        return await write_transaction(self._sessions, persist)
 
     async def claim_manual(self, schedule_id: str, now: datetime) -> tuple[ScheduleView, OccurrenceView]:
-        async with transaction(self._sessions) as session:
-            row = await session.get(S, schedule_id)
+        def persist(session: Session) -> tuple[ScheduleView, OccurrenceView]:
+            row = session.get(S, schedule_id)
             if row is None or row.delete_requested_at is not None:
                 raise _missing()
             if (
                 row.status == "completed"
                 or (row.expires_at is not None and row.expires_at <= now)
-                or await self._unfinished(session, schedule_id)
+                or self._unfinished(session, schedule_id)
             ):
                 raise _busy()
-            return _view(row), await self._insert(session, row, "manual", now, now, now)
+            return _view(row), self._insert(session, row, "manual", now, now, now)
+
+        return await write_transaction(self._sessions, persist)
 
     @staticmethod
-    async def _insert(
-        session: AsyncSession,
+    def _insert(
+        session: Session,
         row: ScheduleRecord,
         trigger: Trigger,
         due: datetime,
@@ -528,7 +537,7 @@ class ScheduleRepository:
             read_revision=1,
         )
         session.add(occurrence)
-        await session.flush()
+        session.flush()
         return OccurrenceView.model_validate(occurrence)
 
     async def suspended_origin(self, thread_id: str, digest: str) -> ScheduleOrigin | None:
@@ -552,9 +561,9 @@ class ScheduleRepository:
         digest: str | None = None,
         restart_receipt: str | None = None,
     ) -> None:
-        async with transaction(self._sessions) as session:
-            occurrence = await session.get(OccurrenceRow, origin.occurrence_id)
-            schedule = await session.get(S, origin.schedule_id)
+        def persist(session: Session) -> None:
+            occurrence = session.get(OccurrenceRow, origin.occurrence_id)
+            schedule = session.get(S, origin.schedule_id)
             if (
                 occurrence is None
                 or schedule is None
@@ -586,11 +595,11 @@ class ScheduleRepository:
                 raise _busy()
             if not resumed:
                 if isinstance(_view(schedule).target, ExistingThread):
-                    await self._validate_thread(session, thread_id, enabled=True)
+                    self._validate_thread(session, thread_id, enabled=True)
                     if schedule.target_thread_id != thread_id:
                         raise _busy()
                 else:
-                    target = await session.get(ThreadRecord, thread_id)
+                    target = session.get(ThreadRecord, thread_id)
                     if (
                         target is None
                         or target.schedule_id != origin.schedule_id
@@ -609,6 +618,8 @@ class ScheduleRepository:
                         _complete(schedule, "max_runs")
                     _change(schedule, now)
 
+        await write_transaction(self._sessions, persist)
+
     async def settle(
         self,
         origin: ScheduleOrigin,
@@ -625,8 +636,8 @@ class ScheduleRepository:
         steered_thread_id: str | None = None,
         expected_status: OccurrenceStatus | None = None,
     ) -> OccurrenceView | None:
-        async with transaction(self._sessions) as session:
-            occurrence = await session.get(OccurrenceRow, origin.occurrence_id)
+        def persist(session: Session) -> OccurrenceView | None:
+            occurrence = session.get(OccurrenceRow, origin.occurrence_id)
             if (
                 occurrence is None
                 or occurrence.schedule_id != origin.schedule_id
@@ -636,7 +647,7 @@ class ScheduleRepository:
                 or occurrence.finished_at is not None
             ):
                 return None
-            schedule = await session.get(S, origin.schedule_id)
+            schedule = session.get(S, origin.schedule_id)
             assert schedule is not None
             if steered_thread_id is not None:
                 assert occurrence.status == "dispatching" and receipt_id is None and outcome == "succeeded"
@@ -667,12 +678,14 @@ class ScheduleRepository:
                 _change(schedule, now)
             elif previous != schedule.failure_streak:
                 _change(schedule, now)
-            await session.flush()
+            session.flush()
             return OccurrenceView.model_validate(occurrence)
 
+        return await write_transaction(self._sessions, persist)
+
     async def discard_manual_overlap(self, occurrence_id: str) -> None:
-        async with transaction(self._sessions) as session:
-            await session.execute(
+        def persist(session: Session) -> None:
+            session.execute(
                 delete(OccurrenceRow).where(
                     OccurrenceRow.occurrence_id == occurrence_id,
                     OccurrenceRow.trigger == "manual",
@@ -680,6 +693,8 @@ class ScheduleRepository:
                     OccurrenceRow.receipt_id.is_(None),
                 )
             )
+
+        await write_transaction(self._sessions, persist)
 
     async def running_or_dispatching(self) -> tuple[OccurrenceView, ...]:
         async with short_session(self._sessions) as session:
@@ -722,7 +737,7 @@ class ScheduleRepository:
             row = await session.get(S, schedule_id)
             if row is None:
                 raise _missing()
-            unfinished = await self._unfinished(session, schedule_id)
+            unfinished = await session.run_sync(self._unfinished, schedule_id)
             if unfinished is not None and not (stop_active or self_delete):
                 raise ScheduleError(
                     "This Schedule has unfinished work. Stop it before deleting.", code="schedule_active"
@@ -765,8 +780,8 @@ class ScheduleRepository:
             return tuple(await session.scalars(select(S.schedule_id)))
 
     async def finish_cleanup(self, schedule_id: str, *, limit: int) -> bool:
-        async with transaction(self._sessions) as session:
-            row = await session.get(S, schedule_id)
+        def persist(session: Session) -> bool:
+            row = session.get(S, schedule_id)
             if row is None:
                 return False
             retained = select(ThreadRecord.schedule_occurrence_id).where(
@@ -774,10 +789,10 @@ class ScheduleRepository:
             )
             if (
                 row.delete_requested_at is not None
-                and not await self._unfinished(session, schedule_id)
-                and await session.scalar(retained.limit(1)) is None
+                and not self._unfinished(session, schedule_id)
+                and session.scalar(retained.limit(1)) is None
             ):
-                await session.delete(row)
+                session.delete(row)
                 return True
             unowned: tuple[ColumnElement[bool], ...] = (
                 OccurrenceRow.schedule_id == schedule_id,
@@ -790,8 +805,10 @@ class ScheduleRepository:
                 .order_by(OccurrenceRow.due_at.desc(), OccurrenceRow.occurrence_id.desc())
                 .offset(max(200, limit))
             )
-            await session.execute(delete(OccurrenceRow).where(OccurrenceRow.occurrence_id.in_(old)))
+            session.execute(delete(OccurrenceRow).where(OccurrenceRow.occurrence_id.in_(old)))
             return False
+
+        return await write_transaction(self._sessions, persist)
 
     async def matches_thread(self, origin: ScheduleOrigin, *, thread_id: str) -> bool:
         async with short_session(self._sessions) as session:

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { refreshThread, scheduleRefresh } from "./refresh";
+import { refreshSubmission, refreshThread, scheduleRefresh } from "./refresh";
 
 afterEach(() => vi.useRealTimers());
 
@@ -122,3 +122,37 @@ it("routes saved child output hints to the named execution in its root lineage",
   expect(client.getQueryState(outside)?.isInvalidated).toBe(false);
   client.clear();
 });
+
+it.each(["success", "conflict", "unknown"] as const)(
+  "reconciles only the receipt and uncertain detail for %s submissions",
+  async (kind) => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const detail = ["thread", "one", "detail"];
+    const receipt = ["thread", "one", "operation", "receipt-one"];
+    const unrelated = [
+      ["thread", "one", "operation", "receipt-two"],
+      ["thread", "one", "acp-options"],
+      ["thread", "one", "usage"],
+      ["thread", "two", "detail"],
+    ];
+    try {
+      for (const queryKey of [detail, receipt, ...unrelated])
+        client.setQueryData(queryKey, {});
+      refreshSubmission(client, {
+        kind,
+        threadId: "one",
+        receipt: "receipt-one",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getQueryState(detail)?.isInvalidated).toBe(
+        kind !== "success",
+      );
+      expect(client.getQueryState(receipt)?.isInvalidated).toBe(true);
+      for (const key of unrelated)
+        expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+    } finally {
+      client.clear();
+    }
+  },
+);

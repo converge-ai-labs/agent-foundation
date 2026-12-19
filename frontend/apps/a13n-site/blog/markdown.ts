@@ -239,9 +239,10 @@ async function placeFigures(tree: Root, dir: string) {
       }
       const children: ElementContent[] = [body];
       if (caption) {
-        const [, label, rest] = /^((?:Figure|图) \d+\.)?\s*(.*)$/s.exec(
-          String(caption),
-        )!;
+        const [, label, rest] =
+          /^((?:(?:Figure|Figura|Abbildung|그림)\s+|[图図]\s*)\d+\.)?\s*(.*)$/s.exec(
+            String(caption),
+          )!;
         children.push(
           el("figcaption", {}, [
             ...(label ? [el("b", {}, [{ type: "text", value: label }])] : []),

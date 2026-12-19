@@ -1,7 +1,7 @@
 ---
 title: Envd
 sidebarTitle: Vue d’ensemble
-description: Daemon d’exécution natif écrit en Rust qui implémente le protocole EIP. Il fournit l’isolation par le système d’exploitation, le filtrage du trafic sortant, Computer Use et la télémétrie.
+description: Daemon d’exécution natif écrit en Rust qui implémente l’Environment Interaction Protocol (EIP). Il fournit l’isolation par le système d’exploitation, le filtrage du trafic sortant, Computer Use et la télémétrie.
 ---
 
 Envd exécute des commandes et des opérations sur les fichiers d’un ordinateur local ou distant, ou dans une sandbox. Il peut aussi appliquer des règles d’isolation et de trafic sortant, piloter un bureau partagé et collecter les métriques d’un appareil. Les clients utilisent le protocole **EIP (Environment Interaction Protocol)** via stdio, HTTP(S) ou une connexion WebSocket inverse ouverte par Envd.

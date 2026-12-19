@@ -7,12 +7,13 @@ from uuid import uuid4
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.bot_models import BotInboxInput, BotState
 from a13n_harness_ui.configuration.models import BotConfiguration
 from a13n_harness_ui.errors import ThreadError
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import BotInboxRecord, BotStateRecord, ConnectorConfigurationRecord
 
 
@@ -48,21 +49,21 @@ class BotInboxRepository:
             ):
                 return False
 
-        due = False
-        async with transaction(self._sessions) as session:
-            row = await session.get(BotStateRecord, 1)
+        def persist(session: Session) -> bool:
+            due = False
+            row = session.get(BotStateRecord, 1)
             state = BotState() if row is None else BotState.model_validate_json(row.payload)
             next_at = state.next_heartbeat_at
             interval = state.heartbeat_interval_seconds
             if not policy.heartbeat_enabled:
-                await session.execute(delete(BotInboxRecord).where(BotInboxRecord.source == "heartbeat"))
+                session.execute(delete(BotInboxRecord).where(BotInboxRecord.source == "heartbeat"))
             if not policy.enabled or not policy.heartbeat_enabled:
                 next_at, interval = None, None
             elif next_at is None or interval != policy.interval_seconds:
                 next_at, interval = now + timedelta(seconds=policy.interval_seconds), policy.interval_seconds
             elif next_at <= now:
                 due = True
-                await session.execute(
+                session.execute(
                     insert(BotInboxRecord)
                     .values(
                         input_id=f"heartbeat-{uuid4().hex}",
@@ -82,8 +83,9 @@ class BotInboxRepository:
                     session.add(BotStateRecord(singleton_id=1, payload=updated.model_dump_json()))
                 else:
                     row.payload = updated.model_dump_json()
+            return due
 
-        return due
+        return await write_transaction(self._sessions, persist)
 
     async def thread_message(
         self, *, source_thread_id: str, source_thread_title: str | None, text: str, kind: Literal["task", "report"]
@@ -103,12 +105,15 @@ class BotInboxRepository:
             raise ThreadError(
                 "Thread message envelope exceeds the automatic batch limit.", code="thread_message_too_large"
             )
-        async with transaction(self._sessions) as session:
+
+        def persist(session: Session) -> None:
             session.add(BotInboxRecord(**envelope.model_dump()))
+
+        await write_transaction(self._sessions, persist)
         return input_id
 
     async def retain_schedule(self, occurrence_id: str, text: str) -> None:
-        async with transaction(self._sessions) as session:
+        def persist(session: Session) -> None:
             session.add(
                 BotInboxRecord(
                     input_id=occurrence_id,
@@ -120,12 +125,17 @@ class BotInboxRepository:
                 )
             )
 
+        await write_transaction(self._sessions, persist)
+
     async def discard_schedule(self, occurrence_id: str | None = None) -> None:
         statement = delete(BotInboxRecord).where(BotInboxRecord.source == "schedule")
         if occurrence_id is not None:
             statement = statement.where(BotInboxRecord.source_event_id == occurrence_id)
-        async with transaction(self._sessions) as session:
-            await session.execute(statement)
+
+        def persist(session: Session) -> None:
+            session.execute(statement)
+
+        await write_transaction(self._sessions, persist)
 
     async def pending(self) -> tuple[BotInboxInput, ...]:
         """Fair Heartbeat selection followed by oldest eligible Connector events."""
@@ -171,7 +181,10 @@ class BotInboxRepository:
 
     async def delivered(self, inputs: tuple[BotInboxInput, ...]) -> None:
         if inputs:
-            async with transaction(self._sessions) as session:
-                await session.execute(
+
+            def persist(session: Session) -> None:
+                session.execute(
                     delete(BotInboxRecord).where(BotInboxRecord.input_id.in_(item.input_id for item in inputs))
                 )
+
+            await write_transaction(self._sessions, persist)

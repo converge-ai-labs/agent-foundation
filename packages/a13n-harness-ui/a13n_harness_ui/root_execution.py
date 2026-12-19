@@ -7,12 +7,14 @@ import errno
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
+from sys import getsizeof
 from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from time import monotonic
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from a13n_harness import (
@@ -23,14 +25,13 @@ from a13n_harness import (
     HarnessEvent,
     HarnessRunResult,
     HarnessRunResultEvent,
-    HarnessRunStream,
     HarnessState,
     PostRunSession,
     RunBindings,
     RunModelResolver,
 )
 from a13n_harness import __version__ as harness_version
-from a13n_harness.acp import AcpError, AcpRunBinding, AcpSessionRuntime, AcpSessionSetup
+from a13n_harness.acp import AcpError
 from a13n_harness.capabilities import AskUserQuestionRequest, UserQuestionAnswers
 from a13n_harness.capabilities.browser import BrowserUseCapability
 from a13n_harness.capabilities.memory import clear_file_memory_observations
@@ -44,7 +45,6 @@ from a13n_harness.pricing import get_current_pricing_catalog
 from a13n_harness.side_prefix import PrefixSnapshot
 from a13n_harness.usage import UsageDeltaReporter, UsageReporter, UsageSnapshot
 from a13n_logging import get_logger
-from acp import RequestError
 from anyio import CancelScope, get_cancelled_exc_class, to_thread
 from opentelemetry.trace import StatusCode
 from pydantic_ai import RunContext, ToolDenied, ToolFailed
@@ -59,7 +59,6 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import DeferredToolApprovalResult, ToolApproved
 
-from a13n_harness_ui.acp_execution import AcpTurn
 from a13n_harness_ui.acp_saved_selection import saved_acp_selection_matches
 from a13n_harness_ui.acp_sessions import (
     AcpCommand,
@@ -82,7 +81,6 @@ from a13n_harness_ui.browser_context import BrowserContextCapability
 from a13n_harness_ui.capability_runtime import production_run_bindings
 from a13n_harness_ui.compaction import BackgroundCompaction
 from a13n_harness_ui.composition import (
-    AgentReconstructor,
     CompositionAcceptanceService,
     PublishedRunComposition,
     ResolvedRunComposition,
@@ -110,8 +108,8 @@ from a13n_harness_ui.extensions.catalog import create_skill_manager
 from a13n_harness_ui.external_context import ExternalContext
 from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal, with_goal
 from a13n_harness_ui.input_prediction import InputPredictionPlugin, thread_supports_prediction
+from a13n_harness_ui.latency import report_dispatch
 from a13n_harness_ui.live import HarnessUiLiveHub, HarnessUiSummaryHub
-from a13n_harness_ui.mcp_apps.snapshots import AppSnapshots
 from a13n_harness_ui.mcp_runtime.inputs import Inputs
 from a13n_harness_ui.memory import MemoryOrganizationRun
 from a13n_harness_ui.model_accounts.models import MainAccountSelection
@@ -156,6 +154,13 @@ from a13n_harness_ui.thread_work import ThreadWorkService
 from a13n_harness_ui.tool_evidence import ToolEvidenceCollector
 from a13n_harness_ui.tool_executions import ToolExecutions
 from a13n_harness_ui.tool_images import ToolImageCollector
+
+if TYPE_CHECKING:
+    from a13n_harness import HarnessRunStream
+
+    from a13n_harness_ui.acp_execution import AcpTurn
+    from a13n_harness_ui.composition.reconstruction import AgentReconstructor
+    from a13n_harness_ui.mcp_apps.snapshots import AppSnapshots
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +248,34 @@ class _WarmSidePrefix:
     continuation_id: str | None = None
 
 
+_SIDE_PREFIX_BYTES = 256 * 1024 * 1024
+_SIDE_PREFIX_TTL = 15 * 60
+_SIDE_PREFIX_LIMIT = 64
+
+
+def _prefix_size(snapshot: PrefixSnapshot) -> int:
+    # Estimate the retained history, settings and tool declarations without
+    # serializing binary parts or walking live model/transport objects.
+    pending: list[object] = [snapshot.messages, snapshot.settings, snapshot.parameters]
+    seen: set[int] = set()
+    size = 0
+    while pending and size <= _SIDE_PREFIX_BYTES:
+        item = pending.pop()
+        identity = id(item)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        size += getsizeof(item)
+        if isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, (tuple, list, set, frozenset)):
+            pending.extend(item)
+        elif is_dataclass(item) and not isinstance(item, type):
+            pending.extend(getattr(item, member.name) for member in fields(item))
+    return size
+
+
 def _continuation_id(thread: Thread) -> str | None:
     return thread.continuation.logical_digest if thread.continuation else None
 
@@ -257,7 +290,7 @@ class RootRunExecutor:
         threads: ThreadService,
         configurations: CompositionAcceptanceService,
         compositions: RunCompositionService,
-        agent_reconstructor: AgentReconstructor,
+        agent_reconstructor: Callable[[], AgentReconstructor],
         environment_service: EnvironmentRunService,
         subagent_operator: HarnessUiSubagentOperator | None = None,
         subscription_sources: Mapping[str, SubscriptionSource] | None = None,
@@ -275,7 +308,8 @@ class RootRunExecutor:
         input_prediction: InputPredictionPlugin | None = None,
         acp_inputs: Inputs | None = None,
     ) -> None:
-        self._side_prefixes: OrderedDict[str, _WarmSidePrefix] = OrderedDict()
+        self._side_prefixes: OrderedDict[str, tuple[_WarmSidePrefix, int, float]] = OrderedDict()
+        self._side_prefix_bytes = 0
         self._acp_inputs = acp_inputs
         self.acp_sessions = AcpSessions(on_options_change=self._publish_acp_options)
         self._unattended = unattended
@@ -289,7 +323,7 @@ class RootRunExecutor:
         self._threads = threads
         self._configurations = configurations
         self._compositions = compositions
-        self._agents = agent_reconstructor
+        self._agent_reconstructor = agent_reconstructor
         self._environments = environment_service
         self._subagent_operator = subagent_operator
         self._subscription_sources = dict(subscription_sources or {})
@@ -314,6 +348,10 @@ class RootRunExecutor:
         ] = {}
         self._inspection_tasks: dict[str, asyncio.Task[None]] = {}
         self._last_indexed_sources: dict[str, str] = {}
+
+    @cached_property
+    def _agents(self) -> AgentReconstructor:
+        return self._agent_reconstructor()
 
     def replace_subscription_sources(self, sources: Mapping[str, SubscriptionSource]) -> None:
         """Apply account rediscovery to future Runs; existing resolvers retain their sources."""
@@ -367,6 +405,10 @@ class RootRunExecutor:
         restart: GracefulRestart | None = None,
         resume_from_restart: bool = False,
     ) -> AcpTurn:
+        from a13n_harness.acp import AcpRunBinding, AcpSessionSetup
+
+        from a13n_harness_ui.acp_execution import AcpTurn
+
         node = composition.root
         assert isinstance(node, ResolvedAcpNode)
         thread_id = composition.thread_id
@@ -482,23 +524,50 @@ class RootRunExecutor:
         return tuple(capabilities)
 
     def forget_side_prefix(self, thread_id: str) -> None:
-        self._side_prefixes.pop(thread_id, None)
+        if entry := self._side_prefixes.pop(thread_id, None):
+            self._side_prefix_bytes -= entry[1]
+
+    def prune_side_prefixes(self) -> None:
+        now = monotonic()
+        for thread_id, (_, _, expires) in tuple(self._side_prefixes.items()):
+            if expires <= now:
+                self.forget_side_prefix(thread_id)
+
+    def _side_prefix(self, thread_id: str) -> _WarmSidePrefix | None:
+        entry = self._side_prefixes.get(thread_id)
+        if entry is None:
+            return None
+        if entry[2] <= monotonic():
+            self.forget_side_prefix(thread_id)
+            return None
+        self._side_prefixes.move_to_end(thread_id)
+        return entry[0]
 
     def _remember_side_prefix(self, thread_id: str, warm: _WarmSidePrefix) -> None:
-        self._side_prefixes[thread_id] = warm
-        self._side_prefixes.move_to_end(thread_id)
-        if len(self._side_prefixes) > 64:
-            self._side_prefixes.popitem(last=False)
+        entry = self._side_prefixes.get(thread_id)
+        self.forget_side_prefix(thread_id)
+        self.prune_side_prefixes()
+        size = entry[1] if entry is not None and entry[0].snapshot is warm.snapshot else _prefix_size(warm.snapshot)
+        if size > _SIDE_PREFIX_BYTES:
+            return
+        while self._side_prefixes and (
+            self._side_prefix_bytes + size > _SIDE_PREFIX_BYTES or len(self._side_prefixes) >= _SIDE_PREFIX_LIMIT
+        ):
+            self.forget_side_prefix(next(iter(self._side_prefixes)))
+        self._side_prefixes[thread_id] = warm, size, monotonic() + _SIDE_PREFIX_TTL
+        self._side_prefix_bytes += size
 
     def side_runner_factory(
         self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[None]]
     ) -> Callable[[SideSession], Awaitable[SideRunner]]:
-        warm = self._side_prefixes.get(thread.thread_id)
+        warm = self._side_prefix(thread.thread_id)
         if warm is not None and warm.continuation_id != _continuation_id(thread):
             warm = None
 
         async def prepare(side: SideSession) -> SideRunner:
             if thread.configuration.agent_source.kind == "acp_agent":
+                from acp import RequestError
+
                 try:
                     return await self._prepare_acp_side(thread, idle_acp_source)
                 except AcpError as exc:
@@ -634,6 +703,8 @@ class RootRunExecutor:
     async def _prepare_acp_side(
         self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[None]]
     ) -> SideRunner:
+        from a13n_harness.acp import AcpSessionRuntime
+
         source = await self._required_configuration()
         _, _, ref, _, _, _, _ = await self._load_run_state(thread)
         composition = (
@@ -706,6 +777,8 @@ class RootRunExecutor:
             return ()
         if thread.configuration.agent_source.kind != "acp_agent":
             return ()
+        from acp import RequestError
+
         source = await self._required_configuration()
         owner = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
         selection = replace(
@@ -1297,7 +1370,7 @@ class RootRunExecutor:
             async def observe_account(account: MainAccountSelection) -> None:
                 nonlocal side_account
                 side_account = account
-                if warm := self._side_prefixes.get(thread_id):
+                if warm := self._side_prefix(thread_id):
                     if warm.snapshot.run_id == side_run_id:
                         self._remember_side_prefix(thread_id, replace(warm, account=account))
                 if on_main_account is not None:
@@ -1523,6 +1596,7 @@ class RootRunExecutor:
         quiet_completion = False
         visible_reply: str | None = None
         try:
+            report_dispatch(thread_id, "native")
             stream = reconstructed.executable.stream(
                 prompt,
                 input_factory=input_factory,
@@ -1848,7 +1922,7 @@ class RootRunExecutor:
                     and result is not None
                     and result.status == "completed"
                 ):
-                    warm = self._side_prefixes.get(thread_id)
+                    warm = self._side_prefix(thread_id)
                     if warm is not None and warm.snapshot.run_id == side_run_id:
                         messages = result.new_messages()
                         if messages and isinstance(reply := messages[-1], ModelResponse):

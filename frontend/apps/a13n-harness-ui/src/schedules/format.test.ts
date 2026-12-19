@@ -40,11 +40,15 @@ it.each([
 it.each([
   ["zh-CN", "工作日 9:00", "每逢星期五 15:30"],
   ["hi", "कार्यदिवसों में 9:00 am पर", "हर शुक्रवार 3:30 pm पर"],
-])("uses the %s translations and time format", (locale, weekdays, friday) => {
-  const t = i18n.getFixedT(locale);
-  expect(describeCron("0 9 * * 1-5", locale, t)).toBe(weekdays);
-  expect(describeCron("30 15 * * 5", locale, t)).toBe(friday);
-});
+])(
+  "uses the %s translations and time format",
+  async (locale, weekdays, friday) => {
+    await i18n.loadLanguages(locale);
+    const t = i18n.getFixedT(locale);
+    expect(describeCron("0 9 * * 1-5", locale, t)).toBe(weekdays);
+    expect(describeCron("30 15 * * 5", locale, t)).toBe(friday);
+  },
+);
 
 it("formats future relative fire times across locales and omits past instants", () => {
   const now = Date.UTC(2026, 11, 14, 12, 0, 0);

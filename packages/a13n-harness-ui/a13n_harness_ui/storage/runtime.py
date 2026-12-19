@@ -23,9 +23,15 @@ from .checkpoint_lock import checkpoint_lock
 from .checkpoint_pruning import CheckpointPruner
 from .compaction import CompactionRepository
 from .connectors import ConnectorRepository
-from .continuations import read_continuation
-from .contracts import ChildExecutionHead, Continuation, StoredChildCheckpoint, StoredThreadInitialState
-from .database import Database, open_database, short_session, transaction
+from .continuations import ContinuationPayload, read_continuation
+from .contracts import (
+    ChildExecutionHead,
+    Continuation,
+    ContinuationMetadata,
+    StoredChildCheckpoint,
+    StoredThreadInitialState,
+)
+from .database import Database, open_database, short_session, write_transaction
 from .drafts import DraftRepository, NewDraftRepository
 from .envd_sessions import EnvdSessionRepository
 from .inbox import InboxRepository
@@ -120,11 +126,8 @@ class LocalStore:
 
         return await self.objects.read(reference)
 
-    async def read_continuation(
-        self, thread_id: str, reference: ObjectRef, *, include_display: bool = False
-    ) -> Continuation:
-        """Load the exact selected head, or report a selection race before file access."""
-
+    @asynccontextmanager
+    async def _selected_continuation(self, thread_id: str, reference: ObjectRef) -> AsyncGenerator[None]:
         async def check_selected() -> None:
             thread = await self.threads.get(thread_id)
             if thread is None or thread.continuation != reference:
@@ -136,11 +139,23 @@ class LocalStore:
         async with checkpoint_lock(self.layout.root, thread_id):
             await check_selected()
             try:
-                return await read_continuation(self.objects, reference, include_display=include_display)
+                yield
             except ObjectIntegrityError:
                 # Another App can supersede and remove the object after our first check.
                 await check_selected()
                 raise
+
+    async def read_continuation(
+        self, thread_id: str, reference: ObjectRef, *, include_display: bool = False
+    ) -> Continuation:
+        """Load the exact selected head, or report a selection race."""
+        async with self._selected_continuation(thread_id, reference):
+            return await read_continuation(self.objects, reference, include_display=include_display)
+
+    async def read_continuation_metadata(self, thread_id: str, reference: ObjectRef) -> ContinuationMetadata:
+        """Read metadata from the current manifest without loading its native state."""
+        async with self._selected_continuation(thread_id, reference):
+            return (await self.objects.read_model(reference, ContinuationPayload)).root
 
     async def read_child_checkpoint(self, head: ChildExecutionHead) -> StoredChildCheckpoint:
         """Coordinate exact selected-child reads with same-Run checkpoint removal."""
@@ -199,8 +214,9 @@ class LocalStore:
                 recipes.extend(item.model for item in node.capabilities if item.model is not None)
             found = {key: recipe for recipe in recipes if (key := model_recipe_id(recipe)) in missing}
             if found:
-                async with transaction(self.database.sessions) as session:
-                    await self.usage.index_models(session, found)
+                await write_transaction(
+                    self.database.sessions, lambda session, models=found: self.usage.index_models(session, models)
+                )
                 missing.difference_update(found)
                 if not missing:
                     return

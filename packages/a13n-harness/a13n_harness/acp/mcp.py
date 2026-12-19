@@ -41,31 +41,15 @@ from a13n_harness.model_context import (
 )
 from a13n_harness.tools.prefix import MAX_ACP_EXPORT_TOOL_NAME_LENGTH, compact_tool_name
 
+from .tool_identity import SERVER_NAME, SERVER_PREFIXES, UNANCHORED_CALL_PREFIX
+from .tool_identity import acp_host_tool_name as acp_host_tool_name
+from .tool_identity import acp_host_tool_turn_id as acp_host_tool_turn_id
 from .transport import AcpError
 
 _MCP_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
-_SERVER_NAME = "harness-host"
-_SERVER_PREFIXES = (f"mcp__{_SERVER_NAME}__", f"mcp_{_SERVER_NAME}_", f"{_SERVER_NAME}/", f"{_SERVER_NAME}.")
-_UNANCHORED_CALL_PREFIX = "acp-host:"
 _STDIO_URL = "A13N_ACP_MCP_URL"
 _STDIO_TOKEN = "A13N_ACP_MCP_TOKEN"
 _STDIO_SCRIPT = Path(__file__).with_name("_stdio.py")
-
-
-def acp_host_tool_name(name: str) -> str:
-    """Return the canonical name for a qualified harness-host tool."""
-    for prefix in _SERVER_PREFIXES:
-        if name.startswith(prefix) and len(name) > len(prefix):
-            return name[len(prefix) :]
-    return name
-
-
-def acp_host_tool_turn_id(tool_call_id: str | None) -> str | None:
-    """Return the Run's input identity for a host call without a peer anchor."""
-    if tool_call_id is None or not tool_call_id.startswith(_UNANCHORED_CALL_PREFIX):
-        return None
-    run_id, _, _ = tool_call_id.removeprefix(_UNANCHORED_CALL_PREFIX).rpartition(":")
-    return run_id or None
 
 
 @dataclass(frozen=True)
@@ -198,7 +182,7 @@ class AcpHostToolScope:
         call_id = (
             anchor
             if anchor and (not external or verified)
-            else f"{_UNANCHORED_CALL_PREFIX}{self.context.deps.run_id}:{secrets.token_hex(8)}"
+            else f"{UNANCHORED_CALL_PREFIX}{self.context.deps.run_id}:{secrets.token_hex(8)}"
         )
         token = _ACP_EXTERNAL_CALL.set((display_id, verified) if external else None)
         try:
@@ -391,7 +375,7 @@ class AcpHostToolBridge:
             return {
                 "protocolVersion": version if isinstance(version, str) and version in _MCP_VERSIONS else "2025-11-25",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": _SERVER_NAME, "version": "1"},
+                "serverInfo": {"name": SERVER_NAME, "version": "1"},
             }
         if method in {"ping", "notifications/initialized"}:
             return {}
@@ -413,7 +397,7 @@ class AcpHostToolBridge:
         if call_id is None and isinstance(name, str):
             matches = [key for key, active_name in self._active_names.items() if active_name == name]
             if not matches:
-                names = {prefix + name for prefix in _SERVER_PREFIXES}
+                names = {prefix + name for prefix in SERVER_PREFIXES}
                 matches = [key for key, active_name in self._active_names.items() if active_name in names]
             if len(matches) == 1:
                 call_id = matches[0]
@@ -433,7 +417,7 @@ class AcpHostToolBridge:
 
     def _acp_server(self) -> schema.AcpMcpServer:
         self._server_id = secrets.token_urlsafe(24)
-        return schema.AcpMcpServer(name=_SERVER_NAME, server_id=self._server_id)
+        return schema.AcpMcpServer(name=SERVER_NAME, server_id=self._server_id)
 
     async def _message(
         self,
@@ -462,13 +446,13 @@ class AcpHostToolBridge:
             url = f"http://127.0.0.1:{runner.addresses[0][1]}/mcp"
             if http:
                 yield schema.HttpMcpServer(
-                    name=_SERVER_NAME,
+                    name=SERVER_NAME,
                     url=url,
                     headers=[schema.HttpHeader(name="Authorization", value=f"Bearer {token}")],
                 )
             else:
                 yield schema.McpServerStdio(
-                    name=_SERVER_NAME,
+                    name=SERVER_NAME,
                     command=sys.executable,
                     args=["-I", str(_STDIO_SCRIPT)],
                     env=[

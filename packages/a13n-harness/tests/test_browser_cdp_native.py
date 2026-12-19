@@ -1251,3 +1251,28 @@ async def test_browser_tools_navigate_chromium_settings_and_host_files(native_br
         assert backend.page.url.startswith("chrome://settings")
         assert '"verification": "passed"' in await navigate.call({"url": document.as_uri()}, None)
         assert "Local browser document" in await tools["browser_observe"].function_schema.call({}, None)
+
+
+async def test_attach_keeps_runtime_reporting_opt_in_for_page_and_cross_site_frame(isolated_backend, workflow_site):
+    from a13n_harness.capabilities.browser.actions import LoadCondition
+    from a13n_harness.capabilities.browser.cdp import Frame
+
+    async with isolated_backend() as backend:
+        browser = backend.browser
+        contexts: set[str] = set()
+        browser.client.register.Runtime.executionContextCreated(lambda event, session: contexts.add(session))
+        await backend.navigate(workflow_site)
+        await backend.observe()
+        page = backend.page
+        assert page.frame_sessions, "fixture must include an attached out-of-process iframe"
+        assert json.loads(await backend.wait(LoadCondition(kind="load")))["verification"] == "passed"
+        assert json.loads(await backend.read("text", frame_index=1))["frame_index"] == 1
+        assert await backend.js("Promise.resolve(document.readyState)") in {"interactive", "complete"}
+        assert (await backend.cdp("Runtime.evaluate", {"expression": "21 * 2"}))["result"]["value"] == 42
+        assert not contexts
+
+        # Positive control: the same connection receives events on explicit subscription.
+        await browser.send("Runtime.enable", page=page)
+        for identity, session in page.frame_sessions.items():
+            await browser.send("Runtime.enable", page=Frame(identity, session))
+        assert {page.session, *page.frame_sessions.values()} <= contexts

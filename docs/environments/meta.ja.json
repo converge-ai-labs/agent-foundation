@@ -7,6 +7,18 @@
     "index",
     "---はじめに---",
     "getting-started",
+    "examples",
+    "---ファイルとプロセスの操作---",
+    "operations",
+    "commands",
+    "lifecycle",
+    "---プロバイダーとサンドボックス---",
+    "configuration",
+    "providers",
+    "cloud-providers",
+    "provider-plugins",
+    "remote-envd",
+    "configuration-reference",
     "---Envd デーモン---",
     "...../a13n-envd"
   ]

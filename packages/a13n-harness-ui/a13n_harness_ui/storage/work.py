@@ -7,10 +7,10 @@ from typing import Literal
 
 from sqlalchemy import case, literal, or_, select
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.orm import InstrumentedAttribute, Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import ThreadRecord, ThreadWorkRecord
 from .objects import ObjectKind, ObjectRef
 
@@ -109,8 +109,11 @@ class WorkRepository:
                 )
             },
         ).returning(ThreadWorkRecord.thread_id)
-        async with transaction(self._sessions) as session:
-            return (await session.execute(statement)).scalar_one_or_none() is not None
+
+        def persist(session: Session) -> bool:
+            return (session.execute(statement)).scalar_one_or_none() is not None
+
+        return await write_transaction(self._sessions, persist)
 
     async def missing(self, *, after: str = "", limit: int = 16) -> tuple[tuple[str, ObjectRef], ...]:
         async with short_session(self._sessions) as session:

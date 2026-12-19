@@ -246,3 +246,46 @@ async def test_saved_commands_are_only_used_while_idle_and_only_with_their_acp_s
                 ),
             )
             assert await app.acp_commands(thread_id) == ()
+
+
+async def test_cold_acp_open_publishes_restored_commands_even_when_unchanged(tmp_path, monkeypatch):
+    _ui_peer_config(tmp_path)
+    config = coordinator_configuration(tmp_path)
+    settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
+    preparing, release, commands_available = Event(), Event(), Event()
+    with fail_after(20):
+        async with open_harness_ui_app(settings, configuration_path=config) as app:
+            thread = await app.create_thread(
+                defaults=NewThreadDefaults(agent_id="acp-fixture", local_roots=(str(tmp_path),))
+            )
+            thread_id = thread.thread_id
+            first = await app.submit_thread(thread_id=thread_id, prompt="First turn")
+            assert (await app.wait_root_operation(first.receipt_id)).status == RootOperationStatus.completed
+            saved = await app.acp_commands(thread_id)
+            assert [command.name for command in saved] == ["plan"]
+            await app._acp_sessions.retire(thread_id)
+
+            executor = app._root_runs._executor
+            execute = executor.execute
+            publish = app._summary_hub.publish_nowait
+
+            async def pause_before_lease(admission, **kwargs):
+                preparing.set()
+                await release.wait()
+                return await execute(admission, **kwargs)
+
+            def observe_hint(*, kind, **kwargs):
+                if kind == "acp_commands" and kwargs.get("thread_id") == thread_id:
+                    commands_available.set()
+                return publish(kind=kind, **kwargs)
+
+            monkeypatch.setattr(executor, "execute", pause_before_lease)
+            monkeypatch.setattr(app._summary_hub, "publish_nowait", observe_hint)
+            second = await app.submit_thread(thread_id=thread_id, prompt="Cold reopen")
+            await preparing.wait()
+            assert (await app.active_root_operation(thread_id)).status == RootOperationStatus.preparing
+            assert await app.acp_commands(thread_id) == ()
+            release.set()
+            await commands_available.wait()
+            assert await app.acp_commands(thread_id) == saved
+            assert (await app.wait_root_operation(second.receipt_id)).status == RootOperationStatus.completed

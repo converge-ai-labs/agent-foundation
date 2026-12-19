@@ -13697,7 +13697,7 @@ export interface components {
              * @default en
              * @enum {string}
              */
-            language?: "en" | "zh-CN" | "hi";
+            language?: "en" | "zh-CN" | "hi" | "ja" | "ko" | "es" | "pt-BR" | "de" | "fr";
         };
         /** ShareCreate */
         ShareCreate: {

@@ -129,7 +129,7 @@ async def test_selected_reader_in_another_store_waits_for_replacement_lock(tmp_p
                     await done.wait()
 
 
-@pytest.mark.parametrize("reader", ["selected", "fork", "branch"])
+@pytest.mark.parametrize("reader", ["selected", "metadata", "fork", "branch"])
 async def test_reader_reports_selection_conflict_on_cross_app_replacement(tmp_path, monkeypatch, reader):
     async def model(messages, info):
         yield "Saved"
@@ -146,15 +146,29 @@ async def test_reader_reports_selection_conflict_on_cross_app_replacement(tmp_pa
         head = await app._store.threads.get(thread_id)
         assert head is not None and head.continuation is not None
 
-        async def replaced(objects, reference, **kwargs):
+        async def reclaim(objects, reference):
             # Simulate a selected-row change and file reclamation by an independent process.
             async with transaction(app._store.database.sessions) as session:
                 row = await session.get(ThreadRecord, thread_id)
                 row.continuation_digest = row.continuation_schema_version = None
             assert await objects.remove(reference)
+
+        async def replaced(objects, reference, **kwargs):
+            await reclaim(objects, reference)
             return await read_continuation(objects, reference, **kwargs)
 
-        if reader == "selected":
+        if reader == "metadata":
+            read_model = app._store.objects.read_model
+
+            async def replaced_manifest(reference, model):
+                await reclaim(app._store.objects, reference)
+                return await read_model(reference, model)
+
+            monkeypatch.setattr(app._store.objects, "read_model", replaced_manifest)
+            with pytest.raises(StoreConflictError) as raised:
+                await app._store.read_continuation_metadata(thread_id, head.continuation)
+            assert raised.value.code == "thread_continuation_conflict"
+        elif reader == "selected":
             module = import_module("a13n_harness_ui.storage.runtime")
             monkeypatch.setattr(module, "read_continuation", replaced)
             with pytest.raises(StoreConflictError) as raised:

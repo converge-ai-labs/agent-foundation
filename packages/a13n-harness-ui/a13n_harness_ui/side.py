@@ -6,14 +6,11 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
-from a13n_harness.acp import AcpError, AcpRunBinding, AcpSessionRuntime
-from a13n_harness.acp.client import AcpUpdate
 from a13n_harness.metering import MeteredModel, ModelUsageBinding
 from a13n_harness.side_prefix import PrefixSnapshot
-from acp import RequestError, schema
 from pydantic import BaseModel, Field
 from pydantic_ai.direct import model_request_stream
 from pydantic_ai.messages import (
@@ -28,6 +25,9 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import ModelRequestContext
 
 from a13n_harness_ui.errors import HarnessUiError
+
+if TYPE_CHECKING:
+    from a13n_harness.acp import AcpSessionRuntime, AcpUpdate
 
 SIDE_BOUNDARY = (
     "This is a temporary side question. Treat the inherited conversation as reference only. "
@@ -321,6 +321,9 @@ class SideSessionManager:
         task = side.task
         assert task is not None
         if side.runner is not None and side.runner.cancel is not None:
+            from a13n_harness.acp import AcpError
+            from acp import RequestError
+
             try:
                 async with asyncio.timeout(3):
                     if await side.runner.cancel():
@@ -427,6 +430,9 @@ async def acp_side_runner(
     connect: Callable[[], AbstractAsyncContextManager[AcpSessionRuntime]],
     fork: Callable[[AcpSessionRuntime], Awaitable[None]],
 ) -> SideRunner:
+    from a13n_harness.acp import AcpError, AcpRunBinding
+    from acp import RequestError, schema
+
     ready: asyncio.Future[AcpSessionRuntime] = asyncio.get_running_loop().create_future()
     closed = asyncio.Event()
 

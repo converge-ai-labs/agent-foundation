@@ -583,3 +583,138 @@ async def test_revocation_uses_each_retained_gitlab_binding_after_config_changes
         rows = await app._thread_links.read_activity_urls((old, new))
         assert rows[old][0].artifact.title is None and rows[old][0].artifact.status is None
         assert rows[new][0].artifact.title == "New private title" and rows[new][0].artifact.status == "open"
+
+
+async def test_cached_url_reads_do_not_wait_for_a_refresh_save(tmp_path):
+    from anyio import fail_after
+
+    async with shared_server(tmp_path) as (_, app, _):
+        thread = await app.create_thread()
+        url = "https://example.com/roadmap"
+        await app._store.threads.link(thread.thread_id, "url", url, None)
+        links = app._thread_links
+        async with links._url_status_writes:
+            with fail_after(2):
+                rows = await links.read_activity_urls((thread.thread_id,))
+                cached = await app.thread_links(thread.thread_id, refresh="background")
+            assert rows[thread.thread_id][0].url == cached.urls[0].url == url
+
+
+@pytest.mark.parametrize("cached_view", [False, True])
+async def test_cold_url_read_discards_snapshot_loaded_before_revocation(tmp_path, monkeypatch, cached_view):
+    import httpx2
+    from a13n_harness_ui import gitlab_link_status as gitlab
+    from anyio import Event, create_task_group, fail_after
+
+    origin = gitlab.Origin("code.example")
+    binding = gitlab.Binding(origin, (), origin)
+
+    async def resolve(self, resource):
+        return gitlab._target(resource, resource.artifact(), binding, "fixture")
+
+    async def fetch(client, target):
+        if target.artifact.number == 7:
+            httpx2.Response(401, request=httpx2.Request("GET", target.request_url)).raise_for_status()
+        return target.artifact.model_copy(update={"title": "Private title", "status": "open"})
+
+    monkeypatch.setattr(gitlab.Credentials, "resolve", resolve)
+    monkeypatch.setattr(gitlab, "fetch", fetch)
+    async with shared_server(tmp_path) as (_, app, _):
+        repo = app._store.threads
+        links = app._thread_links
+        revoked, sibling = [(await app.create_thread()).thread_id for _ in range(2)]
+        await repo.link(revoked, "url", "https://code.example/group/project/-/issues/7", None)
+        await repo.link(sibling, "url", "https://code.example/group/project/-/issues/8", None)
+        assert (await app.thread_links(sibling)).urls[0].artifact.title == "Private title"
+        links._link_status._statuses.clear()
+        monkeypatch.setattr(links, "_tasks", None)
+        selected, release = Event(), Event()
+        read = repo.url_links_for_threads
+
+        async def hold_stale_rows(thread_ids):
+            rows = await read(thread_ids)
+            if tuple(thread_ids) == (sibling,) and not selected.is_set():
+                assert rows[sibling][0].status_snapshot.title == "Private title"
+                selected.set()
+                await release.wait()
+            return rows
+
+        monkeypatch.setattr(repo, "url_links_for_threads", hold_stale_rows)
+        observed = []
+
+        async def read_sibling():
+            if cached_view:
+                observed.extend((await app.thread_links(sibling, refresh="background")).urls)
+            else:
+                observed.extend((await links.read_activity_urls((sibling,)))[sibling])
+
+        with fail_after(5):
+            async with create_task_group() as tasks:
+                tasks.start_soon(read_sibling)
+                await selected.wait()
+                await app.thread_links(revoked)
+                assert (await read((sibling,)))[sibling][0].status_snapshot is None
+                release.set()
+        assert len(observed) == 1
+        assert observed[0].artifact.title is None and observed[0].artifact.status is None
+
+
+async def test_revocation_clear_finishes_when_a_sibling_probe_fails(tmp_path, monkeypatch):
+    import httpx2
+    from a13n_harness_ui import gitlab_link_status as gitlab
+    from anyio import Event, create_task_group, fail_after, wait_all_tasks_blocked
+
+    origin = gitlab.Origin("code.example")
+    binding = gitlab.Binding(origin, (), origin)
+    clearing, release, sibling_failed, refresh_ended = Event(), Event(), Event(), Event()
+
+    async def resolve(self, resource):
+        return gitlab._target(resource, resource.artifact(), binding, "fixture")
+
+    async def fetch(client, target):
+        if target.artifact.number == 7:
+            httpx2.Response(401, request=httpx2.Request("GET", target.request_url)).raise_for_status()
+        if target.artifact.number == 9:
+            await clearing.wait()
+            sibling_failed.set()
+            raise RuntimeError("unexpected sibling failure")
+        return target.artifact.model_copy(update={"title": "Private title", "status": "open"})
+
+    monkeypatch.setattr(gitlab.Credentials, "resolve", resolve)
+    monkeypatch.setattr(gitlab, "fetch", fetch)
+    async with shared_server(tmp_path) as (_, app, _):
+        repo = app._store.threads
+        links = app._thread_links
+        revoked, sibling = [(await app.create_thread()).thread_id for _ in range(2)]
+        for number in (7, 9):
+            await repo.link(revoked, "url", f"https://code.example/group/project/-/issues/{number}", None)
+        await repo.link(sibling, "url", "https://code.example/group/project/-/issues/8", None)
+        assert (await app.thread_links(sibling)).urls[0].artifact.title == "Private title"
+        links._link_status._statuses.clear()
+        clear = links._link_status._clear_snapshots
+
+        async def pause_clear(matches):
+            clearing.set()
+            await release.wait()
+            await clear(matches)
+
+        monkeypatch.setattr(links._link_status, "_clear_snapshots", pause_clear)
+
+        async def refresh():
+            with pytest.RaisesGroup(pytest.RaisesExc(RuntimeError, match="unexpected sibling failure")):
+                await app.thread_links(revoked)
+            refresh_ended.set()
+
+        with fail_after(5):
+            async with create_task_group() as tasks:
+                tasks.start_soon(refresh)
+                await sibling_failed.wait()
+                await wait_all_tasks_blocked()
+                try:
+                    assert not refresh_ended.is_set()
+                    visible = (await links.read_activity_urls((sibling,)))[sibling][0]
+                    assert visible.artifact is None or visible.artifact.title is None
+                finally:
+                    release.set()
+        assert refresh_ended.is_set()
+        assert (await repo.url_links_for_threads((sibling,)))[sibling][0].status_snapshot is None

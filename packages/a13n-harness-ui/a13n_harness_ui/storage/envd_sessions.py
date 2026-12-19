@@ -4,11 +4,12 @@ from a13n_harness.environment.session_recovery import SessionRecoveryRecord
 from a13n_harness.providers.environment.local_envd.configuration import LocalEnvdLaunchConfiguration
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.configuration.models import DeviceResource
 from a13n_harness_ui.errors import StoreConflictError
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import EnvdSessionBindingRecord
 
 type SessionTarget = LocalEnvdLaunchConfiguration | DeviceResource
@@ -60,20 +61,26 @@ class EnvdSessionRepository:
         complete: bool = False,
     ) -> None:
         """Compare and publish one selection atomically, including removed Device keys."""
-        async with transaction(self._sessions) as session:
+        if not changes and not complete:
+            return
+        if all(expected == replacement for expected, replacement in changes.values()):
+            self._check_selection(await self.list(thread_id), changes, complete)
+            return
+
+        def publish(session: Session) -> None:
             rows = {
                 row.device_key: row
-                for row in await session.scalars(
+                for row in session.scalars(
                     select(EnvdSessionBindingRecord).where(EnvdSessionBindingRecord.thread_id == thread_id)
                 )
             }
-            if complete and rows.keys() - changes.keys():
-                raise StoreConflictError("Session selection changed", code="envd_session_conflict")
+            self._check_selection(
+                {key: SessionBindingHead.model_validate_json(row.head_json) for key, row in rows.items()},
+                changes,
+                complete,
+            )
             for device_key, (expected, replacement) in changes.items():
                 row = rows.get(device_key)
-                actual = None if row is None else SessionBindingHead.model_validate_json(row.head_json)
-                if actual != expected:
-                    raise StoreConflictError("Session binding changed", code="envd_session_conflict")
                 if row is None:
                     session.add(
                         EnvdSessionBindingRecord(
@@ -82,4 +89,16 @@ class EnvdSessionRepository:
                     )
                 elif replacement != expected:
                     row.head_json = replacement.model_dump_json()
-            await session.flush()
+
+        await write_transaction(self._sessions, publish)
+
+    @staticmethod
+    def _check_selection(
+        heads: dict[str, SessionBindingHead],
+        changes: dict[str, tuple[SessionBindingHead | None, SessionBindingHead]],
+        complete: bool,
+    ) -> None:
+        if complete and heads.keys() - changes.keys():
+            raise StoreConflictError("Session selection changed", code="envd_session_conflict")
+        if any(heads.get(key) != expected for key, (expected, _) in changes.items()):
+            raise StoreConflictError("Session binding changed", code="envd_session_conflict")

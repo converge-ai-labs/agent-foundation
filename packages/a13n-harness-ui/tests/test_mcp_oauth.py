@@ -87,6 +87,52 @@ async def test_restart_restores_expiry_and_external_token_endpoint(repository, t
     assert len(calls) == 1
 
 
+async def test_refresh_sdk_import_failure_leaves_expired_credentials_retryable(repository, tmp_path, monkeypatch):
+    import builtins
+
+    binding = await repository.bind("resource", "a" * 64)
+    await repository.save(binding, bundle(), expected_version=0)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert str(request.url) == "https://auth.example/token"
+        assert b"refresh_token=old-refresh" in request.content
+        return httpx2.Response(
+            200, json={"access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 600}
+        )
+
+    service = McpOAuth(
+        repository,
+        tmp_path,
+        tmp_path,
+        client_factory=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    )
+    original_import = builtins.__import__
+
+    def import_without_refresh_sdk(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "sdk" and level == 1 and globals is not None and globals.get("__name__") == McpOAuth.__module__:
+            raise ImportError("refresh SDK temporarily unavailable")
+        return original_import(name, globals, locals, fromlist, level)
+
+    with monkeypatch.context() as importing:
+        importing.setattr(builtins, "__import__", import_without_refresh_sdk)
+        with pytest.raises(ImportError, match="refresh SDK temporarily unavailable"):
+            await service.access_token(binding)
+
+    assert requests == []
+    account = await repository.get(binding)
+    assert not account.refresh_pending
+    assert account.credential_version == 1
+
+    assert await service.access_token(binding) == "new-access"
+    account = await repository.get(binding)
+    assert not account.refresh_pending
+    assert account.credential_version == 2
+    assert account.bundle.tokens.refresh_token == "new-refresh"
+    assert len(requests) == 1
+
+
 async def test_independent_services_serialize_rotation(repository, tmp_path):
     binding = await repository.bind("resource", "a" * 64)
     await repository.save(binding, bundle(), expected_version=0)

@@ -38,7 +38,7 @@ from a13n_harness_ui.conversation import (
     input_excerpt,
 )
 from a13n_harness_ui.errors import ThreadError
-from a13n_harness_ui.mcp_apps.snapshots import app_references
+from a13n_harness_ui.mcp_apps.models import app_references
 from a13n_harness_ui.surfaces import TranscriptEntry, TranscriptPart, TranscriptTurn
 from a13n_harness_ui.tool_evidence import applied_edit
 from a13n_harness_ui.tool_images import tool_image_unavailable, tool_images

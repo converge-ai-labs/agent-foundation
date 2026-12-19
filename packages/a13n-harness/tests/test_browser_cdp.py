@@ -253,7 +253,7 @@ async def test_failed_attach_rolls_back_its_partial_page_and_detaches_session(br
     async def send(method, params, session):
         if method == "Target.attachToTarget":
             return {"sessionId": "partial"}
-        if method == "Runtime.enable":
+        if method == "Page.enable":
             raise RuntimeError("target disappeared")
         return {}
 
@@ -742,3 +742,123 @@ async def test_native_chord_retains_uncertainty_after_an_accepted_modifier(brows
         ("keyUp", "A"),
         ("keyUp", "Control"),
     ]
+
+
+async def test_detach_preserves_scope_downloads_and_ignores_superseded_session_events(browser):
+    from unittest.mock import call
+
+    from a13n_harness.capabilities.browser.cdp import Frame, Node
+
+    page = Page("one", "first", revision="observed")
+    browser.pages[page.target] = page
+    browser.attach_locks[page.target] = asyncio.Lock()
+    scope = CdpBrowserBackend(browser, page)
+    child = Frame("iframe", "old-frame", parent="one")
+    page.frames[child.identity] = child
+    page.frame_parents[child.identity] = page.target
+    page.frame_sessions[child.identity] = child.session
+    page.elements["ref"] = Node(1, child.identity, child.session)
+    page.dialog = {"session": child.session}
+    page.dialog_opened.set()
+    page.deferred_objects.append((child, "object"))
+    browser.download_records["file"] = {"page": page.target, "state": "completed"}
+    browser.download_omitted[page.target] = 2
+
+    async def send(method, params, session):
+        if method == "Target.attachToTarget":
+            return {"sessionId": "replacement"}
+        if method == "Target.detachFromTarget" and params["sessionId"] == child.session:
+            raise RuntimeError({"code": -32602, "message": "No session with given id"})
+        return {}
+
+    browser.client.send_raw.side_effect = send
+    await browser.detach_all_pages()
+    assert browser.client.send_raw.await_args_list == [
+        call("Target.detachFromTarget", {"sessionId": child.session}, None),
+        call("Target.detachFromTarget", {"sessionId": page.session}, None),
+    ]
+    assert not browser.pages
+    assert page.requires_observation and not page.elements and not page.revision and not page.dialog
+    assert not page.dialog_opened.is_set() and not page.deferred_objects
+    assert not page.frames and not page.frame_sessions and not page.frame_parents
+    assert scope in browser.scopes and browser.owners == {page.target: scope}
+    assert scope.selected_target == page.target and scope.targets == {page.target}
+    assert browser.download_records["file"]["page"] == page.target
+    assert browser.download_omitted[page.target] == 2 and page.target in scope._download_targets
+
+    new = await browser.attach(page.target)
+    new.frame_sessions[child.identity] = "new-frame"
+    new.frame_parents[child.identity] = page.target
+    browser._detached({"sessionId": page.session, "targetId": page.target}, None)
+    browser._detached({"sessionId": child.session, "targetId": child.identity}, None)
+    assert scope.page is new and new.frame_sessions[child.identity] == "new-frame"
+    browser._detached({"sessionId": "new-frame"}, None)
+    assert scope.page is new and not new.frame_sessions and child.identity not in new.frame_parents
+    browser._detached({"sessionId": new.session}, None)
+    assert not browser.pages and scope.selected_target == page.target
+
+
+async def test_attach_enable_timeout_scopes_to_page_enable_and_surfaces_detach_failures(browser):
+    async def slow_attach(method, params, session):
+        if method == "Target.attachToTarget":
+            await asyncio.sleep(0.03)
+            return {"sessionId": "slow-session"}
+        return {}
+
+    browser.client.send_raw.side_effect = slow_attach
+    page = await browser.attach("slow", enable_timeout=0.01)
+    assert browser.pages["slow"] is page and page.session == "slow-session"
+    browser.attach_locks.pop("slow")
+    await browser.detach_page("slow")
+    assert "slow" not in browser.pages
+
+    async def blocked_enable(method, params, session):
+        if method == "Target.attachToTarget":
+            return {"sessionId": "dialog-session"}
+        if method == "Page.enable":
+            await asyncio.Future()
+        return {}
+
+    browser.client.send_raw.reset_mock()
+    browser.client.send_raw.side_effect = blocked_enable
+    with pytest.raises(TimeoutError):
+        await browser.attach("dialog", enable_timeout=0.01)
+    assert "dialog" not in browser.pages
+    browser.client.send_raw.assert_any_await("Target.detachFromTarget", {"sessionId": "dialog-session"}, None)
+
+    async def broken_detach(method, params, session):
+        if method == "Target.attachToTarget":
+            return {"sessionId": "leaked-session"}
+        if method == "Page.enable":
+            await asyncio.Future()
+        if method == "Target.detachFromTarget":
+            raise RuntimeError("transport failed")
+        return {}
+
+    browser.client.send_raw.side_effect = broken_detach
+    with pytest.raises(BrowserError):
+        await browser.attach("broken", enable_timeout=0.01)
+    assert "broken" not in browser.pages
+    assert browser.orphaned_sessions == {"broken": {"leaked-session"}}
+
+    browser.client.send_raw.reset_mock()
+    browser.client.send_raw.side_effect = None
+    browser.client.send_raw.return_value = {}
+    await browser.detach_all_pages()
+    browser.client.send_raw.assert_awaited_once_with("Target.detachFromTarget", {"sessionId": "leaked-session"}, None)
+    assert not browser.orphaned_sessions
+
+
+async def test_selected_page_reattach_timeout_reports_dialog_guidance(browser, monkeypatch):
+    page = Page("one", "session-1")
+    browser.pages[page.target] = page
+    scope = CdpBrowserBackend(browser, page)
+    browser.pages.clear()
+
+    async def timeout_attach(target, url="about:blank", *, enable_timeout=None):
+        assert enable_timeout is not None and enable_timeout > 0
+        raise TimeoutError
+
+    monkeypatch.setattr(browser, "attach", timeout_attach)
+    with pytest.raises(BrowserError, match="modal JavaScript dialog"):
+        await scope._selected_page()

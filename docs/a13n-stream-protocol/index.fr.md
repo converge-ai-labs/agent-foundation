@@ -10,16 +10,16 @@ description: Convertissez les observations d’exécution de Harness en événem
 
 Si vous développez une interface de chat, un tableau de bord en temps réel ou un client de bureau sur mesure, suivez ce parcours d’intégration :
 
-1. [Démarrage rapide avec Stream Protocol](getting-started.md) : reliez une exécution Harness en cours à un `AgUiStreamObserver` et lisez les événements AG-UI produits.
+1. [Démarrage rapide avec Stream Protocol](getting-started.md) : attachez un `HarnessAguiObserver` à une exécution Harness et lisez les événements AG-UI produits.
 2. [Référence des événements](events.md) : explorez les types d’événements du flux (fragments de texte et de raisonnement, appels d’outils, changements d’état).
 3. [Relecture et résilience](replay.md) : rejouez les événements à partir de points de contrôle pour remettre les clients web à jour après leur reconnexion.
 4. [Référence de l’API](api-reference.md) : consultez les modèles d’événements Pydantic, les signatures des fonctions de sérialisation et les contraintes du schéma.
 
-| Étape                        | Ce que vous allez mettre en place | Vérification                                                             |
-| :--------------------------- | :-------------------------------- | :----------------------------------------------------------------------- |
-| **Flux de base**             | Flux d’un agent sur un seul tour  | Vérifiez la réception de `RUN_START`, `TEXT_DELTA` et `RUN_END`          |
-| **Chronologie des outils**   | Flux d’appels de fonctions        | Observez `TOOL_CALL_START`, les fragments d’arguments et `TOOL_CALL_END` |
-| **Reconstitution de l’état** | Reconnexion du client             | Reprenez le flux à partir d’un numéro de séquence de votre choix         |
+| Étape                        | Ce que vous allez mettre en place | Vérification                                                                     |
+| :--------------------------- | :-------------------------------- | :------------------------------------------------------------------------------- |
+| **Flux de base**             | Flux d’un agent sur un seul tour  | Vérifiez la réception de `RUN_STARTED`, `TEXT_MESSAGE_CONTENT` et `RUN_FINISHED` |
+| **Chronologie des outils**   | Flux d’appels de fonctions        | Observez `TOOL_CALL_START`, les fragments d’arguments et `TOOL_CALL_END`         |
+| **Reconstitution de l’état** | Reconnexion du client             | Reprenez le flux à partir d’un numéro de séquence de votre choix                 |
 
 ## Installer
 

@@ -64,7 +64,7 @@ it("translates a tool call and its details while keeping paths and recorded cont
   expect(screen.getByLabelText("Read content")).toBeTruthy();
   expect(screen.getByText("Input & result")).toBeTruthy();
   await language("简体中文");
-  expect(screen.getByRole("button", { name: "读取 src/app.tsx" })).toBe(
+  expect(await screen.findByRole("button", { name: "读取 src/app.tsx" })).toBe(
     disclosure,
   );
   expect(disclosure.getAttribute("aria-expanded")).toBe("true");

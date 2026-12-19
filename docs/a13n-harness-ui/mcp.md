@@ -48,7 +48,7 @@ Enable the server by adding `mcp_servers: [mcp-docs]` on an Agent (`agents/*.yam
 | `tool_prefix`            | `true` derives a prefix from the server ID, a string sets it explicitly, and `false` keeps raw tool names.                                                                                    |
 | `object_ref_tools`       | Optional list/patterns of tools opted into [Object Reference Transport](../a13n-harness/capabilities.md#object-reference-transport)                                                           |
 | `expose_roots`           | Share the Thread’s saved local roots. Defaults to `true` for stdio and `false` for HTTP.                                                                                                      |
-| `on_error`               | Startup failure handling (`fail` or `skip` where supported)                                                                                                                                   |
+| `on_error`               | MCP connection startup: `skip` (default) skips an unavailable server; `raise` propagates the startup error.                                                                                   |
 | `authority`              | How to apply server instructions: `operator` (default, system instructions for direct connections), `user` (user context), or `none` (reference data). Serialized resources omit the default. |
 
 Set `authority` on the resource or inside a named `mcpServers` entry. To edit an existing server in the WebUI, open **Settings → Connections**, select the server, and change **Server instructions → Apply as**. The editor keeps saved credentials hidden and leaves tool permissions unchanged.

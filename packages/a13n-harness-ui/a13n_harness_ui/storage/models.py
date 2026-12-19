@@ -20,6 +20,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from a13n_harness_ui.push_models import PushLanguage
+
 from .metadata import Base
 from .utc_datetime import UtcDateTime
 
@@ -314,7 +316,7 @@ class WebPushSubscriptionRecord(Base):
     origin: Mapped[str] = mapped_column(Text, nullable=False)
     only_browser_id: Mapped[str | None] = mapped_column(String(40))
     scope: Mapped[Literal["all", "bot", "inbox"]] = mapped_column(String(8), nullable=False, server_default="all")
-    language: Mapped[Literal["en", "zh-CN", "hi"]] = mapped_column(String(8), nullable=False, server_default="en")
+    language: Mapped[PushLanguage] = mapped_column(String(8), nullable=False, server_default="en")
     last_active_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
 

@@ -3,7 +3,8 @@ import { i18n } from "../i18n";
 import { ApiError } from "../transport/client";
 import { composerMessage, stopMessage } from "./composer-messages";
 
-it("translates known feedback while retaining interpolated identifiers and unknown diagnostics", () => {
+it("translates known feedback while retaining interpolated identifiers and unknown diagnostics", async () => {
+  await i18n.loadLanguages("zh-CN");
   const t = i18n.getFixedT("zh-CN");
   expect(
     composerMessage("{{name}} exceeds 10 MiB.", t, {

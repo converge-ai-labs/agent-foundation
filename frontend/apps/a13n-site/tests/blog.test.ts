@@ -197,6 +197,29 @@ describe("markdown", () => {
     expect(words).toBe(1);
   });
 
+  test.each([
+    ["en", "Figure 12.", "Worker A stops."],
+    ["zh-CN", "图 12.", "进程结束。"],
+    ["ja", "図12.", "プロセスが終了します。"],
+    ["ja", "図 12.", "プロセスが終了します。"],
+    ["ko", "그림 12.", "프로세스가 종료됩니다."],
+    ["es", "Figura 12.", "El proceso termina."],
+    ["pt-BR", "Figura 12.", "O processo é encerrado."],
+    ["de", "Abbildung 12.", "Der Prozess endet."],
+    ["fr", "Figure 12.", "Le processus s’arrête."],
+  ])(
+    "formats the %s figure label %s separately from the caption",
+    async (_, label, caption) => {
+      const { html } = await render(
+        `![Timeline](timeline.png "${label} ${caption}")`,
+        "",
+      );
+      expect(html).toContain(
+        `<figcaption><b>${label}</b> ${caption}</figcaption>`,
+      );
+    },
+  );
+
   test("supporting Markdown stays inside a native disclosure with a scrollable table", async () => {
     const { html } = await render(
       "<details>\n<summary>Conditions</summary>\n\n| Task | Outcome |\n| --- | --- |\n| First | **Passed** |\n\n</details>",

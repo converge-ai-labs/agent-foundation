@@ -11,10 +11,10 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from time import monotonic
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
-from a13n_harness import HarnessRunStream, SafeFailure
+from a13n_harness import SafeFailure
 from a13n_harness.acp import AcpError
 from a13n_harness.capabilities.skills import BoundSkillCatalog
 from a13n_harness.content import content_items
@@ -31,7 +31,6 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import TextContent
 
-from a13n_harness_ui.acp_execution import AcpTurn
 from a13n_harness_ui.acp_sessions import IDLE_SESSION_LIMIT, AcpCommand, AcpOption, AcpOptionChange
 from a13n_harness_ui.app_cards import AppCard, AppCardEvent
 from a13n_harness_ui.app_plugin_types import AppIngress
@@ -43,6 +42,7 @@ from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError
 from a13n_harness_ui.goal import GoalView, saved_goal
 from a13n_harness_ui.interaction_deadline import InteractionDeadline
 from a13n_harness_ui.interaction_timeout import timeout_response
+from a13n_harness_ui.latency import dispatch_timing, submit_phase
 from a13n_harness_ui.live import HarnessUiLiveHub, HarnessUiSummaryHub, RootOperationNotice
 from a13n_harness_ui.memory import MemoryOrganizationRun
 from a13n_harness_ui.model_accounts.models import MainAccountSelection
@@ -81,6 +81,11 @@ from a13n_harness_ui.surfaces import (
 from a13n_harness_ui.thread_branch import EditableInput, editable_input
 from a13n_harness_ui.thread_service import MessageBranchSource, MessageRewind
 from a13n_harness_ui.tool_executions import ToolExecutions
+
+if TYPE_CHECKING:
+    from a13n_harness import HarnessRunStream
+
+    from a13n_harness_ui.acp_execution import AcpTurn
 
 _MAX_WAIT_SECONDS = 60.0
 _EDIT_STOP_SECONDS = 8.0
@@ -592,6 +597,7 @@ class RootRunCoordinator:
     async def maintain_acp_sessions(self) -> None:
         while self._accepting:
             await sleep(15)
+            self._executor.prune_side_prefixes()
             await self._prune_idle_acp()
 
     async def _prune_idle_acp(self, *, keep: str | None = None) -> None:
@@ -872,7 +878,9 @@ class RootRunCoordinator:
             goal=goal,
             observation_only=organization is not None,
         )
-        async with self._thread_fence(thread_id), AsyncExitStack() as schedule_ownership:
+        async with AsyncExitStack() as fence_stack, AsyncExitStack() as schedule_ownership:
+            with submit_phase("fence"):
+                await fence_stack.enter_async_context(self._thread_fence(thread_id))
             if self._restart is not None:
                 if restart is None:
                     self._restart.require_input()
@@ -928,10 +936,12 @@ class RootRunCoordinator:
                         "End the waiting Goal before starting Goal or Worktree mode.", code="goal_mode_conflict"
                     )
                 if prepare_prompt is not None:
-                    prompt = detach_input(await prepare_prompt())
+                    with submit_phase("prepare"):
+                        prompt = detach_input(await prepare_prompt())
                 if touch and self._touch_thread is not None:
                     try:
-                        await self._touch_thread(thread_id)
+                        with submit_phase("touch"):
+                            await self._touch_thread(thread_id)
                     except HarnessUiError:
                         raise
                     except Exception as exc:
@@ -942,18 +952,19 @@ class RootRunCoordinator:
                             code="thread_touch_failed",
                         ) from exc
                 rewind = await edit.prepare() if edit is not None else None
-                admission = await self._executor.capture(
-                    thread_id=thread_id,
-                    prompt=prompt,
-                    response=response,
-                    restart=restart,
-                    mutation=mutation,
-                    model_overrides=None if model_overrides is None else model_overrides.model_copy(deep=True),
-                    environment=environment,
-                    organization=organization,
-                    ingress=ingress,
-                    rewind=rewind,
-                )
+                with submit_phase("capture"):
+                    admission = await self._executor.capture(
+                        thread_id=thread_id,
+                        prompt=prompt,
+                        response=response,
+                        restart=restart,
+                        mutation=mutation,
+                        model_overrides=None if model_overrides is None else model_overrides.model_copy(deep=True),
+                        environment=environment,
+                        organization=organization,
+                        ingress=ingress,
+                        rewind=rewind,
+                    )
                 if human_input or task_input:
                     admission = replace(admission, task_input=True)
                 # Additional source authority must survive lock, touch and capture
@@ -1096,7 +1107,7 @@ class RootRunCoordinator:
                 self._active_by_thread[thread_id] = receipt.receipt_id
                 if human_input and self._browser_handback is not None:
                     self._browser_handback.user_input(thread_id)
-                self._task_group.start_soon(self._run_operation, operation, admission)
+                self._task_group.start_soon(self._run_operation, operation, admission, monotonic())
                 operation.schedule_ownership = schedule_ownership.pop_all()
                 # Hand the receipt to hosts that must stop this exact operation
                 # if the submitting request is cancelled during publication.
@@ -1448,9 +1459,11 @@ class RootRunCoordinator:
         self,
         operation: _RootOperation,
         admission: RootRunAdmission,
+        scheduled_at: float,
     ) -> None:
         async with operation.schedule_ownership:
             with (
+                dispatch_timing(scheduled_at),
                 notification_origin(admission.published.value.origin_browser_id),
                 self._observation.operation(
                     "root", thread_id=operation.receipt.thread_id, operation_id=operation.receipt.receipt_id

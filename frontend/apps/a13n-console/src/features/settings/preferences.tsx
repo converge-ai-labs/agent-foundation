@@ -7,6 +7,7 @@ import {
 } from "a13n-ui/themes";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isLanguagePreference, languageOptions } from "../../i18n/locales";
 import {
   readLanguagePreference,
   resolveLanguage,
@@ -194,13 +195,7 @@ export function LanguageSettings() {
   const { t, i18n } = useTranslation();
   const [language, setLanguage] = useState(readLanguagePreference);
   const changeLanguage = (value: string) => {
-    if (
-      value !== "system" &&
-      value !== "en" &&
-      value !== "zh-CN" &&
-      value !== "hi"
-    )
-      return;
+    if (!isLanguagePreference(value)) return;
     setLanguage(value);
     saveLanguage(value);
     void i18n.changeLanguage(resolveLanguage(value));
@@ -218,9 +213,7 @@ export function LanguageSettings() {
             hideLabel
             options={[
               { value: "system", label: t("System") },
-              { value: "en", label: "English" },
-              { value: "zh-CN", label: "简体中文" },
-              { value: "hi", label: "हिन्दी" },
+              ...languageOptions,
             ]}
           />
         </SettingsRow>

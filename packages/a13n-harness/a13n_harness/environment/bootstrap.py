@@ -2,12 +2,13 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from .execution import EnvironmentExecution
-from .files import FileOperator
+if TYPE_CHECKING:
+    from .execution import EnvironmentExecution
+    from .files import FileOperator
 
 
 class FileBootstrapObservation(BaseModel):
@@ -46,8 +47,8 @@ class EnvironmentBootstrapSnapshot(BaseModel):
 
 
 Observation = FileBootstrapObservation | ProjectGuidanceObservation | WorkspaceOutlineObservation
-ObservationReader = Callable[[FileOperator], Awaitable[Observation]]
-BootstrapCapture = Callable[[EnvironmentExecution], Awaitable[Observation | None]]
+type ObservationReader = Callable[[FileOperator], Awaitable[Observation]]
+type BootstrapCapture = Callable[[EnvironmentExecution], Awaitable[Observation | None]]
 
 
 @dataclass(frozen=True, slots=True)

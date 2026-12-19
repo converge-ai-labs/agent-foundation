@@ -209,29 +209,6 @@ def fast_canonical_json(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
     monkeypatch.setattr(objects.ImmutableObjectStore, "_read_path", cached_read_path)
 
 
-@pytest.fixture(autouse=True)
-def fast_configuration_cache(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Return the cached frozen LoadedHarnessUiConfiguration without per-call deepcopy+to_thread overhead."""
-    if (
-        request.node.path.stem == "test_composition"
-        or request.node.originalname == "test_verified_configuration_cache_returns_detached_values"
-    ):
-        return
-    from a13n_harness_ui.composition.service import CompositionAcceptanceService
-    from a13n_harness_ui.configuration.loader import LoadedHarnessUiConfiguration
-
-    async def _fast_load_reference(self: CompositionAcceptanceService, reference):
-        async with self._cache_lock:
-            if self._cached is None or self._cached[0] != reference:
-                value = await self._store.objects.read_model(
-                    reference, LoadedHarnessUiConfiguration, context={"stored_generation": True}
-                )
-                self._cached = (reference, value)
-            return self._cached[1]
-
-    monkeypatch.setattr(CompositionAcceptanceService, "_load_reference", _fast_load_reference)
-
-
 @pytest.fixture(scope="session")
 def _yaml_mapping_cache() -> dict[tuple[bytes, str], object]:
     return {}

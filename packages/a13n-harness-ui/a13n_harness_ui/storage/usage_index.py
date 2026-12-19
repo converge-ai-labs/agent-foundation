@@ -15,8 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from sqlalchemy import select, text, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, write_transaction
 from .models import ThreadUsageEntryRecord, ThreadUsageRecord, UsageFactRecord
 
 _RECORD = TypeAdapter(Annotated[UsageRecord, Field(discriminator="kind")])
@@ -69,7 +70,7 @@ def fact(record: UsageRecord) -> dict[str, object]:
     )
 
 
-async def index_facts(session: AsyncSession, sequence: int, root: str, facts: Sequence[dict[str, object]]) -> None:
+def index_facts(session: Session, sequence: int, root: str, facts: Sequence[dict[str, object]]) -> None:
     if not facts:
         return
     table = UsageFactRecord.metadata.tables[UsageFactRecord.__tablename__]
@@ -80,7 +81,7 @@ async def index_facts(session: AsyncSession, sequence: int, root: str, facts: Se
         set_={c.name: stmt.excluded[c.name] for c in table.c if not c.primary_key},
         where=stmt.excluded.sequence <= table.c.sequence,
     )
-    await session.execute(stmt, [dict(f, root_thread_id=root, sequence=sequence) for f in facts])
+    session.execute(stmt, [dict(f, root_thread_id=root, sequence=sequence) for f in facts])
 
 
 def _unpack_facts(blobs: Sequence[bytes]) -> list[dict[str, object]]:
@@ -128,17 +129,20 @@ async def backfill_usage_index(sessions: DatabaseSessions) -> None:
             fact_count += len(facts)
             if fact_count >= _BACKFILL_FACT_TARGET:
                 break
-        async with transaction(sessions) as session:
-            for sequence, root, scope_json, through, facts in prepared:
+
+        def persist(session: Session, batch=prepared) -> None:
+            for sequence, root, scope_json, through, facts in batch:
                 scope_match = ledger.scope_json.is_(None) if scope_json is None else ledger.scope_json == scope_json
-                claimed = await session.scalar(
+                claimed = session.scalar(
                     update(ledger)
                     .where(ledger.sequence == sequence, pending, scope_match)
                     .values(indexed_through=through)
                     .returning(ledger.sequence)
                 )
                 if claimed is not None:
-                    await index_facts(session, sequence, root, facts)
+                    index_facts(session, sequence, root, facts)
+
+        await write_transaction(sessions, persist)
 
 
 @asynccontextmanager

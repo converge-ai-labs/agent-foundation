@@ -8,7 +8,6 @@ from a13n_harness import AgentContext, HarnessEvent
 from ag_ui.core import CustomEvent
 from anyio import fail_after
 from mcp.types import BlobResourceContents, ReadResourceResult, TextResourceContents
-from pydantic import ValidationError
 from pydantic_ai.messages import FunctionToolResultEvent, ToolReturnPart
 
 from a13n_harness_ui.errors import HarnessUiError
@@ -17,9 +16,8 @@ from a13n_harness_ui.mcp_runtime.projection import HostToolset
 from a13n_harness_ui.storage.objects import ImmutableObjectStore, ObjectKind
 
 from .connections import MIME_TYPE, CapturedCall, Connections, resource_uri
-from .models import AppPresentation, AppReference, AppResource, AppSnapshot
-
-METADATA_KEY = "a13n.harness-ui.mcp_apps"
+from .models import METADATA_KEY, AppPresentation, AppReference, AppResource, AppSnapshot
+from .models import app_references as app_references
 
 
 class AppSnapshots:
@@ -155,15 +153,3 @@ async def read_app_resource(connection: Connection, uri: str) -> AppResource:
     else:
         raise ValueError("Unsupported MCP App resource content")
     return AppResource(uri=uri, html=html, metadata=content.meta or {})
-
-
-def app_references(part: ToolReturnPart) -> tuple[AppReference, ...]:
-    if not isinstance(part.metadata, dict):
-        return ()
-    values = part.metadata.get(METADATA_KEY)
-    if not isinstance(values, list):
-        return ()
-    try:
-        return tuple(AppReference.model_validate(value, strict=False) for value in values)
-    except (ValidationError, TypeError):
-        return ()

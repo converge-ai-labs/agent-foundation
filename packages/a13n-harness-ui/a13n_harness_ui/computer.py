@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 from uuid import uuid4
 
-from a13n_harness import AgentSpec, HarnessBuilder, HarnessEvent, HarnessState, InputTextEvent, RunBindings
+from a13n_harness import AgentSpec, HarnessEvent, HarnessState, InputTextEvent, RunBindings
 from a13n_harness import __version__ as harness_version
 from a13n_harness.capabilities.memory import FileMemoryCapability
 from a13n_harness.environment import DynamicEnvironmentCapability
@@ -243,6 +243,8 @@ class ComputerService:
             use_native_overlay = self._allows_native(local_owner, config)
             capabilities = _capabilities(config, self._configuration_root, use_native_overlay=use_native_overlay)
             system_prompt = (PROMPT, OVERLAY_PROMPT) if use_native_overlay else (PROMPT,)
+            from a13n_harness import HarnessBuilder
+
             definition = HarnessBuilder().build(
                 AgentSpec(name="Live Computer", system_prompt=system_prompt, instructions=instructions),
                 definition_id="computer",

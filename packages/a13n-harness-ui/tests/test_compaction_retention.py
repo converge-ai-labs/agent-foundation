@@ -184,8 +184,10 @@ async def test_pruning_is_bounded_and_does_not_remove_recent_unsettled_work(tmp_
             input = _input(f"compact-{index}")
             await repository.admit(CompactionOperation(input=input, status="failed", error_code="failed"))
             async with transaction(database.sessions) as session:
-                await settle_compaction(
-                    session, input.basis.thread_id, settlement=CompactionSettlement(input.basis.operation_id, "skipped")
+                await session.run_sync(
+                    settle_compaction,
+                    input.basis.thread_id,
+                    settlement=CompactionSettlement(input.basis.operation_id, "skipped"),
                 )
         latest = await repository.admit(CompactionOperation(input=_input("compact-recent"), status="running"))
         assert await repository.prune(limit=2) == 2
@@ -203,7 +205,7 @@ async def test_checkpoint_settlement_commits_and_rolls_back_with_selection(tmp_p
     from a13n_harness_ui.errors import StoreConflictError
     from a13n_harness_ui.storage import open_local_store
     from a13n_harness_ui.storage.contracts import ThreadReadModel
-    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.orm import Session
 
     from .test_storage_work import continuation
     from .test_thread_repository import _configuration, _initial
@@ -234,14 +236,14 @@ async def test_checkpoint_settlement_commits_and_rolls_back_with_selection(tmp_p
             await select(None)
         assert await store.compactions.get(thread.thread_id) == operation
 
-        async def fail_flush(self, objects=None):
+        def fail_flush(self, objects=None):
             # The UPDATE ran inside the transaction, but is not yet durable.
-            row = await self.get(CompactionRecord, input.basis.operation_id)
+            row = self.get(CompactionRecord, input.basis.operation_id)
             assert row is not None and row.disposition == disposition
             raise OSError("checkpoint flush failed")
 
         with monkeypatch.context() as patch:
-            patch.setattr(AsyncSession, "flush", fail_flush)
+            patch.setattr(Session, "flush", fail_flush)
             with pytest.raises(OSError, match="checkpoint flush failed"):
                 await select(first)
         assert (await store.threads.get(thread.thread_id)).continuation == first
@@ -258,8 +260,10 @@ async def test_checkpoint_settlement_commits_and_rolls_back_with_selection(tmp_p
             CompactionOperation(input=_input("compact-next"), status="running")
         )
         async with transaction(store.database.sessions) as session:
-            await settle_compaction(
-                session, thread.thread_id, settlement=CompactionSettlement(input.basis.operation_id, "skipped")
+            await session.run_sync(
+                settle_compaction,
+                thread.thread_id,
+                settlement=CompactionSettlement(input.basis.operation_id, "skipped"),
             )
         assert await store.compactions.get(thread.thread_id) == next_operation
         assert await store.compactions.prune() == 1

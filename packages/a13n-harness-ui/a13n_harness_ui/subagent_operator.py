@@ -11,9 +11,9 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequen
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from functools import partial, wraps
+from functools import cached_property, partial, wraps
 from types import CoroutineType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -24,13 +24,11 @@ from a13n_harness import (
     DeferredToolResume,
     HarnessRunResult,
     HarnessRunResultEvent,
-    HarnessRunStream,
     HarnessState,
     RunBindings,
     SafeFailure,
 )
 from a13n_harness import __version__ as harness_version
-from a13n_harness.builder import SubagentIdentityPolicy, derive_child_identity
 from a13n_harness.capabilities import (
     AsyncDelegateRequest,
     AsyncExecutionView,
@@ -90,10 +88,8 @@ from a13n_harness_ui.capability_runtime import production_run_bindings
 from a13n_harness_ui.composition import (
     PACKAGE_PROMPT_REVISION,
     PACKAGE_SYSTEM_PROMPT,
-    AgentReconstructor,
     CompositionAcceptanceService,
     PublishedRunComposition,
-    ReconstructedAgent,
     ResolvedAgentNode,
     ResolvedRunComposition,
     ResolvedSubagent,
@@ -112,8 +108,7 @@ from a13n_harness_ui.errors import (
 )
 from a13n_harness_ui.external_context import ExternalContext
 from a13n_harness_ui.live import ChildLiveOrigin, HarnessUiLiveHub, HarnessUiSummaryHub
-from a13n_harness_ui.mcp_apps.models import AppReference
-from a13n_harness_ui.mcp_apps.snapshots import METADATA_KEY, AppSnapshots
+from a13n_harness_ui.mcp_apps.models import METADATA_KEY, AppReference
 from a13n_harness_ui.model_runtime import SubscriptionSource
 from a13n_harness_ui.model_thinking import ThinkingSelection, summarize_thinking
 from a13n_harness_ui.observation import (
@@ -164,6 +159,13 @@ from a13n_harness_ui.surfaces import (
 from a13n_harness_ui.thread_files import ThreadFiles
 from a13n_harness_ui.tool_executions import ToolExecutions
 from a13n_harness_ui.tool_images import ToolImageCollector
+
+if TYPE_CHECKING:
+    from a13n_harness import HarnessRunStream
+    from a13n_harness.builder import SubagentIdentityPolicy
+
+    from a13n_harness_ui.composition.reconstruction import AgentReconstructor, ReconstructedAgent
+    from a13n_harness_ui.mcp_apps.snapshots import AppSnapshots
 
 _JSON_ADAPTER = TypeAdapter(JsonValue)
 _MAX_WAIT_SECONDS = 180.0
@@ -312,7 +314,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         store: LocalStore,
         configurations: CompositionAcceptanceService,
         compositions: RunCompositionService,
-        agent_reconstructor: AgentReconstructor,
+        agent_reconstructor: Callable[[], AgentReconstructor],
         environment_service: EnvironmentRunService,
         subscription_sources: Mapping[str, SubscriptionSource] | None = None,
         live_hub: HarnessUiLiveHub | None = None,
@@ -334,7 +336,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         self._store = store
         self._configurations = configurations
         self._compositions = compositions
-        self._agents = agent_reconstructor
+        self._agent_reconstructor = agent_reconstructor
         self._environments = environment_service
         self._subscription_sources = dict(subscription_sources or {})
         self._live_hub = live_hub
@@ -352,6 +354,10 @@ class HarnessUiSubagentOperator(SubagentOperator):
         self._accepting = False
         if tool_executions is not None:
             tool_executions.settled = self._release_completion_continuation
+
+    @cached_property
+    def _agents(self) -> AgentReconstructor:
+        return self._agent_reconstructor()
 
     def _release_completion_continuation(self, thread_id: str) -> None:
         """Release authority once the segment and automatic wakes settle.
@@ -559,6 +565,8 @@ class HarnessUiSubagentOperator(SubagentOperator):
         usage_limits: UsageLimits | None,
         tool_call: SubagentToolCallContext | None = None,
     ) -> AsyncExecutionView:
+        from a13n_harness.builder import derive_child_identity
+
         reconstructed = await self._reconstruct_child(composition)
         initial = await self._store.objects.publish_model(
             object_kind=ObjectKind.thread_initial_state,
@@ -644,6 +652,8 @@ class HarnessUiSubagentOperator(SubagentOperator):
         model: str | None = None,
         thinking: ThinkingSelection | None = None,
     ) -> AsyncExecutionView:
+        from a13n_harness.builder import SubagentIdentityPolicy
+
         scope = await self._require_parent(context)
         if not scope.composition.subagents.dynamic.enabled:
             raise _SubagentRequestError(
@@ -700,6 +710,8 @@ class HarnessUiSubagentOperator(SubagentOperator):
         *,
         tool_call: SubagentToolCallContext | None = None,
     ) -> AsyncExecutionView:
+        from a13n_harness.builder import SubagentIdentityPolicy, derive_child_identity
+
         scope = await self._require_parent(context)
         previous = await self._require_execution(scope, request.execution_id)
         composition = await self._store.objects.read_model(previous.run_composition, ResolvedRunComposition)
@@ -1130,6 +1142,8 @@ class HarnessUiSubagentOperator(SubagentOperator):
         *,
         tool_call: SubagentToolCallContext | None = None,
     ) -> AsyncExecutionView:
+        from a13n_harness.builder import derive_child_identity
+
         scope = await self._require_parent(plan.parent)
         previous = await self._require_execution(scope, request.execution_id)
         subagent_name = (await self._execution_identity(previous)).name

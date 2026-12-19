@@ -105,6 +105,7 @@ from a13n_harness_ui.conversation import excerpt_text, input_excerpt
 from a13n_harness_ui.environment_paths import BUILTIN_SKILLS_SOURCE_ID, acp_skill_host_path
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.goal import GoalCapability
+from a13n_harness_ui.latency import report_dispatch
 from a13n_harness_ui.mcp_runtime.inputs import Inputs
 from a13n_harness_ui.restart import GracefulRestart
 from a13n_harness_ui.schedules.capability import ScheduleCapability
@@ -1132,6 +1133,13 @@ class AcpTurn(AbstractHarnessPlugin):
     def workspace(self) -> str | None:
         return None if self.scratch else self.setup.cwd
 
+    def _notify_commands(self) -> None:
+        if self.update_commands is not None:
+            try:
+                self.update_commands()
+            except Exception:
+                get_logger(__name__).warning("Could not publish ACP command hint", exc_info=True)
+
     async def wrap_run(
         self, exchange: PluginRunExchange, call_next: PluginRunNext[Any]
     ) -> HarnessRunResult[str | None]:
@@ -1540,6 +1548,10 @@ class AcpTurn(AbstractHarnessPlugin):
                 )
                 if self.persist is not None and active != saved:
                     await self.persist(active)
+                if opening_session and commands and saved is not None and commands == saved.commands:
+                    # A cold command read was empty until the peer opened. Restoring
+                    # the same catalog makes it visible without changing durable state.
+                    self._notify_commands()
                 resident.usage_coverage = active.peer_usage_coverage
 
                 if self.prewarm:
@@ -1655,11 +1667,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         # Publish commands with the live Session view. Durable Session
                         # state is selected at the existing prompt boundaries.
                         turn.session = turn.session.model_copy(update={"commands": acp_commands(runtime)})
-                        if self.update_commands is not None:
-                            try:
-                                self.update_commands()
-                            except Exception:
-                                get_logger(__name__).warning("Could not publish ACP command hint", exc_info=True)
+                        self._notify_commands()
                     await publish()
 
                 child_transcripts: dict[str, AcpRunStream] = {}
@@ -1793,6 +1801,7 @@ class AcpTurn(AbstractHarnessPlugin):
                                 group.start_soon(self.on_ready)
                         attempt.model = acp_current_model_id(runtime)
                         attempt.started_at = datetime.now(UTC)
+                        report_dispatch(context.thread_id, "acp")
                         return await runtime.prompt(blocks, binding=binding, context=hidden, epilogue=epilogue)
                     finally:
                         offered = (

@@ -4,6 +4,7 @@ import { createTransport } from "../transport/client";
 import {
   disablePush,
   enablePush,
+  pushActivityInterval,
   pushSubscriptionId,
   reportPushActivity,
 } from "./push";
@@ -121,7 +122,20 @@ it("does not prompt or subscribe merely on restore, and reuses a tracked browser
   await enablePush(transport, false);
   expect(fetchMock).not.toHaveBeenCalled();
   await enablePush(transport);
-  await enablePush(transport, false);
+  fetchMock.mockClear();
+  const otherTab = createTransport("test-key", vi.fn());
+  try {
+    await Promise.all([
+      enablePush(transport, false),
+      enablePush(transport, false),
+      enablePush(otherTab, false),
+    ]);
+  } finally {
+    otherTab.close();
+  }
+  expect(
+    fetchMock.mock.calls.some(([request]) => request.method === "PUT"),
+  ).toBe(false);
   expect(subscribe).toHaveBeenCalledOnce();
   expect(requestPermission).not.toHaveBeenCalled();
 });
@@ -139,6 +153,7 @@ it("invalidates a newly created subscription after a lost save response", async 
 
 it("keeps a tracked subscription through a transient refresh failure", async () => {
   await enablePush(transport);
+  saveLanguage("zh-CN");
   fetchMock.mockImplementation(async (request: Request) => {
     if (request.method === "PUT") return new Response(null, { status: 503 });
     return Response.json({ public_key: key });
@@ -316,5 +331,108 @@ it("refreshes scope and display language without replacing the device endpoint",
     expect(requestPermission).not.toHaveBeenCalled();
   } finally {
     await i18n.changeLanguage("en");
+  }
+});
+
+it("shares a twelve-minute heartbeat across tabs and recovers a removed subscription", async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  await enablePush(transport);
+  const peer = createTransport("test-key", vi.fn());
+  const pulse = (client = transport) =>
+    reportPushActivity(client, new AbortController().signal);
+  let missing = false;
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(async (request: Request) => {
+    if (request.method === "POST")
+      return new Response(null, {
+        status: missing && request.url.includes("subscription-one") ? 404 : 204,
+      });
+    if (request.method === "PUT")
+      return Response.json({ subscription_id: "subscription-two" });
+    return Response.json({ public_key: key });
+  });
+  try {
+    await Promise.all([pulse(), pulse(peer)]);
+    expect(fetchMock.mock.calls.map(([request]) => request.method)).toEqual([
+      "POST",
+    ]);
+    clock.mockReturnValue(now + 60_000);
+    await pulse(peer);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(now + 12 * 60_000);
+    missing = true;
+    await pulse(peer);
+    expect(pushSubscriptionId()).toBe("subscription-two");
+    expect(
+      fetchMock.mock.calls.filter(([request]) => request.method === "PUT"),
+    ).toHaveLength(1);
+  } finally {
+    peer.close();
+  }
+});
+
+it.each([false, true])(
+  "resends the old scope after a lost acknowledgement (blocked storage: %s)",
+  async (blockedStorage) => {
+    const scopes: string[] = [];
+    fetchMock.mockImplementation(async (request: Request) => {
+      if (request.method === "GET") return Response.json({ public_key: key });
+      expect(request.method).toBe("PUT");
+      scopes.push((await request.json()).scope);
+      if (scopes.length === 2)
+        throw new TypeError("response lost after commit");
+      return Response.json({ subscription_id: "subscription-one" });
+    });
+    writePreference("notifications.scope", "bot");
+    await enablePush(transport);
+    if (blockedStorage) {
+      const set = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key,
+        value,
+      ) {
+        if (key.endsWith("push-fingerprint")) throw new Error("write blocked");
+        set.call(this, key, value);
+      });
+      vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+        throw new Error("removal blocked");
+      });
+    }
+    writePreference("notifications.scope", "all");
+    await expect(enablePush(transport, false)).rejects.toThrow();
+    writePreference("notifications.scope", "bot");
+    await enablePush(transport, false);
+    expect(scopes).toEqual(["bot", "all", "bot"]);
+  },
+);
+
+it("reports a heartbeat on each interval even with nonzero response latency", async () => {
+  await enablePush(transport);
+  vi.useFakeTimers();
+  try {
+    const starts: number[] = [];
+    const start = Date.now();
+    fetchMock.mockImplementation(async () => {
+      starts.push(Date.now() - start);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return new Response(null, { status: 204 });
+    });
+    const { signal } = new AbortController();
+    const initial = reportPushActivity(transport, signal);
+    const interval = setInterval(() => {
+      void reportPushActivity(transport, signal);
+    }, pushActivityInterval);
+    try {
+      await vi.advanceTimersByTimeAsync(pushActivityInterval * 2 + 300);
+      await initial;
+    } finally {
+      clearInterval(interval);
+    }
+    expect(starts).toEqual([0, pushActivityInterval, 2 * pushActivityInterval]);
+  } finally {
+    vi.useRealTimers();
   }
 });

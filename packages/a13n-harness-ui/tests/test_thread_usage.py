@@ -28,9 +28,9 @@ from a13n_harness.usage import (
 from a13n_harness_ui.errors import StoreIntegrityError
 from a13n_harness_ui.interactive.usage import thread_usage_text
 from a13n_harness_ui.settings import StorageSettings
-from a13n_harness_ui.storage.database import open_database, transaction
+from a13n_harness_ui.storage.database import open_database, short_session, transaction
 from a13n_harness_ui.storage.migration import DatabaseMigrator
-from a13n_harness_ui.storage.models import ThreadRecord
+from a13n_harness_ui.storage.models import ThreadRecord, UsageModelRecord
 from a13n_harness_ui.storage.usage import ThreadUsageRepository
 from alembic import command
 from sqlalchemy import MetaData, Table, create_engine, select, text
@@ -631,6 +631,37 @@ def _projected_rows(sequence, descendant, records, observed, through):
     ]
 
 
+def test_usage_snapshot_captures_pricing_only_for_missing_model_names(monkeypatch) -> None:
+    from a13n_harness.pricing import PricingCatalog
+    from a13n_harness_ui.storage import usage
+
+    catalog = PricingCatalog({})
+    captures = 0
+
+    def capture_pricing():
+        nonlocal captures
+        captures += 1
+        return catalog
+
+    monkeypatch.setattr(usage, "get_current_pricing_catalog", capture_pricing)
+    models = [
+        _model(index).model_copy(update={"model_id": recipe}) for index, recipe in enumerate(("recipe-a", "recipe-b"))
+    ]
+    rows = _projected_rows(1, False, models, _NOW, _NOW)
+    recipes = [("recipe-a", "a", "provider:first"), ("recipe-b", "b", "provider:second")]
+
+    assert usage._build_usage_snapshot("root", (), (), None).combined.model_requests == 0
+    configured = usage._build_usage_snapshot(
+        "root", rows, recipes, {"a": ("First", "provider:first"), "b": ("Second", "provider:second")}
+    )
+    assert {model.display_name for model in configured.model_scopes} == {"First", "Second"}
+    assert captures == 0
+
+    removed = usage._build_usage_snapshot("root", rows, recipes, None)
+    assert {model.display_name for model in removed.model_scopes} == {"provider/first", "provider/second"}
+    assert captures == 1
+
+
 @pytest.mark.parametrize("seed", [7, 31, 95])
 def test_packed_views_match_ordered_ledger_winners(seed) -> None:
     from a13n_harness_ui.storage.usage import _build_usage_snapshot
@@ -1137,7 +1168,7 @@ async def test_repeated_receipts_do_not_rescan_family_in_write_transaction(tmp_p
         def observe(conn, cursor, statement, parameters, context, executemany):
             statements.append(statement)
 
-        event.listen(database.engine.sync_engine, "before_cursor_execute", observe)
+        event.listen(database.writer_engine, "before_cursor_execute", observe)
         await repository.save(thread_id="thr_root", snapshot=_snapshot(_model(0), _model(1), _receipt(), sequence=2))
         assert not any("json_each" in statement for statement in statements)
         statements.clear()
@@ -1148,7 +1179,7 @@ async def test_repeated_receipts_do_not_rescan_family_in_write_transaction(tmp_p
         [receipt_lookup] = [statement for statement in statements if "earlier_usage_entry" in statement]
         assert "record_id IN (?)" in receipt_lookup
         assert not any("json_each" in statement for statement in statements)
-        event.remove(database.engine.sync_engine, "before_cursor_execute", observe)
+        event.remove(database.writer_engine, "before_cursor_execute", observe)
         assert (await repository.snapshot(thread_id="thr_root")).combined.provider_receipts == 2
 
 
@@ -1273,10 +1304,12 @@ async def test_reporter_does_not_retry_permanent_errors_or_cancellation(tmp_path
 @pytest.mark.usefixtures("migrated_databases")
 async def test_harness_reporter_waits_for_writer_and_persists_once(tmp_path, caplog, monkeypatch):
     import asyncio
+    from threading import Event
 
     import anyio
     from a13n_harness.metering import ModelUsageBinding
     from a13n_harness_ui.storage import usage as usage_module
+    from a13n_harness_ui.storage.database import write_transaction
 
     settings = StorageSettings(data_root=tmp_path)
     async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
@@ -1293,19 +1326,29 @@ async def test_harness_reporter_waits_for_writer_and_persists_once(tmp_path, cap
         writer_reached = asyncio.Event()
         clock = 0.0
 
-        def observe_transaction(sessions):
+        async def observe_transaction(sessions, apply, **kwargs):
             assert anyio.current_effective_deadline() == float("inf")
             writer_reached.set()
-            return transaction(sessions)
+            return await write_transaction(sessions, apply, **kwargs)
 
-        monkeypatch.setattr(usage_module, "transaction", observe_transaction)
+        monkeypatch.setattr(usage_module, "write_transaction", observe_transaction)
         monkeypatch.setattr(usage_module, "monotonic", lambda: clock)
+        occupied, release = Event(), Event()
+
+        def hold_writer(session):
+            occupied.set()
+            assert release.wait(5)
+
         async with asyncio.TaskGroup() as tasks:
-            async with database.sessions.write_lock:
+            tasks.create_task(write_transaction(database.sessions, hold_writer))
+            try:
+                assert await asyncio.to_thread(occupied.wait, 5)
                 pending = tasks.create_task(ledger._flush(reason="model_request"))
                 await asyncio.wait_for(writer_reached.wait(), timeout=5)
                 assert not pending.done()
                 clock = 5.1
+            finally:
+                release.set()
         await ledger._flush(reason="terminal")
         assert not ledger._pending
         assert (await repository.snapshot(thread_id="thr_root")).combined.model_requests == 1
@@ -1332,3 +1375,101 @@ async def test_reporter_retries_commit_with_lost_acknowledgement_without_double_
         await repository.reporter("thr_root").report(_snapshot(_model(0)))
         assert len(attempts) == 2
         assert (await repository.snapshot(thread_id="thr_root")).combined.model_requests == 1
+
+
+@pytest.mark.usefixtures("migrated_databases")
+async def test_burst_groups_usage_commits_and_skips_indexed_recipes(tmp_path, monkeypatch):
+    import asyncio
+    from threading import Event
+
+    from a13n_harness_ui.composition.models import ResolvedModelRecipe
+    from a13n_harness_ui.configuration.models import ApiKeyAuthentication
+    from a13n_harness_ui.model_runtime import model_recipe_id
+    from a13n_harness_ui.storage.database import write_transaction
+    from sqlalchemy import event
+
+    settings = StorageSettings(data_root=tmp_path)
+    async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
+        async with transaction(database.sessions) as session:
+            session.add(_thread("thr_root"))
+        repository = ThreadUsageRepository(database.sessions)
+        recipe = ResolvedModelRecipe(
+            model_id="model-original",
+            route="test:one",
+            authentication=ApiKeyAuthentication(kind="api_key", env="FIXTURE"),
+        )
+        configured = {model_recipe_id(recipe): recipe}
+        await repository.save(thread_id="thr_root", snapshot=_snapshot(_model(0)), configured=configured)
+        statements = []
+
+        def observe(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        async def save(n, models):
+            await repository.save(
+                thread_id="thr_root",
+                snapshot=_snapshot(_model(n), usage_id=f"scope-burst-{n}"),
+                configured=models,
+            )
+
+        entered, release = Event(), Event()
+        enqueued = asyncio.Event()
+        writer = database.sessions._writer
+        submit = writer.submit
+        grouped = 0
+
+        def observe_submit(apply, *, group):
+            nonlocal grouped
+            future = submit(apply, group=group)
+            if group:
+                grouped += 1
+                if grouped == 8:
+                    enqueued.set()
+            return future
+
+        def hold(session):
+            entered.set()
+            assert release.wait(10)
+
+        monkeypatch.setattr(writer, "submit", observe_submit)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(write_transaction(database.sessions, hold))
+            try:
+                assert await asyncio.to_thread(entered.wait, 10)
+                event.listen(database.writer_engine, "before_cursor_execute", observe)
+                pending = [tasks.create_task(save(n, configured)) for n in range(1, 9)]
+                await asyncio.wait_for(enqueued.wait(), 10)
+                assert not any(task.done() for task in pending)
+            finally:
+                release.set()
+        assert statements.count("BEGIN IMMEDIATE") == 1
+        assert not any(statement.startswith("INSERT INTO usage_model") for statement in statements)
+        updated = recipe.model_copy(update={"route": "test:two"})
+        await save(9, {**configured, model_recipe_id(updated): updated})
+        assert sum(statement.startswith("INSERT INTO usage_model") for statement in statements) == 1
+        assert (await repository.snapshot(thread_id="thr_root")).combined.model_requests == 10
+
+
+@pytest.mark.usefixtures("migrated_databases")
+async def test_live_recipe_index_tracks_replacement_and_revert_under_same_id(tmp_path):
+    from a13n_harness_ui.composition.models import ResolvedModelRecipe
+    from a13n_harness_ui.configuration.models import ApiKeyAuthentication
+
+    settings = StorageSettings(data_root=tmp_path)
+    async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
+        async with transaction(database.sessions) as session:
+            session.add(_thread("thr_root"))
+        repository = ThreadUsageRepository(database.sessions)
+        original = ResolvedModelRecipe(
+            model_id="model-original",
+            route="test:one",
+            authentication=ApiKeyAuthentication(kind="api_key", env="FIXTURE"),
+        )
+        replacement = original.model_copy(update={"model_id": "model-new", "route": "test:two"})
+        recipe_id = "stable-fixture-recipe"
+        snapshot = _snapshot(_model(0))
+        for recipe in (original, replacement, original):
+            await repository.save(thread_id="thr_root", snapshot=snapshot, configured={recipe_id: recipe})
+            async with short_session(database.sessions) as session:
+                row = await session.get(UsageModelRecord, recipe_id)
+                assert row is not None and (row.model_id, row.route) == (recipe.model_id, recipe.route)

@@ -160,6 +160,7 @@ from a13n_harness_ui.interactive_transport import (
     authenticate_interactive,
     receive_text,
 )
+from a13n_harness_ui.latency import submit_phase, submit_timing
 from a13n_harness_ui.live import LiveCursor, LiveEvent, RootStreamEvent, SummaryCursor, SummaryInvalidation
 from a13n_harness_ui.mcp_apps.context import AppContext, AppContextReference, AppContextUpdate
 from a13n_harness_ui.mcp_apps.messages import AppMessageReceipt, AppMessageRequest
@@ -661,9 +662,8 @@ def create_webui(
             model_logo_origins = " ".join(
                 sorted(
                     {
-                        origin(urlsplit(item.account.logo_url)._replace(path="", query="", fragment="").geturl())
-                        for item in (await opened.model_choices()).connections
-                        if item.account is not None and item.account.logo_url is not None
+                        origin(urlsplit(url)._replace(path="", query="", fragment="").geturl())
+                        for url in await opened.model_logo_urls()
                     }
                 )
             )
@@ -3022,28 +3022,33 @@ def create_webui(
         dependencies=[Depends(browser_submission)],
     )
     async def submit(thread_id: str, request: Request) -> RootRunReceipt:
-        # Ordered input and its base64 CRDT capture can each contain the prompt.
-        document = await _document(request, SubmitRequest, max_bytes=2 * _MAX_BODY)
-        controls = document.controls().model_dump(exclude_none=True)
-        overrides = RunModelOverrides(model_id=document.model_id, **controls) if document.model_id or controls else None
-        try:
-            receipt = await app().submit_thread(
-                thread_id=thread_id,
-                prompt=document.input(),
-                app_context=document.app_context,
-                mode=document.mode,
-                environment=document.environment,
-                model_overrides=overrides,
-                skill_references=document.skill_references,
-                input_surface="webui",
-                ingress="owner_browser",
-                draft=document.draft,
-            )
-        except ValueError as exc:
-            raise HarnessUiError(str(exc), code="input_invalid") from exc
+        with submit_timing(thread_id):
+            with submit_phase("prepare"):
+                # Ordered input and its base64 CRDT capture can each contain the prompt.
+                document = await _document(request, SubmitRequest, max_bytes=2 * _MAX_BODY)
+                controls = document.controls().model_dump(exclude_none=True)
+                overrides = (
+                    RunModelOverrides(model_id=document.model_id, **controls) if document.model_id or controls else None
+                )
+            try:
+                receipt = await app().submit_thread(
+                    thread_id=thread_id,
+                    prompt=document.input(),
+                    app_context=document.app_context,
+                    mode=document.mode,
+                    environment=document.environment,
+                    model_overrides=overrides,
+                    skill_references=document.skill_references,
+                    input_surface="webui",
+                    ingress="owner_browser",
+                    draft=document.draft,
+                )
+            except ValueError as exc:
+                raise HarnessUiError(str(exc), code="input_invalid") from exc
 
-        await app().inbox().acknowledge_owner_input(thread_id, through=receipt.submitted_at)
-        return receipt
+            with submit_phase("inbox"):
+                await app().inbox().acknowledge_owner_input(thread_id, through=receipt.submitted_at)
+            return receipt
 
     @server.post(
         "/api/threads/{thread_id}/decisions", response_model=RootRunReceipt, openapi_extra=_body(DecisionResponseBatch)

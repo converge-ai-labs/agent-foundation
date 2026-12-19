@@ -14,11 +14,11 @@ from anyio import move_on_after, to_thread
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from a13n_harness_ui.errors import ThreadError
 
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, short_session, try_write_transaction, write_transaction
 from .models import (
     ThreadInspectionRecord,
     ThreadRecord,
@@ -113,9 +113,9 @@ def _decompress_entries(blobs: Sequence[bytes]) -> tuple[str, ...]:
     return tuple(decompressor.decompress(blob).decode("utf-8") for blob in blobs)
 
 
-async def _selected_source(session: AsyncSession, thread: ThreadRecord) -> str:
+def _selected_source(session: Session, thread: ThreadRecord) -> str:
     if thread.parent_thread_id is not None:
-        selected = await session.scalar(latest_child_checkpoint_query(thread.thread_id))
+        selected = session.scalar(latest_child_checkpoint_query(thread.thread_id))
         return (
             selected.selected_checkpoint_digest if selected is not None else None
         ) or f"initial:{thread.initial_state_digest}"
@@ -194,31 +194,22 @@ class InspectionRepository:
         cutoff = now - _ACCESS_REFRESH_INTERVAL
         if accessed_at is None or accessed_at < cutoff:
             table = ThreadInspectionRecord
-            # Cache recency is advisory: do not queue or stall a read behind a writer.
+
+            def touch(session: Session) -> None:
+                session.execute(
+                    update(table)
+                    .where(
+                        table.thread_id == thread_id,
+                        table.source_id == source_id,
+                        table.version == INSPECTION_VERSION,
+                        or_(table.accessed_at.is_(None), table.accessed_at < cutoff),
+                    )
+                    .values(accessed_at=now)
+                )
+
+            # Cache recency is advisory: skip the write while the writer is busy.
             with suppress(SQLAlchemyError, TimeoutError), move_on_after(0.05):
-                async with self._sessions.write_lock, short_session(self._sessions) as session:
-                    previous_timeout = int((await session.scalar(text("PRAGMA busy_timeout"))) or 0)
-                    await session.execute(text("PRAGMA busy_timeout=25"))
-                    try:
-                        await session.execute(text("BEGIN IMMEDIATE"))
-                        try:
-                            await session.execute(
-                                update(table)
-                                .where(
-                                    table.thread_id == thread_id,
-                                    table.source_id == source_id,
-                                    table.version == INSPECTION_VERSION,
-                                    or_(table.accessed_at.is_(None), table.accessed_at < cutoff),
-                                )
-                                .values(accessed_at=now)
-                            )
-                        except BaseException:
-                            await session.rollback()
-                            raise
-                        else:
-                            await session.commit()
-                    finally:
-                        await session.execute(text(f"PRAGMA busy_timeout={previous_timeout}"))
+                await try_write_transaction(self._sessions, touch)
         return header
 
     async def publish(
@@ -232,7 +223,7 @@ class InspectionRepository:
                 # Read the header and its digests from one coherent snapshot.
                 await session.execute(text("BEGIN"))
                 thread = await session.get(ThreadRecord, thread_id)
-                if thread is None or await _selected_source(session, thread) != source_id:
+                if thread is None or await session.run_sync(_selected_source, thread) != source_id:
                     return False
                 record = await session.get(ThreadInspectionRecord, thread_id)
                 previous = _header_key(record)
@@ -288,17 +279,23 @@ class InspectionRepository:
                 _changed_rows, thread_id, data, existing_digests, turns
             )
             now = datetime.now(UTC)
-            async with transaction(self._sessions) as session:
-                thread = await session.get(ThreadRecord, thread_id)
-                if thread is None or await _selected_source(session, thread) != source_id:
+
+            def persist(
+                session: Session,
+                *,
+                attempt=(previous, now, changed_entries, changed_positions, changed_tool_calls, changed_turns),
+            ) -> bool | None:
+                previous, now, changed_entries, changed_positions, changed_tool_calls, changed_turns = attempt
+                thread = session.get(ThreadRecord, thread_id)
+                if thread is None or _selected_source(session, thread) != source_id:
                     return False
-                current = _header_key(await session.get(ThreadInspectionRecord, thread_id))
+                current = _header_key(session.get(ThreadInspectionRecord, thread_id))
                 if current == target:
                     return True
                 if current != previous:
                     # Another process replaced the index while the delta was
                     # prepared. Release the writer before reading that new base.
-                    continue
+                    return None
                 header = insert(ThreadInspectionRecord).values(
                     thread_id=thread_id,
                     source_id=source_id,
@@ -310,7 +307,7 @@ class InspectionRepository:
                     payload_bytes=0,
                     accessed_at=now,
                 )
-                await session.execute(
+                session.execute(
                     header.on_conflict_do_update(
                         index_elements=[ThreadInspectionRecord.thread_id],
                         set_={
@@ -325,26 +322,26 @@ class InspectionRepository:
                     )
                 )
                 tail_start = data.entry_offset + len(data.entries)
-                await session.execute(
+                session.execute(
                     delete(TranscriptEntryRecord).where(
                         TranscriptEntryRecord.thread_id == thread_id,
                         TranscriptEntryRecord.position >= tail_start,
                     )
                 )
-                await session.execute(
+                session.execute(
                     delete(TranscriptToolCallRecord).where(
                         TranscriptToolCallRecord.thread_id == thread_id,
                         TranscriptToolCallRecord.position >= tail_start,
                     )
                 )
                 for start in range(0, len(changed_positions), 200):
-                    await session.execute(
+                    session.execute(
                         delete(TranscriptToolCallRecord).where(
                             TranscriptToolCallRecord.thread_id == thread_id,
                             TranscriptToolCallRecord.position.in_(changed_positions[start : start + 200]),
                         )
                     )
-                await session.execute(
+                session.execute(
                     delete(TranscriptTurnRecord).where(
                         TranscriptTurnRecord.thread_id == thread_id,
                         TranscriptTurnRecord.position >= data.turn_offset + len(data.turns),
@@ -379,22 +376,26 @@ class InspectionRepository:
                 # Submit only changed rows, not a long unchanged prefix.
                 # Batches stay bounded and no partially published index is visible.
                 for start in range(0, len(changed_entries), 100):
-                    await session.execute(entry, changed_entries[start : start + 100])
+                    session.execute(entry, changed_entries[start : start + 100])
                 for start in range(0, len(changed_tool_calls), 200):
-                    await session.execute(tool_call, changed_tool_calls[start : start + 200])
+                    session.execute(tool_call, changed_tool_calls[start : start + 200])
                 for start in range(0, len(changed_turns), 100):
-                    await session.execute(turn, changed_turns[start : start + 100])
-                total_bytes = await session.scalar(
+                    session.execute(turn, changed_turns[start : start + 100])
+                total_bytes = session.scalar(
                     select(func.coalesce(func.sum(func.length(TranscriptEntryRecord.value_zstd)), 0)).where(
                         TranscriptEntryRecord.thread_id == thread_id
                     )
                 )
-                await session.execute(
+                session.execute(
                     update(ThreadInspectionRecord)
                     .where(ThreadInspectionRecord.thread_id == thread_id)
                     .values(payload_bytes=int(total_bytes or 0))
                 )
-            return True
+                return True
+
+            selected = await write_transaction(self._sessions, persist)
+            if selected is not None:
+                return selected
 
     async def entries(self, thread_id: str, source_id: str, positions: tuple[int, ...]) -> tuple[str, ...]:
         if not positions:
@@ -538,8 +539,9 @@ class InspectionRepository:
         removed = 0
         for start in range(0, len(evict), 50):
             batch = evict[start : start + 50]
-            async with transaction(self._sessions) as session:
-                result = await session.scalars(
+
+            def evict_batch(session: Session, batch: list[str] = batch) -> int:
+                result = session.scalars(
                     delete(ThreadInspectionRecord)
                     .where(
                         ThreadInspectionRecord.thread_id.in_(batch),
@@ -550,5 +552,7 @@ class InspectionRepository:
                     )
                     .returning(ThreadInspectionRecord.thread_id)
                 )
-                removed += len(result.all())
+                return len(result.all())
+
+            removed += await write_transaction(self._sessions, evict_batch)
         return removed

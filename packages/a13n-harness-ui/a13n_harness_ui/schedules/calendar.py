@@ -13,7 +13,6 @@ from importlib.resources import files
 from typing import Self
 from zoneinfo import ZoneInfo
 
-from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 from tzlocal import get_localzone_name
 
 _PART = re.compile(r"(\*|[0-9]+(?:-[0-9]+)?)(?:/([0-9]+))?\Z")
@@ -66,6 +65,8 @@ class Calendar:
                 span = match[1]
                 if "-" in span and int(span.split("-")[0]) > int(span.split("-")[1]):
                     raise CalendarError("expression", "invalid_cron_range")
+        from croniter import CroniterBadCronError, croniter
+
         try:
             expanded, _ = croniter.expand(" ".join(fields))
         except CroniterBadCronError:
@@ -88,6 +89,8 @@ class Calendar:
     def _find(self, instant: datetime, *, forward: bool) -> datetime:
         if instant.tzinfo is None or instant.utcoffset() is None:
             raise CalendarError("after", "timezone_required")
+        from croniter import CroniterBadDateError, croniter
+
         try:
             instant = instant.astimezone(UTC)
             day = instant.astimezone(self.timezone).date()

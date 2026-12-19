@@ -13,7 +13,7 @@ from a13n_harness_ui.composition.resolver import AgentCompositionResolver, Threa
 from a13n_harness_ui.composition.service import CompositionAcceptanceService
 from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
 from a13n_harness_ui.errors import HarnessUiError
-from a13n_harness_ui.mcp_apps.connections import APP_EXTENSION_ID
+from a13n_harness_ui.mcp_apps.models import APP_EXTENSION_ID
 from a13n_harness_ui.mcp_runtime.connections import Connections
 from a13n_harness_ui.storage import LocalStore, Thread
 from a13n_harness_ui.working_directories import resolve_thread_working_directories

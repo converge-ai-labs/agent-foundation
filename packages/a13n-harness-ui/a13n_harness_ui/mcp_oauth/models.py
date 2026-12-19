@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken, ProtectedResourceMetadata
 from pydantic import BaseModel, ConfigDict, Field
 
 from a13n_harness_ui.errors import HarnessUiError
+
+if TYPE_CHECKING:
+    from mcp.shared.auth import OAuthToken
+
+
+def __getattr__(name: str) -> Any:
+    if name in {"OAuthAccount", "OAuthBundle"}:
+        from . import _bundle
+
+        return getattr(_bundle, name)
+    raise AttributeError(name)
 
 
 class OAuthError(HarnessUiError):
@@ -20,31 +30,6 @@ class OAuthBinding(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     binding_id: str
     generation: str
-
-
-class OAuthBundle(BaseModel):
-    """Private durable SDK state, committed as one unit with rotated credentials."""
-
-    model_config = ConfigDict(extra="forbid")
-    resource_url: str
-    issuer: str
-    metadata: OAuthMetadata
-    resource_metadata: ProtectedResourceMetadata | None = None
-    protocol_version: str | None = None
-    client: OAuthClientInformationFull
-    tokens: OAuthToken | None = None
-    expires_at: float | None = None
-    requested_scope: str | None = None
-
-
-class OAuthAccount(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    binding: OAuthBinding
-    owner: str
-    configuration_digest: str
-    credential_version: int = 0
-    refresh_pending: bool = False
-    bundle: OAuthBundle | None = Field(default=None, repr=False)
 
 
 def require_scopes(tokens: OAuthToken, requested: str | None) -> None:

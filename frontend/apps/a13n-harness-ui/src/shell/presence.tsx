@@ -137,6 +137,7 @@ export function useLiveWorkbench(
       const resetAfterOpen = summaryOpened;
       summaryOpened = true;
       const requests: RefreshRequest[] = [];
+      const dirtyActivity = new Map<string, boolean>();
       const acpInvalidations: ((query: Query) => boolean)[] = [];
       const refresh = (matches: (query: Query) => boolean) =>
         requests.push({ matches, delayMs: 200 });
@@ -230,14 +231,8 @@ export function useLiveWorkbench(
               query.queryKey[0] === "thread-links" &&
               query.queryKey[1] === event.thread_id,
           );
-          if (event.thread_id)
-            refreshActivity(
-              queries,
-              transport,
-              event.thread_id,
-              null,
-              "observation",
-            );
+          if (event.thread_id && !dirtyActivity.has(event.thread_id))
+            dirtyActivity.set(event.thread_id, false);
           return;
         }
         if (event?.kind === "thread_work") {
@@ -252,12 +247,10 @@ export function useLiveWorkbench(
         ) {
           const id = event.root_thread_id ?? event.thread_id;
           if (id) {
-            refreshActivity(
-              queries,
-              transport,
+            dirtyActivity.set(
               id,
-              event.kind === "child_execution" ? null : results,
-              "observation",
+              event.kind !== "child_execution" ||
+                dirtyActivity.get(id) === true,
             );
             requests.push(
               threadRefresh(
@@ -321,6 +314,14 @@ export function useLiveWorkbench(
           .cancelQueries(filter)
           .then(() => queries.invalidateQueries(filter));
       }
+      for (const [id, trackResult] of dirtyActivity)
+        refreshActivity(
+          queries,
+          transport,
+          id,
+          trackResult ? results : null,
+          "observation",
+        );
       scheduleRefreshes(queries, requests, "observation");
     });
     const close = watchSummary(

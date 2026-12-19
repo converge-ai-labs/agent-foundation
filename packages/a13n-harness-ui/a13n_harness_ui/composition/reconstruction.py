@@ -85,12 +85,12 @@ from a13n_harness_ui.model_runtime import HarnessUiModelResolver, SubscriptionSo
 from a13n_harness_ui.session_mcp import disambiguate_session_mcp_prefixes
 
 if TYPE_CHECKING:
+    from a13n_harness_ui.acp_execution import AcpTurn
     from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 
 from a13n_harness.capabilities.web import WebBinding, WebCapability
 from a13n_harness.toolsets.web import WebConfiguration
 
-from a13n_harness_ui.acp_execution import AcpTurn
 from a13n_harness_ui.app_plugins import AppPluginCatalog
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.configuration.models import (

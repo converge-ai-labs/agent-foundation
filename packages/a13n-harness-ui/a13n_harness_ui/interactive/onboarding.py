@@ -23,9 +23,8 @@ from prompt_toolkit.widgets import TextArea
 
 from a13n_harness_ui.errors import HarnessUiError
 
-from .rendering import terminal_text
-from .selection import Choice, Selection, resolve_choice
-from .setup import Question, SetupWizard
+from .selection import Choice, Question, Selection, resolve_choice
+from .terminal_text import terminal_text
 from .theme import prompt_toolkit_style_rules, resolve_theme
 
 if TYPE_CHECKING:
@@ -36,6 +35,7 @@ if TYPE_CHECKING:
     from a13n_harness_ui.setup import SetupStatus
 
     from .backend import SessionBackend
+    from .setup import SetupWizard
     from .shell import CliShell
 
 
@@ -552,6 +552,8 @@ async def run_setup(
     configuration = await app.current_configuration() if add_agent or add_model else None
     models = configuration.models if configuration is not None else {}
     connections = (await app.model_choices()).connections
+    from .setup import SetupWizard
+
     wizard = SetupWizard(
         add_agent=add_agent,
         add_model=add_model,

@@ -19,7 +19,6 @@ from a13n_harness_ui.configuration.models import McpRemoteTransport
 from a13n_harness_ui.storage.mcp_oauth import McpOAuthRepository
 
 from .models import OAuthBinding, OAuthError
-from .sdk import refresh
 
 if TYPE_CHECKING:
     from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedAgentNode, ResolvedMcpRecipe
@@ -124,6 +123,9 @@ class McpOAuth:
                 return bundle.tokens.access_token
             if not bundle.tokens.refresh_token:
                 raise OAuthError("The MCP authorization expired; reconnect.", code="mcp_oauth_reconnect")
+
+            # Loading the SDK cannot consume the refresh token.
+            from .sdk import refresh
 
             async def commit(updated):
                 await self.repository.save(binding, updated, expected_version=account.credential_version)

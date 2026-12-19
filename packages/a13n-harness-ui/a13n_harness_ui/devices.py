@@ -10,11 +10,8 @@ from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import partial
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from a13n_envd_client import EIPClientError, EIPDeviceConnection
-from a13n_envd_client.eip.v1 import DeviceDescriptor, DirectoryListParams, DirectoryListResult
-from a13n_envd_client.websocket import WebSocketConnection
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.execution import EnvironmentConnector
 from a13n_harness.environment.models import EnvironmentState
@@ -41,6 +38,11 @@ from a13n_harness_ui.configuration.models import (
 from a13n_harness_ui.environment_monitoring import MonitoringSource
 from a13n_harness_ui.errors import EnvironmentLifecycleError
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
+
+if TYPE_CHECKING:
+    from a13n_envd_client import EIPDeviceConnection
+    from a13n_envd_client.eip.v1 import DeviceDescriptor, DirectoryListResult
+    from a13n_envd_client.websocket import WebSocketConnection
 
 
 class DeviceSummary(StrictModel):
@@ -229,6 +231,8 @@ class DeviceConnections:
         )
 
     async def describe(self, resource: DeviceResource) -> DeviceDescriptor:
+        from a13n_envd_client import EIPClientError
+
         try:
             if isinstance(resource.transport, HttpDeviceTransport):
                 runtime = await self._http_runtime(resource)
@@ -252,6 +256,9 @@ class DeviceConnections:
             raise EnvironmentLifecycleError(
                 "Directory browsing is disabled on this Device.", code="device_discovery_disabled"
             )
+        from a13n_envd_client import EIPClientError
+        from a13n_envd_client.eip.v1 import DirectoryListParams
+
         try:
             params = DirectoryListParams(
                 expected_device_id=descriptor.device_id,

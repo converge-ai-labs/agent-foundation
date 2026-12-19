@@ -3,8 +3,7 @@ import { expect, it } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import ts from "typescript";
 import en from "./locales/en.json";
-import zhCN from "./locales/zh-CN.json";
-import hi from "./locales/hi.json";
+import { supportedLanguages } from "./locales";
 import { i18n } from "./index";
 
 function catalogErrors(catalogs: Record<string, Record<string, string>>) {
@@ -42,7 +41,26 @@ function catalogErrors(catalogs: Record<string, Record<string, string>>) {
 }
 
 it("validates localized catalogs with locale-specific plurals and interpolation", () => {
-  expect(catalogErrors({ en, "zh-CN": zhCN, hi })).toEqual([]);
+  const catalogs = import.meta.glob<Record<string, string>>(
+    "./locales/*.json",
+    {
+      eager: true,
+      import: "default",
+    },
+  );
+  expect(Object.keys(catalogs).sort()).toEqual(
+    supportedLanguages.map((locale) => `./locales/${locale}.json`).sort(),
+  );
+  expect(
+    catalogErrors(
+      Object.fromEntries(
+        supportedLanguages.map((locale) => [
+          locale,
+          catalogs[`./locales/${locale}.json`],
+        ]),
+      ),
+    ),
+  ).toEqual([]);
   for (const key of Object.keys(en)) expect(i18n.exists(key), key).toBe(true);
 }, 15_000);
 

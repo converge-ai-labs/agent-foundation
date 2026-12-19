@@ -39,7 +39,7 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-构建时二选一配置输出契约（`output_type` 与 `AgentSpec.output_schema` 互斥）：
+构建时选择一种输出契约：`output_type` 或 `AgentSpec.output_schema`。两者互斥。
 
 - **Python 类型或 `OutputSpec`（`output_type=ReviewSummary` 或 `output_type=str`）：** 返回经过校验的 Python 实例。
 - **配置驱动的 JSON Schema（`AgentSpec(output_schema=...)` 且 `output_type=None`）：** 校验并返回 `dict[str, JsonValue]`。
@@ -79,7 +79,7 @@ result = await executable.run(
 )
 ```
 
-当输入内容依赖已进入的执行环境或刚分配的 `run_id` 时，传入 `input_factory` 替代 `input`：
+如果提示词需要用到进入后的执行环境或分配的 `run_id`，请通过 `input_factory` 生成：
 
 ```python
 from a13n_harness import RunPreparationContext

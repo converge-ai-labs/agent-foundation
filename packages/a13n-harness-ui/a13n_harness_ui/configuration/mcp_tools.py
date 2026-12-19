@@ -10,7 +10,6 @@ from pathlib import Path
 import yaml
 from a13n_harness.tools.prefix import ToolPrefix
 from anyio import fail_after
-from fastmcp import Client
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 from pydantic_ai.messages import Authority
 from ruamel.yaml import YAML
@@ -18,7 +17,6 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from a13n_harness_ui.composition.models import ResolvedMcpRecipe
 from a13n_harness_ui.errors import ConfigurationError
-from a13n_harness_ui.mcp_adapters import prepare_mcp_transport
 from a13n_harness_ui.mcp_oauth.models import OAuthError
 from a13n_harness_ui.mcp_oauth.service import McpOAuth
 
@@ -171,6 +169,10 @@ async def discover_tools(
     *,
     oauth: McpOAuth | None = None,
 ) -> tuple[McpToolDescriptor, ...]:
+    from fastmcp import Client
+
+    from a13n_harness_ui.mcp_adapters import prepare_mcp_transport
+
     source, resource = _server_resource(source, server_id)
     recipe = ResolvedMcpRecipe(
         server_id=server_id,

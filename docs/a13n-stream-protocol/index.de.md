@@ -10,16 +10,16 @@ description: Stream Protocol überträgt Laufzeitbeobachtungen aus Harness detai
 
 Wenn du eine interaktive Chat-Oberfläche, ein Live-Dashboard oder einen eigenen Desktop-Client entwickelst, beginne mit diesen Integrationsschritten:
 
-1. [Stream Protocol: Schnellstart](getting-started.md): Verbinde einen laufenden Harness-Run mit einem `AgUiStreamObserver` und verarbeite die daraus erzeugten AG-UI-Ereignisse.
+1. [Stream Protocol: Schnellstart](getting-started.md): Binde einen `HarnessAguiObserver` an einen Harness-Run und verarbeite die erzeugten AG-UI-Ereignisse.
 2. [Ereignisreferenz](events.md): Hier findest du alle Ereignistypen im Stream, darunter Textabschnitte, Reasoning-Inhalte, Tool-Aufrufe und Statuswechsel.
 3. [Replay und Wiederherstellung](replay.md): Spiele gespeicherte Ereignisfolgen ab einem Checkpoint erneut ab, um Browser-Clients nach dem Wiederverbinden auf den aktuellen Stand zu bringen.
 4. [API-Referenz](api-reference.md): Schlage die Pydantic-Ereignismodelle, Serialisierungssignaturen und Schemavorgaben nach.
 
-| Meilenstein          | Was du umsetzt                        | So prüfst du es                                                  |
-| :------------------- | :------------------------------------ | :--------------------------------------------------------------- |
-| **Einfacher Stream** | Agent-Stream für einen einzelnen Turn | Prüfe den Eingang von `RUN_START`, `TEXT_DELTA` und `RUN_END`    |
-| **Tool-Zeitachse**   | Stream für Funktionsaufrufe           | Beobachte `TOOL_CALL_START`, Argument-Deltas und `TOOL_CALL_END` |
-| **Zustands-Replay**  | Wiederverbindung des Clients          | Setze den Ereignisstream ab einer beliebigen Sequenznummer fort  |
+| Meilenstein          | Was du umsetzt                        | So prüfst du es                                                                |
+| :------------------- | :------------------------------------ | :----------------------------------------------------------------------------- |
+| **Einfacher Stream** | Agent-Stream für einen einzelnen Turn | Prüfe den Eingang von `RUN_STARTED`, `TEXT_MESSAGE_CONTENT` und `RUN_FINISHED` |
+| **Tool-Zeitachse**   | Stream für Funktionsaufrufe           | Beobachte `TOOL_CALL_START`, Argument-Deltas und `TOOL_CALL_END`               |
+| **Zustands-Replay**  | Wiederverbindung des Clients          | Setze den Ereignisstream ab einer beliebigen Sequenznummer fort                |
 
 ## Installation
 

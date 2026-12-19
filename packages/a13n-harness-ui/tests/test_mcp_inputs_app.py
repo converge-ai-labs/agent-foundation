@@ -383,3 +383,136 @@ async def test_human_input_answers_original_call_after_foreground_detaches(tmp_p
                 await app.wait_root_operation(active.receipt.receipt_id)
         assert stage == 4 and "Ada" in str(values)
         assert (await app._tool_executions.runtime.info(thread.thread_id, execution_id)).delivery_acknowledged
+
+
+@pytest.mark.parametrize("awaiting_input", (False, True), ids=("working", "input-required"))
+async def test_local_app_recovers_saved_mcp_task_without_replaying_tool(tmp_path: Path, awaiting_input: bool):
+    from datetime import UTC, datetime, timedelta
+
+    from a13n_harness import StoredToolExecution, ToolExecutionRecord
+    from a13n_harness.mcp_inputs import McpTaskInputRequest
+    from a13n_harness.mcp_task_state import McpTaskExecutionState
+    from a13n_harness.mcp_tasks import TASKS_EXTENSION_ID, task_server_id
+    from a13n_harness_ui.composition.resolver import ThreadCompositionSelection
+    from a13n_harness_ui.storage.objects import ObjectKind
+    from a13n_harness_ui.storage.runtime import open_local_store
+    from a13n_harness_ui.storage.tool_executions import execution_composition
+    from fastmcp import FastMCP
+    from fastmcp.server.extensions import MethodBinding, ServerExtension
+    from mcp.types import RequestParams
+    from pydantic import BaseModel, Field, JsonValue
+
+    from .test_tool_search_integration import _http_mcp
+
+    calls = []
+    expected_answer = {"name": {"action": "accept", "content": {"name": "Ada"}}}
+    created = datetime.now(UTC)
+
+    class TaskParams(RequestParams):
+        task_id: str = Field(alias="taskId")
+
+    class UpdateParams(TaskParams):
+        input_responses: dict[str, JsonValue] = Field(alias="inputResponses")
+
+    class Result(BaseModel):
+        resultType: str = "complete"
+        taskId: str = "task-original"
+        status: str = "completed"
+        createdAt: str = created.isoformat()
+        ttlMs: int = 60000
+        result: dict[str, JsonValue] = {"content": [{"type": "text", "text": "original outcome"}]}
+
+    async def get_task(context, params):
+        assert params.task_id == context.request.headers["mcp-name"] == "task-original"
+        calls.append("get")
+        return Result()
+
+    async def update_task(context, params):
+        assert params.task_id == context.request.headers["mcp-name"] == "task-original"
+        assert params.input_responses == expected_answer
+        calls.append("update")
+        return {}
+
+    class Tasks(ServerExtension):
+        identifier = TASKS_EXTENSION_ID
+
+        def methods(self):
+            return (
+                MethodBinding("tasks/get", TaskParams, get_task, frozenset({"2026-07-28"})),
+                MethodBinding("tasks/update", UpdateParams, update_task, frozenset({"2026-07-28"})),
+            )
+
+    server = FastMCP("Task recovery fixture")
+    server.add_extension(Tasks())
+
+    @server.tool
+    async def original():
+        pytest.fail("Recovering an existing remote handle must not call the tool again")
+
+    root = input_configuration(tmp_path, retained=False)
+    settings = _settings(tmp_path / "state").model_copy(update={"pricing_auto_update": False})
+    async with _http_mcp(server) as url:
+        resource = tmp_path / "mcp" / "input.json"
+        document = json.loads(resource.read_text())
+        document["transport"] = {"url": url}
+        resource.write_text(json.dumps(document))
+        async with open_harness_ui_app(settings, configuration_path=root, share_computer=False) as first:
+            thread_id = (await first.create_thread()).thread_id
+            thread = await first._store.threads.get(thread_id)
+            assert thread is not None
+            owners = first._mcp_app_owners
+            source = await owners.configurations.current()
+            assert source is not None
+            composition = owners.resolver.resolve_run(source, ThreadCompositionSelection.from_thread(thread))
+            (recipe,) = composition.root.mcp_servers
+            captured = await first._store.objects.publish_model(
+                object_kind=ObjectKind.run_composition, value=composition
+            )
+        assert calls == []
+
+        record = ToolExecutionRecord(
+            execution_id="exec-original",
+            thread_id=thread_id,
+            run_id="run-original",
+            tool_call_id="call-original",
+            tool_name="original",
+            status="running",
+            foreground_released=True,
+        )
+        state = McpTaskExecutionState(
+            connection_id=recipe.server_id,
+            server_id=task_server_id(recipe.binding_key()),
+            mcp_task_id="task-original",
+            tool_name="original",
+            status="input_required" if awaiting_input else "working",
+            expires_at=created + timedelta(minutes=1),
+            next_poll_at=created,
+            input_required={
+                "name": McpTaskInputRequest(
+                    mode="form", message="Name?", schema={"type": "object", "properties": {"name": {"type": "string"}}}
+                )
+            }
+            if awaiting_input
+            else None,
+        )
+        # Publish the same durable state a previous owner would leave; no Run or model call is needed.
+        async with open_local_store(settings.storage) as store:
+            with execution_composition(captured.ref):
+                await store.tool_executions.save(StoredToolExecution(record, mcp_task=state))
+
+        async with open_harness_ui_app(
+            settings, configuration_path=root, share_computer=False, mcp_input_enabled=True
+        ) as resumed:
+            if awaiting_input:
+                request = await pending(resumed, thread_id)
+                assert (request.run_id, request.tool_call_id) == (record.run_id, record.tool_call_id)
+                assert calls == []
+                await resumed.respond_mcp_input(
+                    thread_id, request.request_id, McpInputResponse(action="accept", content={"name": "Ada"})
+                )
+            async with asyncio.timeout(10):
+                await resumed._tool_executions.runtime.join()
+            saved = await resumed._store.tool_executions.get(thread_id, record.execution_id)
+            assert saved is not None and saved.record.status == "succeeded", saved
+            assert saved.result == "original outcome"
+        assert calls == (["update", "get"] if awaiting_input else ["get"])

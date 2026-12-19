@@ -10,7 +10,7 @@ description: Harness 런타임에서 관찰한 실행 정보를 타입이 지정
 
 대화형 채팅 인터페이스, 스트리밍 대시보드, 맞춤형 데스크톱 클라이언트를 만든다면 다음 순서로 연동하세요.
 
-1. [Stream Protocol 빠른 시작](getting-started.md): 진행 중인 Harness 실행을 `HarnessAguiObserver`에 연결하고 변환된 AG-UI 이벤트를 읽습니다.
+1. [Stream Protocol 빠른 시작](getting-started.md): Harness 실행에 `HarnessAguiObserver`를 연결하고 생성된 AG-UI 이벤트를 읽습니다.
 2. [이벤트 레퍼런스](events.md): 텍스트 조각, 추론, 도구 호출, 상태 전이 등 스트리밍 이벤트 유형을 살펴봅니다.
 3. [재생과 복구](replay.md): 체크포인트에서 이전 이벤트를 재생해 다시 연결한 브라우저 클라이언트의 상태를 따라잡습니다.
 4. [API 레퍼런스](api-reference.md): Pydantic 이벤트 모델, 직렬화 함수 시그니처, 스키마 제약을 확인합니다.

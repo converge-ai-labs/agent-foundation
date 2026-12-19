@@ -131,10 +131,12 @@ def test_drops_only_oversized_span_and_logs_sizes(spans, posts, caplog) -> None:
 
 
 def test_empty_export_short_circuit_and_lifecycle(spans, monkeypatch) -> None:
+    from opentelemetry.exporter.otlp.proto.http import trace_exporter
+
     delegate = Mock(spec=SpanExporter)
     delegate.export.side_effect = [SpanExportResult.SUCCESS, SpanExportResult.FAILURE]
     delegate.force_flush.return_value = False
-    monkeypatch.setattr(otlp, "OTLPSpanExporter", Mock(return_value=delegate))
+    monkeypatch.setattr(trace_exporter, "OTLPSpanExporter", Mock(return_value=delegate))
     exporter = otlp.create_otlp_span_exporter(max_request_bytes=_size(spans[0]))
     assert exporter.export(()) is SpanExportResult.SUCCESS
     delegate.export.assert_not_called()

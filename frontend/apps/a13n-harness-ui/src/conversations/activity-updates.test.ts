@@ -331,3 +331,164 @@ it("reconciles the pinned query when a worker owned by a pinned Coordinator star
   expect(client.getQueryState(pinnedKey)?.isInvalidated).toBe(true);
   client.clear();
 });
+
+it("bounds observation bursts and retries while letting explicit actions run immediately", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  const client = new QueryClient();
+  client.setQueryData(key("one"), page([row("a"), row("b")]));
+  const transport = createTransport("", vi.fn());
+  const reads: string[][] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const { thread_ids } = await request.json();
+      reads.push(thread_ids);
+      if (reads.length === 2) return new Response(null, { status: 503 });
+      return Response.json(thread_ids.map((id: string) => row(id)));
+    }),
+  );
+  try {
+    const observe = () =>
+      refreshActivity(client, transport, "a", null, "observation");
+    observe();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(reads).toEqual([["a"]]);
+    for (let n = 0; n < 100; n++) observe();
+    await vi.advanceTimersByTimeAsync(480);
+    expect(reads).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(reads).toEqual([["a"], ["a"]]);
+    for (let n = 0; n < 100; n++) observe();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(reads).toHaveLength(2);
+    refreshActivity(client, transport, "b");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toEqual([["a"], ["a"], ["b", "a"]]);
+  } finally {
+    transport.close();
+    client.clear();
+    vi.restoreAllMocks();
+  }
+});
+
+it("drops dirty ids when the same cache moves to a different transport", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  client.setQueryData(key("one"), page([row("new")]));
+  const previous = createTransport("old-key", vi.fn());
+  const replacement = createTransport("new-key", vi.fn());
+  const requests: string[][] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const { thread_ids } = await request.json();
+      requests.push(thread_ids);
+      return Response.json(thread_ids.map((id: string) => row(id)));
+    }),
+  );
+  try {
+    refreshActivity(client, previous, "old", null, "observation");
+    refreshActivity(client, replacement, "new", null, "observation");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requests).toEqual([["new"]]);
+  } finally {
+    previous.close();
+    replacement.close();
+    client.clear();
+  }
+});
+
+it("looks up a worker's owner without reloading unrelated pending lists", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const pendingRoots = [...key("one"), undefined, true, false, true, true];
+  client.setQueryData(pendingRoots, page([row("visible")]));
+  const transport = createTransport("", vi.fn());
+  const requests: string[][] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      expect(request.method).toBe("POST");
+      const { thread_ids } = await request.json();
+      requests.push(thread_ids);
+      const worker = row("worker", "two");
+      return Response.json(
+        thread_ids.includes("worker")
+          ? [
+              {
+                ...worker,
+                thread: {
+                  ...worker.thread,
+                  role: "worker",
+                  coordinator_thread_id: "owner",
+                },
+              },
+            ]
+          : [row("owner", "two")],
+      );
+    }),
+  );
+  try {
+    refreshActivity(client, transport, "worker", null, "observation");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requests).toEqual([["worker"], ["owner"]]);
+    expect(client.getQueryState(pendingRoots)?.isInvalidated).toBe(false);
+  } finally {
+    transport.close();
+    client.clear();
+  }
+});
+
+it("keeps newer data from a completed list fetch and requeues only the overlapping row", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const list = key("one");
+  const version = (title: string): Row => ({
+    ...row("dirty"),
+    thread: { ...row("dirty").thread, title },
+  });
+  client.setQueryData(list, page([version("v0"), row("other")]));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const reads: string[][] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const { thread_ids } = await request.json();
+      reads.push(thread_ids);
+      if (reads.length === 1) {
+        await gate;
+        return Response.json([version("v1"), row("unrelated", "two")]);
+      }
+      return Response.json([version("v3")]);
+    }),
+  );
+  const transport = createTransport("", vi.fn());
+  const title = () =>
+    client.getQueryData<InfiniteData<Page>>(list)?.pages[0].rows[0].thread
+      .title;
+  try {
+    refreshActivity(client, transport, "dirty");
+    refreshActivity(client, transport, "unrelated");
+    await vi.advanceTimersByTimeAsync(16);
+    expect(reads).toEqual([["dirty", "unrelated"]]);
+    await client.fetchQuery({
+      queryKey: list,
+      queryFn: async () => page([version("v2"), row("other")]),
+    });
+    expect(client.getQueryState(list)?.fetchStatus).toBe("idle");
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(title()).toBe("v2");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads).toEqual([["dirty", "unrelated"], ["dirty"]]);
+    expect(title()).toBe("v3");
+    expect(client.getQueryState(list)?.isInvalidated).toBe(false);
+  } finally {
+    transport.close();
+    client.clear();
+  }
+});

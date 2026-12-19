@@ -35,7 +35,7 @@ dependencies = [
     "opentelemetry-exporter-otlp-proto-http>=1.39,<2",
     "opentelemetry-sdk>=1.39,<2",
     "pydantic>=2.12,<3",
-    "pydantic-ai[bedrock,bedrock-mantle,cohere,google-realtime,groq,huggingface,mistral,openai-realtime,openrouter,retries,typesafe,xai,xai-realtime]==2.82.*",
+    "pydantic-ai-slim[anthropic,bedrock,bedrock-mantle,cohere,google,google-realtime,groq,huggingface,mcp,mistral,openai,openai-realtime,openrouter,retries,typesafe,xai,xai-realtime]==2.82.*",
     "pydantic-core>=2.41,<3",
     "pydantic-monty==1.7.0",
     "pyjwt[crypto]>=2.14.0,<3",
@@ -78,4 +78,4 @@ packages = ["a13n_harness"]
 
 [tool.deptry]
 known_first_party = ["a13n_harness"]
-package_module_name_map = { "agent-client-protocol" = "acp", "a13n-envd-client" = "a13n_envd_client", "google-auth" = "google", "google-genai" = "google", "fastmcp-slim" = "fastmcp" }
+package_module_name_map = { "agent-client-protocol" = "acp", "a13n-envd-client" = "a13n_envd_client", "google-auth" = "google", "google-genai" = "google", "fastmcp-slim" = "fastmcp", "pydantic-ai-slim" = "pydantic_ai" }

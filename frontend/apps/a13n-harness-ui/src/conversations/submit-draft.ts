@@ -87,6 +87,12 @@ export type SubmissionPreparation = {
   captureInput: (scope?: "local") => void;
 };
 
+export type SubmissionSettlement = {
+  kind: "success" | "conflict" | "unknown";
+  threadId: string;
+  receipt?: string;
+};
+
 export type SubmitDraftOptions = {
   receipt?: string;
   attachments?: Map<string, Schema<"ThreadAttachment">>;
@@ -104,7 +110,7 @@ export type SubmitDraftOptions = {
   retainSubmittedParts?: boolean;
   preview?: "immediate" | "accepted" | "none";
   onStart?: (attempt: SubmissionAttempt) => (() => void) | void;
-  onSettled?: () => void;
+  onSettled?: (outcome: SubmissionSettlement) => void;
   onSubmitted?: (threadId?: string) => void | Promise<void>;
 };
 
@@ -158,6 +164,7 @@ export async function submitDraft(
   let release: ReturnType<NonNullable<SubmitDraftOptions["onStart"]>> =
     undefined;
   let accepted = false;
+  let settlement: SubmissionSettlement | undefined;
 
   const destroyCapture = () => {
     captured?.doc.destroy();
@@ -341,8 +348,20 @@ export async function submitDraft(
             : {}),
         };
         accepted = true;
+        settlement = {
+          kind: "success",
+          threadId: targetThreadId,
+          receipt: acceptedReceipt,
+        };
       }
     } catch (error) {
+      const targetThread = handoff?.threadId ?? threadId;
+      if (
+        error instanceof ApiError &&
+        error.status === 409 &&
+        (dispatched || localRejection)
+      )
+        settlement = { kind: "conflict", threadId: targetThread, receipt };
       if (input) input.state = "rejected";
       if (error instanceof SubmissionOfflineError) {
         draft.submission = { kind: "idle" };
@@ -373,6 +392,7 @@ export async function submitDraft(
         };
       } else {
         // A lost acknowledgement is not permission to resend the input.
+        settlement = { kind: "unknown", threadId: targetThread, receipt };
         input!.state = "unknown";
         draft.submission = {
           kind: "unknown",
@@ -394,7 +414,7 @@ export async function submitDraft(
       draft.confirmSubmission(new Set([input.id]));
     }
     draft.notify();
-    onSettled?.();
+    if (settlement) onSettled?.(settlement);
     if (
       !signal.aborted &&
       (accepted || handoff?.threadId || handoff?.skipSubmit)

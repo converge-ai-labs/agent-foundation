@@ -1,11 +1,13 @@
 """Thread / Device admission and retirement around the shared Harness Session owner."""
 
+from __future__ import annotations
+
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from a13n_envd_client import EIPDeviceConnection, EIPSession
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.session_recovery import (
@@ -21,6 +23,9 @@ from anyio import CancelScope, fail_after
 
 from a13n_harness_ui.storage.envd_sessions import EnvdSessionRepository, SessionBindingHead, SessionTarget
 from a13n_harness_ui.storage.ownership import OwnershipLocks
+
+if TYPE_CHECKING:
+    from a13n_envd_client import EIPDeviceConnection, EIPSession
 
 
 class SessionBinding:

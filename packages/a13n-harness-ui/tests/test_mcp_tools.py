@@ -155,7 +155,7 @@ async def test_discovery_lists_disabled_tools_without_executing(tmp_path: Path):
 async def test_remote_discovery_allows_the_handshake_budget_and_bounds_listing(tmp_path, monkeypatch, configured):
     from unittest.mock import AsyncMock, MagicMock
 
-    from a13n_harness_ui.configuration import mcp_tools
+    import fastmcp
     from anyio import current_effective_deadline, current_time
 
     remote = {"url": "https://example.com/mcp"}
@@ -178,7 +178,7 @@ async def test_remote_discovery_allows_the_handshake_budget_and_bounds_listing(t
         record_deadline()
         return client
 
-    monkeypatch.setattr(mcp_tools, "Client", connect)
+    monkeypatch.setattr(fastmcp, "Client", connect)
     assert await discover_tools(source, "mcp-one", tmp_path) == ()
     connect_budget, list_budget = remaining
     assert (45.5 if configured else 29) < connect_budget <= (30 + (configured or 0))
