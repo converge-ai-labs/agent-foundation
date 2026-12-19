@@ -26,7 +26,7 @@ flowchart TB
 
     subgraph Sandbox["実行バックエンドと通信プロトコル"]
         Native["ネイティブアダプター<br/>Direct Local、Docker exec、クラウド SDK"]
-        EIP["a13n-envd-client（EIP 0.5）<br/>ControlFrame の JSON-RPC + バイナリの DataFrame"]
+        EIP["a13n-envd-client（EIP 1.0）<br/>ControlFrame の JSON-RPC + バイナリの DataFrame"]
         Envd["a13n-envd（Rust デーモン）<br/>OS 名前空間、Seatbelt、MXC、microVM、Egress Broker"]
     end
 

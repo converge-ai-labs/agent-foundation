@@ -74,8 +74,8 @@ $envdVersion = python -c "from importlib.metadata import version; import re; pri
 a13n-envd update --check
 a13n-envd update
 # Pin a specific client-matched version, reinstall, or switch flavors:
-a13n-envd update --version 1.2.3
-a13n-envd update --version 1.2.3 --variant slim
+a13n-envd update --version 1.0.0
+a13n-envd update --version 1.0.0 --variant slim
 ```
 
 macOS で更新後に画面収録やアクセシビリティの許可を再度求められた場合は、[macOS の権限を復元する](computer-use.md#restore-macos-permissions-after-an-upgrade)を参照してください。コンテナを利用する場合は、[サンドボックスイメージ](sandbox.md)（`<version>`、`<version>-vm`、`<version>-slim-vm`、`<version>-desktop-vm`）、[デーモンの設定](configuration.md)、[実行境界](isolation.md)を参照してください。

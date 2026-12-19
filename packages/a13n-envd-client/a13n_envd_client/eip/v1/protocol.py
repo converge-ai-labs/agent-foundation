@@ -7,11 +7,11 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, St
 
 from .models import EIPError, Identifier
 
-EIP_PROTOCOL_VERSION: Final = "0.5"
-EIP_PROTOCOL_MAJOR: Final = 0
-EIP_PROTOCOL_MINOR: Final = 5
+EIP_PROTOCOL_VERSION: Final = "1.0"
+EIP_PROTOCOL_MAJOR: Final = 1
+EIP_PROTOCOL_MINOR: Final = 0
 EIP_PROTO_PACKAGE: Final = "a13n.agent_envd.eip.v1"
-EIP_DESCRIPTOR_SHA256: Final = "2a56c0d9f974dc82e52afed33b7e558ce0dd901972ad69a89bfeb79aed86a986"
+EIP_DESCRIPTOR_SHA256: Final = "89c457d35beb98db5dfca08d3611a8f1e0698a393fd671d40e06f92540aeffc8"
 
 
 def _validate_string_id(value: str) -> str:

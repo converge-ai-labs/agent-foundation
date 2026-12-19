@@ -1,12 +1,12 @@
 ---
 title: 'Envd 내부 구조: EIP 와이어 프로토콜, 샌드박스 워커, 이그레스 브로커'
 sidebarTitle: 아키텍처 상세
-description: a13n-envd와 EIP 0.5의 제어·데이터 분리 프레이밍, 작업 재처리 유형, 디스크 출력 페이징, OS 샌드박스, 커널 라우팅 기반 HTTPS 비밀 값 주입을 설명합니다.
+description: a13n-envd와 EIP 1.0의 제어·데이터 분리 프레이밍, 작업 재처리 유형, 디스크 출력 페이징, OS 샌드박스, 커널 라우팅 기반 HTTPS 비밀 값 주입을 설명합니다.
 ---
 
 이 문서는 `a13n-envd`(Rust 데몬)와 `a13n-envd-client`(Python 클라이언트)가 stdio, HTTPS, 역방향 WebSocket 터널을 통해 파일 작업, 프로세스 실행, 데스크톱 GUI 조작을 어떻게 처리하는지 설명합니다. 중복 호출을 결정론적으로 처리하는 규칙, OS 커널 수준의 격리, 비밀 값을 노출하지 않는 HTTPS 이그레스도 다룹니다. 구성과 사용법은 [실행 경계](isolation.md), [세션 이그레스](egress.md), [Python 클라이언트 레퍼런스](python-client.md)를 참고하세요.
 
-## 디바이스와 세션, EIP 0.5의 이중 플레인 프레이밍
+## 디바이스와 세션, EIP 1.0의 이중 플레인 프레이밍
 
 EIP는 하나의 **디바이스**와 그 위에서 다중화하는 독립적인 **세션**을 구분합니다. 디바이스는 실행 중인 `a13n-envd` 프로세스 하나이며, `device_id`와 재시작할 때마다 증가하는 `generation`으로 식별합니다. 세션은 `session_id`와 `owner_epoch`로 식별합니다.
 

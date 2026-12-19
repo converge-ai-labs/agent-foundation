@@ -84,9 +84,13 @@ def test_exported_union_schema_requires_discriminator() -> None:
 
 
 def test_generated_protocol_version_components_match_schema_identifier() -> None:
-    assert EIP_PROTOCOL_VERSION == f"{EIP_PROTOCOL_MAJOR}.{EIP_PROTOCOL_MINOR}" == "0.5"
+    assert EIP_PROTOCOL_VERSION == f"{EIP_PROTOCOL_MAJOR}.{EIP_PROTOCOL_MINOR}" == "1.0"
     openrpc = json.loads(OPENRPC_PATH.read_text(encoding="utf-8"))
     assert openrpc["info"]["version"] == EIP_PROTOCOL_VERSION
+    assert {method["x-eip-introduced"] for method in openrpc["methods"]} == {"1.0"}
+    methods = json.loads(METHODS_PATH.read_text(encoding="utf-8"))
+    assert methods["protocol"]["version"] == EIP_PROTOCOL_VERSION
+    assert {method["introduced"] for method in methods["methods"]} == {"1.0"}
 
 
 def test_checked_inspection_artifacts_follow_eip_json_profile() -> None:

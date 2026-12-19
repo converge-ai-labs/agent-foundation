@@ -1,12 +1,12 @@
 ---
 title: 'Por dentro do Envd: protocolo EIP, workers do sandbox e broker de saída'
 sidebarTitle: Arquitetura em detalhes
-description: Entenda como a13n-envd e EIP 0.5 separam mensagens de controle de frames binários, reproduzem operações, paginam a saída em disco, isolam processos e injetam segredos em HTTPS com roteamento pelo kernel.
+description: Entenda como a13n-envd e EIP 1.0 separam mensagens de controle de frames binários, reproduzem operações, paginam a saída em disco, isolam processos e injetam segredos em HTTPS com roteamento pelo kernel.
 ---
 
 O `a13n-envd` (daemon Rust) e o `a13n-envd-client` (cliente Python) operam arquivos, processos e interfaces gráficas via stdio, HTTPS e túneis WebSocket reversos. A arquitetura oferece reprodução determinística, isolamento pelo kernel e saída HTTPS sem expor segredos ao worker. Para configurar e usar o Envd, consulte [Limites de execução](isolation.md), [Rede de saída da sessão](egress.md) e a [referência do cliente Python](python-client.md).
 
-## Dispositivos, sessões e os dois planos de EIP 0.5
+## Dispositivos, sessões e os dois planos de EIP 1.0
 
 No EIP, um **dispositivo** corresponde a um processo `a13n-envd` identificado por `device_id` e por uma `generation` que cresce a cada reinicialização. Esse processo multiplexa **sessões** independentes, identificadas por `session_id` e `owner_epoch`:
 

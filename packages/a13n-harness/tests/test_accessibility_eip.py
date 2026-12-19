@@ -137,7 +137,7 @@ def test_accessibility_protocol_inventory_is_exact():
     assert set(_MUTATIONS) == expected_mutations
     for method in expected_reads | expected_mutations:
         spec = eip.METHODS[method]
-        assert spec.introduced == "0.5"
+        assert spec.introduced == "1.0"
         assert spec.replay_class == ("active_only" if method in expected_reads else "terminal_evidence")
         assert EIP_METHOD_ACTIONS[method] == (
             next(

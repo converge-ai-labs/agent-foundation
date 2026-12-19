@@ -1,12 +1,12 @@
 ---
 title: 'Under the hood: EIP wire protocol, sandbox workers, and egress broker'
 sidebarTitle: Architecture deep dive
-description: Deep dive into a13n-envd and EIP 0.5—dual-plane control and binary framing, operation replay classes, paged disk output, OS sandboxes, and kernel-routed HTTPS secret injection.
+description: Deep dive into a13n-envd and EIP 1.0—dual-plane control and binary framing, operation replay classes, paged disk output, OS sandboxes, and kernel-routed HTTPS secret injection.
 ---
 
 This page explains how `a13n-envd` (Rust daemon) and `a13n-envd-client` (Python client) execute files, processes, and desktop GUI actions across stdio, HTTPS, and reverse WebSocket tunnels with deterministic replay semantics, OS kernel isolation, and zero-secret-exposure HTTPS egress. For configuration and usage, see [Execution boundaries](isolation.md), [Session egress](egress.md), and the [Python client reference](python-client.md).
 
-## Device vs. Session and dual-plane EIP 0.5 framing
+## Device vs. Session and dual-plane EIP 1.0 framing
 
 EIP separates a **Device** (one running `a13n-envd` process identified by `device_id` and monotonic restart `generation`) from the independent **Sessions** (`session_id` + `owner_epoch`) multiplexed over it:
 

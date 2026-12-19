@@ -26,7 +26,7 @@ flowchart TB
 
     subgraph Sandbox["沙箱执行后端与传输协议层"]
         Native["原生执行适配器<br/>Direct Local、Docker exec、云厂商 SDK"]
-        EIP["a13n-envd-client (EIP 0.5)<br/>ControlFrame JSON-RPC + 二进制 DataFrame"]
+        EIP["a13n-envd-client (EIP 1.0)<br/>ControlFrame JSON-RPC + 二进制 DataFrame"]
         Envd["a13n-envd (Rust 守护进程)<br/>Linux 命名空间、Seatbelt、MXC、MicroVM、出站代理"]
     end
 

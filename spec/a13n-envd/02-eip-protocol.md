@@ -2,7 +2,7 @@
 
 ## Design Position
 
-EIP 0.5 separates a Device connection from the independent Sessions it carries. JSON-RPC 2.0 carries control; typed transfers carry raw file bytes. HTTP, reverse WebSocket and stdio share method, ownership and cleanup semantics. Provider provisioning and product authorization remain outside EIP.
+EIP 1.0 separates a Device connection from the independent Sessions it carries. JSON-RPC 2.0 carries control; typed transfers carry raw file bytes. HTTP, reverse WebSocket and stdio share method, ownership and cleanup semantics. EIP defines neither provider provisioning nor product authorization.
 
 The [canonical IDL](08-protocol-source-client-and-generation.md) generates Rust/Python wire types and fixtures.
 
@@ -150,7 +150,7 @@ Response handoff and evidence publication are bounded and atomic at the operatio
 | Ports                       | `port.inspect`, `port.wait`                                                                                                                                                                      | `active_only`                       |
 | Output                      | `output.read` / `output.release`                                                                                                                                                                 | `active_only` / `terminal_evidence` |
 
-[Computer use](10-computer-use.md) adds active-only `computer.describe`, `computer.observe`, `computer.zoom`, `computer.close_observation`, and `computer.read_clipboard`, plus terminal-evidence `computer.click`, `computer.move`, `computer.drag`, `computer.scroll`, `computer.type_text`, `computer.press_keys`, and `computer.write_clipboard`. EIP 0.5 adds active-only `computer.open_screen_stream` and `computer.close_screen_stream` under the same observation authority. Screenshot and [live frame](10-computer-use.md#live-screen-streams) bytes use the reader data plane. EIP 0.5 also defines seven active-only `computer.a11y_*` reads and 81 independent terminal-evidence AX/UIA/AT-SPI mutations in the canonical accessibility IDL. Their native ownership, bounded reads and uncertain-dispatch semantics belong to [native accessibility](10-computer-use.md#native-accessibility).
+[Computer use](10-computer-use.md) includes active-only `computer.describe`, `computer.observe`, `computer.zoom`, `computer.close_observation`, and `computer.read_clipboard`, plus terminal-evidence `computer.click`, `computer.move`, `computer.drag`, `computer.scroll`, `computer.type_text`, `computer.press_keys`, and `computer.write_clipboard`. The active-only `computer.open_screen_stream` and `computer.close_screen_stream` methods use the same observation authority. Screenshot and [live frame](10-computer-use.md#live-screen-streams) bytes use the reader data plane. The canonical accessibility IDL defines seven active-only `computer.a11y_*` reads and 81 independent terminal-evidence AX/UIA/AT-SPI mutations. Their native ownership, bounded reads and uncertain-dispatch semantics belong to [native accessibility](10-computer-use.md#native-accessibility).
 
 Unknown methods return `method_not_found`; known unavailable methods return `unsupported` before dispatch. Exact available methods determine support. `ExecutionFeatures` advertises optional native resource limits and signals, not per-command sandbox/network policy.
 
@@ -218,6 +218,6 @@ A pre-handshake request returns `not_initialized`. A Session awaiting readiness 
 
 The client never automatically replays possibly dispatched work after carrier loss, recreates it in another Session or chooses another operation ID to hide ambiguity. Exact retained same-Session replay is the only replay facility. Process inspect/wait, receipt lookup and output reads provide explicit bounded observation.
 
-EIP uses binary profile 1, Session addressing and owner epochs. Peers do not negotiate or compare EIP versions. Cross-release interoperability is best effort through the actual schemas and advertised methods; there are no legacy protocol branches or downgrade retries. Unknown request fields, unknown typed discriminators, unavailable required methods, and unsupported binary frame profiles fail at decoding or admission. Clients ignore additive response fields and unknown advertised method names after rejecting duplicate names.
+EIP uses binary profile 1, Session addressing and owner epochs. EIP 1.0 identifies the source schema. Peers do not negotiate or compare it. Interoperability depends on the wire schemas and advertised methods. A failed exchange does not trigger a retry with another protocol version. Unknown request fields, unknown typed discriminators, unavailable required methods, and unsupported binary frame profiles fail at decoding or admission. Clients ignore additive response fields and unknown advertised method names after rejecting duplicate names.
 
 `egress.update` is the ledger-external Session control for atomic policy and secret updates. The [egress contract](07-execution-isolation.md#controlled-session-egress) owns revision, injection and isolation semantics; generated IDL owns its wire fields.

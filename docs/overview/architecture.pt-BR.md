@@ -26,7 +26,7 @@ flowchart TB
 
     subgraph Sandbox["Backends de execução e protocolo de comunicação"]
         Native["Adaptadores nativos<br/>Direct Local, Docker exec, SDKs de nuvem"]
-        EIP["a13n-envd-client (EIP 0.5)<br/>ControlFrame em JSON-RPC + DataFrame binário"]
+        EIP["a13n-envd-client (EIP 1.0)<br/>ControlFrame em JSON-RPC + DataFrame binário"]
         Envd["a13n-envd (daemon em Rust)<br/>Namespaces do SO, Seatbelt, MXC, microVM, broker de saída"]
     end
 

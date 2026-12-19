@@ -15,9 +15,9 @@ Usa Python 3.13 o posterior:
 uv add a13n-envd-client
 ```
 
-Usa versiones coincidentes del cliente y del daemon nativo para imágenes personalizadas y endpoints remotos. Recrea los entornos para sustituir una imagen anterior. Para los ejemplos desde el código fuente, usa el archivo de bloqueo del repositorio y el daemon compilado a partir de la misma revisión.
+Usa versiones coincidentes del cliente y del daemon nativo para imágenes personalizadas y endpoints remotos. Para los ejemplos desde el código fuente, usa el archivo de bloqueo del repositorio y el daemon compilado a partir de la misma revisión.
 
-Al inicializar se intercambian capacidades sin negociar ramas antiguas del protocolo. La interoperabilidad entre versiones depende de los esquemas reales y los métodos anunciados. El espacio de nombres de Python generado sigue siendo `eip.v1` y el perfil de tramas de datos binarios sigue siendo `1`. El identificador del esquema EIP es `0.5`. Para `sandbox.mode: filesystem` en Linux, usa Envd `0.9.0` o posterior en ambos extremos y un destino compatible con Landlock.
+Durante la inicialización, el cliente y el daemon intercambian sus capacidades. La interoperabilidad depende de los esquemas de comunicación y de los métodos que anuncia el daemon. El cliente usa el espacio de nombres de Python generado `eip.v1` y el perfil de tramas de datos binarios `1`. EIP `1.0` identifica el esquema de origen; el cliente y el daemon no negocian ni comparan ese identificador. En Linux, `sandbox.mode: filesystem` requiere que el destino admita Landlock ABI 3 o superior.
 
 ## Conectar con un daemon HTTP existente
 

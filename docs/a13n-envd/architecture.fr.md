@@ -1,12 +1,12 @@
 ---
 title: 'Architecture Envd : protocole EIP, workers de sandbox et proxy de sortie'
 sidebarTitle: Architecture détaillée
-description: Explorez a13n-envd et EIP 0.5, des trames de contrôle et de données aux sandboxes système, en passant par le rejeu, la pagination des sorties sur disque et l’injection de secrets HTTPS par routage noyau.
+description: Explorez a13n-envd et EIP 1.0, des trames de contrôle et de données aux sandboxes système, en passant par le rejeu, la pagination des sorties sur disque et l’injection de secrets HTTPS par routage noyau.
 ---
 
 Cette page décrit comment `a13n-envd` (démon Rust) et `a13n-envd-client` (client Python) donnent accès aux fichiers, aux processus et au bureau via stdio, HTTPS ou des tunnels WebSocket inverses. Ils assurent un rejeu déterministe, une isolation au niveau du noyau et un trafic HTTPS sortant qui garde les secrets hors de portée du worker. Pour configurer et utiliser Envd, consultez les [périmètres d’exécution](isolation.md), le [trafic sortant des sessions](egress.md) et la [référence du client Python](python-client.md).
 
-## Appareil, sessions et les deux plans de trames EIP 0.5
+## Appareil, sessions et les deux plans de trames EIP 1.0
 
 EIP distingue l’**appareil** (un processus `a13n-envd` actif, identifié par `device_id` et une `generation` qui augmente à chaque redémarrage) des **sessions** indépendantes (`session_id` et `owner_epoch`) qu’il multiplexe :
 

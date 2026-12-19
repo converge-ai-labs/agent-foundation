@@ -15,9 +15,9 @@ Use Python 3.13 or later:
 uv add a13n-envd-client
 ```
 
-Use matching client and native daemon releases for custom images and remote endpoints. Recreate environments to replace an older image. For source examples, use the repository lockfile and matching source daemon.
+Use matching client and native daemon releases for custom images and remote endpoints. For source examples, use the repository lockfile and matching source daemon.
 
-Initialization exchanges capabilities without negotiating legacy protocol branches; cross-release interoperability relies on actual schemas and advertised methods. The generated Python namespace remains `eip.v1`, and the binary data-frame profile remains `1`. The EIP schema identifier remains `0.5`. For Linux `sandbox.mode: filesystem`, use Envd `0.9.0` or newer on both sides and a target that supports Landlock.
+During initialization, peers exchange capabilities. Interoperability depends on the wire schemas and the methods the daemon advertises. The client uses the generated `eip.v1` namespace and binary data-frame profile `1`. EIP `1.0` identifies the source schema; peers do not negotiate or compare it. On Linux, `sandbox.mode: filesystem` requires Landlock ABI 3 or higher on the target.
 
 ## Connect to an existing HTTP daemon
 

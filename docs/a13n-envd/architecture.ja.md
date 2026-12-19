@@ -1,12 +1,12 @@
 ---
 title: EIP のワイヤープロトコル、サンドボックスワーカー、エグレスブローカー
 sidebarTitle: アーキテクチャ詳解
-description: a13n-envd と EIP 0.5 の内部構造を解説します。制御とバイナリデータの分離、操作の再送、ディスク出力のページング、OS サンドボックス、カーネル経由の HTTPS 認証情報注入を扱います。
+description: a13n-envd と EIP 1.0 の内部構造を解説します。制御とバイナリデータの分離、操作の再送、ディスク出力のページング、OS サンドボックス、カーネル経由の HTTPS 認証情報注入を扱います。
 ---
 
 Rust 製デーモンの `a13n-envd` と Python クライアントの `a13n-envd-client` は、stdio、HTTPS、リバース WebSocket トンネルを使って、ファイル操作、プロセス実行、デスクトップ GUI 操作を行います。このページでは、再送時に一貫した結果を返す仕組み、OS カーネルによる分離、ワーカーにシークレットを渡さずに HTTPS 通信を行う仕組みを解説します。設定と使い方は、[実行境界](isolation.md)、[Session のエグレス制御](egress.md)、[Python クライアントリファレンス](python-client.md)を参照してください。
 
-## Device と Session、EIP 0.5 の制御フレームとデータフレーム
+## Device と Session、EIP 1.0 の制御フレームとデータフレーム
 
 EIP は、`device_id` と再起動のたびに増加する `generation` で識別される 1 つの `a13n-envd` プロセスを **Device** として扱います。1 つの Device 上に、`session_id` と `owner_epoch` で識別される独立した **Session** を複数多重化します。
 

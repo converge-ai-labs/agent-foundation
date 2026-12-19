@@ -1,12 +1,12 @@
 ---
 title: 'So funktioniert Envd: EIP-Drahtprotokoll, Sandbox-Worker und Egress-Broker'
 sidebarTitle: Architektur im Detail
-description: a13n-envd und EIP 0.5 im Detail – getrennte Steuer- und Datenebenen, binäre Frames, Replay-Klassen, seitenweise gelesene Ausgaben auf Datenträgern, Betriebssystem-Sandboxes und per Kernel-Routing eingeschleuste HTTPS-Zugangsdaten.
+description: a13n-envd und EIP 1.0 im Detail – getrennte Steuer- und Datenebenen, binäre Frames, Replay-Klassen, seitenweise gelesene Ausgaben auf Datenträgern, Betriebssystem-Sandboxes und per Kernel-Routing eingeschleuste HTTPS-Zugangsdaten.
 ---
 
 Diese Seite zeigt, wie `a13n-envd` (Rust-Daemon) und `a13n-envd-client` (Python-Client) Datei-, Prozess- und Desktop-Operationen über stdio, HTTPS und Reverse-WebSocket-Tunnel ausführen. Dabei gelten deterministische Regeln für wiederholte Aufrufe, der Betriebssystemkernel sorgt für Isolation, und Prozesse erhalten bei ausgehenden HTTPS-Anfragen keine echten Zugangsdaten. Hinweise zur Konfiguration und Nutzung findest du unter [Ausführungsgrenzen](isolation.md), [Ausgehender Netzwerkzugriff pro Session](egress.md) und in der [Python-Client-Referenz](python-client.md).
 
-## Device, Session und getrennte Steuer- und Datenframes in EIP 0.5
+## Device, Session und getrennte Steuer- und Datenframes in EIP 1.0
 
 EIP unterscheidet zwischen einem **Device** und den unabhängigen **Sessions**, die darüber gemultiplext werden. Ein Device entspricht einem laufenden `a13n-envd`-Prozess und wird durch `device_id` und die bei Neustarts monoton steigende `generation` identifiziert. Eine Session wird durch `session_id` und `owner_epoch` identifiziert:
 
