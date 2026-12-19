@@ -8,7 +8,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from a13n_harness_ui.errors import HarnessUiError
@@ -23,7 +23,7 @@ def unavailable() -> HarnessUiError:
 
 
 def _active(record: ShareGrantRecord) -> None:
-    if record.revoked_at is not None or record.expires_at <= datetime.now(UTC):
+    if record.revoked_at is not None or (record.expires_at is not None and record.expires_at <= datetime.now(UTC)):
         raise unavailable()
 
 
@@ -48,6 +48,7 @@ class ShareRepository:
     async def create(self, command: ShareCreate) -> ShareCreated:
         key = secrets.token_urlsafe(32)
         now = datetime.now(UTC)
+        hours = command.lifetime_hours
         record = ShareGrantRecord(
             share_id=f"share_{uuid4().hex}",
             scope=command.scope,
@@ -55,7 +56,7 @@ class ShareRepository:
             permission=command.permission,
             token_digest=hashlib.sha256(key.encode()).hexdigest(),
             created_at=now,
-            expires_at=now + timedelta(hours=command.lifetime_hours),
+            expires_at=now + timedelta(hours=hours) if hours is not None else None,
         )
 
         def persist(session: Session) -> None:
@@ -72,7 +73,7 @@ class ShareRepository:
                     ShareGrantRecord.scope == scope,
                     ShareGrantRecord.target_id == target_id,
                     ShareGrantRecord.revoked_at.is_(None),
-                    ShareGrantRecord.expires_at > datetime.now(UTC),
+                    or_(ShareGrantRecord.expires_at.is_(None), ShareGrantRecord.expires_at > datetime.now(UTC)),
                 )
                 .order_by(ShareGrantRecord.created_at.desc())
             )

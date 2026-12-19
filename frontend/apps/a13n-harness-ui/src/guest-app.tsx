@@ -973,13 +973,13 @@ function GuestAccessDetails({
   scopeName,
   permission,
 }: {
-  expiresAt: string;
+  expiresAt: string | null;
   scopeLabel: string;
   scopeName: string;
   permission: string;
 }) {
   const { t, i18n } = useTranslation();
-  const expiry = new Date(expiresAt);
+  const expiry = expiresAt === null ? null : new Date(expiresAt);
   return (
     <Popover>
       <PopoverTrigger
@@ -990,37 +990,39 @@ function GuestAccessDetails({
       >
         <Clock className={styles.expiryIcon} size={18} aria-hidden />
         <span className={styles.expiryDate}>
-          {t("Until {{date}}", {
-            date: expiry.toLocaleDateString(i18n.resolvedLanguage, {
-              month: "short",
-              day: "numeric",
-            }),
-          })}
+          {expiry
+            ? t("Until {{date}}", {
+                date: expiry.toLocaleDateString(i18n.resolvedLanguage, {
+                  month: "short",
+                  day: "numeric",
+                }),
+              })
+            : t("Never expires")}
         </span>
       </PopoverTrigger>
-      <PopoverPopup
-        align="end"
-        sideOffset={12}
-        className={styles.accessDetails}
-      >
+      <PopoverPopup align="end" sideOffset={12}>
         <PopoverTitle>{t("Access details")}</PopoverTitle>
-        <dl>
+        <dl className={styles.accessDetails}>
           <dt>{scopeLabel}</dt>
           <dd>{scopeName}</dd>
           <dt>{t("Permission")}</dt>
           <dd>{permission}</dd>
           <dt>{t("Expires")}</dt>
           <dd>
-            <time dateTime={expiresAt}>
-              {expiry.toLocaleString(i18n.resolvedLanguage, {
-                year: "numeric",
-                month: "long",
-                day: "numeric",
-                hour: "numeric",
-                minute: "2-digit",
-                timeZoneName: "long",
-              })}
-            </time>
+            {expiry ? (
+              <time dateTime={expiresAt ?? undefined}>
+                {expiry.toLocaleString(i18n.resolvedLanguage, {
+                  year: "numeric",
+                  month: "long",
+                  day: "numeric",
+                  hour: "numeric",
+                  minute: "2-digit",
+                  timeZoneName: "long",
+                })}
+              </time>
+            ) : (
+              t("Never expires")
+            )}
           </dd>
         </dl>
       </PopoverPopup>

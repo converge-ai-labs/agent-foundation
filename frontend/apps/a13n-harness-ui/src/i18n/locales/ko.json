@@ -1295,6 +1295,7 @@
   "People can send messages using your agent’s tools and access. Share only with people you trust. They can also start new threads.": "다른 사용자가 내 에이전트의 도구와 접근 권한으로 메시지를 보낼 수 있습니다. 신뢰하는 사람에게만 공유하세요. 새 스레드도 시작할 수 있습니다.",
   "People can send messages using your agent’s tools and access. Share only with people you trust.": "다른 사용자가 내 에이전트의 도구와 접근 권한으로 메시지를 보낼 수 있습니다. 신뢰하는 사람에게만 공유하세요.",
   "Link access": "링크 접근",
+  "Never expires": "만료되지 않음",
   "Expires": "만료",
   "Expires after": "만료까지",
   "1 hour": "1시간",

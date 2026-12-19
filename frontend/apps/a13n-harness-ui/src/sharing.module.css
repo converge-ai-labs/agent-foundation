@@ -352,10 +352,8 @@
   display: none;
 }
 .accessDetails {
-  width: min(280px, var(--available-width));
+  width: min(256px, calc(100vw - 48px));
   overflow-wrap: anywhere;
-}
-.accessDetails dl {
   display: grid;
   gap: 4px;
   margin: 12px 0 0;

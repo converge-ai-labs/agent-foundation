@@ -30,6 +30,7 @@ let leadExcerpt: string;
 let leadVersion: number;
 let leadActivity: "inactive" | "running";
 let accessTitle: string | null | undefined;
+let accessExpiry: string | null;
 let accessStatus: number;
 let priorTitle: string;
 const subscriptions = new Map<string, Parameters<Realtime["subscribe"]>[0]>();
@@ -77,6 +78,7 @@ beforeEach(() => {
   leadVersion = thread.metadata_version;
   leadActivity = "inactive";
   accessTitle = undefined;
+  accessExpiry = "2027-10-20";
   accessStatus = 200;
   priorTitle = document.title;
   subscriptions.clear();
@@ -190,7 +192,7 @@ beforeEach(() => {
             target_id: scope === "thread" ? "thread-one" : "project-one",
             permission,
             created_at: "2026-10-19",
-            expires_at: "2027-10-20",
+            expires_at: accessExpiry,
           },
         });
       }
@@ -1084,6 +1086,17 @@ it.each([false, true])(
     );
   },
 );
+
+it("shows no date in the header or access details of a non-expiring link", async () => {
+  accessExpiry = null;
+  render(<BrowserApp />);
+  const trigger = await screen.findByRole("button", { name: "Access details" });
+  expect(within(trigger).getByText("Never expires")).toBeTruthy();
+  fireEvent.click(trigger);
+  const details = await screen.findByRole("dialog", { name: "Access details" });
+  expect(within(details).getByText("Never expires")).toBeTruthy();
+  expect(details.querySelector("time")).toBeNull();
+});
 
 it("clears a definite Welcome creation error when opening an existing Thread", async () => {
   scope = "project";

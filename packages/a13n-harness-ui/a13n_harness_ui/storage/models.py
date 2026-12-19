@@ -336,7 +336,7 @@ class ShareGrantRecord(Base):
     permission: Mapped[str] = mapped_column(String(16), nullable=False)
     token_digest: Mapped[str] = mapped_column(String(_DIGEST), nullable=False)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 

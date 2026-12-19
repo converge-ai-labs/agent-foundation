@@ -52,7 +52,7 @@ function renderSharing({
   failRevoke?: boolean;
   holdMethod?: "POST" | "PATCH" | "DELETE" | "thread";
   initialGrants?: string[];
-  expiryOffsets?: number[];
+  expiryOffsets?: (number | null)[];
   createdExpiry?: number;
   threadId?: string | null;
   projectId?: string | null;
@@ -89,16 +89,20 @@ function renderSharing({
     expires_at: new Date(time + createdExpiry).toISOString(),
   };
   const grants = new Map(
-    initialGrants.map((share_id, index) => [
-      share_id,
-      {
-        ...template,
+    initialGrants.map((share_id, index) => {
+      const offset = expiryOffsets[index];
+      return [
         share_id,
-        expires_at: new Date(
-          time + (expiryOffsets[index] ?? createdExpiry),
-        ).toISOString(),
-      },
-    ]),
+        {
+          ...template,
+          share_id,
+          expires_at:
+            offset === null
+              ? null
+              : new Date(time + (offset ?? createdExpiry)).toISOString(),
+        },
+      ];
+    }),
   );
   let postCount = 0;
   const reads: Request[] = [];
@@ -151,6 +155,7 @@ function renderSharing({
           scope: body.scope,
           target_id: body.target_id,
           permission: body.permission,
+          expires_at: body.lifetime_hours === null ? null : template.expires_at,
         };
         grants.set(grant.share_id, grant);
         return json({ grant, key: "test-link-key" });
@@ -363,6 +368,41 @@ it("sets Project access and expiry, preserves the link on copy failure and reset
   expect(screen.queryByText(/copy it manually/)).toBeNull();
   expect(screen.getByRole("combobox", { name: "Include" })).toBeTruthy();
   expect(writes).toHaveLength(1);
+});
+
+it("creates and copies a link with no expiry and shows it in management", async () => {
+  const { clipboard, user, writes } = renderSharing();
+  await user.click(screen.getByRole("combobox", { name: "Expires after" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Never expires" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Create link" }));
+  const link = await screen.findByRole<HTMLInputElement>("textbox", {
+    name: "Sharing link",
+  });
+  expect(writes).toEqual([
+    {
+      method: "POST",
+      body: {
+        scope: "thread",
+        target_id: "thread-one",
+        permission: "view",
+        lifetime_hours: null,
+      },
+    },
+  ]);
+  expect(
+    within(screen.getByRole("region", { name: "Link sharing" })).getByText(
+      "Never expires",
+    ),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Copy link" }));
+  await screen.findByRole("button", { name: "Copied" });
+  expect(clipboard).toHaveBeenCalledWith(link.value);
+  await user.click(screen.getByRole("button", { name: "Manage links - 1" }));
+  expect(
+    within(screen.getByRole("listitem")).getByText("Never expires"),
+  ).toBeTruthy();
 });
 
 it("keeps grant management available after an unknown creation outcome without retrying", async () => {
@@ -646,22 +686,22 @@ async function advanceExpiryTime(ms: number) {
 it("uses successive expiry reads to retire grants confirmed absent by the server", async () => {
   vi.useFakeTimers();
   const { grants, reads } = renderSharing({
-    initialGrants: ["older-link"],
-    expiryOffsets: [1_000],
+    initialGrants: ["older-link", "nonexpiring-link"],
+    expiryOffsets: [1_000, null],
     createdExpiry: 2_000,
   });
   await advanceExpiryTime(100);
   fireEvent.click(screen.getByRole("button", { name: "Create link" }));
   await advanceExpiryTime(100);
-  expect(screen.getByRole("button", { name: "Manage links - 2" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Manage links - 3" })).toBeTruthy();
   const beforeExpiry = reads.length;
   grants.delete("older-link");
   await advanceExpiryTime(850);
-  expect(screen.getByRole("button", { name: "Manage links - 1" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Manage links - 2" })).toBeTruthy();
   expect(reads).toHaveLength(beforeExpiry + 1);
   grants.delete("share-test");
   await advanceExpiryTime(1_000);
-  expect(screen.getByRole("button", { name: "Manage links - 0" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Manage links - 1" })).toBeTruthy();
   expect(screen.queryByRole("textbox", { name: "Sharing link" })).toBeNull();
   expect(reads).toHaveLength(beforeExpiry + 2);
   await advanceExpiryTime(10_000);

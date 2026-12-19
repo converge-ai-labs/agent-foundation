@@ -72,18 +72,22 @@ async def test_direct_worker_share_hides_owner_and_excludes_siblings(tmp_path):
                 await app.sharing.thread(share_id, thread_id)
 
 
-async def test_share_survives_restart_without_storing_secret_and_revoke_is_terminal(tmp_path):
+@pytest.mark.parametrize("hours", [24, None])
+async def test_share_survives_restart_without_storing_secret_and_revoke_is_terminal(tmp_path, hours):
     path = _write_configuration(tmp_path)
     settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
     async with open_harness_ui_app(settings, configuration_path=path, instrumentation=None) as app:
         thread = await app.create_thread(title="Design review")
-        created = await app.sharing.create(ShareCreate(scope="thread", target_id=thread.thread_id))
+        created = await app.sharing.create(
+            ShareCreate(scope="thread", target_id=thread.thread_id, lifetime_hours=hours)
+        )
         share_id = created.grant.share_id
         assert len(created.key) >= 40
         async with short_session(app._store.database.sessions) as session:
             record = await session.get(ShareGrantRecord, share_id)
             assert record is not None
             assert record.token_digest != created.key and len(record.token_digest) == 64
+            assert record.expires_at == created.grant.expires_at
         assert created.key not in repr(created)
         assert created.key not in str(await app.sharing.list("thread", thread.thread_id))
         with pytest.raises(HarnessUiError, match="unavailable"):
@@ -92,12 +96,15 @@ async def test_share_survives_restart_without_storing_secret_and_revoke_is_termi
         access = await app.sharing.authenticate(share_id, created.key)
         assert access.title == "Design review"
         assert access.grant.permission == "view"
+        assert access.grant.expires_at == created.grant.expires_at
         await app.sharing.update(share_id, "prompt")
-        assert (await app.sharing.authenticate(share_id, created.key)).grant.permission == "prompt"
+        assert (await app.sharing.active(share_id, prompt=True)).expires_at == access.grant.expires_at
         await app.sharing.revoke(share_id)
         await app.sharing.revoke(share_id)
         with pytest.raises(HarnessUiError):
             await app.sharing.authenticate(share_id, created.key)
+        with pytest.raises(HarnessUiError):
+            await app.sharing.active(share_id)
         with pytest.raises(HarnessUiError):
             await app.sharing.update(share_id, "view")
         assert await app.sharing.list("thread", thread.thread_id) == ()
@@ -160,19 +167,58 @@ async def test_project_share_includes_future_conversations_and_uses_project_defa
             await app.sharing.create_thread(share_id, thread_id=f"thread_{uuid4().hex}", title=None)
 
 
-async def test_expiry_and_missing_target_stop_access(tmp_path):
+async def test_expiry_excludes_only_the_finite_grant(tmp_path):
     path = _write_configuration(tmp_path)
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path, instrumentation=None) as app:
         with pytest.raises(HarnessUiError):
             await app.sharing.create(ShareCreate(scope="project", target_id="project-missing"))
         created = await app.sharing.create(ShareCreate(scope="project", target_id="project-main"))
+        permanent = await app.sharing.create(
+            ShareCreate(scope="project", target_id="project-main", lifetime_hours=None)
+        )
         async with transaction(app._store.database.sessions) as session:
             record = await session.get(ShareGrantRecord, created.grant.share_id)
             assert record is not None
             record.expires_at = datetime.now(UTC) - timedelta(seconds=1)
         with pytest.raises(HarnessUiError):
             await app.sharing.authenticate(created.grant.share_id, created.key)
-        assert await app.sharing.list("project", "project-main") == ()
+        with pytest.raises(HarnessUiError, match="expired"):
+            await app.sharing.active(created.grant.share_id)
+        assert (await app.sharing.authenticate(permanent.grant.share_id, permanent.key)).grant == permanent.grant
+        assert await app.sharing.list("project", "project-main") == (permanent.grant,)
+
+
+async def test_deleted_thread_stops_access_to_nonexpiring_link(tmp_path):
+    path = _write_configuration(tmp_path)
+    settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
+    async with open_harness_ui_app(settings, configuration_path=path, instrumentation=None) as app:
+        thread = await app.create_thread()
+        created = await app.sharing.create(ShareCreate(scope="thread", target_id=thread.thread_id, lifetime_hours=None))
+        share_id = created.grant.share_id
+        assert (await app.sharing.authenticate(share_id, created.key)).grant == created.grant
+        await app.delete_thread(thread_id=thread.thread_id, expected_version=thread.metadata_version)
+        with pytest.raises(HarnessUiError, match="unavailable"):
+            await app.sharing.authenticate(share_id, created.key)
+        with pytest.raises(HarnessUiError, match="unavailable"):
+            await app.sharing.active(share_id)
+
+
+async def test_removed_project_blocks_nonexpiring_link_even_when_grant_is_retained(tmp_path):
+    path = _write_configuration(tmp_path)
+    path.write_text(path.read_text().replace("  project: project-main\n", ""))
+    settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
+    async with open_harness_ui_app(settings, configuration_path=path, instrumentation=None) as app:
+        created = await app.sharing.create(ShareCreate(scope="project", target_id="project-main", lifetime_hours=None))
+        share_id = created.grant.share_id
+        assert (await app.sharing.authenticate(share_id, created.key)).grant == created.grant
+        await app.delete_configuration(relative_path="projects/main.yaml")
+        async with short_session(app._store.database.sessions) as session:
+            assert await session.get(ShareGrantRecord, share_id) is not None
+        with pytest.raises(HarnessUiError, match="unavailable"):
+            await app.sharing.authenticate(share_id, created.key)
+        with pytest.raises(HarnessUiError, match="unavailable"):
+            await app.sharing.active(share_id)
+        await app.sharing.revoke(share_id)
 
 
 async def test_sharing_thread_model_display_is_opt_in_and_summarizes_native_and_acp(tmp_path):

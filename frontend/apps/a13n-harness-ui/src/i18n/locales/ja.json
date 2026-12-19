@@ -1295,6 +1295,7 @@
   "People can send messages using your agent’s tools and access. Share only with people you trust. They can also start new threads.": "相手はあなたのエージェントのツールとアクセス権を使ってメッセージを送信でき、新しいスレッドも作成できます。信頼できる相手にのみ共有してください。",
   "People can send messages using your agent’s tools and access. Share only with people you trust.": "相手はあなたのエージェントのツールとアクセス権を使ってメッセージを送信できます。信頼できる相手にのみ共有してください。",
   "Link access": "リンクのアクセス権",
+  "Never expires": "無期限",
   "Expires": "有効期限",
   "Expires after": "有効期間",
   "1 hour": "1 時間",
