@@ -322,7 +322,7 @@ function setup(
           ? { data: { executions: [], total: 0 } }
           : url.endsWith("/tool-executions")
             ? { data: [] }
-            : url.endsWith("/transcript")
+            : url.endsWith("/conversation")
               ? { data: { entries: [], turns: [], total: 0 } }
               : url === "/api/host/files/metadata" && metadata
                 ? metadata

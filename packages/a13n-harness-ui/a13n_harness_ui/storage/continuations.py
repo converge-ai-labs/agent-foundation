@@ -11,7 +11,7 @@ from a13n_harness import HarnessState
 from anyio import to_thread
 from pydantic import Field, RootModel, model_serializer
 
-from a13n_harness_ui.display_history import _STATE_KEY, detach_display_history
+from a13n_harness_ui.display_history import _STATE_KEY, DisplayHistory, detach_display_history
 from a13n_harness_ui.errors import ObjectIntegrityError
 
 from .contracts import Continuation, ContinuationMetadata, ReferencedContinuation, StoredContinuation, StoredContract
@@ -55,6 +55,8 @@ class ContinuationDisplay(StoredContract):
     schema_version: Literal["1"] = "1"
     checkpoint_id: str
     archive: DisplayArchive
+    recent_prefix: str | None = None
+    sealed_prefixes: dict[str, int] = Field(default_factory=dict)
 
 
 def _metadata(value: ContinuationMetadata) -> dict[str, Any]:
@@ -83,7 +85,9 @@ async def read_continuation(
         if include_display and stored.display is not None:
             display = await objects.read_model(stored.display, ContinuationDisplay)
             _check_owner(stored.checkpoint_id, display.checkpoint_id)
-            archive = display.archive
+            archive = display.archive.model_copy(
+                update={"recent_prefix": display.recent_prefix, "sealed_prefixes": display.sealed_prefixes}
+            )
     return Continuation.model_validate(
         {**_metadata(stored), "harness_state": state, "display": archive, "display_loaded": include_display},
         extra="allow",
@@ -99,6 +103,30 @@ def _check_owner(expected: str, actual: str) -> None:
 
 _RECENT_MANIFEST_REFS: OrderedDict[ObjectRef, tuple[ObjectRef, ObjectRef | None]] = OrderedDict()
 _MAX_CACHED_MANIFESTS = 512
+
+
+async def read_conversation_json(objects: ImmutableObjectStore, reference: ObjectRef) -> str | None:
+    """Resolve the recent view, falling back to the separate display tail for old manifests."""
+    from a13n_harness_ui.display_projection import optional_conversation_window
+
+    def project(history: DisplayHistory, offset: int = 0, prefix: str | None = None) -> str | None:
+        page, _, _ = optional_conversation_window(history, offset, prefix)
+        return page.model_dump_json() if page is not None else None
+
+    stored = (await objects.read_model(reference, ContinuationPayload)).root
+    if isinstance(stored, ReferencedContinuation):
+        if stored.conversation_json is not None or stored.display is None:
+            return stored.conversation_json
+        display = await objects.read_model(stored.display, ContinuationDisplay)
+        _check_owner(stored.checkpoint_id, display.checkpoint_id)
+        archive = display.archive
+        return await to_thread.run_sync(project, archive.tail, archive.entry_offset, display.recent_prefix)
+
+    def inline_conversation() -> str | None:
+        display_history = stored.display_history
+        return project(display_history) if display_history is not None else None
+
+    return await to_thread.run_sync(inline_conversation)
 
 
 async def publish_continuation(objects: ImmutableObjectStore, value: Continuation) -> ObjectRef:
@@ -119,15 +147,38 @@ async def publish_continuation(objects: ImmutableObjectStore, value: Continuatio
         value=ContinuationState(checkpoint_id=checkpoint_id, harness_state=state),
     )
     display_ref = None
+    conversation_json = None
     if archive is not None:
+        from a13n_harness_ui.display_projection import optional_conversation_window
+
+        def project() -> str | None:
+            page, _, _ = optional_conversation_window(archive.tail, archive.entry_offset, archive.recent_prefix)
+            return (
+                page.model_copy(update={"sealed_prefixes": archive.sealed_prefixes}).model_dump_json()
+                if page is not None
+                else None
+            )
+
+        conversation_json = await to_thread.run_sync(project)
         display_ref = (
             await objects.publish_model(
                 object_kind=ObjectKind.continuation_display,
-                value=ContinuationDisplay(checkpoint_id=checkpoint_id, archive=archive),
+                value=ContinuationDisplay(
+                    checkpoint_id=checkpoint_id,
+                    archive=archive,
+                    recent_prefix=archive.recent_prefix,
+                    sealed_prefixes=archive.sealed_prefixes,
+                ),
             )
         ).ref
     manifest = ReferencedContinuation.model_validate(
-        {**_metadata(value), "checkpoint_id": checkpoint_id, "native_state": native.ref, "display": display_ref},
+        {
+            **_metadata(value),
+            "checkpoint_id": checkpoint_id,
+            "native_state": native.ref,
+            "display": display_ref,
+            "conversation_json": conversation_json,
+        },
         extra="allow",
     )
     manifest_ref = (await objects.publish_model(object_kind=ObjectKind.continuation, value=manifest)).ref

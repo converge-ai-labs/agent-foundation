@@ -530,6 +530,37 @@ class ThreadProjectionService:
                 return True
         return False
 
+    async def conversation(self, thread_id: str, expected_continuation_id: str | None = None) -> TranscriptPage:
+        """Read the selected recent view without building the execution inspection index."""
+        thread = await self._required_thread(thread_id)
+        source, _ = await self._inspection_source(thread)
+        if expected_continuation_id is not None and expected_continuation_id != source:
+            raise ThreadError("The selected history changed.", code="thread_history_continuation_changed")
+        if thread.parent_thread_id is not None or thread.continuation is None:
+            return await self.transcript(thread_id=thread_id, expected_continuation_id=source, limit=16)
+        try:
+            raw = await self._store.read_conversation_json(thread_id, thread.continuation)
+        except StoreConflictError as exc:
+            raise ThreadError("The selected history changed.", code="thread_history_continuation_changed") from exc
+        if raw is None:
+            # Inline or native-only checkpoints predating separate display storage.
+            return await self.transcript(thread_id=thread_id, expected_continuation_id=source, limit=16)
+        page = await to_thread.run_sync(TranscriptPage.model_validate_json, raw)
+        earliest = min((turn.input_position for turn in page.turns), default=page.total)
+        earlier = (
+            _encode_cursor(_TranscriptCursor(thread_id=thread_id, continuation_id=source, position=earliest))
+            if earliest > 0
+            else None
+        )
+        return page.model_copy(
+            update={
+                "continuation_id": source,
+                "earlier_turns_cursor": earlier,
+                "next_cursor": earlier,
+                "completion_version": 0 if thread.completion is None else thread.completion.version,
+            }
+        )
+
     async def transcript(
         self,
         *,
@@ -538,6 +569,7 @@ class ThreadProjectionService:
         cursor: str | None = None,
         limit: int = 50,
         turn_id: str | None = None,
+        before_position: int | None = None,
     ) -> TranscriptPage:
         if not 1 <= limit <= 100:
             raise ThreadError("Transcript page is outside supported bounds.", code="thread_history_page_invalid")
@@ -556,6 +588,12 @@ class ThreadProjectionService:
             if selected_turn is None:
                 raise ThreadError("Input is not in the selected history.", code="thread_history_input_missing")
             upper_bound = selected_turn.end_position
+        if before_position is not None:
+            if cursor is not None or not 0 <= before_position <= upper_bound:
+                raise ThreadError(
+                    "Transcript position is outside the selected history.", code="thread_history_cursor_invalid"
+                )
+            upper_bound = before_position
         position = max(0, upper_bound - limit)
         if decoded is not None:
             if decoded.direction == "later":

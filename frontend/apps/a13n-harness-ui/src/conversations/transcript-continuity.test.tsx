@@ -178,7 +178,7 @@ it("retains live output nodes and reading anchors through repeated saves", () =>
 });
 
 it.each([{ mobile: false, sender: true }])(
-  "retains first-turn content and the open execution reader during slow multi-page saving ($mobile, sender=$sender)",
+  "retains first-turn content and the open execution reader when live output moves into the saved preview ($mobile, sender=$sender)",
   async ({ mobile, sender }) => {
     vi.stubGlobal("matchMedia", () => ({
       matches: mobile,
@@ -207,7 +207,6 @@ it.each([{ mobile: false, sender: true }])(
       { id: "run:plan", kind: "thinking", text: "Plan" },
       { id: "run:reply", kind: "assistant", text: "Visible reply" },
     ];
-    let finish!: (value: unknown) => void;
     const GET = vi
       .fn()
       .mockResolvedValueOnce({
@@ -221,22 +220,12 @@ it.each([{ mobile: false, sender: true }])(
       .mockResolvedValueOnce({
         data: {
           continuation_id: "C1",
-          entries: [reply],
-          boundary_entries: [input],
+          entries: [input, plan, reply],
           turns: [savedTurn],
           next_cursor: "older",
           earlier_turns_cursor: null,
         },
-      })
-      .mockResolvedValueOnce({
-        data: { entries: [reply], next_cursor: "older" },
-      })
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve;
-          }),
-      );
+      });
     function Transcript({ continuation }: { continuation: string }) {
       const history = useHistory("one", continuation, true);
       const page = history.data?.pages[0];
@@ -283,18 +272,15 @@ it.each([{ mobile: false, sender: true }])(
       expect(toggle.getAttribute("aria-expanded")).toBe("true");
     };
     view.rerender(<Transcript continuation="C1" />);
-    await waitFor(() => expect(GET).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
     assertRetained();
-    await act(async () =>
-      finish({ data: { entries: [input, plan], next_cursor: null } }),
-    );
     await waitFor(() =>
       expect(
         queries.getQueryData(["thread", "one", "history", "C1"]),
       ).toBeTruthy(),
     );
     assertRetained();
-    expect(GET).toHaveBeenCalledTimes(4);
+    expect(GET).toHaveBeenCalledTimes(2);
     view.unmount();
     queries.clear();
   },

@@ -3676,6 +3676,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{thread_id}/conversation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Conversation */
+        get: operations["conversation_api_threads__thread_id__conversation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/transcript": {
         parameters: {
             query?: never;
@@ -3943,6 +3960,23 @@ export interface paths {
         put?: never;
         /** Shared Steer */
         post: operations["shared_steer_api_shared__share_id__operations__receipt_id__steer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shared/{share_id}/threads/{thread_id}/conversation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Conversation */
+        get: operations["conversation_api_shared__share_id__threads__thread_id__conversation_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -12000,6 +12034,11 @@ export interface components {
         };
         /** TranscriptEntry */
         TranscriptEntry: {
+            /**
+             * Preview
+             * @default false
+             */
+            preview?: boolean;
             /** Position */
             position: number;
             /**
@@ -12071,6 +12110,10 @@ export interface components {
              * @default []
              */
             boundary_entries?: components["schemas"]["TranscriptEntry"][];
+            /** Sealed Prefixes */
+            sealed_prefixes?: {
+                [key: string]: number;
+            };
         };
         /** TranscriptPart */
         TranscriptPart: {
@@ -22128,6 +22171,39 @@ export interface operations {
             };
         };
     };
+    conversation_api_threads__thread_id__conversation_get: {
+        parameters: {
+            query?: {
+                expected_continuation_id?: string | null;
+            };
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscriptPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     transcript_api_threads__thread_id__transcript_get: {
         parameters: {
             query?: {
@@ -22135,6 +22211,7 @@ export interface operations {
                 cursor?: string | null;
                 limit?: number;
                 turn_id?: string | null;
+                before_position?: number | null;
             };
             header?: never;
             path: {
@@ -22710,6 +22787,40 @@ export interface operations {
             };
         };
     };
+    conversation_api_shared__share_id__threads__thread_id__conversation_get: {
+        parameters: {
+            query?: {
+                expected_continuation_id?: string | null;
+            };
+            header?: never;
+            path: {
+                thread_id: string;
+                share_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscriptPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     transcript_api_shared__share_id__threads__thread_id__transcript_get: {
         parameters: {
             query?: {
@@ -22717,6 +22828,7 @@ export interface operations {
                 cursor?: string | null;
                 limit?: number;
                 turn_id?: string | null;
+                before_position?: number | null;
             };
             header?: never;
             path: {

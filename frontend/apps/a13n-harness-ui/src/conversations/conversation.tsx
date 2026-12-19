@@ -1727,6 +1727,8 @@ function ConversationContent({
               threadId={threadId}
               continuation={continuation}
               localInputs={draft.localInputs}
+              turns={turns}
+              hasEarlier={!!hasEarlier}
               reader={reader}
               revision={visibleSaved}
               onSelect={jumpToInput}
@@ -1844,6 +1846,7 @@ function ConversationContent({
                           localInputs={hasLater ? [] : draft.localInputs}
                           turns={turns}
                           loadDetails
+                          sealedPrefixes={latestPage?.sealed_prefixes}
                           onSavedEntries={reconcileSavedInputs}
                           continuation={continuation}
                           gap={showLive && display.gap}

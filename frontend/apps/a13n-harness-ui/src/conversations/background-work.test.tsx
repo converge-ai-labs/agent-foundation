@@ -130,7 +130,7 @@ function setup(
         return {
           data: { state: "available", text: "result", truncated: false },
         };
-      if (path.endsWith("/transcript"))
+      if (path.endsWith("/conversation"))
         return {
           data: {
             entries: tools.map((tool, position) => ({
@@ -743,7 +743,7 @@ it("reads the terminal child checkpoint when its head settles after a running re
           continuation_id,
         },
       };
-    if (path.endsWith("/transcript"))
+    if (path.endsWith("/conversation"))
       return {
         data: {
           continuation_id,
@@ -898,7 +898,7 @@ it("retries the failed child detail before loading the transcript", async () => 
     expect(
       test.GET.mock.calls.some(
         ([path, options]) =>
-          path.endsWith("/transcript") &&
+          path.endsWith("/conversation") &&
           (options?.params as { path?: { thread_id: string } })?.path
             ?.thread_id === "one",
       ),

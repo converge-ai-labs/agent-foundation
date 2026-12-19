@@ -45,7 +45,7 @@ from a13n_harness.pricing import get_current_pricing_catalog
 from a13n_harness.side_prefix import PrefixSnapshot
 from a13n_harness.usage import UsageDeltaReporter, UsageReporter, UsageSnapshot
 from a13n_logging import get_logger
-from anyio import CancelScope, get_cancelled_exc_class, to_thread
+from anyio import CancelScope, CapacityLimiter, get_cancelled_exc_class, to_thread
 from opentelemetry.trace import StatusCode
 from pydantic_ai import RunContext, ToolDenied, ToolFailed
 from pydantic_ai.capabilities import AbstractCapability
@@ -347,6 +347,8 @@ class RootRunExecutor:
             tuple[Thread, ObjectRef, HarnessState, Continuation, str, str, Sequence[ModelMessage] | None],
         ] = {}
         self._inspection_tasks: dict[str, asyncio.Task[None]] = {}
+        self._inspection_slots = CapacityLimiter(2)
+        self._running_inspections: set[str] = set()
         self._last_indexed_sources: dict[str, str] = {}
 
     @cached_property
@@ -2251,17 +2253,25 @@ class RootRunExecutor:
 
     async def _run_pending_inspections(self, thread_id: str) -> None:
         try:
-            while (item := self._pending_inspections.pop(thread_id, None)) is not None:
-                selected, published_ref, state, continuation, source_id, fallback_expected, messages = item
-                await self._store.publish_work(thread_id, published_ref, state)
-                await self._publish_inspection(
-                    thread_id,
-                    selected,
-                    continuation,
-                    source_id,
-                    self._last_indexed_sources.get(thread_id, fallback_expected),
-                    messages,
-                )
+            while thread_id in self._pending_inspections:
+                async with self._inspection_slots:
+                    item = self._pending_inspections.pop(thread_id, None)
+                    if item is None:
+                        break
+                    self._running_inspections.add(thread_id)
+                    try:
+                        selected, published_ref, state, continuation, source_id, fallback_expected, messages = item
+                        await self._store.publish_work(thread_id, published_ref, state)
+                        await self._publish_inspection(
+                            thread_id,
+                            selected,
+                            continuation,
+                            source_id,
+                            self._last_indexed_sources.get(thread_id, fallback_expected),
+                            messages,
+                        )
+                    finally:
+                        self._running_inspections.discard(thread_id)
         finally:
             current = self._inspection_tasks.get(thread_id)
             if current is asyncio.current_task():
@@ -2272,6 +2282,11 @@ class RootRunExecutor:
             self._pending_inspections.pop(thread_id, None)
         task = self._inspection_tasks.get(thread_id)
         if task is not None and not task.done():
+            if discard_pending and thread_id not in self._running_inspections:
+                # A terminal checkpoint must not wait for a disposable projection slot.
+                self._inspection_tasks.pop(thread_id, None)
+                task.cancel()
+                return
             try:
                 await asyncio.shield(task)
             except Exception:

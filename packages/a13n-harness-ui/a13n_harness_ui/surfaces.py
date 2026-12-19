@@ -390,6 +390,7 @@ class TranscriptFailure(SurfaceModel):
 
 
 class TranscriptEntry(SurfaceModel):
+    preview: bool = Field(default=False, exclude_if=lambda value: not value)
     position: int = Field(ge=0)
     message_kind: Literal["request", "response"]
     timestamp: datetime | None = None
@@ -467,6 +468,7 @@ class TranscriptPage(SurfaceModel):
     later_turns_cursor: str | None = Field(default=None, min_length=1, max_length=4096)
     turns: tuple[TranscriptTurn, ...] = ()
     boundary_entries: tuple[TranscriptEntry, ...] = ()
+    sealed_prefixes: dict[str, int] = Field(default_factory=dict)
 
 
 class EnvironmentProfileSummary(SurfaceModel):

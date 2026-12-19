@@ -10761,6 +10761,61 @@
         }
       }
     },
+    "/api/threads/{thread_id}/conversation": {
+      "get": {
+        "summary": "Conversation",
+        "operationId": "conversation_api_threads__thread_id__conversation_get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "expected_continuation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Continuation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranscriptPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/transcript": {
       "get": {
         "summary": "Transcript",
@@ -10833,6 +10888,23 @@
                 }
               ],
               "title": "Turn Id"
+            }
+          },
+          {
+            "name": "before_position",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Position"
             }
           }
         ],
@@ -11767,6 +11839,70 @@
         }
       }
     },
+    "/api/shared/{share_id}/threads/{thread_id}/conversation": {
+      "get": {
+        "summary": "Conversation",
+        "operationId": "conversation_api_shared__share_id__threads__thread_id__conversation_get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          },
+          {
+            "name": "expected_continuation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Continuation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranscriptPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/shared/{share_id}/threads/{thread_id}/transcript": {
       "get": {
         "summary": "Transcript",
@@ -11848,6 +11984,23 @@
                 }
               ],
               "title": "Turn Id"
+            }
+          },
+          {
+            "name": "before_position",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Position"
             }
           }
         ],
@@ -34657,6 +34810,11 @@
       },
       "TranscriptEntry": {
         "properties": {
+          "preview": {
+            "type": "boolean",
+            "title": "Preview",
+            "default": false
+          },
           "position": {
             "type": "integer",
             "minimum": 0.0,
@@ -34883,6 +35041,13 @@
             "type": "array",
             "title": "Boundary Entries",
             "default": []
+          },
+          "sealed_prefixes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Sealed Prefixes"
           }
         },
         "additionalProperties": false,
