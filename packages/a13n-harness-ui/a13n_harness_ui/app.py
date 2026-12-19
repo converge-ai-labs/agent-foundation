@@ -526,6 +526,7 @@ from a13n_harness_ui.web_push import WebPush
 from a13n_harness_ui.working_directories import project_working_directories
 
 _DICTATION_REFERENCE_SECONDS = 0.1
+_LOCK_BACKLOG_INTERVAL_SECONDS = 1.0
 
 
 def _global_guidance(source: LoadedHarnessUiConfiguration) -> str:
@@ -4156,6 +4157,15 @@ class HarnessUiApp:
     async def _prune_storage_periodically(self) -> None:
         while True:
             await self._prune_storage()
+            while self._store.locks.has_backlog:
+                await sleep(_LOCK_BACKLOG_INTERVAL_SECONDS)
+                try:
+                    await self._store.locks.prune()
+                except Exception as exc:
+                    get_logger(__name__).warning(
+                        "Storage pruning failed", extra={"kind": "locks", "error_type": type(exc).__name__}
+                    )
+                    break
             await sleep(3600)
 
     async def _prepare_input(
