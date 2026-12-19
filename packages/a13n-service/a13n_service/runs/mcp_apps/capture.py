@@ -87,12 +87,11 @@ class Captures:
             context = pending.context
             if context.run_id != source.run_id:
                 continue
-            origin = context._tool_executions.result_origins.get(part.tool_call_id)
-            if origin is None and part.tool_call_id in context._tool_executions.calls and part.outcome != "failed":
+            origin = context.tool_result_origin(part.tool_call_id)
+            if origin is None and part.outcome != "failed":
                 # Receipts are not results. Foreground failures have no delivered-result origin.
                 continue
-            call_id = origin.tool_call_id if origin is not None else part.tool_call_id
-            run_id = origin.run_id if origin is not None else source.run_id
+            run_id, call_id = origin if origin is not None else (source.run_id, part.tool_call_id)
             ref = pending.reference
             if (ref.source_run_id, ref.tool_call_id) != (run_id, call_id):
                 continue

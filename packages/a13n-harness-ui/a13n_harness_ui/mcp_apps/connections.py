@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -131,9 +132,9 @@ class Captures:
         self._count -= len(entries)
         return [call for call, _ in entries]
 
-    def discard_run(self, run_id: str, *, retain: set[str] | None = None) -> None:
+    def discard_run(self, run_id: str, *, retain: Callable[[str], bool] | None = None) -> None:
         for key in tuple(self._pending):
-            if key[0] == run_id and (retain is None or key[1] not in retain):
+            if key[0] == run_id and (retain is None or not retain(key[1])):
                 self.take(*key)
 
 
