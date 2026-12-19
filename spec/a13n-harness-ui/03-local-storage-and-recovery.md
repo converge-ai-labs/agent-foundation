@@ -160,7 +160,7 @@ The Session-as-Environment cutover requires all admitted environment work to set
 
 Stop all Apps using a shared data root before upgrading across the local storage lock cutover. Restart them on the new version. Old Apps rely on on-disk Thread file, checkpoint, and compaction consumer locks that new Apps no longer honor. The cutover changes lock coordination and housekeeping without a database schema migration. Existing objects remain readable.
 
-The background storage task scans lock directories at startup and hourly, visiting at most 4,096 entries per pass off the event loop. It resumes unfinished scans on later passes. The sweep skips locked files and gives released ownership files and legacy locks a ten-minute grace period measured from their file modification time. It removes empty retired directories and stops scanning each once it is gone. Live owners hold OS locks only for the owning operation or binding lifetime; stale filenames do not convey ownership.
+The background storage task scans lock directories at startup and hourly in batches of at most 4,096 entries off the event loop. After the first batch and the other storage maintenance steps, unfinished scans continue at one-second intervals until the current traversal completes. The sweep skips locked files and gives released ownership files and legacy locks a ten-minute grace period measured from their file modification time. It removes empty retired directories and stops scanning each once it is gone. Live owners hold OS locks only for the owning operation or binding lifetime; stale filenames do not convey ownership.
 
 ## Compatible Upgrades Across App Versions
 

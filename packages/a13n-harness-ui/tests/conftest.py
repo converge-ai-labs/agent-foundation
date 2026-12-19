@@ -745,6 +745,7 @@ _BACKGROUND_MAINTENANCE_TEST_NAMES = frozenset(
         "test_app_prunes_expired_compactions_on_startup",
         "test_long_composer_text_preserves_order_metadata_and_survives_restart",
         "test_composer_inputs_survive_restart_and_scratch_prune",
+        "test_app_drains_lock_backlog_before_hourly_sleep",
     }
 )
 

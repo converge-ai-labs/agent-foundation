@@ -38,6 +38,10 @@ class LockCleanup:
         self._grace_seconds = grace_seconds
         self._scan: Generator[Path | None] | None = None
 
+    @property
+    def has_backlog(self) -> bool:
+        return self._scan is not None
+
     async def prune(self, *, limit: int = 4096) -> int:
         """Visit at most `limit` entries, retaining just the current directory iterators."""
         return await to_thread.run_sync(self._prune, limit)

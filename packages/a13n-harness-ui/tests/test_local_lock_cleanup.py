@@ -6,12 +6,15 @@ from pathlib import Path
 from weakref import ref
 
 import pytest
+from a13n_harness_ui import app as app_module
 from a13n_harness_ui.local_lock import local_lock
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.lock_cleanup import LockCleanup
 from a13n_harness_ui.storage.ownership import OwnershipLocks
-from anyio import Event, create_task_group, fail_after, open_process, wait_all_tasks_blocked
+from anyio import Event, create_task_group, fail_after, open_process, sleep, sleep_forever, wait_all_tasks_blocked
 from filelock import FileLock
+
+from .test_app import _settings, _write_configuration
 
 
 def age(path: Path) -> None:
@@ -122,3 +125,51 @@ async def test_upgrade_sweep_is_bounded_resumable_and_skips_open_or_fresh_locks(
         assert await cleanup.prune(limit=3) == 0
     finally:
         await cleanup.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("migrated_databases")
+@pytest.mark.parametrize("fail_drain", [False, True], ids=["complete", "batch-error"])
+async def test_app_drains_lock_backlog_before_hourly_sleep(tmp_path, monkeypatch, caplog, fail_drain):
+    settings = _settings(tmp_path / "state")
+    locks = settings.storage.data_root / "execution-locks"
+    locks.mkdir(parents=True)
+    fresh = [locks / f"fresh-{index}.lock" for index in range(4)]
+    stale = locks / "stale.lock"
+    for path in [*fresh, stale]:
+        path.touch()
+    age(stale)
+    held = locks / "held.lock"
+    hourly = Event()
+    delays = []
+    prune = LockCleanup.prune
+
+    async def small_batch(self):
+        if fail_drain and delays:
+            raise OSError("Could not scan the next batch")
+        return await prune(self, limit=2)
+
+    async def observe_sleep(delay):
+        if delay in {1.0, 3600}:
+            delays.append(delay)
+            if delay == 3600:
+                hourly.set()
+                await sleep_forever()
+            await sleep(0)
+        else:
+            await sleep(delay)
+
+    monkeypatch.setattr(LockCleanup, "prune", small_batch)
+    monkeypatch.setattr(app_module, "sleep", observe_sleep)
+    with FileLock(held, timeout=0), fail_after(5):
+        age(held)
+        async with app_module.open_harness_ui_app(settings, configuration_path=_write_configuration(tmp_path)) as app:
+            await hourly.wait()
+            assert all(path.is_file() for path in [*fresh, held])
+            assert app._store.locks.has_backlog is fail_drain
+            assert delays == ([1.0, 3600] if fail_drain else [1.0, 1.0, 1.0, 3600])
+            if not fail_drain:
+                assert not stale.exists()
+        assert not app._store.locks.has_backlog
+    warnings = [record for record in caplog.records if record.message == "Storage pruning failed"]
+    assert [record.kind for record in warnings] == (["locks"] if fail_drain else [])
