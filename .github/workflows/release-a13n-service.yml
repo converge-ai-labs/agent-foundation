@@ -195,11 +195,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: a13n-service
-            file: deploy/docker/images/a13n-service/Dockerfile
-          - name: a13n-browser
-            file: deploy/docker/images/browser/Dockerfile
+        name: [a13n-service, a13n-browser]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -246,21 +242,30 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Build and publish image
+      - name: Build and publish the Service wheel image
+        if: matrix.name == 'a13n-service'
+        uses: ./.github/actions/build-service-release-image
+        with:
+          distributions: ${{ runner.temp }}/service-dist
+          version: ${{ needs.release-source.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+          push: 'true'
+          tags: ${{ steps.image-tags.outputs.tags }}
+
+      - name: Build and publish the Browser image
+        if: matrix.name == 'a13n-browser'
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ${{ matrix.file }}
+          file: deploy/docker/images/browser/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.image-tags.outputs.tags }}
           build-args: |
             BUILD_VERSION=${{ needs.release-source.outputs.version }}
             BUILD_REVISION=${{ github.sha }}
-            ${{ matrix.name == 'a13n-service' && 'SERVICE_INSTALL_SOURCE=release-wheel' || '' }}
-          build-contexts: ${{ matrix.name == 'a13n-service' && format('service-wheel={0}/service-dist', runner.temp) || '' }}
-          cache-from: type=gha,scope=release-${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=release-${{ matrix.name }}
+          cache-from: type=gha,scope=release-a13n-browser
+          cache-to: type=gha,mode=max,scope=release-a13n-browser
 
       - name: Verify published image tags
         env:

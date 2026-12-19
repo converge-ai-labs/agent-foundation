@@ -60,13 +60,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && uv run --no-sync python scripts/export-a13n-service-openapi.py --skills-only
 COPY --from=console --chmod=u=rwX,go=rX /src/frontend/apps/a13n-console/dist /app/packages/a13n-service/a13n_service/static
 
-# Releases install the already-built artifact, including Console and Skill assets.
-# The wheel context contains no workspace and is not copied into the image.
+# Releases supply the Service wheel with its Console and Skill assets. CI also
+# supplies matching library wheels to test this path before those libraries ship.
 FROM python-builder AS release-wheel
 RUN --mount=type=bind,from=service-wheel,target=/dist \
     --mount=type=cache,target=/root/.cache/uv \
     uv venv --python /usr/local/bin/python3.13 /app/.venv \
-    && uv pip install --no-sources --python /app/.venv/bin/python /dist/a13n_service-*.whl \
+    && uv pip install --no-sources --python /app/.venv/bin/python /dist/*.whl \
     && uv pip check --python /app/.venv/bin/python
 
 FROM ${SERVICE_INSTALL_SOURCE} AS service-install
