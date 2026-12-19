@@ -60,16 +60,13 @@ def definition() -> AppDefinition:
 
 ## 業務データを永続化する
 
-`AppDatabase` を使うと、PostgreSQL の `public` スキーマで、テーブル名とマイグレーションに専用のプレフィックスを付けて App のテーブルを管理できます。同じ接続プールで Service 標準のテーブルの行と結合できます。
+`AppDatabase` で App の PostgreSQL テーブルとマイグレーションを管理します。ネイティブリソースの ID は App テーブルの値として保存します。このメモは Workspace ID をインデックス付きの文字列として保存します。
 
 ```python title="acme_reports/models.py"
 from a13n_service.app_database import AppDatabase
-from a13n_service.tenancy.tables import WorkspaceRow
-from sqlalchemy import ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 database = AppDatabase("acme.reports", migrations="acme_reports:migrations")
-database.reference(WorkspaceRow.__table__)
 
 
 class Base(DeclarativeBase):
@@ -79,8 +76,29 @@ class Base(DeclarativeBase):
 class Note(Base):
     __tablename__ = database.name("notes")
     id: Mapped[int] = mapped_column(primary_key=True)
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    workspace_id: Mapped[str] = mapped_column(index=True)
     body: Mapped[str]
+```
+
+`app_router` はハンドラーを呼ぶ前に、Workspace の `read` 権限と組織での App の有効化を確認します。メモを追加する前に `write` 権限を明示的に確認し、App のクエリは認可済みの Workspace に限定します。読み取りには `short_session`、書き込みには `transaction` を使います。どちらも `a13n_service.app_sdk` からインポートできます。
+
+```python title="acme_reports/app.py (continued)"
+from a13n_service.app_sdk import require_workspace_access, transaction
+from a13n_service.tenancy.requests import CurrentRuntime
+from pydantic import BaseModel
+
+from .models import Note
+
+
+class NoteCreate(BaseModel):
+    body: str
+
+
+@router.post("/notes", name="create_acme_note", status_code=204)
+async def create_note(note: NoteCreate, actor: Actor, workspace_id: WorkspaceId, runtime: CurrentRuntime) -> None:
+    async with transaction(runtime.storage) as session:
+        await require_workspace_access(session, actor, workspace_id, "write")
+        session.add(Note(workspace_id=workspace_id, body=note.body))
 ```
 
 `AppDefinition` に `database=database` を渡したら、検証用の PostgreSQL の URL を指定してマイグレーションを作成・検証します。
@@ -91,7 +109,9 @@ a13n-service apps db revision --app acme.reports -m "create notes" --scratch-url
 a13n-service apps db check --app acme.reports --scratch-url "$APP_TEST_POSTGRES_URL"
 ```
 
-短時間の非同期クエリには、`a13n_service.infra.db` の `short_session(runtime.storage)` または `transaction(runtime.storage)` を使います。`worker` レプリカの起動前に、`control`、`all`、または `a13n-service migrate` が Core とインストール済み App のスキーマを更新します。
+`worker` レプリカの起動前に、`control`、`all`、または `a13n-service migrate` が Core とインストール済み App のスキーマを更新します。
+
+ネイティブ ORM との結合や外部キーは、必要に応じて追加できます。`AppDatabase.reference(...)` を使うと、参照先テーブルのマイグレーションを引き受けずにネイティブ外部キーを解決できます。ネイティブテーブルは SDK の互換性契約の対象外です。App をテストした Service のバージョンを固定し、両方のアップグレードを調整して、対象スキーマでマイグレーション履歴とアップグレード手順を検証します。
 
 ## Console ページを追加する
 

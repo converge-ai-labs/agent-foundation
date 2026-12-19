@@ -2,8 +2,7 @@
 
 from a13n_service.app_definitions import AppDefinition
 from a13n_service.app_plugins import Frontend
-from a13n_service.infra.db import short_session
-from a13n_service.tenancy.access import workspace_scope
+from a13n_service.app_sdk import require_workspace_access, short_session
 from a13n_service.tenancy.app_plugins import app_router
 from a13n_service.tenancy.requests import Actor, CurrentRuntime, WorkspaceId
 from pydantic import BaseModel, Field
@@ -37,7 +36,7 @@ class Preview(BaseModel):
 async def preview(body: PreviewRequest, workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime) -> Preview:
     # App admission already checked read access. This action additionally requires write.
     async with short_session(runtime.storage) as session:
-        await workspace_scope(session, actor, workspace_id, "write")
+        await require_workspace_access(session, actor, workspace_id, "write")
     return Preview(workspace_id=workspace_id, title=body.title)
 
 

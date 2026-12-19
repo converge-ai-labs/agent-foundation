@@ -89,7 +89,10 @@ class AppDatabase:
         return name.startswith(self.prefix)
 
     def reference(self, table: Table) -> Table:
-        """Copy a native table for string foreign-key resolution, without claiming its DDL."""
+        """Opt in to the installed Service schema for foreign-key resolution without owning native DDL.
+
+        App migrations using native references must be compatible with the selected Service schema.
+        """
         if table.name.startswith(APP_PREFIX):
             raise ValueError("References must target native tables, not another App's namespace")
         if table.key in self._references:
