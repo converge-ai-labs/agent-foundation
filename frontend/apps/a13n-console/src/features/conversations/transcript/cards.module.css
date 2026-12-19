@@ -140,6 +140,12 @@
   font-size: var(--a13n-text-xs);
   line-height: 1.6;
 }
+.inboxReferences {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  overflow-wrap: anywhere;
+}
 .inboxItem {
   display: grid;
   gap: 6px;

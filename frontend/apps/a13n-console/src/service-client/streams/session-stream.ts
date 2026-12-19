@@ -19,6 +19,10 @@ export interface ThreadState {
   last_run: Schemas["RunView"] | null;
   /** Pending and assigned entries, in inbox order. */
   entries: Schemas["EntryView"][];
+  /** References to open inbox entries or named runs that require repair. */
+  unavailable?: (Omit<Schemas["UnavailableConfiguration"], "reason"> & {
+    reason?: string;
+  })[];
 }
 
 /**
@@ -68,7 +72,8 @@ export interface ScheduleEvent {
 export interface OccurrenceEvent {
   session_id: string;
   schedule_id: string;
-  occurrence: Schemas["OccurrenceSummary"];
+  /** Response status values may be added independently of this client. */
+  occurrence: Omit<Schemas["OccurrenceSummary"], "status"> & { status: string };
 }
 
 export type SessionFrame =
@@ -180,14 +185,7 @@ function parseFrame(event: string, text: string): SessionFrame | undefined {
       isRecord(data.occurrence) &&
       isId(data.occurrence.id) &&
       isCount(data.occurrence.version) &&
-      [
-        "pending",
-        "submitted",
-        "completed",
-        "skipped",
-        "failed",
-        "cancelled",
-      ].includes(String(data.occurrence.status))
+      isId(data.occurrence.status)
     )
       return { type: "occurrence", data: data as unknown as OccurrenceEvent };
     throw new ProtocolError(`Invalid session stream ${event} frame.`);
@@ -198,7 +196,16 @@ function parseFrame(event: string, text: string): SessionFrame | undefined {
     isId(data.thread.id) &&
     (data.current_run === null || isRecord(data.current_run)) &&
     (data.last_run === null || isRecord(data.last_run)) &&
-    Array.isArray(data.entries)
+    Array.isArray(data.entries) &&
+    (data.unavailable === undefined ||
+      (Array.isArray(data.unavailable) &&
+        data.unavailable.every(
+          (item) =>
+            isRecord(item) &&
+            isId(item.kind) &&
+            isId(item.id) &&
+            (item.reason === undefined || isId(item.reason)),
+        )))
   )
     return { type: "thread", data: data as unknown as ThreadState };
   if (!isId(data.thread_id) || !isId(data.run_id))

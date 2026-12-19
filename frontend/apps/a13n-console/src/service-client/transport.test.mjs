@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test, vi } from "vitest";
 import { ApiError, createClient, ProtocolError } from "./index.js";
 import { decodeSse } from "./streams/sse.js";
@@ -241,6 +242,14 @@ const frames = {
     current_run: { id: "run_one" },
     last_run: null,
     entries: [],
+    unavailable: [
+      { kind: "run", id: "run_older", reason: "configuration_unavailable" },
+      {
+        kind: "inbox_entry",
+        id: "inb_one",
+        reason: "configuration_unavailable",
+      },
+    ],
   },
   items: {
     thread_id: "th_one",
@@ -460,6 +469,114 @@ test.each(["succeeded", "failed", "cancelled"])(
     }
   },
 );
+
+const sessionWireSchema = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../../../../proto/a13n-service/session-stream.schema.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+
+const occurrenceState = (status) => ({
+  session_id: "ses_one",
+  schedule_id: "sch_one",
+  occurrence: {
+    id: "occ_one",
+    schedule_id: "sch_one",
+    session_id: "ses_one",
+    trigger: "scheduled",
+    scheduled_at: "2026-10-21T11:47:00Z",
+    covered_from_at: null,
+    schedule_version: 1,
+    status,
+    reason: null,
+    thread_id: null,
+    entry_id: null,
+    dispatch_attempts: 0,
+    next_attempt_at: null,
+    deadline_at: "2026-10-21T11:48:00Z",
+    last_error: null,
+    version: 3,
+    created_at: "2026-10-21T11:47:00Z",
+    updated_at: "2026-10-21T11:47:00Z",
+    finished_at: null,
+  },
+});
+
+test("Session stream preserves exported and additive occurrence statuses without losing the next frame", async () => {
+  const { OccurrenceStatus, OccurrenceEvent, OccurrenceSummary } =
+    sessionWireSchema.$defs;
+  const exported = OccurrenceStatus.enum;
+  const sample = occurrenceState(exported[0]);
+  assert.ok(OccurrenceEvent.required.every((key) => key in sample));
+  assert.ok(
+    OccurrenceSummary.required.every((key) => key in sample.occurrence),
+  );
+  const future = "awaiting_window";
+  assert.ok(!exported.includes(future));
+  const statuses = [...exported, future];
+  const client = createClient({
+    baseUrl,
+    auth: { type: "session" },
+    fetch: async () =>
+      sse(
+        statuses
+          .map((status) => frame("occurrence", occurrenceState(status)))
+          .join("") + frame("items"),
+      ),
+  });
+  const stream = client.streamSession("ws_one", "ses_one");
+  try {
+    await stream.next();
+    await stream.next();
+    for (const status of statuses)
+      assert.deepEqual((await stream.next()).value, {
+        type: "occurrence",
+        data: occurrenceState(status),
+      });
+    assert.deepEqual((await stream.next()).value, {
+      type: "items",
+      data: frames.items,
+    });
+  } finally {
+    await stream.return();
+    client.close();
+  }
+});
+
+test.each([
+  ["occurrence", occurrenceState([])],
+  ["occurrence", occurrenceState(["pending"])],
+  ["occurrence", occurrenceState("")],
+  ["occurrence", occurrenceState(undefined)],
+  ["occurrence", { ...occurrenceState("pending"), schedule_id: null }],
+  [
+    "occurrence",
+    {
+      ...occurrenceState("pending"),
+      occurrence: { ...occurrenceState("pending").occurrence, version: -1 },
+    },
+  ],
+  ["thread", { ...frames.thread, unavailable: [{ kind: "inbox_entry" }] }],
+])("Session stream rejects a malformed %s frame", async (event, payload) => {
+  const client = createClient({
+    baseUrl,
+    auth: { type: "session" },
+    fetch: async () => sse(frame(event, payload) + frame("thread")),
+  });
+  const stream = client.streamSession("ws_one", "ses_one");
+  try {
+    await stream.next();
+    await stream.next();
+    await assert.rejects(stream.next(), ProtocolError);
+  } finally {
+    await stream.return();
+    client.close();
+  }
+});
 
 test("Session streams use the original URL and parse Schedule frames", async () => {
   const schedule = {

@@ -59,15 +59,7 @@ export function ThreadDock({
   return (
     <div className={styles.dock} data-thread-dock hidden={hidden}>
       <div className={styles.queue}>
-        {!latest.data?.finding_analysis_id && (
-          <ThreadInbox
-            thread={thread}
-            canRunNext={
-              !!latest.data &&
-              ["failed", "cancelled"].includes(latest.data.status)
-            }
-          />
-        )}
+        {!latest.data?.finding_analysis_id && <ThreadInbox thread={thread} />}
       </div>
       {children}
     </div>
