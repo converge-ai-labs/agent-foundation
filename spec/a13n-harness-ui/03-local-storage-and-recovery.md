@@ -174,6 +174,10 @@ After migration, startup probes database access with a lightweight query under a
 
 Schema changes preserve the reads and writes of concurrently running supported older Apps. Compatible expansion retains existing columns, meanings, constraints, and immutable payload representations; added fields permit older writers to omit them. A migration's structural startup check is not proof of semantic compatibility. New writers must not publish payloads that supported old readers cannot interpret, and genuinely incompatible changes require an explicit compatibility transition rather than an ordinary automatic upgrade that breaks active Runs. The referenced-checkpoint and codec-2 transition below is an explicit mixed-version compatibility boundary, not a schema-compatible expansion. Historical readers that predate this behavior retain their own startup limitations.
 
+### Non-Expiring Share Links
+
+The schema upgrade preserves existing share grants and their expiry timestamps. Older WebUI listeners can continue to serve finite links against the migrated data root. Before creating the first non-expiring link in a shared data root, upgrade and restart every WebUI listener that serves sharing from that root. Older listeners omit grants with a null expiry from their active lists and cannot interpret those grants during guest access.
+
 ### Working Directory Source Cutover
 
 Stop older Apps sharing the data root and back up storage before the first startup that classifies existing Thread directory bundles. The added `working_directory_mode` column defaults to `custom` for inserts that omit it. The migration marks pre-existing rows `legacy`; a reader before classification treats them as Custom. Older Apps can read the table structure but do not resolve follower rows after classification, so mixed-version operation across this semantic boundary is unsupported.

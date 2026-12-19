@@ -38,7 +38,7 @@ const permissions = (t: TFunction) => [
   { value: "view", label: t("View only") },
   { value: "prompt", label: t("Send messages") },
 ];
-const expires = (value: string, locale: string | undefined) =>
+const formatShareDate = (value: string, locale: string | undefined) =>
   new Date(value).toLocaleString(locale, {
     month: "short",
     day: "numeric",
@@ -88,6 +88,7 @@ const MAX_EXPIRY_TIMER_MS = 24 * 60 * 60 * 1_000;
 const PAST_DUE_RECHECK_MS = 5_000;
 type ShareCreated = Schema<"ShareCreated">;
 type ShareCreate = Schema<"ShareCreate">;
+type ShareLifetime = Exclude<ShareCreate["lifetime_hours"], undefined>;
 
 const shareQueryKey = (scope: Scope, target: string | null | undefined) =>
   ["shares", scope, target] as const;
@@ -127,7 +128,7 @@ export function SharePanel({
   const coordinator = scope === "thread" && role === "coordinator";
   const target = scope === "thread" ? threadId : projectId;
   const [permission, setPermission] = useState<Permission>("view");
-  const [hours, setHours] = useState<ShareCreate["lifetime_hours"]>(24);
+  const [hours, setHours] = useState<ShareLifetime>(24);
   const formRef = useRef<HTMLElement>(null);
   const copyButton = useRef<HTMLButtonElement>(null);
   const footerAction = useRef<HTMLButtonElement>(null);
@@ -248,7 +249,9 @@ export function SharePanel({
   useEffect(() => {
     if (!open || !target) return;
     const nextExpiry = Math.min(
-      ...(grantRows ?? []).map((grant) => Date.parse(grant.expires_at)),
+      ...(grantRows ?? []).flatMap(({ expires_at }) =>
+        expires_at === null ? [] : [Date.parse(expires_at)],
+      ),
       createdExpiry ? Date.parse(createdExpiry) : Infinity,
     );
     if (!Number.isFinite(nextExpiry)) return;
@@ -448,14 +451,14 @@ function ShareDetails({
   role?: Schema<"ThreadSummary">["role"];
   scope: Scope;
   permission: Permission;
-  hours: ShareCreate["lifetime_hours"];
+  hours: ShareLifetime;
   created?: ShareCreated;
   pending: boolean;
   formRef: RefObject<HTMLElement | null>;
   copyButton: RefObject<HTMLButtonElement | null>;
   onScopeChange: (scope: Scope) => void;
   onPermissionChange: (permission: Permission) => void;
-  onHoursChange: (hours: ShareCreate["lifetime_hours"]) => void;
+  onHoursChange: (hours: ShareLifetime) => void;
 }) {
   const { t, i18n } = useTranslation();
   const projects = useProjects();
@@ -503,7 +506,12 @@ function ShareDetails({
             <div>
               <dt>{t("Expires")}</dt>
               <dd>
-                {expires(created.grant.expires_at, i18n.resolvedLanguage)}
+                {created.grant.expires_at === null
+                  ? t("Never expires")
+                  : formatShareDate(
+                      created.grant.expires_at,
+                      i18n.resolvedLanguage,
+                    )}
               </dd>
             </div>
           </dl>
@@ -571,15 +579,18 @@ function ShareDetails({
             label={t("Expires after")}
             className={styles.linkChoice}
             hideLabel
-            value={String(hours)}
+            value={hours === null ? "never" : String(hours)}
             disabled={pending}
             options={[
               { value: "1", label: t("1 hour") },
               { value: "24", label: t("1 day") },
               { value: "168", label: t("7 days") },
+              { value: "never", label: t("Never expires") },
             ]}
             onValueChange={(value) =>
-              onHoursChange(Number(value) as ShareCreate["lifetime_hours"])
+              onHoursChange(
+                value === "never" ? null : (Number(value) as ShareLifetime),
+              )
             }
           />
         )}
@@ -748,7 +759,7 @@ function ManagedLinks({
   const firstCreatedAt = new Set<string>();
   const duplicateDates = new Set<string>();
   const creationDates = rows.map((grant) => {
-    const date = expires(grant.created_at, i18n.resolvedLanguage);
+    const date = formatShareDate(grant.created_at, i18n.resolvedLanguage);
     if (firstCreatedAt.has(date)) duplicateDates.add(date);
     firstCreatedAt.add(date);
     return date;
@@ -941,9 +952,11 @@ function GrantRow({
           )}
         </div>
         <p className={styles.hint}>
-          {t("Expires {{date}}", {
-            date: expires(grant.expires_at, i18n.resolvedLanguage),
-          })}
+          {grant.expires_at === null
+            ? t("Never expires")
+            : t("Expires {{date}}", {
+                date: formatShareDate(grant.expires_at, i18n.resolvedLanguage),
+              })}
           {disambiguate && (
             <>
               {" "}

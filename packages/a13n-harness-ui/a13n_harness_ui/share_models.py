@@ -1,4 +1,4 @@
-"""Detached values for temporary, resource-scoped browser collaboration."""
+"""Detached values for resource-scoped browser collaboration."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ class ShareCreate(SurfaceModel):
     scope: ShareScope
     target_id: str = Field(min_length=1, max_length=128)
     permission: SharePermission = "view"
-    lifetime_hours: Literal[1, 24, 168] = 24
+    lifetime_hours: Literal[1, 24, 168] | None = Field(default=24, description="Use null for no expiry.")
 
 
 class ShareUpdate(SurfaceModel):
@@ -31,7 +31,7 @@ class ShareGrant(SurfaceModel):
     target_id: str
     permission: SharePermission
     created_at: datetime
-    expires_at: datetime
+    expires_at: datetime | None = Field(description="Null for a grant with no expiry.")
     revoked_at: datetime | None = None
 
 

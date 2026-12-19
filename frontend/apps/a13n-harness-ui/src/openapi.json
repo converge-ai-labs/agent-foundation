@@ -31068,9 +31068,17 @@
             "title": "Created At"
           },
           "expires_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Expires At"
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At",
+            "description": "Null for a grant with no expiry."
           },
           "revoked_at": {
             "anyOf": [
@@ -38995,14 +39003,22 @@
             "type": "string"
           },
           "lifetime_hours": {
-            "default": 24,
-            "enum": [
-              1,
-              24,
-              168
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  24,
+                  168
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Lifetime Hours",
-            "type": "integer"
+            "default": 24,
+            "description": "Use null for no expiry.",
+            "title": "Lifetime Hours"
           }
         },
         "required": [

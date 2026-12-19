@@ -151,8 +151,10 @@ By default, viewing the latest saved output in a focused chat, sending a message
 ## Share a Thread or Project
 
 1. Click **Share** on a Thread or from a Project's menu and choose **Thread** or **Project** scope.
-2. Pick **View only** or **Send messages** and set an expiration (1 hour, 1 day, or 7 days).
+2. Pick **View only** or **Send messages** and choose when the link expires: **1 hour**, **1 day** (the default), **7 days**, or **Never expires**. A link with no expiration stays usable while the shared Thread or Project is available and the link has not been revoked.
 3. Click **Create link** and **Copy link** (the secret is shown once). Manage or revoke links under **Manage links**.
+
+If multiple WebUI processes share a data directory, upgrade and restart every process that serves sharing before creating your first **Never expires** link. Older versions cannot list or open these links. Existing links and new links with a finite lifetime continue to work during the upgrade.
 
 > [!IMPORTANT]
 > Only give **Send messages** links to trusted collaborators—their prompts run with the Agent's configured tools and Environment authority. Guests cannot change settings, approve tools, or use native Files/Terminal.

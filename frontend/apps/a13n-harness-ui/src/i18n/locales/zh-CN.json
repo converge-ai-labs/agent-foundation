@@ -1295,6 +1295,7 @@
   "People can send messages using your agent’s tools and access. Share only with people you trust. They can also start new threads.": "访客可以发送消息、使用智能体的工具和访问权限，也可以新建 Thread。请仅向信任的人分享。",
   "People can send messages using your agent’s tools and access. Share only with people you trust.": "访客可以发送消息，并使用智能体的工具和访问权限。请仅向信任的人分享。",
   "Link access": "链接权限",
+  "Never expires": "永不过期",
   "Expires": "到期时间",
   "Expires after": "有效期",
   "1 hour": "1 小时",

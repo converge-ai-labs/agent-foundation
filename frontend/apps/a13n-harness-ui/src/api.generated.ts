@@ -10666,9 +10666,9 @@ export interface components {
             created_at: string;
             /**
              * Expires At
-             * Format: date-time
+             * @description Null for a grant with no expiry.
              */
-            expires_at: string;
+            expires_at: string | null;
             /** Revoked At */
             revoked_at?: string | null;
         };
@@ -13716,10 +13716,10 @@ export interface components {
             permission?: "view" | "prompt";
             /**
              * Lifetime Hours
+             * @description Use null for no expiry.
              * @default 24
-             * @enum {integer}
              */
-            lifetime_hours?: 1 | 24 | 168;
+            lifetime_hours?: (1 | 24 | 168) | null;
         };
         /** ShareUpdate */
         ShareUpdate: {

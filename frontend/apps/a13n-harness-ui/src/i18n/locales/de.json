@@ -1308,6 +1308,7 @@
   "People can send messages using your agent’s tools and access. Share only with people you trust. They can also start new threads.": "Personen mit dem Link können Nachrichten senden und dabei die Tools und Zugriffsrechte Ihres Agents nutzen. Teilen Sie den Link nur mit Personen, denen Sie vertrauen. Sie können auch neue Threads starten.",
   "People can send messages using your agent’s tools and access. Share only with people you trust.": "Personen mit dem Link können Nachrichten senden und dabei die Tools und Zugriffsrechte Ihres Agents nutzen. Teilen Sie den Link nur mit Personen, denen Sie vertrauen.",
   "Link access": "Zugriff per Link",
+  "Never expires": "Läuft nie ab",
   "Expires": "Läuft ab",
   "Expires after": "Läuft ab nach",
   "1 hour": "1 Stunde",

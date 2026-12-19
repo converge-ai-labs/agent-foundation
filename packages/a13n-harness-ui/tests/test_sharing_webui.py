@@ -1,6 +1,7 @@
 """Real App/HTTP guest admission is independent of instance administrative access."""
 
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import httpx
@@ -54,6 +55,41 @@ async def create_link(client, scope, target_id, permission="view"):
     assert response.status_code == 200, response.text
     created = response.json()
     return f"/api/shared/{created['grant']['share_id']}", {"Authorization": f"Bearer {created['key']}"}
+
+
+async def test_share_lifetime_distinguishes_omission_from_null(tmp_path):
+    owner = {"Authorization": "Bearer " + "owner-test-key"}
+    async with shared_server(tmp_path) as (_, _, client):
+        target = {"scope": "project", "target_id": "project-main"}
+        grants = []
+        for payload, hours in [
+            ({}, 24),
+            ({"lifetime_hours": 1}, 1),
+            ({"lifetime_hours": 168}, 168),
+            ({"lifetime_hours": None}, None),
+        ]:
+            response = await client.post("/api/shares", headers=owner, json=target | payload)
+            assert response.status_code == 200, response.text
+            grant = response.json()["grant"]
+            grants.append(grant)
+            if hours is None:
+                assert grant["expires_at"] is None
+                guest = {"Authorization": "Bearer " + response.json()["key"]}
+                access = await client.get(f"/api/shared/{grant['share_id']}/access", headers=guest)
+                assert access.status_code == 200
+                assert access.json()["grant"] == grant
+            else:
+                assert datetime.fromisoformat(grant["expires_at"]) - datetime.fromisoformat(
+                    grant["created_at"]
+                ) == timedelta(hours=hours)
+
+        permanent_path = f"/api/shares/{grants[-1]['share_id']}"
+        rejected = await client.patch(
+            permanent_path, headers=owner, json={"permission": "prompt", "lifetime_hours": 24}
+        )
+        assert rejected.status_code == 400
+        listed = await client.get("/api/shares", headers=owner, params=target)
+        assert listed.json() == grants[::-1]
 
 
 async def test_webui_send_shortcut_uses_accepted_root_configuration(tmp_path):
@@ -363,7 +399,7 @@ async def test_guest_realtime_scope_and_revocation_disconnect(tmp_path):
         thread = await app.create_thread(coordinator_thread_id=lead.thread_id)
         child = await owned_child(app, thread.thread_id)
         private = await app.create_thread()
-        created = await app.sharing.create(ShareCreate(scope="thread", target_id=lead.thread_id))
+        created = await app.sharing.create(ShareCreate(scope="thread", target_id=lead.thread_id, lifetime_hours=None))
         path = f"/api/shared/{created.grant.share_id}"
         async with connect(ws + path + "/realtime/connect", proxy=None, origin=http) as socket:
             await socket.send(json.dumps({"api_key": created.key}))
@@ -433,7 +469,9 @@ async def test_guest_draft_permission_downgrade_and_presence_scope(tmp_path):
     async with listener_with_app(tmp_path, configuration_path=configuration) as (http, ws, app):
         lead = await app.create_thread(coordinator=True)
         thread = await app.create_thread(coordinator_thread_id=lead.thread_id)
-        created = await app.sharing.create(ShareCreate(scope="thread", target_id=lead.thread_id, permission="prompt"))
+        created = await app.sharing.create(
+            ShareCreate(scope="thread", target_id=lead.thread_id, permission="prompt", lifetime_hours=None)
+        )
         path = f"/api/shared/{created.grant.share_id}"
         async with (
             connect(ws + "/api/presence/connect", proxy=None, origin=http) as owner,
