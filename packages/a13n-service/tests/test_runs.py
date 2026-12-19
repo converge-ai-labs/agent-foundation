@@ -715,6 +715,8 @@ async def test_named_subagent_uses_its_own_skill_exposure_and_review_gate(execut
 
 
 async def test_the_agent_composer_creates_an_agent_once_approved(service, scripted_model, runs_kit, listen) -> None:  # type: ignore[no-untyped-def]
+    from .test_tenancy import new_client
+
     await runs_kit.pause_sweeps(service)
     async with listen(service.app) as url:
         settings = service.runtime.settings
@@ -769,10 +771,25 @@ async def test_the_agent_composer_creates_an_agent_once_approved(service, script
 
         scripted_model.say("Created the greeter")
         approve = {"approvals": {approval["tool_call_id"]: {"action": "approve"}}, "calls": {}}
-        resumed = await service.client.post(
-            f"{service.api}/runs/{waiting['id']}/resume", json=approve, headers={"idempotency-key": "approve-1"}
-        )
+        # A different runner can approve this pending call without permission to create agents directly.
+        accounts = f"{service.workspace}/service-accounts"
+        runner = (await service.client.post(accounts, json={"name": "Approver", "role": "runner"})).json()
+        key = await service.client.post(f"{accounts}/{runner['id']}/keys", json={"name": "approval"})
+        async with new_client(service, authorization="Bearer " + key.json()["secret"]) as approver:
+            direct = await approver.post(agents, json={"name": "Greeter", "config": {"model": model}})
+            assert direct.status_code == 403, direct.text
+            resume_url = f"{service.api}/runs/{waiting['id']}/resume"
+            wrong = await approver.post(
+                resume_url,
+                json={"approvals": {"other_call": {"action": "approve"}}, "calls": {}},
+                headers=runs_kit.fresh_key(),
+            )
+            assert wrong.status_code == 400, wrong.text
+            assert wrong.json()["error"]["details"]["missing"] == [approval["tool_call_id"]]
+            resumed = await approver.post(resume_url, json=approve, headers={"idempotency-key": "approve-1"})
         assert resumed.status_code == 201, resumed.text
+        assert resumed.json()["resumed_by_id"] == runner["id"]
+        assert resumed.json()["principal_id"] == waiting["principal_id"] == service.tenant.principal_id
         await (await runs_kit.attempt(service, runtime=runtime))
         assert (await runs_kit.sealed(service, resumed.json()["id"]))["status"] == "completed"
         [greeter] = await custom()

@@ -21,6 +21,8 @@ Service autentica las **identidades** (cuentas de usuario y cuentas de servicio 
 
 Los permisos de la organización se aplican a todos sus espacios de trabajo y se suman a los concedidos en cada espacio.
 
+Concede `run` solo a personas o aplicaciones en las que confíes para aprobar llamadas a herramientas pendientes en ejecuciones de otros usuarios del mismo espacio de trabajo. Un `runner` sin `write` puede aprobar una solicitud para crear un agente. Revisa la herramienta y sus argumentos antes de aprobarla. La aprobación solo vale para esa llamada. La ejecución reanudada registra quién la aprobó en `resumed_by_id` y conserva la identidad original (`principal_id`). Cada acción debe estar permitida tanto por los permisos registrados al aceptar la ejecución como por los permisos actuales de esa identidad.
+
 ## Invitaciones, miembros y permisos
 
 ### Invitaciones

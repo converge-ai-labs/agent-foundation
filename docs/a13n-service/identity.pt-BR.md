@@ -21,6 +21,8 @@ O Service autentica **principals** (contas de usuários humanos e contas de serv
 
 Concessões de organização aplicam-se a todos os workspaces da organização e combinam-se aditivamente com as concessões de workspace.
 
+Conceda `run` apenas a pessoas ou aplicações em que você confia para aprovar chamadas de ferramentas pendentes nas execuções de outros usuários do mesmo workspace. Um `runner` sem `write` pode aprovar uma solicitação de criação de agente. Confira a ferramenta e os argumentos antes de aprovar. A aprovação vale apenas para aquela chamada. A execução retomada registra quem aprovou em `resumed_by_id` e mantém a identidade original (`principal_id`). Cada ação precisa ser permitida tanto pelas permissões registradas no aceite da execução quanto pelas permissões atuais dessa identidade.
+
 ## Convites, membros e concessões
 
 ### Convites

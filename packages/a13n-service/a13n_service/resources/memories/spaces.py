@@ -28,7 +28,7 @@ from a13n_service.resources.models.service import require_request_model, resolve
 from a13n_service.resources.rows import audit_row, find_row, given, record_update
 from a13n_service.settings import MemorySettings
 from a13n_service.tenancy.access import workspace_scope
-from a13n_service.tenancy.authorize import Principal, WorkspaceScope, execution_authority
+from a13n_service.tenancy.authorize import Principal, WorkspaceScope, execution_authority, same_authority
 
 
 async def _authority(
@@ -201,7 +201,9 @@ async def update_space(
             values["description"] = body.description
         if body.organization is not MISSING:
             values["organization"] = body.organization.model_dump(mode="json", exclude_none=True)
-            values["authority"] = await _authority(session, actor, scope, body.organization, registry)
+            authority = await _authority(session, actor, scope, body.organization, registry)
+            if not same_authority(row.authority, authority):
+                values["authority"] = authority
         memory = await session.get_one(MemoryRow, row.memory_id)
         memory_values: dict[str, object] = {}
         if body.guidance is not MISSING:

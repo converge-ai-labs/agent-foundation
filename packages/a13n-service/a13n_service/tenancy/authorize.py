@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from a13n_service.infra.audit import Scoped
 from a13n_service.infra.errors import ServiceError
@@ -69,6 +69,17 @@ class ExecutionAuthority(BaseModel):
     organization_id: str = Field(min_length=1, max_length=72)
     workspace_id: str = Field(min_length=1, max_length=72)
     verbs: frozenset[Verb]
+
+    @field_serializer("verbs", when_used="json")
+    def _ordered_verbs(self, verbs: frozenset[Verb]) -> list[Verb]:
+        return sorted(verbs)
+
+
+def same_authority(left: dict | None, right: dict | None) -> bool:
+    """Compare stored ceilings by identity, scope and verb set, including older unsorted JSON."""
+    if left is None or right is None:
+        return left is right
+    return ExecutionAuthority.model_validate(left) == ExecutionAuthority.model_validate(right)
 
 
 def allowed_verbs(principal: Principal, resource: Scoped) -> frozenset[Verb]:

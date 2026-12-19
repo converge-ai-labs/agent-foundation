@@ -65,6 +65,22 @@ def test_steer_retains_or_matches_context(headers: dict | None, joins: bool) -> 
     assert steers_into(entry, run, None) is joins
 
 
+@pytest.mark.parametrize("kind", ["browser_handback", "desktop_handback"])
+def test_handback_requires_the_same_authority_regardless_of_verb_order(kind: str) -> None:
+    authority = {"principal_id": "user", "organization_id": "org", "workspace_id": "ws", "verbs": ["run", "read"]}
+    mount = {"name": "desktop", "environment_id": "env_desktop"}
+    bindings = {"browser_bindings": [{"browser_id": "browser"}], "environment_mounts": [mount]}
+    origin = RunRow(id="first", principal_id="user", authority=authority, sealed_at=datetime.now(UTC), **bindings)
+    active = RunRow(id="next", principal_id="user", authority={**authority, "verbs": ["read", "run"]}, **bindings)
+    payload = {"browser_id": "browser"} if kind == "browser_handback" else {"mount": mount}
+    entry = InboxEntryRow(kind=kind, input=payload)
+    assert steers_into(entry, active, origin)
+    active.authority = {**authority, "verbs": ["read", "run", "write"]}
+    assert not steers_into(entry, active, origin)
+    active.authority = {**authority, "workspace_id": "other"}
+    assert not steers_into(entry, active, origin)
+
+
 @pytest.mark.parametrize(
     "category,target,default",
     [
