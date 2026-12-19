@@ -40,7 +40,11 @@ import {
   threadIdForNewDraft,
 } from "./new-draft";
 import { DraftsPage } from "./drafts-page";
-import { useRecoverOfflineDrafts } from "./new-draft-session";
+import {
+  LegacyDraftRecovery,
+  useImportLegacyDraft,
+  useRecoverOfflineDrafts,
+} from "./new-draft-session";
 import { NewConversationDrafts } from "./composer-drafts";
 import { UnsentProvider } from "./unsent";
 import { i18n } from "../i18n";
@@ -744,8 +748,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 function DraftRecovery({ children }: { children: ReactNode }) {
+  const recovery = useImportLegacyDraft();
   useRecoverOfflineDrafts();
-  return children;
+  return <LegacyDraftRecovery value={recovery}>{children}</LegacyDraftRecovery>;
 }
 function Location() {
   const location = useLocation();
@@ -3767,309 +3772,72 @@ it("materializes an offline draft after the user has left its editor", async () 
   expect(draftWrites).toHaveLength(1);
 });
 
-const legacyKey = "a13n-harness-ui.new-draft";
-const legacyThreadId = `thread_${"f".repeat(32)}`;
-const legacyDraftId = legacyThreadId.replace("thread_", "draft_");
-
-function saveLegacyInput(attempted = false) {
+it("imports an unattempted legacy slot outside New chat and clears the old key after acknowledgement", async () => {
+  const legacyId = `thread_${"f".repeat(32)}`;
   const doc = replica();
   doc.getText("text").insert(0, "Legacy input");
-  const raw = JSON.stringify({
-    version: 1,
-    threadId: attempted ? id : legacyThreadId,
-    attempted,
-    defaults: { project_id: "project-two" },
-    update: encode(Y.encodeStateAsUpdate(doc)),
-  });
+  localStorage.setItem(
+    "a13n-harness-ui.new-draft",
+    JSON.stringify({
+      version: 1,
+      threadId: legacyId,
+      defaults: { project_id: "project-two" },
+      update: encode(Y.encodeStateAsUpdate(doc)),
+    }),
+  );
   doc.destroy();
-  localStorage.setItem(legacyKey, raw);
-  return raw;
-}
-
-async function openLegacyRecovery() {
-  fireEvent.click(await screen.findByRole("button", { name: "Recover draft" }));
-  return within(
-    await screen.findByRole("dialog", { name: "Recover a browser draft" }),
+  mount("/settings");
+  await waitFor(() =>
+    expect(localStorage.getItem("a13n-harness-ui.new-draft")).toBeNull(),
   );
-}
-
-it("keeps one origin's legacy input local across configuration changes until import is confirmed", async () => {
-  const raw = saveLegacyInput();
-  let config = "old";
-  const original = vi.mocked(fetch).getMockImplementation()!;
-  vi.mocked(fetch).mockImplementation(async (request, init) => {
-    if (new URL((request as Request).url).pathname === "/api/setup")
-      return json({
-        needed: false,
-        draft_scope: `draft-scope-${config}`,
-        configuration_path: `/fixtures/${config}.yaml`,
-      });
-    return original(request, init);
-  });
-  const first = mount("/settings");
-  fireEvent.click(screen.getByRole("link", { name: "New without project" }));
-  const review = await openLegacyRecovery();
-  expect(review.getByText("/fixtures/old.yaml")).toBeTruthy();
-  fireEvent.click(review.getByRole("button", { name: "Close" }));
-  expect(localStorage.getItem(legacyKey)).toBe(raw);
-  expect(draftWrites).toEqual([]);
-  first.unmount();
-
-  config = "new";
-  queries.clear();
-  mount();
-  const recovery = await openLegacyRecovery();
-  expect(recovery.getByText("/fixtures/new.yaml")).toBeTruthy();
-  expect(recovery.getByText("draft-scope-new")).toBeTruthy();
-  expect(recovery.queryByText("Legacy input")).toBeNull();
-  expect(draftWrites).toEqual([]);
-  expect(reads).not.toContain(`/api/threads/${legacyThreadId}`);
-  expect(localStorage.getItem(legacyKey)).toBe(raw);
-
-  fireEvent.click(
-    recovery.getByRole("button", { name: "Import into this instance" }),
-  );
-  expect(
-    (await recovery.findByRole("link", { name: "Open draft" })).getAttribute(
-      "href",
-    ),
-  ).toBe(`/drafts/${legacyDraftId}`);
-  expect(localStorage.getItem(legacyKey)).toBeNull();
-  expect(newRows.get(legacyDraftId)).toMatchObject({
+  const draftId = legacyId.replace("thread_", "draft_");
+  expect(newRows.get(draftId)).toMatchObject({
     defaults: { project_id: "project-two" },
     preview_text: "Legacy input",
   });
   expect(draftWrites).toHaveLength(1);
-  expect(await draftWrites[0]!.json()).toMatchObject({
-    expected_draft_scope: "draft-scope-new",
-  });
-  expect(writes).toEqual([]);
-  expect(screen.getByLabelText("Location").textContent).toBe("/new");
+  expect(screen.getByLabelText("Location").textContent).toBe("/settings");
 });
 
-it.each(["before import", "during Thread lookup", "on create"] as const)(
-  "keeps the open recovery dialog and browser copy when the same-origin data root changes %s",
-  async (when) => {
-    const raw = saveLegacyInput(when === "during Thread lookup");
-    readMissing = true;
-    let activeScope = scope;
-    const target = "/fixtures/shared.yaml";
-    const original = vi.mocked(fetch).getMockImplementation()!;
-    vi.mocked(fetch).mockImplementation(async (request, init) => {
-      const req = request as Request;
-      const { pathname } = new URL(req.url);
-      if (pathname === "/api/setup") {
-        return json({
-          needed: false,
-          draft_scope: activeScope,
-          configuration_path: target,
-        });
-      }
-      if (pathname === `/api/threads/${id}` && when === "during Thread lookup")
-        activeScope = "replaced-root";
-      if (
-        pathname === "/api/new-drafts" &&
-        req.method === "POST" &&
-        when === "on create"
-      ) {
-        draftWrites.push(req.clone());
-        activeScope = "replaced-root";
-        return json(
-          {
-            error: {
-              code: "draft_scope_conflict",
-              message: "Different instance",
-            },
-          },
-          409,
-        );
-      }
-      return original(request, init);
-    });
-    mount();
-    const dialog = await openLegacyRecovery();
-    expect(dialog.getByText(target)).toBeTruthy();
-    expect(dialog.getByText(scope)).toBeTruthy();
-    if (when === "before import") activeScope = "replaced-root";
-
-    fireEvent.click(
-      dialog.getByRole("button", { name: "Import into this instance" }),
-    );
-    expect(
-      await dialog.findByText(
-        "The connected instance changed. Reopen recovery to review the new destination.",
-      ),
-    ).toBeTruthy();
-    expect(dialog.getByText(scope)).toBeTruthy();
-    expect(
-      (
-        dialog.getByRole("button", {
-          name: "Import into this instance",
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
-    expect(
-      (
-        dialog.getByRole("button", {
-          name: "Download backup",
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(false);
-    expect(localStorage.getItem(legacyKey)).toBe(raw);
-    expect(newRows.size).toBe(0);
-    expect(writes).toEqual([]);
-    if (when === "on create") {
-      expect(draftWrites).toHaveLength(1);
-      expect(await draftWrites[0]!.json()).toMatchObject({
-        expected_draft_scope: scope,
-      });
-    } else expect(draftWrites).toEqual([]);
-    expect(reads.includes(`/api/threads/${id}`)).toBe(
-      when === "during Thread lookup",
-    );
-  },
-);
-
 it.each([false, true])(
-  "keeps a replacement browser copy written after recovery opened (import pending: %s)",
-  async (pending) => {
-    saveLegacyInput();
-    let acknowledge!: () => void;
-    paused = new Promise<void>((resolve) => {
-      acknowledge = resolve;
-    });
-    mount();
-    const dialog = await openLegacyRecovery();
-    const button = dialog.getByRole("button", {
-      name: "Import into this instance",
-    });
-    if (pending) {
-      fireEvent.click(button);
-      await waitFor(() => expect(draftWrites).toHaveLength(1));
-    }
-    const replacement = '{"saved":"in another tab"}';
-    localStorage.setItem(legacyKey, replacement);
-    acknowledge();
-    if (pending) {
-      expect(
-        await dialog.findByRole("link", { name: "Open draft" }),
-      ).toBeTruthy();
-    } else {
-      fireEvent.click(button);
-      expect(
-        await dialog.findByText(
-          "The browser copy changed. Reopen recovery to see the current copy.",
-        ),
-      ).toBeTruthy();
-      expect(draftWrites).toEqual([]);
-    }
-    expect(localStorage.getItem(legacyKey)).toBe(replacement);
-    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
-    expect(
-      await screen.findByRole("button", { name: "Recover draft" }),
-    ).toBeTruthy();
-  },
-);
-
-it.each(["failed", "existing"] as const)(
-  "keeps the exact local copy after a %s import without displaying existing content",
-  async (kind) => {
-    const raw = saveLegacyInput();
-    if (kind === "failed") failure = "reject";
-    else
-      newRows.set(
-        legacyDraftId,
-        draftDetail(legacyDraftId, { preview_text: "Different draft" }),
-      );
-    mount();
-    const recovery = await openLegacyRecovery();
-    fireEvent.click(
-      recovery.getByRole("button", { name: "Import into this instance" }),
-    );
-    expect(
-      await recovery.findByText(
-        kind === "failed"
-          ? "Could not confirm the import. Your browser copy is unchanged."
-          : "A draft with this ID already exists. Your browser copy is unchanged.",
-      ),
-    ).toBeTruthy();
-    expect(recovery.queryByText("Different draft")).toBeNull();
-    expect(recovery.queryByRole("link", { name: "Open draft" })).toBeNull();
-    expect(localStorage.getItem(legacyKey)).toBe(raw);
-    expect(draftWrites).toHaveLength(1);
-    expect(writes).toEqual([]);
-    if (kind === "existing")
-      expect(newRows.get(legacyDraftId)?.preview_text).toBe("Different draft");
-  },
-);
-
-it.each([false, true])(
-  "checks an attempted legacy Thread only on explicit import (exists: %s)",
+  "reconciles uncertain legacy input with a Thread (exists: %s)",
   async (exists) => {
-    const raw = saveLegacyInput(true);
     readMissing = !exists;
+    const local = replica();
+    local.getText("text").insert(0, "Unresolved legacy text");
+    const key = "a13n-harness-ui.new-draft";
+    const raw = JSON.stringify({
+      version: 1,
+      threadId: id,
+      attempted: true,
+      submission: "unknown",
+      update: encode(Y.encodeStateAsUpdate(local)),
+    });
+    local.destroy();
+    localStorage.setItem(key, raw);
     mount();
-    const recovery = await openLegacyRecovery();
-    expect(reads).not.toContain(`/api/threads/${id}`);
-    expect(draftWrites).toEqual([]);
-    fireEvent.click(
-      recovery.getByRole("button", { name: "Import into this instance" }),
-    );
     if (exists) {
       expect(
-        (await recovery.findByRole("link", { name: "Open chat" })).getAttribute(
+        (await screen.findByRole("link", { name: "Open chat" })).getAttribute(
           "href",
         ),
       ).toBe(`/threads/${id}?compose=1`);
-      fireEvent.click(recovery.getByRole("button", { name: "Close" }));
-      expect(localStorage.getItem(legacyKey)).toBe(raw);
+      expect(localStorage.getItem(key)).toBe(raw);
       expect(draftWrites).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByRole("link", { name: "Open chat" })).toBeNull();
     } else {
-      expect(
-        await recovery.findByRole("link", { name: "Open draft" }),
-      ).toBeTruthy();
-      expect(localStorage.getItem(legacyKey)).toBeNull();
+      await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
       expect(newRows.get(id.replace("thread_", "draft_"))?.preview_text).toBe(
-        "Legacy input",
+        "Unresolved legacy text",
       );
       expect(draftWrites).toHaveLength(1);
+      expect(screen.queryByRole("link", { name: "Open chat" })).toBeNull();
     }
     expect(reads).toContain(`/api/threads/${id}`);
-    expect(writes).toEqual([]);
+    expect(localStorage.getItem(key)).toBeNull();
   },
 );
-
-it("downloads even an unreadable legacy copy without posting or clearing its bytes", async () => {
-  const raw = " { invalid legacy data\n";
-  localStorage.setItem(legacyKey, raw);
-  const create = vi.fn((_blob: Blob) => "blob:legacy-draft");
-  vi.stubGlobal(
-    "URL",
-    class extends URL {
-      static createObjectURL = create;
-      static revokeObjectURL = vi.fn();
-    },
-  );
-  const click = vi
-    .spyOn(HTMLAnchorElement.prototype, "click")
-    .mockImplementation(() => {});
-  mount();
-  const recovery = await openLegacyRecovery();
-  expect(
-    (
-      recovery.getByRole("button", {
-        name: "Import into this instance",
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(true);
-  fireEvent.click(recovery.getByRole("button", { name: "Download backup" }));
-  expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe(
-    "harness-browser-draft.json",
-  );
-  expect(await create.mock.calls[0]![0].text()).toBe(raw);
-  expect(localStorage.getItem(legacyKey)).toBe(raw);
-  expect(draftWrites).toEqual([]);
-});
 
 function offlineInput(draftId: string, configDirty = false) {
   const local = new ThreadDraft();

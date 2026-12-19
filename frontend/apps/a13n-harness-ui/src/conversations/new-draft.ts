@@ -83,17 +83,13 @@ export type LegacyDraftSlot =
       draft: LegacyDraftImport | null;
     };
 
-export function readLegacyDraftStorage(): string | null {
+export function readLegacyDraftSlot(): LegacyDraftSlot | null {
+  let raw: string | null;
   try {
-    return localStorage.getItem(LEGACY_STORAGE_KEY);
+    raw = localStorage.getItem(LEGACY_STORAGE_KEY);
   } catch {
     return null;
   }
-}
-
-export function readLegacyDraftSlot(
-  raw = readLegacyDraftStorage(),
-): LegacyDraftSlot | null {
   if (raw === null) return null;
   try {
     const saved = JSON.parse(raw);
@@ -118,7 +114,7 @@ export function readLegacyDraftSlot(
       if (draft) return { kind: "importable", raw, draft };
     }
   } catch {
-    // An unreadable slot can still be downloaded as a backup.
+    // An invalid slot without a verifiable Thread identity is safe to retire.
   }
   return { kind: "empty_or_invalid", raw };
 }
@@ -236,7 +232,6 @@ function parseLegacyInput(saved: {
 }
 
 export function clearLegacyDraftStorage(raw: string): void {
-  // Preserve an observable replacement; localStorage has no compare-and-remove.
   try {
     if (localStorage.getItem(LEGACY_STORAGE_KEY) === raw)
       localStorage.removeItem(LEGACY_STORAGE_KEY);

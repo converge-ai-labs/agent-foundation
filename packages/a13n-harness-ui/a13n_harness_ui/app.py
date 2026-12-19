@@ -3338,11 +3338,6 @@ class HarnessUiApp:
         from a13n_harness_ui.storage.drafts import StoredNewDraft
 
         async with self._operation():
-            if command.expected_draft_scope is not None and (
-                self._configuration_path is None
-                or command.expected_draft_scope != self._draft_scope(self._configuration_path)
-            ):
-                raise AppStateError("The draft belongs to a different instance.", code="draft_scope_conflict")
             draft_id = command.draft_id or f"draft_{uuid4().hex}"
             async with self._new_draft_lock(draft_id):
                 doc_bytes, options_bytes, preview_text, attachment_count, nonempty = initial_new_draft_documents(
@@ -4995,9 +4990,6 @@ class HarnessUiApp:
                 persisted_status=result.status,
             )
 
-    def _draft_scope(self, configuration_path: Path) -> str:
-        return hashlib.sha256(f"{configuration_path.resolve()}\0{self._store.layout.root}".encode()).hexdigest()[:24]
-
     async def setup_status(self, *, rediscover: bool = False) -> SetupStatus:
         """Discover compatible accounts without login, token refresh, or model calls."""
         async with self._operation(), self._configuration_lock:
@@ -5069,7 +5061,7 @@ class HarnessUiApp:
                 )
                 and self._candidate_error is None
                 and await to_thread.run_sync(untouched),
-                draft_scope=self._draft_scope(path),
+                draft_scope=hashlib.sha256(f"{path.resolve()}\0{self._store.layout.root}".encode()).hexdigest()[:24],
                 configuration_path=str(path),
                 suggested_project_path=str(Path.cwd()),
                 providers=tuple(providers),

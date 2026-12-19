@@ -58,6 +58,7 @@ import {
   threadIdForNewDraft,
 } from "./new-draft";
 import {
+  LegacyDraftRecovery,
   newDraftDetailKey,
   settingsBody,
   useDiscardNewDraft,
@@ -65,7 +66,6 @@ import {
 } from "./new-draft-session";
 import { useNewDrafts } from "./unsent";
 import { draftPath, draftPreview, draftsPath } from "./drafts-page";
-import { LegacyDraftRecovery } from "./legacy-draft-recovery";
 import {
   coordinatorAvailability,
   previewReadiness,
@@ -200,6 +200,7 @@ function NewConversation({
   const [offline] = useState(() =>
     restoreOfflineDraft(scope, threadId, composers),
   );
+  const legacyRecovery = useContext(LegacyDraftRecovery);
   const composerDraft = useDraft(threadId);
   const active = useRef(false);
   const handedOff = useRef(false);
@@ -905,7 +906,27 @@ function NewConversation({
               />
             </div>
           </fieldset>
-          {!session.materialized && <LegacyDraftRecovery />}
+          {!session.materialized && legacyRecovery && (
+            <div className={styles.legacyRecovery}>
+              <span role="status">
+                {t(
+                  "Check the previous chat before sending its recovered draft.",
+                )}
+              </span>
+              <Link
+                to={`/threads/${encodeURIComponent(legacyRecovery.threadId)}?compose=1`}
+              >
+                {t("Open chat")}
+              </Link>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={legacyRecovery.dismiss}
+              >
+                {t("Dismiss")}
+              </Button>
+            </div>
+          )}
           {conflict && (
             <p className={styles.recoveryStatus} role="status">
               {t(

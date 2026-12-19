@@ -39177,19 +39177,6 @@
             ],
             "title": "Draft Id"
           },
-          "expected_draft_scope": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 128,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Draft Scope"
-          },
           "defaults": {
             "$ref": "#/components/schemas/NewThreadDefaults"
           },

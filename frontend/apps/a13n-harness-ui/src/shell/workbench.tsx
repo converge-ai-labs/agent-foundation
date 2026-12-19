@@ -124,7 +124,11 @@ import { ResultsProvider } from "../conversations/results";
 import { LiveThreadsProvider } from "../conversations/live-threads";
 import { UnsentProvider } from "../conversations/unsent";
 import { DraftsPage } from "../conversations/drafts-page";
-import { useRecoverOfflineDrafts } from "../conversations/new-draft-session";
+import {
+  LegacyDraftRecovery,
+  useImportLegacyDraft,
+  useRecoverOfflineDrafts,
+} from "../conversations/new-draft-session";
 
 import { useDebug } from "./debug";
 import { readPreference, writePreference } from "./preferences";
@@ -139,6 +143,7 @@ export function Workbench(props: {
 }) {
   const statusQuery = useStatus();
   const status = statusQuery.data ?? props.status;
+  const legacyRecovery = useImportLegacyDraft();
   useRecoverOfflineDrafts();
   return (
     <WorkbenchShortcutsContext value={status.app.shortcuts}>
@@ -147,7 +152,9 @@ export function Workbench(props: {
           <UnsentProvider>
             <BotComposerProvider>
               <ChatSearchProvider>
-                <WorkbenchContent {...props} status={status} />
+                <LegacyDraftRecovery value={legacyRecovery}>
+                  <WorkbenchContent {...props} status={status} />
+                </LegacyDraftRecovery>
               </ChatSearchProvider>
             </BotComposerProvider>
           </UnsentProvider>

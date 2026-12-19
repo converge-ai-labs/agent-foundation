@@ -64,7 +64,6 @@ class NewDraftDetail(SurfaceModel):
 
 class NewDraftCreate(SurfaceModel):
     draft_id: str | None = Field(default=None, pattern=NEW_DRAFT_ID_PATTERN)
-    expected_draft_scope: str | None = Field(default=None, min_length=1, max_length=128)
     defaults: NewThreadDefaults = Field(default_factory=NewThreadDefaults)
     coordinator: bool = False
     coordinator_thread_id: str | None = Field(default=None, min_length=1, max_length=80)

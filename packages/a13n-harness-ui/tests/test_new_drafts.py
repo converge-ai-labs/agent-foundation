@@ -52,27 +52,6 @@ def test_openapi_documents_creation_and_replay_statuses() -> None:
             }
 
 
-async def test_new_draft_creation_requires_confirmed_scope_when_supplied(tmp_path: Path) -> None:
-    configuration = _write_configuration(tmp_path)
-    async with asgi_app(tmp_path / "first", configuration_path=configuration) as (api, _):
-        first = (await api.get("/api/setup")).json()
-
-    async with asgi_app(tmp_path / "second", configuration_path=configuration) as (api, _):
-        second = (await api.get("/api/setup")).json()
-        assert first["configuration_path"] == second["configuration_path"]
-        assert first["draft_scope"] != second["draft_scope"]
-        draft_id = "draft_" + "a" * 32
-        draft = _draft_command(draft_id).model_dump(mode="json")
-        rejected = await api.post("/api/new-drafts", json=draft | {"expected_draft_scope": first["draft_scope"]})
-        assert rejected.status_code == 409, rejected.text
-        assert rejected.json()["error"]["code"] == "draft_scope_conflict"
-        assert (await api.get("/api/new-drafts")).json() == []
-
-        created = await api.post("/api/new-drafts", json=draft | {"expected_draft_scope": second["draft_scope"]})
-        assert created.status_code == 201, created.text
-        assert created.json()["draft_id"] == draft_id
-
-
 async def test_unsent_listing_excludes_hidden_app_threads(tmp_path: Path) -> None:
     async with listener_with_app(tmp_path, configuration_path=_write_configuration(tmp_path)) as (http, _, app):
         visible = await app.create_thread()
