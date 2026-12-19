@@ -250,13 +250,22 @@ def test_tool_outcome_matches_live_raw_replay_and_checkpoint(result_type, outcom
     else:
         assert "failure" not in item.content
 
-    for cut in range(len(raw) + 1):
-        restored = DisplayFold.restore(prefix)
-        assert restored.fold(raw[:cut]) == expected[:cut]
-        snapshot = DisplaySnapshot.model_validate_json(restored.export().model_dump_json())
-        restored = DisplayFold.restore(snapshot)
-        assert restored.fold(raw[cut:]) == expected[cut:]
-        assert restored.export() == replay.export()
+    for attached_source in (None, source):
+        for cut in range(len(raw) + 1):
+            restored = DisplayFold.restore(prefix)
+            assert restored.fold(raw[:cut], attached_source) == expected[:cut]
+            snapshot = DisplaySnapshot.model_validate_json(restored.export().model_dump_json())
+            restored = DisplayFold.restore(snapshot)
+            assert restored.fold(raw[cut:], attached_source) == expected[cut:]
+            assert restored.export() == replay.export()
+
+    if len(raw) > 1:
+        for attached_source in (None, source):
+            rejected = DisplayFold.restore(prefix)
+            rejected.assembler.max_bytes = len(raw[0]["value"]["data"])
+            assert all(entry.item is None for entry in rejected.fold(raw, attached_source))
+            assert rejected.assembler.gap
+            assert rejected.items[child.id] == child
 
 
 def test_tool_failure_uses_only_the_public_result_content() -> None:
@@ -282,8 +291,8 @@ def test_tool_failure_uses_only_the_public_result_content() -> None:
     assert "model-only extra" not in item.model_dump_json()
 
 
-@pytest.mark.parametrize("wire_outcome", ["skipped", None])
-def test_source_tool_outcome_only_fills_missing_wire_evidence(wire_outcome: str | None) -> None:
+@pytest.mark.parametrize(("wire_outcome", "wire_sequence"), [("skipped", 1), (None, 1), (None, 2)])
+def test_source_tool_outcome_only_fills_missing_wire_evidence(wire_outcome: str | None, wire_sequence: int) -> None:
     source = HarnessEvent(
         thread_id="thread",
         run_id="run",
@@ -294,12 +303,14 @@ def test_source_tool_outcome_only_fills_missing_wire_evidence(wire_outcome: str 
     fold = DisplayFold("run")
     raw = fold.events(source)
     # Simulate retained public evidence differing from the extra process-local source.
-    part = raw[0]["value"]["event"]["part"]
+    envelope = raw[0]["value"]
+    envelope["sequence"] = wire_sequence
+    part = envelope["event"]["part"]
     part["outcome"], part["content"] = wire_outcome, "Public detail"
     fold.fold(raw, source)
     (item,) = fold.items.values()
     assert item.content["value"] == "Public detail"
-    if wire_outcome is None:
+    if wire_outcome is None and wire_sequence == source.sequence:
         assert item.state == "failed"
         assert item.content["outcome"] == "failed"
         assert item.content["failure"] == {"code": "tool_failed", "message": "Public detail"}
