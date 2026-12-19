@@ -11,6 +11,7 @@ from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage.compaction import CompactionRepository, settle_compaction
 from a13n_harness_ui.storage.database import open_database, short_session, transaction
 from a13n_harness_ui.storage.models import CompactionRecord
+from a13n_harness_ui.storage.ownership import OwnershipLocks
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.usage import RequestUsage
@@ -107,24 +108,23 @@ async def test_owner_lock_contention_does_not_block_other_threads(tmp_path: Path
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
         owner = BackgroundCompaction(CompactionRepository(database.sessions), tmp_path)
         input = _input()
-        held = owner._owner_lock(input.basis.operation_id)
-        contender = owner._owner_lock(input.basis.operation_id)
+        held = OwnershipLocks(owner._owners.directory)
         attempted = asyncio.Event()
-        acquire = contender.acquire
+        acquire = owner._owners.acquire
 
-        def acquire_contended(*args, **kwargs):
+        async def acquire_contended(*args, **kwargs):
+            result = await acquire(*args, **kwargs)
             attempted.set()
-            return acquire(*args, **kwargs)
+            return result
 
-        monkeypatch.setattr(contender, "acquire", acquire_contended)
-        monkeypatch.setattr(owner, "_owner_lock", lambda operation_id: contender)
-        held.acquire(timeout=0)
+        monkeypatch.setattr(owner._owners, "acquire", acquire_contended)
+        assert await held.acquire(input.basis.operation_id)
         submitting = asyncio.create_task(owner.bind(_summary).submit(input))
         try:
             await asyncio.wait_for(attempted.wait(), timeout=2)
             assert await asyncio.wait_for(owner.inspect("thread_other"), timeout=2) is None
         finally:
-            held.release()
+            await held.release(input.basis.operation_id)
             await submitting
             await owner.close()
 
@@ -188,7 +188,9 @@ async def test_close_before_worker_starts_releases_owner(tmp_path: Path) -> None
         await owner._admit(input, _summary)
         await owner.close()
         assert not owner._tasks
-        assert not owner._owners
+        contender = OwnershipLocks(owner._owners.directory)
+        assert await contender.acquire(input.basis.operation_id)
+        await contender.close()
         operation = await repository.get(input.basis.thread_id)
         assert operation is not None and operation.status == "failed"
 
@@ -348,7 +350,10 @@ async def test_cancelled_close_still_joins_publication(tmp_path: Path, monkeypat
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await closing
-        assert not owner._tasks and not owner._owners
+        assert not owner._tasks
+        contender = OwnershipLocks(owner._owners.directory)
+        assert await contender.acquire(input.basis.operation_id)
+        await contender.close()
         operation = await repository.get(input.basis.thread_id)
         assert operation is not None and operation.status == "ready"
 

@@ -6,10 +6,10 @@ import hashlib
 import json
 import os
 from collections.abc import Generator, Iterator, Mapping
-from contextlib import suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
+from itertools import chain, islice
 from pathlib import Path
 from threading import Lock
 from time import sleep
@@ -33,6 +33,7 @@ _SCHEMA_VERSION = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[
 _DIGEST = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _SUPPORTED_OBJECT_SCHEMA_VERSION = "1"
 _SUPPORTED_PAYLOAD_CODEC_VERSIONS = frozenset({"1", "2"})
+_REFERENCE_READ_AHEAD = 256  # One entry per possible two-digit digest prefix.
 _ObjectModelT = TypeVar("_ObjectModelT", bound=BaseModel)
 _PAYLOAD_ADAPTER = TypeAdapter(JsonValue)
 _LOGGER = get_logger(__name__)
@@ -301,15 +302,35 @@ class ImmutableObjectStore:
                 "Immutable object projection is malformed or incompatible.", code="object_payload_incompatible"
             ) from exc
 
-    async def remove(self, reference: ObjectRef) -> None:
-        """Remove an object whose owner has released it; callers coordinate reference use."""
+    async def older_than(self, reference: ObjectRef, cutoff: float) -> bool:
+        def old_enough() -> bool:
+            try:
+                return self._path_for(reference).stat().st_mtime < cutoff
+            except FileNotFoundError:
+                return False
 
-        def remove() -> None:
-            if _unlink_with_retry(self._path_for(reference)):
-                with self._count_lock:
-                    self._count_delta -= 1
+        return await to_thread.run_sync(old_enough)
 
-        await to_thread.run_sync(remove)
+    async def remove(self, reference: ObjectRef, *, mtime_before: float | None = None) -> bool:
+        """Remove a released object, optionally checking orphan age immediately before unlink."""
+
+        def remove() -> bool:
+            path = self._path_for(reference)
+            if mtime_before is None:
+                if not _unlink_with_retry(path):
+                    return False
+            else:
+                try:
+                    if path.stat().st_mtime >= mtime_before:
+                        return False
+                    path.unlink()
+                except FileNotFoundError:
+                    return False
+            with self._count_lock:
+                self._count_delta -= 1
+            return True
+
+        return await to_thread.run_sync(remove)
 
     async def references(self, kind: ObjectKind | None = None) -> tuple[ObjectRef, ...]:
         """List object files currently present in the local store."""
@@ -333,31 +354,42 @@ class ImmutableObjectStore:
         return tuple(references)
 
     def reference_entries(self, kind: ObjectKind) -> Generator[ObjectRef | None]:
-        """Yield one item per scanned directory entry for a bounded maintenance cursor."""
+        """Yield one item per entry, with bounded read-ahead at each directory level."""
 
         def scan(path: Path, parents: tuple[str, ...]) -> Generator[ObjectRef | None]:
-            with suppress(FileNotFoundError), os.scandir(path) as entries:
-                for entry in entries:
-                    if len(parents) < 2:
-                        yield None
-                        if entry.is_dir(follow_symlinks=False):
-                            yield from scan(Path(entry.path), (*parents, entry.name))
-                        continue
-                    version, prefix = parents
-                    name = entry.name
-                    if not name.startswith(prefix) or not name.endswith(".json.zst"):
-                        yield None
-                        continue
-                    try:
-                        reference = ObjectRef(
-                            object_kind=kind,
-                            object_schema_version=version,
-                            logical_digest=name.removesuffix(".json.zst"),
-                        )
-                    except ValueError:
-                        yield None
-                    else:
-                        yield reference if self._path_for(reference) == Path(entry.path) else None
+            try:
+                iterator = os.scandir(path)
+            except FileNotFoundError:
+                return
+            with iterator:
+                entries = tuple(islice(iterator, _REFERENCE_READ_AHEAD + 1))
+                if len(entries) <= _REFERENCE_READ_AHEAD:
+                    # The iterator reached EOF; don't keep a directory open over the next maintenance interval.
+                    iterator.close()
+                yield from visit(chain(entries, iterator), parents)
+
+        def visit(entries: Iterator[os.DirEntry[str]], parents: tuple[str, ...]) -> Generator[ObjectRef | None]:
+            for entry in entries:
+                if len(parents) < 2:
+                    yield None
+                    if entry.is_dir(follow_symlinks=False):
+                        yield from scan(Path(entry.path), (*parents, entry.name))
+                    continue
+                version, prefix = parents
+                name = entry.name
+                if not name.startswith(prefix) or not name.endswith(".json.zst"):
+                    yield None
+                    continue
+                try:
+                    reference = ObjectRef(
+                        object_kind=kind,
+                        object_schema_version=version,
+                        logical_digest=name.removesuffix(".json.zst"),
+                    )
+                except ValueError:
+                    yield None
+                else:
+                    yield reference if self._path_for(reference) == Path(entry.path) else None
 
         yield from scan(self._layout.objects / kind.value, ())
 
@@ -553,6 +585,9 @@ class ImmutableObjectStore:
                     details={"logical_digest": reference.logical_digest},
                 ) from None
             return published
+        if reference.object_kind is ObjectKind.tool_execution:
+            # Measure orphan grace from publication, not from writing the staging file.
+            os.utime(target, None)
         if os.name != "nt":
             target.chmod(0o600)
         with self._count_lock:

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 from io import BytesIO
 from pathlib import Path
 
@@ -19,19 +17,16 @@ from a13n_harness_ui.interactive.pastes import PendingPastes
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.thread_files import AttachmentUpload, ComposerAttachment, ComposerInput, ThreadFiles
-from anyio import Event, create_task_group, fail_after, sleep, to_thread
+from anyio import Event, create_task_group, fail_after, to_thread, wait_all_tasks_blocked
 from PIL import Image
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import ModelRequest, TextContent, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
+from .app_test_support import age_scratch_tree
 from .test_interactive import _seed
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
-
-
-def _expire(path: Path) -> None:
-    os.utime(path, (1, 1))
 
 
 @pytest.mark.anyio
@@ -80,60 +75,46 @@ async def test_scratch_is_lazy_reused_and_pruned_without_retained_inputs(tmp_pat
     directory = await files.touch("thread-one")
     (directory / "tmp" / "script.py").write_text("print('hello')")
     assert await files.touch("thread-one") == directory
-    _expire(directory / "tmp")
     other = ThreadFiles(tmp_path, retention_seconds=1)
     assert await other.prune() == ()
-    await files.close()
-    _expire(directory / "tmp")
+    age_scratch_tree(directory / "tmp")
+    assert await other.prune(retained=frozenset({"thread-one"})) == ()
     assert await other.prune() == ("thread-one",)
     assert not (directory / "tmp").exists()
     assert (await other.read("thread-one", first.attachment_id))[1] == b"notes"
     with pytest.raises(ValueError, match="expired"):
         await other.read("thread-one", second.attachment_id)
-    await other.close()
 
 
 @pytest.mark.anyio
-async def test_prune_protects_another_process_and_recovers_after_crash(tmp_path: Path) -> None:
-    script = """
-import asyncio, sys
-from pathlib import Path
-from a13n_harness_ui.thread_files import ThreadFiles
-async def main():
-    files = ThreadFiles(Path(sys.argv[1]))
-    await files.touch('thread-active')
-    print('ready', flush=True)
-    sys.stdin.readline()
-asyncio.run(main())
-"""
-    child = subprocess.Popen(
-        [sys.executable, "-c", script, str(tmp_path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-    )
-    assert child.stdout is not None
-    files = ThreadFiles(tmp_path, retention_seconds=1)
-    try:
-        assert await to_thread.run_sync(child.stdout.readline) == "ready\n"
-        scratch = files.directory("thread-active") / "tmp"
-        _expire(scratch)
-        assert await files.prune() == ()
-        assert scratch.is_dir()
-        child.kill()
-        await to_thread.run_sync(child.wait)
-        # Windows can finish process wait before releasing its file locks.
-        # Pruning is best effort: require eventual recovery, not a first-probe win.
-        with fail_after(5):
-            while True:
-                removed = await files.prune()
-                if removed:
-                    break
-                await sleep(0.05)
-        assert removed == ("thread-active",)
-        assert not scratch.exists()
-    finally:
-        if child.poll() is None:
-            child.kill()
-        child.communicate(timeout=5)
-        await files.close()
+async def test_touching_many_threads_leaves_no_live_file_handles_or_lock_files(tmp_path: Path) -> None:
+    files = ThreadFiles(tmp_path)
+    for thread_id in range(128):
+        await files.touch(f"thread-{thread_id}")
+    assert not list(tmp_path.rglob("*.lock"))
+    descriptors = Path("/proc/self/fd")
+    if descriptors.is_dir():
+        for fd in descriptors.iterdir():
+            try:
+                target = Path(os.readlink(fd))
+            except FileNotFoundError:
+                continue
+            assert not target.is_relative_to(tmp_path)
+
+
+@pytest.mark.anyio
+async def test_recent_nested_write_protects_old_tmp_directory(tmp_path: Path) -> None:
+    files = ThreadFiles(tmp_path, retention_seconds=3600)
+    scratch = (await files.touch("thread-one")) / "tmp"
+    nested = scratch / "subdir"
+    nested.mkdir()
+    output = nested / "output.txt"
+    output.write_text("first")
+    age_scratch_tree(scratch)
+    output.write_text("running tool updated this file")
+    assert await files.prune() == ()
+    age_scratch_tree(scratch)
+    assert await files.prune() == ("thread-one",)
 
 
 @pytest.mark.anyio
@@ -154,7 +135,6 @@ async def test_thread_files_reject_escape_oversize_and_symlink_reads(tmp_path: P
         await files.read("thread-one", attachment.attachment_id)
     with pytest.raises(ValueError, match="missing"):
         await files.read("thread-two", attachment.attachment_id)
-    await files.close()
 
 
 def test_long_pastes_expand_exactly_once_and_delete_as_blocks() -> None:
@@ -234,7 +214,7 @@ async def test_composer_inputs_survive_restart_and_scratch_prune(
         with pytest.raises(ValueError, match="blank"):
             await app.submit_thread(thread_id=thread_id, prompt=ComposerInput(()))
     scratch = tmp_path / "data/threads" / thread_id / "tmp"
-    _expire(scratch)
+    age_scratch_tree(scratch)
     pruned = Event()
     prune = ThreadFiles.prune
 
@@ -297,17 +277,16 @@ async def test_staging_rejects_symlinked_upload_directory(tmp_path: Path) -> Non
     with pytest.raises(ValueError, match="symbolic"):
         await files.stage("thread-one", AttachmentUpload("notes.txt", b"notes"))
     assert tuple(outside.iterdir()) == ()
-    await files.close()
 
 
 @pytest.mark.anyio
-async def test_read_and_retain_share_the_same_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import asyncio
+async def test_active_read_blocks_retention_and_skips_scratch_pruning(tmp_path: Path, monkeypatch) -> None:
     import threading
 
-    files = ThreadFiles(tmp_path)
-    other = ThreadFiles(tmp_path)
-    attachment = await files.stage("thread-one", AttachmentUpload("notes.txt", b"notes"))
+    files = ThreadFiles(tmp_path, retention_seconds=1)
+    other = ThreadFiles(tmp_path, retention_seconds=1)
+    attachment = await files.stage("thread-active", AttachmentUpload("notes.txt", b"notes"))
+    idle = (await files.touch("thread-idle")) / "tmp"
     entered, release = threading.Event(), threading.Event()
     original = files._read
 
@@ -316,32 +295,30 @@ async def test_read_and_retain_share_the_same_gate(tmp_path: Path, monkeypatch: 
         assert release.wait(timeout=5)
         return original(thread_id, attachment_id)
 
+    done = Event()
+
+    async def read() -> None:
+        assert (await files.read("thread-active", attachment.attachment_id))[1] == b"notes"
+
+    async def retain() -> None:
+        assert (await other.retain("thread-active", attachment.attachment_id))[1] == b"notes"
+        done.set()
+
     monkeypatch.setattr(files, "_read", slow_read)
-    reading = asyncio.create_task(files.read("thread-one", attachment.attachment_id))
-    try:
-        assert await to_thread.run_sync(entered.wait, 5)
-        from filelock import FileLock
-
-        blocked = threading.Event()
-        original_acquire = FileLock._acquire
-
-        def observe_acquire(lock):
-            original_acquire(lock)
-            if not lock.is_locked:
-                blocked.set()
-
-        monkeypatch.setattr(FileLock, "_acquire", observe_acquire)
-        retaining = asyncio.create_task(other.retain("thread-one", attachment.attachment_id))
-        assert await to_thread.run_sync(blocked.wait, 5)
-        assert not retaining.done()
-        release.set()
-        assert (await reading)[1] == b"notes"
-        assert (await retaining)[1] == b"notes"
-    finally:
-        release.set()
-        await reading
-        await files.close()
-        await other.close()
+    with fail_after(5):
+        async with create_task_group() as group:
+            group.start_soon(read)
+            try:
+                assert await to_thread.run_sync(entered.wait, 5)
+                age_scratch_tree(files.directory("thread-active") / "tmp")
+                age_scratch_tree(idle)
+                assert await other.prune() == ("thread-idle",)
+                group.start_soon(retain)
+                await wait_all_tasks_blocked()
+                assert not done.is_set()
+            finally:
+                release.set()
+    assert done.is_set()
 
 
 @pytest.mark.anyio
@@ -620,7 +597,6 @@ async def test_draft_attachment_validation_reads_metadata_only_and_counts_repeat
         await files.validate_attachments("thread-one", (attachment.attachment_id,) * 3)
     with pytest.raises(ValueError, match="missing"):
         await files.validate_attachments("thread-other", (attachment.attachment_id,))
-    await files.close()
 
 
 @pytest.mark.anyio
@@ -649,7 +625,6 @@ async def test_draft_attachment_validation_rejects_changed_or_unsafe_files(tmp_p
             content.mkdir()
     with pytest.raises((ValueError, IsADirectoryError)):
         await files.validate_attachments("thread-one", (attachment.attachment_id,))
-    await files.close()
 
 
 @pytest.mark.anyio
@@ -662,74 +637,52 @@ async def test_retired_comment_capture_remains_an_ordinary_retained_file(tmp_pat
     metadata["source"] = {"kind": "comment_reference", "comment_id": "comment-old"}
     metadata["comment"] = {"author": "Reader", "version": 1, "preview": "feedback"}
     metadata_path.write_text(json.dumps(metadata))
-    try:
-        restored, content = await files.read("thread-one", attachment.attachment_id)
-        assert restored.source is None
-        assert restored.name == attachment.name
-        assert content == b"Saved output and feedback"
-        assert "comment" not in restored.model_dump()
-    finally:
-        await files.close()
+    restored, content = await files.read("thread-one", attachment.attachment_id)
+    assert restored.source is None
+    assert restored.name == attachment.name
+    assert content == b"Saved output and feedback"
+    assert "comment" not in restored.model_dump()
 
 
 @pytest.mark.anyio
 async def test_attachment_storage_extensions_and_legacy_content_compatibility(tmp_path: Path) -> None:
     files = ThreadFiles(tmp_path)
-    try:
-        png = BytesIO()
-        Image.new("RGB", (2, 2), "blue").save(png, format="PNG")
-        image = await files.stage("thread-one", AttachmentUpload("Photo.PNG", png.getvalue(), "image/png"))
-        assert image.storage_name == "content.png"
-        assert image.relative_path == f"attachments/{image.attachment_id}/content.png"
+    png = BytesIO()
+    Image.new("RGB", (2, 2), "blue").save(png, format="PNG")
+    image = await files.stage("thread-one", AttachmentUpload("Photo.PNG", png.getvalue(), "image/png"))
+    assert image.storage_name == "content.png"
+    assert image.relative_path == f"attachments/{image.attachment_id}/content.png"
 
-        pdf = await files.stage("thread-one", AttachmentUpload("Report.PDF", b"%PDF-1.4", "application/pdf"))
-        assert pdf.storage_name == "content.pdf"
+    pdf = await files.stage("thread-one", AttachmentUpload("Report.PDF", b"%PDF-1.4", "application/pdf"))
+    assert pdf.storage_name == "content.pdf"
 
-        inferred = await files.stage("thread-one", AttachmentUpload("notes", b"hello", "text/plain"))
-        assert inferred.storage_name == "content.txt"
+    inferred = await files.stage("thread-one", AttachmentUpload("notes", b"hello", "text/plain"))
+    assert inferred.storage_name == "content.txt"
 
-        sanitized = await files.stage(
-            "thread-one", AttachmentUpload("weird.toolongextension", b"raw", "application/x-unknown-type")
+    sanitized = await files.stage(
+        "thread-one", AttachmentUpload("weird.toolongextension", b"raw", "application/x-unknown-type")
+    )
+    assert sanitized.storage_name == "content"
+
+    # Legacy attachment stored as "content" without storage_name in metadata.json still reads cleanly.
+    legacy_id = "attachment-legacy1234"
+    legacy_dir = files.directory("thread-one") / "attachments" / legacy_id
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "content").write_bytes(b"legacy-bytes")
+    (legacy_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "attachment_id": legacy_id,
+                "name": "old.txt",
+                "media_type": "text/plain",
+                "size": len(b"legacy-bytes"),
+            }
         )
-        assert sanitized.storage_name == "content"
-
-        # Legacy attachment stored as "content" without storage_name in metadata.json still reads cleanly.
-        legacy_id = "attachment-legacy1234"
-        legacy_dir = files.directory("thread-one") / "attachments" / legacy_id
-        legacy_dir.mkdir(parents=True)
-        (legacy_dir / "content").write_bytes(b"legacy-bytes")
-        (legacy_dir / "metadata.json").write_text(
-            json.dumps(
-                {
-                    "attachment_id": legacy_id,
-                    "name": "old.txt",
-                    "media_type": "text/plain",
-                    "size": len(b"legacy-bytes"),
-                }
-            )
-        )
-        restored, data = await files.read("thread-one", legacy_id)
-        assert restored.storage_name == "content"
-        assert restored.relative_path == f"attachments/{legacy_id}/content"
-        assert data == b"legacy-bytes"
-    finally:
-        await files.close()
-
-
-@pytest.mark.anyio
-async def test_scratch_prune_skips_busy_thread_gate_and_collects_other_scratch(tmp_path):
-    files = ThreadFiles(tmp_path, retention_seconds=1)
-    threads = ("thread-busy", "thread-idle")
-    for thread_id in threads:
-        await files.touch(thread_id)
-    await files.close()
-    for thread_id in threads:
-        _expire(files.directory(thread_id) / "tmp")
-    with files._gate("thread-busy"):
-        with fail_after(1):
-            assert await files.prune() == ("thread-idle",)
-        assert (files.directory("thread-busy") / "tmp").is_dir()
-    assert await files.prune() == ("thread-busy",)
+    )
+    restored, data = await files.read("thread-one", legacy_id)
+    assert restored.storage_name == "content"
+    assert restored.relative_path == f"attachments/{legacy_id}/content"
+    assert data == b"legacy-bytes"
 
 
 @pytest.mark.anyio
@@ -753,13 +706,10 @@ async def test_raster_ingress_validates_and_keeps_originals(tmp_path, format_nam
     assert terminal == image_bytes(name, original) == AttachmentUpload(name, original, expected_mime)
 
     files = ThreadFiles(tmp_path / "data")
-    try:
-        # Browser/OS file pickers can have no registered MIME for the original format.
-        attachment = await files.stage("thread-one", AttachmentUpload(name, original, "application/octet-stream"))
-        assert attachment.media_type == expected_mime
-        assert (await files.read("thread-one", attachment.attachment_id))[1] == original
-    finally:
-        await files.close()
+    # Browser/OS file pickers can have no registered MIME for the original format.
+    attachment = await files.stage("thread-one", AttachmentUpload(name, original, "application/octet-stream"))
+    assert attachment.media_type == expected_mime
+    assert (await files.read("thread-one", attachment.attachment_id))[1] == original
 
 
 def test_image_input_rejects_nonraster_and_keeps_pixel_limit():
@@ -805,7 +755,6 @@ async def test_retained_audio_webm_stores_with_weba_extension_and_bounded_reads(
         retained.unlink()
         retained.symlink_to(outside)
         assert read_retained_attachment(directory, attachment, max_bytes=len(data)) is None
-    await files.close()
 
 
 @pytest.mark.anyio
@@ -818,4 +767,3 @@ async def test_weba_attachment_inference_without_an_os_mime_mapping(tmp_path, mo
     files = ThreadFiles(tmp_path / "data")
     staged = await files.stage("thread-audio", AttachmentUpload(clip.name, clip.read_bytes(), declared))
     assert staged.media_type == "audio/webm" and staged.storage_name == "content.weba"
-    await files.close()

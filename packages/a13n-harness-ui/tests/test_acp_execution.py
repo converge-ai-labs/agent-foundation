@@ -4302,6 +4302,69 @@ async def test_acp_permission_projection_redacts_env_validates_options_and_suppo
         await inputs.close()
 
 
+@pytest.mark.parametrize("native_wait", [False, True], ids=["idle", "native-deferred"])
+async def test_idle_disconnected_acp_releases_its_mcp_listener(tmp_path, native_wait):
+    from urllib.parse import urlsplit
+
+    from a13n_harness_ui.storage.contracts import (
+        AgentResourceSource,
+        ThreadConfigurationMutation,
+        ThreadConfigurationPatch,
+    )
+
+    from .test_app import _DeferredReconstructor, _write_configuration
+    from .test_sharing_webui import shared_server
+
+    if native_wait:
+        _write_configuration(tmp_path)
+    config = _ui_peer_config(tmp_path, "resident")
+    async with shared_server(tmp_path, configuration=config) as (_, app, _):
+        thread_id = (await app.create_thread()).thread_id
+        if native_wait:
+            await app.acp_options(thread_id, AcpOptionChange(id="mode", value="plan"))
+        else:
+            receipt = await app.submit_thread(thread_id=thread_id, prompt="Begin")
+            assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        saved = await app._store.threads.acp_state(thread_id)
+        resident = app._acp_sessions._threads[thread_id].resident
+        assert resident is not None
+        runtime = resident.runtime
+        assert runtime._host_server is not None and hasattr(runtime._host_server, "url")
+        address = urlsplit(runtime._host_server.url)
+        await runtime._wire.channel.close()
+        async with asyncio.timeout(5):
+            while runtime.connected:
+                await asyncio.sleep(0.01)
+        _, writer = await asyncio.open_connection(address.hostname, address.port)
+        writer.close()
+        await writer.wait_closed()
+        if native_wait:
+            # Switching in submit leaves the idle ACP connection in the owner;
+            # the new native Run's deferred wait does not use that connection.
+            app._root_runs._executor._agents = _DeferredReconstructor()
+            configuration = (await app.get_thread(thread_id)).thread.configuration
+            receipt = await app.submit_thread(
+                thread_id=thread_id,
+                prompt="defer",
+                mutation=ThreadConfigurationMutation(
+                    expected_version=configuration.version,
+                    patch=ThreadConfigurationPatch(agent_source=AgentResourceSource(id="agent-assistant")),
+                ),
+            )
+            assert (await app.wait_root_operation(receipt.receipt_id)).status == "suspended"
+            assert thread_id in app._root_runs._interaction_waits
+
+        await app._root_runs._prune_idle_acp()
+
+        assert thread_id not in app._acp_sessions._threads
+        if native_wait:
+            assert thread_id in app._root_runs._interaction_waits
+        else:
+            assert saved is not None and await app._store.threads.acp_state(thread_id) == saved
+        with pytest.raises(OSError):
+            await asyncio.open_connection(address.hostname, address.port)
+
+
 async def test_idle_acp_retains_selected_prewarm_and_reopens_recoverable_session(tmp_path, monkeypatch):
     from a13n_harness_ui import acp_sessions, root_run
 

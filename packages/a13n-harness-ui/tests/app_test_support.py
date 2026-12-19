@@ -1,5 +1,6 @@
 """Fresh App configuration and in-process HTTP protocol fixtures."""
 
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,6 +10,15 @@ from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.storage import Thread, ThreadConfiguration
 from a13n_harness_ui.webui import create_webui
+
+
+def age_scratch_tree(path: Path) -> None:
+    """Make a scratch tree idle without following links outside it."""
+    for item in (*path.rglob("*"), path):
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(item, (1, 1), follow_symlinks=False)
+        elif not (item.is_symlink() or item.is_junction()):
+            os.utime(item, (1, 1))
 
 
 def _settings(root: Path, *, shutdown_timeout_seconds: float = 1.0) -> HarnessUiSettings:

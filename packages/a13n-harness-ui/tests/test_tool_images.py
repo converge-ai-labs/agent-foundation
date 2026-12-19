@@ -49,10 +49,8 @@ async def test_tool_image_is_retained_and_round_trips_without_binary_json(tmp_pa
     assert projected.tool_images == (image,)
     assert not projected.tool_image_unavailable
     assert item.event.content[0].vendor_metadata == {"display": False}
-    await files.close()
     reopened = ThreadFiles(tmp_path)
     assert (await reopened.read("thread-one", image.attachment.attachment_id))[0] == image.attachment
-    await reopened.close()
 
 
 async def test_tool_image_retention_failure_does_not_fail_model_result(tmp_path: Path):
@@ -65,7 +63,6 @@ async def test_tool_image_retention_failure_does_not_fail_model_result(tmp_path:
     assert item.event.part.content["ok"] is True
     assert not await collector.observe(screenshot_event(run_id="other"))
     assert not await collector.observe(screenshot_event(exposed=False))
-    await files.close()
 
 
 @pytest.mark.parametrize("tool_name", ["computer_observe", "computer_zoom"])
@@ -92,16 +89,13 @@ async def test_lowered_native_screenshot_is_retained_and_projects_original_value
         event=FunctionToolResultEvent(part),
     )
     files = ThreadFiles(tmp_path)
-    try:
-        events = await ToolImageCollector(run_id="run-one", thread_id="thread-one", files=files).observe(item)
-        assert events
-        (image,) = tool_images(part)
-        assert (await files.read("thread-one", image.attachment.attachment_id))[1] == original.event.content[0].data
-        restored = ModelMessagesTypeAdapter.validate_json(
-            ModelMessagesTypeAdapter.dump_json([ModelRequest(parts=[part])])
-        )[0].parts[0]
-        projected = _request_parts(restored)[0]
-        assert projected.value == original.event.part.content
-        assert projected.tool_images == (image,)
-    finally:
-        await files.close()
+    events = await ToolImageCollector(run_id="run-one", thread_id="thread-one", files=files).observe(item)
+    assert events
+    (image,) = tool_images(part)
+    assert (await files.read("thread-one", image.attachment.attachment_id))[1] == original.event.content[0].data
+    restored = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json([ModelRequest(parts=[part])]))[
+        0
+    ].parts[0]
+    projected = _request_parts(restored)[0]
+    assert projected.value == original.event.part.content
+    assert projected.tool_images == (image,)

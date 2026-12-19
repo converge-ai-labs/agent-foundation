@@ -774,7 +774,6 @@ class HarnessUiApp:
         self._draft_files = draft_files or ThreadFiles(
             store.layout.root,
             namespace="drafts",
-            locks_namespace="draft-file-locks",
             retention_seconds=30 * 86400,
         )
         self._host_files = HostFiles(enabled=share_computer)
@@ -4065,10 +4064,12 @@ class HarnessUiApp:
             return removed
 
     async def _prune_scratch(self) -> tuple[str, ...]:
-        retained = frozenset(thread_id for thread_id, _, _ in await self._store.drafts.unsent()) | frozenset(
-            thread_id
-            for thread_id, draft in self._shared_drafts.items()
-            if draft.participants and draft.unsent_since is not None
+        retained = (
+            frozenset(thread_id for thread_id, _, _ in await self._store.drafts.unsent())
+            | frozenset(await self._root_runs.active_thread_ids())
+            | await self._subagent_operator.active_thread_ids()
+            | frozenset(record.thread_id for record in self._tool_executions.runtime.active)
+            | frozenset(thread_id for thread_id, draft in self._shared_drafts.items() if draft.participants)
         )
         return await self._thread_files.prune(retained=retained)
 
@@ -4122,6 +4123,7 @@ class HarnessUiApp:
     async def _prune_storage(self) -> None:
         """Independent maintenance failures never cancel the App's task group."""
         for kind, prune in (
+            ("locks", self._store.locks.prune),
             ("draft", self._prune_drafts),
             ("scratch", self._prune_scratch),
             ("draft_scratch", self._prune_draft_scratch),
@@ -6305,14 +6307,11 @@ async def open_harness_ui_app(
                 runtime_factories=selected_integrations.provider_runtime_factories,
             )
             thread_files = ThreadFiles(store.layout.root, retention_seconds=settings.storage.scratch_retention_seconds)
-            resources.push_async_callback(thread_files.close)
             draft_files = ThreadFiles(
                 store.layout.root,
                 namespace="drafts",
-                locks_namespace="draft-file-locks",
                 retention_seconds=30 * 86400,
             )
-            resources.push_async_callback(draft_files.close)
             devices = DeviceConnections(api_keys=ApiKeyStore(store.layout.root / "auth.json"))
             resources.push_async_callback(devices.close)
             device_configuration = await configurations.current()

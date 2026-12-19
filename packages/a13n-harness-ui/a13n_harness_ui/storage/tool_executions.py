@@ -11,6 +11,7 @@ from functools import partial
 from itertools import islice
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from a13n_harness import HarnessState, validate_external_result
 from a13n_harness._json import dump_json_bytes
@@ -65,6 +66,7 @@ class ExecutionPayload(BaseModel):
     result: ToolExecutionPayload
     shell: ShellExecutionState | None = None
     mcp_task: McpTaskExecutionState | None = None
+    publication_id: str | None = None
 
 
 def observation(row: ToolExecutionHeadRecord) -> ToolExecutionRecord:
@@ -167,8 +169,16 @@ def supersede_external(session: Session, thread_id: str) -> None:
 class ToolExecutionRepository:
     """Publish native payload before selecting its head and completion intent atomically."""
 
-    def __init__(self, sessions: DatabaseSessions, objects: ImmutableObjectStore, root: Path) -> None:
+    def __init__(
+        self,
+        sessions: DatabaseSessions,
+        objects: ImmutableObjectStore,
+        root: Path,
+        *,
+        orphan_grace_seconds: float = 600,
+    ) -> None:
         self.sessions, self.objects = sessions, objects
+        self._orphan_grace_seconds = orphan_grace_seconds
         self.owners = OwnershipLocks(root / "execution-locks")
         self.completion_owners = OwnershipLocks(root / "completion-locks")
         self._root = root / "tool-execution-files"
@@ -218,6 +228,8 @@ class ToolExecutionRepository:
             result=ToolExecutionPayload.from_execution(execution),
             shell=execution.shell,
             mcp_task=execution.mcp_task,
+            # Never reselect a digest that a separate App could be collecting as an orphan.
+            publication_id=uuid4().hex,
         )
         return (await self.objects.publish_model(object_kind=ObjectKind.tool_execution, value=payload)).ref
 
@@ -277,75 +289,86 @@ class ToolExecutionRepository:
     ) -> StoredToolExecution:
         conflict = "This external tool request already has a different outcome or was superseded."
         async with checkpoint_lock(self._root, execution_id):
-            async with short_session(self.sessions) as session:
-                row = await session.get(ToolExecutionHeadRecord, execution_id)
-                if row is None or row.thread_id != thread_id or observation(row).external_kind is None:
-                    raise ThreadError("External tool request not found.", code="tool_execution_unavailable")
-                completion_state = row.completion_state
-            execution = await self._get(thread_id, execution_id)
-            assert execution is not None
-            external = execution.external
-            if (
-                external is None
-                or completion_state == "superseded"
-                or (execution.record.terminal and execution.record.status != status)
-            ):
-                raise ThreadError(conflict, code="external_execution_conflict")
-            if status == "succeeded":
-                try:
-                    value = validate_external_result(external, value)
-                except ValueError as exc:
-                    raise ThreadError(
-                        "The response does not match this external request.", code="external_response_invalid"
-                    ) from exc
-            if execution.record.terminal:
-                if execution.record.error != error or (
-                    status == "succeeded"
-                    and dump_json_bytes(execution.result, sort_keys=True) != dump_json_bytes(value, sort_keys=True)
+            while True:
+                async with short_session(self.sessions) as session:
+                    row = await session.get(ToolExecutionHeadRecord, execution_id)
+                    if row is None or row.thread_id != thread_id or observation(row).external_kind is None:
+                        raise ThreadError("External tool request not found.", code="tool_execution_unavailable")
+                    completion_state = row.completion_state
+                execution = await self._get(thread_id, execution_id)
+                if execution is None:
+                    raise ThreadError(conflict, code="external_execution_conflict")
+                external = execution.external
+                if (
+                    external is None
+                    or completion_state == "superseded"
+                    or (execution.record.terminal and execution.record.status != status)
                 ):
                     raise ThreadError(conflict, code="external_execution_conflict")
-
-                def check_existing(session: Session) -> None:
-                    self._require_external_thread(session, thread_id, status)
-                    row = session.get(ToolExecutionHeadRecord, execution_id)
-                    if row is None or row.completion_state == "superseded":
+                if status == "succeeded":
+                    try:
+                        value = validate_external_result(external, value)
+                    except ValueError as exc:
+                        raise ThreadError(
+                            "The response does not match this external request.", code="external_response_invalid"
+                        ) from exc
+                if execution.record.terminal:
+                    if execution.record.error != error or (
+                        status == "succeeded"
+                        and dump_json_bytes(execution.result, sort_keys=True) != dump_json_bytes(value, sort_keys=True)
+                    ):
                         raise ThreadError(conflict, code="external_execution_conflict")
 
-                await write_transaction(self.sessions, check_existing)
-                return execution
-            if not external.awaiting_response or execution.record.status != "running":
-                raise ThreadError(conflict, code="external_execution_conflict")
-            now = datetime.now(UTC)
-            record = execution.record.model_copy(
-                update={
-                    "status": status,
-                    "error": error,
-                    "completed_at": now,
-                    "result_available": status == "succeeded",
-                    "cancel_requested": status == "cancelled",
-                }
-            )
-            settled = replace(
-                execution,
-                record=record,
-                result=value,
-                external=external.model_copy(update={"awaiting_response": False}),
-            )
-            reference = await self._publish(settled)
+                    def check_existing(session: Session) -> None:
+                        self._require_external_thread(session, thread_id, status)
+                        row = session.get(ToolExecutionHeadRecord, execution_id)
+                        if row is None or row.completion_state == "superseded":
+                            raise ThreadError(conflict, code="external_execution_conflict")
 
-            def persist(session: Session) -> None:
-                self._require_external_thread(session, thread_id, status)
-                row = session.get(ToolExecutionHeadRecord, execution_id)
-                if row is None or row.thread_id != thread_id or row.terminal:
+                    await write_transaction(self.sessions, check_existing)
+                    return execution
+                if not external.awaiting_response or execution.record.status != "running":
                     raise ThreadError(conflict, code="external_execution_conflict")
-                row.record_json = record.model_dump_json()
-                row.payload_digest = reference.logical_digest
-                row.terminal = True
-                row.completion_state = "consumed" if status == "cancelled" else "pending"
-                row.expires_at = now + MAX_RESULT_RETENTION
+                now = datetime.now(UTC)
+                record = execution.record.model_copy(
+                    update={
+                        "status": status,
+                        "error": error,
+                        "completed_at": now,
+                        "result_available": status == "succeeded",
+                        "cancel_requested": status == "cancelled",
+                    }
+                )
+                settled = replace(
+                    execution,
+                    record=record,
+                    result=value,
+                    external=external.model_copy(update={"awaiting_response": False}),
+                )
+                reference = await self._publish(settled)
 
-            await write_transaction(self.sessions, persist)
-            return settled
+                def persist(
+                    session: Session,
+                    record: ToolExecutionRecord = record,
+                    reference: ObjectRef = reference,
+                    now: datetime = now,
+                ) -> bool:
+                    self._require_external_thread(session, thread_id, status)
+                    row = session.get(ToolExecutionHeadRecord, execution_id)
+                    if row is None or row.thread_id != thread_id or row.completion_state == "superseded":
+                        raise ThreadError(conflict, code="external_execution_conflict")
+                    if row.terminal:
+                        return False
+                    row.record_json = record.model_dump_json()
+                    row.payload_digest = reference.logical_digest
+                    row.terminal = True
+                    row.completion_state = "consumed" if status == "cancelled" else "pending"
+                    row.expires_at = now + MAX_RESULT_RETENTION
+                    return True
+
+                if await write_transaction(self.sessions, persist):
+                    return settled
+                # Another App settled first. Verify the exact retry against its selected result.
 
     @staticmethod
     def _require_external_thread(session: Session, thread_id: str, status: str) -> None:
@@ -458,16 +481,36 @@ class ToolExecutionRepository:
         async with checkpoint_lock(self._root, execution_id):
             return await self._get(thread_id, execution_id)
 
-    async def _get(self, thread_id: str, execution_id: str) -> StoredToolExecution | None:
+    async def _selected_payload(
+        self, thread_id: str, execution_id: str
+    ) -> tuple[ToolExecutionRecord, ObjectRef | None] | None:
         async with short_session(self.sessions) as session:
             row = await session.get(ToolExecutionHeadRecord, execution_id)
             if row is None or row.thread_id != thread_id:
                 return None
-            record = observation(row)
-            if row.payload_digest is None or (row.expires_at is not None and row.expires_at <= datetime.now(UTC)):
+            expired = row.expires_at is not None and row.expires_at <= datetime.now(UTC)
+            return observation(row), payload_ref(row) if row.payload_digest is not None and not expired else None
+
+    async def _get(self, thread_id: str, execution_id: str) -> StoredToolExecution | None:
+        selected = await self._selected_payload(thread_id, execution_id)
+        if selected is None:
+            return None
+        record, reference = selected
+        if reference is None:
+            return StoredToolExecution(record)
+        try:
+            payload = await self.objects.read_model(reference, ExecutionPayload)
+        except ObjectIntegrityError:
+            # Another App may have expired or replaced the payload during file I/O.
+            current = await self._selected_payload(thread_id, execution_id)
+            if current is None:
+                return None
+            record, current_ref = current
+            if current_ref is None:
                 return StoredToolExecution(record)
-            reference = payload_ref(row)
-        payload = await self.objects.read_model(reference, ExecutionPayload)
+            if current_ref == reference:
+                raise
+            payload = await self.objects.read_model(current_ref, ExecutionPayload)
         return replace(payload.result.execution(record), shell=payload.shell, mcp_task=payload.mcp_task)
 
     async def output_expired(self, thread_id: str, execution_id: str) -> bool:
@@ -485,6 +528,7 @@ class ToolExecutionRepository:
         """Collect indexed expiry and reconcile a bounded window of file orphans."""
         async with self._prune_lock:
             now = datetime.now(UTC)
+            orphan_cutoff = now.timestamp() - self._orphan_grace_seconds
             head = ToolExecutionHeadRecord
             async with short_session(self.sessions) as session:
                 expired = (
@@ -533,9 +577,11 @@ class ToolExecutionRepository:
                 if reference.logical_digest in live_digests:
                     continue
                 try:
+                    if not await self.objects.older_than(reference, orphan_cutoff):
+                        continue
                     # Resolve ownership from the verified payload before checking its head.
                     payload = await self.objects.read_model(reference, ExecutionPayload)
-                    if await self._collect(payload.execution_id, reference):
+                    if await self._collect(payload.execution_id, reference, orphan_cutoff=orphan_cutoff):
                         removed.add(reference)
                 except (OSError, ObjectIntegrityError) as exc:
                     get_logger(__name__).warning(
@@ -551,7 +597,14 @@ class ToolExecutionRepository:
         await self.owners.close()
         await self.completion_owners.close()
 
-    async def _collect(self, execution_id: str, reference: ObjectRef, *, expires_by: datetime | None = None) -> bool:
+    async def _collect(
+        self,
+        execution_id: str,
+        reference: ObjectRef,
+        *,
+        expires_by: datetime | None = None,
+        orphan_cutoff: float = 0,
+    ) -> bool:
         async with checkpoint_lock(self._root, execution_id):
             # A matching live head rules out an orphan without taking the writer.
             if expires_by is None:
@@ -576,11 +629,10 @@ class ToolExecutionRepository:
                     return False
             # The released reference commits before deletion. A later sweep can repair unlink failure.
             try:
-                await self.objects.remove(reference)
+                return await self.objects.remove(reference, mtime_before=orphan_cutoff if expires_by is None else None)
             except OSError as exc:
                 get_logger(__name__).warning("Could not prune tool payload", extra={"error_type": type(exc).__name__})
                 return False
-            return True
 
     async def composition(self, thread_id: str, execution_id: str) -> ObjectRef | None:
         async with short_session(self.sessions) as session:

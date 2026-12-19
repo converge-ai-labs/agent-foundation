@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import Context
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING
-from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from a13n_harness import HarnessState
@@ -23,16 +23,17 @@ from a13n_harness.compaction import (
     generate_compaction,
 )
 from a13n_logging import get_logger
-from anyio import CancelScope, to_thread
-from filelock import FileLock, Timeout
 
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.compaction import CompactionRepository
+from a13n_harness_ui.storage.ownership import OwnershipLocks
 
 if TYPE_CHECKING:
     from a13n_harness_ui.compaction_model import CompactionBudget
 
 logger = get_logger(__name__)
+_consumers: Counter[tuple[Path, str]] = Counter()
+_consumers_lock = Lock()
 
 
 class BackgroundCompaction:
@@ -41,56 +42,31 @@ class BackgroundCompaction:
     def __init__(self, repository: CompactionRepository, root: Path) -> None:
         self.budgets: WeakValueDictionary[str, CompactionBudget] = WeakValueDictionary()
         self._repository = repository
-        self._data_root = root
-        self._root = root / "locks" / "compaction"
+        self._data_root = root.absolute()
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._generations: dict[str, asyncio.Task[CompactionResult]] = {}
         self._pending: dict[str, CompactionOperation] = {}
-        self._owners: dict[str, FileLock] = {}
+        self._owners = OwnershipLocks(root / "locks" / "compaction")
         self._lock = asyncio.Lock()
         self._closed = False
 
     def bind(self, request: CompactionModelRequest) -> CompactionOperator:
         return _BoundOperator(self, request)
 
-    def _owner_lock(self, operation_id: str) -> FileLock:
-        self._root.mkdir(parents=True, exist_ok=True)
-        return FileLock(self._root / f"{sha256(operation_id.encode()).hexdigest()}.lock", thread_local=False)
-
-    def _use_directory(self, thread_id: str) -> Path:
-        return self._root / "users" / sha256(thread_id.encode()).hexdigest()
-
     @asynccontextmanager
     async def use(self, thread_id: str) -> AsyncIterator[None]:
-        """Protect a consumer lifetime without serializing independent Apps' Runs."""
-        directory = self._use_directory(thread_id)
-        holder = FileLock(directory / f"{uuid4().hex}.lock", thread_local=False)
+        """Protect local consumers from expiry without serializing their Runs."""
+        key = (self._data_root, thread_id)
+        async with checkpoint_lock(self._data_root, thread_id):
+            with _consumers_lock:
+                _consumers[key] += 1
         try:
-            async with checkpoint_lock(self._data_root, thread_id):
-                with CancelScope(shield=True):
-                    await to_thread.run_sync(lambda: directory.mkdir(parents=True, exist_ok=True))
-                    await to_thread.run_sync(lambda: holder.acquire(timeout=0))
             yield
         finally:
-            if holder.is_locked:
-                with CancelScope(shield=True):
-                    # Registration fences expiry; departure only removes protection.
-                    # A concurrent prune may conservatively observe the old token.
-                    await to_thread.run_sync(holder.release)
-                    await to_thread.run_sync(lambda: Path(holder.lock_file).unlink(missing_ok=True))
-
-    def _has_users(self, thread_id: str) -> bool:
-        # The caller holds the registration gate. Released locks prove process loss.
-        for path in self._use_directory(thread_id).glob("*.lock"):
-            holder = FileLock(path, thread_local=False)
-            try:
-                holder.acquire(timeout=0)
-            except Timeout:
-                return True
-            else:
-                holder.release()
-                path.unlink(missing_ok=True)
-        return False
+            with _consumers_lock:
+                _consumers[key] -= 1
+                if not _consumers[key]:
+                    del _consumers[key]
 
     async def prune(self, retention_seconds: float) -> None:
         """Expire unused operations and remove settled payloads in short batches."""
@@ -99,17 +75,14 @@ class BackgroundCompaction:
         while candidates := await self._repository.expired_candidates(cutoff, after=after):
             for operation_id, thread_id in candidates:
                 async with checkpoint_lock(self._data_root, thread_id):
-                    if await to_thread.run_sync(self._has_users, thread_id):
-                        continue
-                    owner = self._owner_lock(operation_id)
-                    try:
-                        owner.acquire(timeout=0)
-                    except Timeout:
+                    with _consumers_lock:
+                        busy = (self._data_root, thread_id) in _consumers
+                    if busy or not await self._owners.acquire(operation_id, allow_owned=False):
                         continue
                     try:
                         await self._repository.expire(operation_id, cutoff)
                     finally:
-                        owner.release()
+                        await self._owners.release(operation_id)
             after = candidates[-1][0]
         while await self._repository.prune():
             await asyncio.sleep(0)
@@ -125,10 +98,8 @@ class BackgroundCompaction:
         operation = await self._repository.get(thread_id)
         if operation is None or operation.status != "running":
             return operation
-        lock = self._owner_lock(operation.input.basis.operation_id)
-        try:
-            lock.acquire(timeout=0)
-        except Timeout:
+        operation_id = operation.input.basis.operation_id
+        if not await self._owners.acquire(operation_id, allow_owned=False):
             return operation
         try:
             # A released OS lock proves the owner stopped; never replay generation.
@@ -136,7 +107,7 @@ class BackgroundCompaction:
             await self._repository.finish(failed)
             return await self._repository.get(thread_id)
         finally:
-            lock.release()
+            await self._owners.release(operation_id)
 
     async def submit(self, input: CompactionInput, request: CompactionModelRequest) -> CompactionOperation:
         # Admission must finish registering the App task even if its caller leaves.
@@ -152,7 +123,7 @@ class BackgroundCompaction:
             return await self._admit(input, request)
 
     async def _admit(self, input: CompactionInput, request: CompactionModelRequest) -> CompactionOperation:
-        lock = self._owner_lock(input.basis.operation_id)
+        operation_id = input.basis.operation_id
         while True:
             async with self._lock:
                 if self._closed:
@@ -160,24 +131,19 @@ class BackgroundCompaction:
                 current = await self._inspect(input.basis.thread_id)
                 if current is not None:
                     return current
-                try:
-                    lock.acquire(timeout=0)
-                except Timeout:
-                    pass
-                else:
+                if await self._owners.acquire(operation_id, allow_owned=False):
                     handed_off = False
                     try:
                         operation = await self._repository.admit(CompactionOperation(input=input, status="running"))
                         if operation.input.basis != input.basis or operation.status != "running":
                             return operation
-                        self._owners[input.basis.operation_id] = lock
                         task = asyncio.create_task(self._generate(input, request), context=Context())
                         self._tasks[input.basis.operation_id] = task
                         handed_off = True
                         return operation
                     finally:
                         if not handed_off:
-                            lock.release()
+                            await self._owners.release(operation_id)
             await asyncio.sleep(0.05)
 
     async def _generate(self, input: CompactionInput, request: CompactionModelRequest) -> None:
@@ -210,9 +176,7 @@ class BackgroundCompaction:
             try:
                 await self._repository.finish(operation)
                 self._pending.pop(basis.operation_id, None)
-                lock = self._owners.pop(basis.operation_id, None)
-                if lock is not None:
-                    lock.release()
+                await self._owners.release(basis.operation_id)
                 return
             except Exception as exc:
                 if attempt == 2:
@@ -269,9 +233,7 @@ class BackgroundCompaction:
         async with self._lock:
             for operation in tuple(self._pending.values()):
                 await self._publish(operation)
-            for lock in self._owners.values():
-                lock.release()
-            self._owners.clear()
+            await self._owners.close()
 
 
 class _BoundOperator(CompactionOperator):

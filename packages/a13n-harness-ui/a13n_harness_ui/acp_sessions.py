@@ -1259,6 +1259,13 @@ class AcpSessions:
                     current.observe_extension = None
                 entry.last_used = monotonic()
 
+    def disconnected_candidates(self) -> list[str]:
+        return [
+            thread_id
+            for thread_id, entry in self._threads.items()
+            if not entry.lock.locked() and entry.resident is not None and not entry.resident.runtime.connected
+        ]
+
     def idle_candidates(self) -> list[str]:
         idle = sorted(
             (entry.last_used, thread_id)
@@ -1271,14 +1278,17 @@ class AcpSessions:
         entry = self._threads.get(thread_id)
         return entry is not None and monotonic() - entry.last_used >= _IDLE_SESSION_SECONDS
 
-    async def retire_idle(self, thread_id: str, saved: AcpSessionState, *, force: bool = False) -> bool:
+    async def retire_idle(self, thread_id: str, saved: AcpSessionState | None = None, *, force: bool = False) -> bool:
         entry = self._threads.get(thread_id)
         if entry is None or entry.lock.locked():
             return False
         async with entry.lock:
             resident = entry.resident
-            if (
-                resident is None
+            if resident is None:
+                return False
+            disconnected = not resident.runtime.connected
+            if not disconnected and (
+                saved is None
                 or not resident.recoverable
                 or (not force and monotonic() - entry.last_used < _IDLE_SESSION_SECONDS)
                 or resident.digest != saved.digest
@@ -1290,7 +1300,7 @@ class AcpSessions:
             ):
                 return False
             with CancelScope(shield=True):
-                await entry.retire("idle", AcpModelDiscovery(thread_id))
+                await entry.retire("disconnected" if disconnected else "idle", AcpModelDiscovery(thread_id))
                 if self._threads.get(thread_id) is entry:
                     del self._threads[thread_id]
             return True

@@ -200,14 +200,29 @@ class SessionBinding:
         try:
             yield session
         finally:
+            # Harness can natively cancel provider teardown after its wait deadline.
+            # Finish the return under its own task so cancellation cannot strand
+            # the borrower while it is waiting for the binding lock.
             with CancelScope(shield=True):
-                async with self._lock:
+                cleanup = asyncio.create_task(self._return_borrow(scope))
+                cancelled = None
+                while not cleanup.done():
                     try:
-                        await scope.aclose()
-                    finally:
-                        self._users -= 1
-                        if self._users == 0:
-                            await self._owners.release(self._identity)
+                        await asyncio.wait({cleanup})
+                    except asyncio.CancelledError as exc:
+                        cancelled = exc
+                cleanup.result()
+                if cancelled is not None:
+                    raise cancelled
+
+    async def _return_borrow(self, scope: AsyncExitStack) -> None:
+        async with self._lock:
+            try:
+                await scope.aclose()
+            finally:
+                self._users -= 1
+                if self._users == 0:
+                    await self._owners.release(self._identity)
 
 
 @dataclass(frozen=True, slots=True)

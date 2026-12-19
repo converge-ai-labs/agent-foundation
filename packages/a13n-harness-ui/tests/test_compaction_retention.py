@@ -62,7 +62,7 @@ async def test_expiration_fences_publication_and_allows_new_work(tmp_path: Path,
         await owner.close()
 
 
-async def test_pruner_skips_live_users_in_other_apps_and_removes_stale_holders(tmp_path: Path):
+async def test_pruner_skips_local_consumers_from_multiple_apps(tmp_path: Path):
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
         repository = CompactionRepository(database.sessions)
         first, second, janitor = (BackgroundCompaction(repository, tmp_path) for _ in range(3))
@@ -76,11 +76,8 @@ async def test_pruner_skips_live_users_in_other_apps_and_removes_stale_holders(t
                 assert await repository.get(input.basis.thread_id) == ready
             await janitor.prune(604800)
             assert await repository.get(input.basis.thread_id) == ready
-        # Process death leaves a path but releases the OS lock.
-        stale = first._use_directory(input.basis.thread_id) / "dead.lock"
-        stale.touch()
+        assert not (tmp_path / "locks/compaction/users").exists()
         await janitor.prune(604800)
-        assert not stale.exists()
         assert await first.inspect(input.basis.thread_id) is None
         assert await second.inspect(input.basis.thread_id) is None
         async with short_session(database.sessions) as session:
@@ -159,10 +156,14 @@ async def test_expiration_and_consumer_registration_share_gate(tmp_path: Path, m
 async def test_cancelled_consumer_releases_pin(tmp_path: Path):
     entered = asyncio.Event()
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
-        owner = BackgroundCompaction(CompactionRepository(database.sessions), tmp_path)
+        repository = CompactionRepository(database.sessions)
+        owner = BackgroundCompaction(repository, tmp_path)
+        input = _input()
+        await repository.admit(CompactionOperation(input=input, status="failed", error_code="old"))
+        await _age(database, input.basis.operation_id)
 
         async def consumer():
-            async with owner.use("thread_test"):
+            async with owner.use(input.basis.thread_id):
                 entered.set()
                 await asyncio.Event().wait()
 
@@ -171,7 +172,8 @@ async def test_cancelled_consumer_releases_pin(tmp_path: Path):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert not owner._has_users("thread_test")
+        await owner.prune(604800)
+        assert await repository.get(input.basis.thread_id) is None
         await owner.close()
 
 

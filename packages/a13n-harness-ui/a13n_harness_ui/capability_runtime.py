@@ -130,9 +130,11 @@ class HttpxWebClient:
                 _close=close,
             )
         except BaseException:
-            if response is not None:
-                await response.aclose()
-            await client.aclose()
+            try:
+                if response is not None:
+                    await response.aclose()
+            finally:
+                await client.aclose()
             raise
 
 

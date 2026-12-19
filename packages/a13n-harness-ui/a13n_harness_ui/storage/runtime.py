@@ -13,7 +13,7 @@ from pydantic import JsonValue
 from sqlalchemy import select
 
 from a13n_harness_ui import __version__
-from a13n_harness_ui.errors import StoreConflictError
+from a13n_harness_ui.errors import ObjectIntegrityError, StoreConflictError
 from a13n_harness_ui.schedules.repository import ScheduleRepository
 
 from .bot import BotRepository
@@ -37,6 +37,7 @@ from .envd_sessions import EnvdSessionRepository
 from .inbox import InboxRepository
 from .inspection import InspectionRepository
 from .layout import StorageLayout
+from .lock_cleanup import LockCleanup
 from .mcp_oauth import McpOAuthRepository
 from .models import UsageModelRecord
 from .objects import ImmutableObjectStore, ObjectEnvelope, ObjectKind, ObjectRef
@@ -76,6 +77,7 @@ class LocalStore:
         self.database = database
         self.objects = objects
         self.checkpoints = CheckpointPruner(database.sessions, objects)
+        self.locks = LockCleanup(layout.root)
         self._object_count = 0
         self.configurations = ConfigurationRepository(database.sessions)
         self.project_models = ProjectModelPreferenceRepository(database.sessions)
@@ -124,28 +126,35 @@ class LocalStore:
 
         return await self.objects.read(reference)
 
-    async def read_continuation(
-        self, thread_id: str, reference: ObjectRef, *, include_display: bool = False
-    ) -> Continuation:
-        """Load the exact selected head, or report a selection race before file access."""
-        async with checkpoint_lock(self.layout.root, thread_id):
+    @asynccontextmanager
+    async def _selected_continuation(self, thread_id: str, reference: ObjectRef) -> AsyncGenerator[None]:
+        async def check_selected() -> None:
             thread = await self.threads.get(thread_id)
             if thread is None or thread.continuation != reference:
                 raise StoreConflictError(
                     "The selected continuation changed; refetch before reading.",
                     code="thread_continuation_conflict",
                 )
+
+        async with checkpoint_lock(self.layout.root, thread_id):
+            await check_selected()
+            try:
+                yield
+            except ObjectIntegrityError:
+                # Another App can supersede and remove the object after our first check.
+                await check_selected()
+                raise
+
+    async def read_continuation(
+        self, thread_id: str, reference: ObjectRef, *, include_display: bool = False
+    ) -> Continuation:
+        """Load the exact selected head, or report a selection race."""
+        async with self._selected_continuation(thread_id, reference):
             return await read_continuation(self.objects, reference, include_display=include_display)
 
     async def read_continuation_metadata(self, thread_id: str, reference: ObjectRef) -> ContinuationMetadata:
         """Read metadata from the current manifest without loading its native state."""
-        async with checkpoint_lock(self.layout.root, thread_id):
-            thread = await self.threads.get(thread_id)
-            if thread is None or thread.continuation != reference:
-                raise StoreConflictError(
-                    "The selected continuation changed; refetch before reading.",
-                    code="thread_continuation_conflict",
-                )
+        async with self._selected_continuation(thread_id, reference):
             return (await self.objects.read_model(reference, ContinuationPayload)).root
 
     async def read_child_checkpoint(self, head: ChildExecutionHead) -> StoredChildCheckpoint:
@@ -160,7 +169,15 @@ class LocalStore:
                 raise StoreConflictError(
                     "The selected child checkpoint changed; refetch.", code="child_checkpoint_conflict"
                 )
-            return await self.objects.read_model(head.selected_checkpoint, StoredChildCheckpoint)
+            try:
+                return await self.objects.read_model(head.selected_checkpoint, StoredChildCheckpoint)
+            except ObjectIntegrityError:
+                current = await self.child_executions.get(head.execution_id)
+                if current is None or current.selected_checkpoint != head.selected_checkpoint:
+                    raise StoreConflictError(
+                        "The selected child checkpoint changed; refetch.", code="child_checkpoint_conflict"
+                    ) from None
+                raise
 
     async def publish_work(self, thread_id: str, reference: ObjectRef, state: HarnessState) -> bool:
         """Best-effort derived publication cannot invalidate a selected checkpoint."""
@@ -283,7 +300,10 @@ async def open_local_store(settings: StorageSettings) -> AsyncGenerator[LocalSto
             yield store
         finally:
             with CancelScope(shield=True):
-                await store.tool_executions.close()
+                try:
+                    await store.tool_executions.close()
+                finally:
+                    await store.locks.close()
 
 
 __all__ = ["LocalStore", "open_local_store"]

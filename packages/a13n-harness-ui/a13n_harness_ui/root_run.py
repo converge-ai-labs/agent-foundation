@@ -607,32 +607,37 @@ class RootRunCoordinator:
             sessions = self._executor.acp_sessions
             await sessions.prune_idle_previews()
             candidates = sessions.idle_candidates()
+            disconnected = dict.fromkeys(sessions.disconnected_candidates())
             remaining = len(candidates)
-            for thread_id in candidates:
+            for thread_id in (*disconnected, *candidates):
                 if not self._accepting:
                     return
-                if thread_id == keep:
-                    continue
+                lost = thread_id in disconnected
                 force = remaining > IDLE_SESSION_LIMIT
-                if not force and not sessions.idle_expired(thread_id):
-                    break
+                if not lost:
+                    if thread_id == keep:
+                        continue
+                    if not force and not sessions.idle_expired(thread_id):
+                        break
+                    remaining -= 1
                 if (
                     thread_id in self._thread_fences
                     or thread_id in self._active_by_thread
                     or thread_id in self._message_edits
                     or thread_id in self._deletions
-                    or thread_id in self._interaction_waits
+                    or (not lost and thread_id in self._interaction_waits)
                 ):
-                    remaining -= 1
                     continue
                 # The fence pins admission, option writes and clear-context while
                 # checking the durable state and retiring this idle resident.
                 try:
                     async with self._thread_fence(thread_id):
-                        await self._executor.retire_idle_acp(thread_id, force=force)
+                        if lost:
+                            await sessions.retire_idle(thread_id)
+                        else:
+                            await self._executor.retire_idle_acp(thread_id, force=force)
                 except Exception:
                     get_logger(__name__).warning("Could not retire idle ACP session: %s", thread_id, exc_info=True)
-                remaining -= 1
 
     @asynccontextmanager
     async def message_branch_source(self, thread_id: str) -> AsyncGenerator[MessageBranchSource | None]:
