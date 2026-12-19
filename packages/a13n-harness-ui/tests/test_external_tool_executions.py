@@ -216,6 +216,7 @@ async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, m
             thread_id = (await app.create_thread()).thread_id
             receipt = await app.submit_thread(thread_id=thread_id, prompt="Start")
             assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            await wait_until(lambda thread_id=thread_id: delivery_finished(app, thread_id))
             thread = await app._threads.get(thread_id)
             async with transaction(app._store.database.sessions) as session:
                 head = await session.get(ThreadRecord, thread_id)
@@ -224,6 +225,9 @@ async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, m
                     update={"status": terminal_status}
                 ).model_dump_json()
             record = await admit(app, thread_id)
+            if status == "mixed":
+                # Admission also schedules a scan that could deliver the regular result on its own.
+                await wait_until(lambda thread_id=thread_id: delivery_finished(app, thread_id))
             regular_id = await complete_regular_execution(app, thread_id) if status == "mixed" else None
             wakes = asyncio.Queue()
             submit = app._root_runs.submit_prompt
@@ -385,6 +389,7 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch):
                 receipt = await app.submit_thread(thread_id=thread_id, prompt="Start" if idle else "wait-steer")
                 if idle:
                     assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+                    await wait_until(lambda thread_id=thread_id: delivery_finished(app, thread_id))
                 else:
 
                     async def waiting(_journal=journal):
@@ -394,6 +399,8 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch):
 
                 record = await admit(app, thread_id)
                 current_record = record
+                if mode == "queued":
+                    await wait_until(lambda thread_id=thread_id: delivery_finished(app, thread_id))
                 regular_id = await complete_regular_execution(app, thread_id) if mode == "queued" else None
                 await answer(app, thread_id, record.execution_id)
 
