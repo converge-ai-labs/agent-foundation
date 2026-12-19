@@ -74,8 +74,8 @@ Stoppe zuerst laufende `a13n-envd`-Daemons, die diese Binärdatei verwenden, dam
 a13n-envd update --check
 a13n-envd update
 # Pin a specific client-matched version, reinstall, or switch flavors:
-a13n-envd update --version 1.0.0
-a13n-envd update --version 1.0.0 --variant slim
+a13n-envd update --version 0.12.0
+a13n-envd update --version 0.12.0 --variant slim
 ```
 
 Falls macOS nach dem Update erneut nach Bildschirmaufnahme oder Bedienungshilfen fragt, folge [macOS-Berechtigungen wiederherstellen](computer-use.md#restore-macos-permissions-after-an-upgrade). Für Workloads in Containern siehe das [Sandbox-Image](sandbox.md) (`<version>`, `<version>-vm`, `<version>-slim-vm`, `<version>-desktop-vm`), die [Daemon-Konfiguration](configuration.md) und die [Ausführungsgrenzen](isolation.md).

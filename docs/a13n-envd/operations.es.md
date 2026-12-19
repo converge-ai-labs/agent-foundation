@@ -31,7 +31,7 @@ El supervisor finaliza con un error y su endpoint local de reinicio deja de esta
 Después de instalar de forma atómica una versión en la ruta original del ejecutable, solicita desde la misma cuenta un reinicio a la versión indicada:
 
 ```sh
-a13n-envd restart --runtime-dir /run/a13n-envd-state --version 1.0.0
+a13n-envd restart --runtime-dir /run/a13n-envd-state --version 0.12.0
 ```
 
 El directorio de ejecución toma por defecto el valor de `A13N_ENVD_RUNTIME_DIR`. El comando comprueba la versión instalada antes de detener el daemon anterior. Si la versión seleccionada ya está en ejecución, la operación se completa sin reiniciar de nuevo, de modo que puedes repetirla si se pierde la confirmación. Un reinicio explícito no consume ni restablece el cupo de sustituciones por fallo. La confirmación de reinicio verifica que la versión compilada del hijo coincide con la solicitada. Comprueba también que EIP responda con autenticación antes de enviar operaciones.
