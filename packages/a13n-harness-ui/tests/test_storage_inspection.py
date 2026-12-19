@@ -95,7 +95,7 @@ async def test_inspection_replacement_writes_only_changes_and_repeated_publicati
     latest = InspectionData("{}", (*first.entries, "third"), (InspectionTurn("turn-1", 0, 3, "new turn"),))
     before = await changes(database)
     assert await repository.publish(_THREAD, _NEXT, latest)
-    assert await changes(database) - before == 4  # Header, message, turn, and payload bytes.
+    assert await changes(database) - before == 3  # Header (including payload bytes), message, and turn.
     assert await repository.entries(_THREAD, _NEXT, (0, 1, 2)) == latest.entries
     assert await repository.turns(_THREAD, _NEXT) == ("new turn",)
     before = await changes(database)
@@ -139,6 +139,25 @@ async def test_inspection_replacement_handles_edits_truncation_and_version_rebui
     assert await repository.title_entries(_THREAD, _NEXT) == rebuilt.entries
     assert await repository.matching_entries(_THREAD, _NEXT, "call_v") == rebuilt.entries
     assert await repository.turns(_THREAD, _NEXT) == ()
+
+    async with short_session(database.sessions) as session:
+        header = await session.get(ThreadInspectionRecord, _THREAD)
+        blob = await session.scalar(
+            select(TranscriptEntryRecord.value_zstd).where(TranscriptEntryRecord.thread_id == _THREAD)
+        )
+        assert header.payload_bytes == len(blob)
+
+
+async def test_turn_window_reads_only_the_intersecting_predecessor_and_range(database):
+    repository = InspectionRepository(database.sessions)
+    turns = tuple(
+        InspectionTurn(str(i), start, end, str(i)) for i, (start, end) in enumerate([(0, 3), (3, 7), (7, 14)])
+    )
+    assert await repository.publish(_THREAD, _INITIAL, InspectionData("{}", tuple(str(i) for i in range(14)), turns))
+    assert await repository.turns(_THREAD, _INITIAL, lower=5, upper=12) == ("1", "2")
+    assert await repository.turns(_THREAD, _INITIAL, lower=7, upper=12) == ("2",)
+    assert await repository.turns(_THREAD, _INITIAL, lower=5, upper=12, limit=1) == ("1",)
+    assert await repository.turns(_THREAD, _INITIAL, lower=14, upper=15) == ()
 
 
 async def test_inspection_partial_replacement_rolls_back_header_and_rows(database):

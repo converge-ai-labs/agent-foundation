@@ -152,6 +152,12 @@ class LocalStore:
         async with self._selected_continuation(thread_id, reference):
             return await read_continuation(self.objects, reference, include_display=include_display)
 
+    async def read_conversation_json(self, thread_id: str, reference: ObjectRef) -> str | None:
+        from .continuations import read_conversation_json
+
+        async with self._selected_continuation(thread_id, reference):
+            return await read_conversation_json(self.objects, reference)
+
     async def read_continuation_metadata(self, thread_id: str, reference: ObjectRef) -> ContinuationMetadata:
         """Read metadata from the current manifest without loading its native state."""
         async with self._selected_continuation(thread_id, reference):

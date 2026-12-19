@@ -139,7 +139,7 @@ beforeEach(() => {
       } else {
         const id = path.split("/")[3];
         const continuation = continuations.get(id) ?? `C0-${id}`;
-        value = path.endsWith("/transcript")
+        value = /\/(conversation|transcript)$/.test(path)
           ? { continuation_id: continuation, entries: [], next_cursor: null }
           : { thread: thread(id), continuation_id: continuation };
       }
@@ -160,7 +160,7 @@ it("subscribes only to the focused chat and re-handshakes cleanly without losing
   await waitFor(() => expect(watches.size).toBe(1));
   expect(watches.has("one")).toBe(true);
   expect(watches.has("two")).toBe(false);
-  expect(reads).not.toContain("/api/threads/two/transcript");
+  expect(reads).not.toContain("/api/threads/two/conversation");
 
   const first = watches.get("one")!;
   act(() => {
@@ -205,7 +205,7 @@ it("subscribes only to the focused chat and re-handshakes cleanly without losing
 it("skips intermediate background transcript fetches while running and warms final history once settled", async () => {
   mount("one", ["one", "two"]);
   await waitFor(() => expect(watches.has("one")).toBe(true));
-  await waitFor(() => expect(reads).toContain("/api/threads/one/transcript"));
+  await waitFor(() => expect(reads).toContain("/api/threads/one/conversation"));
 
   // Switch away while "one" is still running in the background.
   fireEvent.click(screen.getByRole("link", { name: "two" }));
@@ -219,7 +219,7 @@ it("skips intermediate background transcript fetches while running and warms fin
     await queries.invalidateQueries({ queryKey: ["thread", "one", "detail"] });
   });
   await waitFor(() => expect(reads).toContain("/api/threads/one"));
-  expect(reads).not.toContain("/api/threads/one/transcript");
+  expect(reads).not.toContain("/api/threads/one/conversation");
 
   // Once "one" finishes (inactive) at C2-one, the warm observer settles C2-one into saved history.
   active = ["two"];
@@ -247,7 +247,7 @@ it("does not open background focus streams or warm unvisited active roots under 
   await waitFor(() => expect(watches.size).toBe(1));
   expect(watches.has("idle")).toBe(true);
   await waitFor(() =>
-    expect(reads.filter((path) => path.endsWith("/transcript"))).toHaveLength(
+    expect(reads.filter((path) => path.endsWith("/conversation"))).toHaveLength(
       1,
     ),
   );

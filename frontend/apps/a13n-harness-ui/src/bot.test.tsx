@@ -268,7 +268,7 @@ beforeEach(() => {
       }
       if (path.endsWith(`/attachments/${attachment.attachment_id}/metadata`))
         return Response.json(attachment);
-      if (path.endsWith("/transcript")) {
+      if (/\/(conversation|transcript)$/.test(path)) {
         await historyGate;
         const earlier = new URL(request.url).searchParams.has("cursor");
         if (historyFailure || (earlier && earlierHistoryFailure))
@@ -982,7 +982,7 @@ it("redirects the reserved Thread URL to Bot chat with native history and withou
     vi
       .mocked(fetch)
       .mock.calls.some(([request]) =>
-        new URL((request as Request).url).pathname.endsWith("/transcript"),
+        new URL((request as Request).url).pathname.endsWith("/conversation"),
       ),
   ).toBe(true);
 });

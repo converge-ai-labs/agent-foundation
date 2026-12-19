@@ -29,6 +29,8 @@ export function InputNavigation({
   threadId,
   continuation,
   localInputs,
+  turns,
+  hasEarlier,
   reader,
   revision,
   onSelect,
@@ -36,6 +38,8 @@ export function InputNavigation({
   threadId: string;
   continuation?: string | null;
   localInputs: LocalInput[];
+  turns: Schema<"TranscriptTurn">[];
+  hasEarlier: boolean;
   reader: RefObject<HTMLDivElement | null>;
   revision: unknown;
   onSelect: (id: string) => void;
@@ -47,12 +51,13 @@ export function InputNavigation({
   const [hovered, setHovered] = useState<number>();
   const [focused, setFocused] = useState<number>();
   const [open, setOpen] = useState(false);
+  const [directoryRequested, setDirectoryRequested] = useState(false);
   // On phones the trigger floats over prose, so it appears while reading moves.
   const [scrolling, setScrolling] = useState(false);
   const waveOrigin = hovered ?? focused;
   const query = useInfiniteQuery({
     queryKey: ["thread", threadId, "inputs", continuation],
-    enabled: !!continuation,
+    enabled: !!continuation && directoryRequested,
     staleTime: Infinity,
     retry: retryHistoryRead,
     initialPageParam: undefined as string | undefined,
@@ -81,7 +86,7 @@ export function InputNavigation({
   const items: Pick<
     Schema<"TranscriptTurn">,
     "turn_id" | "preview" | "output_preview"
-  >[] = query.data?.pages.flatMap((page) => page.turns) ?? [];
+  >[] = query.data?.pages.flatMap((page) => page.turns) ?? [...turns];
   for (const input of localInputs) {
     if (
       input.action !== "send" ||
@@ -177,7 +182,14 @@ export function InputNavigation({
     setActive(id);
     onSelect(id);
   };
-  if (items.length < 2 && !query.hasNextPage && !query.isError) return null;
+  const canOpenDirectory = !!continuation && hasEarlier && !directoryRequested;
+  if (
+    items.length < 2 &&
+    !canOpenDirectory &&
+    !query.hasNextPage &&
+    !query.isError
+  )
+    return null;
   const localError = query.isError && !owns(query.error);
   const moreLabel = query.isFetchingNextPage
     ? t("Loading more inputs")
@@ -186,12 +198,17 @@ export function InputNavigation({
       : t("Load more inputs");
   const loadMore = () => {
     if (owns(query.error)) return;
+    if (canOpenDirectory) {
+      setDirectoryRequested(true);
+      return;
+    }
     if (query.isFetchNextPageError) void query.fetchNextPage();
     else if (localError) void retryRead();
     else if (query.hasNextPage) void query.fetchNextPage();
     else void query.refetch();
   };
-  const canLoad = !owns(query.error) && (query.hasNextPage || localError);
+  const canLoad =
+    !owns(query.error) && (canOpenDirectory || query.hasNextPage || localError);
   const MoreIcon = query.isFetchingNextPage
     ? CircleNotch
     : localError

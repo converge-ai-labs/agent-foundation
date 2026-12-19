@@ -77,6 +77,63 @@ async def test_archive_reopens_without_reading_prefix_and_rebuilds_exact_coordin
         assert seen == [ObjectKind.continuation, ObjectKind.continuation_state, ObjectKind.continuation_display]
         assert len(reopened.model_dump_json()) < 5000
 
+        from a13n_harness_ui.storage.continuations import read_conversation_json
+        from a13n_harness_ui.surfaces import TranscriptPage
+
+        seen.clear()
+        raw = await read_conversation_json(store.objects, selected)
+        page = TranscriptPage.model_validate_json(raw)
+        assert seen == [ObjectKind.continuation]
+        assert page.total == 2 * count
+        assert len(page.turns) == 8
+        assert page.entries[-1] == display_entries(original)[-1]
+        assert page.turns[-1].input_position == 2 * (count - 1)
+        assert len(raw.encode()) < 256 * 1024
+
+
+async def test_invalid_recent_projection_does_not_block_seal_or_checkpoint(tmp_path):
+    original = history(2)
+    answer = original.items[1].content["entry"]
+    answer["parts"].append({"kind": "tool_call", "tool_name": "tool", "tool_call_id": "x" * 257})
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        archive = await seal_display(store.objects, DisplayArchive(tail=original))
+        assert archive.entry_offset == 2
+        assert archive.recent_prefix is None
+        # Publication can also encounter the invalid row in the revisable suffix.
+        value = Continuation(
+            harness_release="test",
+            created_at=datetime.now(UTC),
+            run_composition=ObjectRef(
+                object_kind=ObjectKind.run_composition, object_schema_version="1", logical_digest="a" * 64
+            ),
+            harness_state=HarnessState.new(),
+            display=DisplayArchive(tail=original),
+        )
+        ref = await publish_continuation(store.objects, value)
+        saved = await read_continuation(store.objects, ref, include_display=True)
+        assert saved.display is not None
+        assert saved.display.tail == original
+
+
+def test_oversized_preview_preserves_turn_boundaries_without_unhiding_text():
+    from a13n_harness_ui.display_projection import optional_conversation_window
+
+    original = history(8)
+    for item in original.items:
+        if item.content["entry"]["message_kind"] != "response":
+            continue
+        item.content["entry"]["parts"] = [
+            {"kind": "assistant", "text": "hidden preset", "metadata": {"display": False}},
+            *({"kind": "assistant", "text": "河" * 4000} for _ in range(3)),
+        ]
+    page, _, _ = optional_conversation_window(original, 0, None)
+    assert page is not None
+    assert len(page.model_dump_json().encode()) < 256 * 1024
+    assert [entry.position for entry in page.entries] == list(range(16))
+    for entry in page.entries[1::2]:
+        assert entry.preview
+        assert not entry.parts
+
 
 async def test_crop_display_archive_reuses_sealed_turns_for_tail_edits(tmp_path, monkeypatch):
     original = history(150)

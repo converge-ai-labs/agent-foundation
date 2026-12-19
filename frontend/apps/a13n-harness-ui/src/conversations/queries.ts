@@ -13,7 +13,6 @@ import {
   isConnectionError,
   result,
   type Schema,
-  type Transport,
 } from "../transport/client";
 import { retainThreadSelections } from "./thread-updates";
 import {
@@ -557,144 +556,85 @@ export function useHistory(
     // A selected continuation is immutable. New checkpoints use a new key;
     // returning to a cached page must not refetch every loaded history page.
     staleTime: Infinity,
-    initialPageParam: undefined as string | undefined,
+    initialPageParam: undefined as string | number | undefined,
     retry: retryHistoryRead,
-    queryFn: async ({ pageParam, signal: querySignal }) => {
+    queryFn: async ({
+      pageParam,
+      signal: querySignal,
+    }): Promise<Schema<"TranscriptPage"> & { retainedBefore?: number }> => {
       const signal = historySignal(querySignal);
-      const previous =
-        pageParam === undefined
-          ? queries
-              .getQueryCache()
-              .findAll({
-                queryKey: ["thread", threadId, "history"],
-                predicate: (candidate) =>
-                  candidate.queryKey[3] !== continuation &&
-                  candidate.queryKey[4] === turnId &&
-                  candidate.state.data !== undefined,
-              })
-              .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0]
-          : undefined;
-      const readPage = (cursor: string | undefined) =>
-        result(
-          client.GET("/api/threads/{thread_id}/transcript", {
+      if (pageParam === undefined && !turnId) {
+        const page = await result(
+          client.GET("/api/threads/{thread_id}/conversation", {
             params: {
               path: { thread_id: threadId },
-              query: {
-                expected_continuation_id: continuation ?? undefined,
-                cursor,
-                turn_id: turnId,
-                limit: 30,
-              },
+              query: { expected_continuation_id: continuation ?? undefined },
             },
             signal,
           }),
         );
-      let page = await readPage(pageParam);
-      const old =
-        (previous?.state.data as HistorySeed["data"] | undefined) ??
-        (pageParam === undefined && !turnId ? rewind?.data : undefined);
-      if (!old) return page;
-      // Rebuild the loaded range using only the incoming continuation's cursors.
-      // Collapsing it to the latest page would unmount older turns and destroy
-      // their reading anchors before outer pagination can bring them back.
-      const bounds = (pages: Schema<"TranscriptPage">[]) => {
-        const starts = pages.flatMap((page) => [
-          ...page.entries.map((entry) => entry.position),
-          ...(page.turns ?? []).map((turn) => turn.input_position),
-        ]);
-        const ends = pages.flatMap((page) => [
-          ...page.entries.map((entry) => entry.position + 1),
-          ...(page.turns ?? []).map((turn) => turn.end_position),
-        ]);
-        return { start: Math.min(...starts), end: Math.max(...ends) };
-      };
-      const target = bounds(old.pages);
-      const pages = [page];
-      const seen = new Set<string>();
-      for (const direction of ["earlier", "later"] as const) {
-        let edge = page;
-        while (
-          direction === "earlier"
-            ? bounds(pages).start > target.start
-            : bounds(pages).end < target.end
-        ) {
-          const cursor =
-            direction === "earlier"
-              ? earlierHistoryCursor(edge)
-              : laterHistoryCursor(edge);
-          if (!cursor) break;
-          if (seen.has(cursor))
-            throw new Error("History window is incomplete.");
-          seen.add(cursor);
-          signal.throwIfAborted();
-          edge = await readPage(cursor);
-          pages.push(edge);
-        }
-        page =
-          direction === "earlier"
-            ? {
-                ...page,
-                earlier_turns_cursor: earlierHistoryCursor(edge),
-                next_cursor: edge.next_cursor,
-              }
-            : {
-                ...page,
-                later_turns_cursor: laterHistoryCursor(edge),
-                newer_cursor: edge.newer_cursor,
-              };
-      }
-      page = {
-        ...page,
-        entries: pages.flatMap((page) => page.entries),
-        boundary_entries: pages.flatMap((page) => page.boundary_entries ?? []),
-        turns: [
-          ...new Map(
-            pages
-              .flatMap((page) => page.turns ?? [])
-              .map((turn) => [turn.turn_id, turn]),
-          ).values(),
-        ],
-      };
-      // Keep the old source (and its live suffix) until the replacement is
-      // readable. Publishing only boundaries would unmount loaded messages and
-      // execution readers on every checkpoint, then flash a turn-loading gap.
-      const entries = new Map(
-        [...(page.boundary_entries ?? []), ...page.entries].map((entry) => [
-          entry.position,
-          entry,
-        ]),
-      );
-      const incomplete = (page.turns ?? []).filter((turn) => {
-        for (let pos = turn.input_position; pos < turn.end_position; pos++) {
-          if (!entries.has(pos)) return true;
-        }
-        return false;
-      });
-      for (let start = 0; start < incomplete.length; start += 3) {
-        const batch = await Promise.all(
-          incomplete
-            .slice(start, start + 3)
-            .map((turn) =>
-              completeTurn(
-                queries,
-                client,
-                threadId,
-                continuation,
-                turn,
-                signal,
-                entries.values(),
-              ),
-            ),
+        // Keep already-read rows only where both exact checkpoints prove the
+        // same sealed prefix. A branch or rewind without that proof starts fresh.
+        const previous = queries
+          .getQueryCache()
+          .findAll({
+            queryKey: ["thread", threadId, "history"],
+            predicate: (item) =>
+              item.queryKey.length === 4 && item.queryKey[3] !== continuation,
+          })
+          .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0]
+          ?.state.data as HistorySeed["data"] | undefined;
+        const oldPrefixes = previous?.pages[0]?.sealed_prefixes ?? {};
+        const stable = Math.max(
+          0,
+          ...Object.entries(page.sealed_prefixes ?? {}).flatMap(
+            ([digest, end]) => (oldPrefixes[digest] === end ? [end] : []),
+          ),
         );
-        for (const turnEntries of batch)
-          for (const entry of turnEntries) entries.set(entry.position, entry);
+        if (!stable || resetKey || !previous) return page;
+        const first = page.turns?.[0]?.input_position ?? page.total;
+        const existing = transcriptHistory(previous.pages);
+        let before = first;
+        const turns: typeof existing.turns = [];
+        for (const turn of [...existing.turns].reverse()) {
+          if (turn.end_position > before || turn.end_position > stable)
+            continue;
+          if (turn.end_position !== before) break;
+          turns.unshift(turn);
+          before = turn.input_position;
+        }
+        if (!turns.length) return page;
+        const entries = existing.entries.filter(
+          (entry) => entry.position >= before && entry.position < first,
+        );
+        return {
+          ...page,
+          retainedBefore: before,
+          entries: [...entries, ...page.entries],
+          turns: [...turns, ...(page.turns ?? [])],
+        };
       }
-      return {
-        ...page,
-        entries: [...entries.values()].sort((a, b) => a.position - b.position),
-      };
+      return result(
+        client.GET("/api/threads/{thread_id}/transcript", {
+          params: {
+            path: { thread_id: threadId },
+            query: {
+              expected_continuation_id: continuation ?? undefined,
+              cursor: typeof pageParam === "string" ? pageParam : undefined,
+              before_position:
+                typeof pageParam === "number" ? pageParam : undefined,
+              turn_id: turnId,
+              limit: 30,
+            },
+          },
+          signal,
+        }),
+      );
     },
-    getNextPageParam: (last) => earlierHistoryCursor(last) ?? undefined,
+    getNextPageParam: (last) =>
+      last.retainedBefore !== undefined
+        ? last.retainedBefore || undefined
+        : (earlierHistoryCursor(last) ?? undefined),
     getPreviousPageParam: (first) => laterHistoryCursor(first) ?? undefined,
   });
   // Keep the last successful history, with its real continuation identity, while
@@ -755,79 +695,56 @@ function laterHistoryCursor(page: Schema<"TranscriptPage">) {
     : page.later_turns_cursor;
 }
 
-function completeTurnKey(
-  threadId: string,
-  turn: Schema<"TranscriptTurn"> | undefined,
-) {
-  return [
-    "thread",
-    threadId,
-    "turn-content",
-    turn?.turn_id,
-    turn?.content_revision,
-  ];
-}
-
-async function completeTurn(
-  queries: QueryClient,
-  client: Transport["client"],
-  threadId: string,
-  continuation: string | null | undefined,
-  turn: Schema<"TranscriptTurn">,
-  signal: AbortSignal,
-  known?: Iterable<Schema<"TranscriptEntry">>,
-) {
-  const key = completeTurnKey(threadId, turn);
-  const cached =
-    turn.content_revision &&
-    queries.getQueryData<Schema<"TranscriptEntry">[]>(key);
-  if (cached) return cached;
-  const entries = await readTurnHistory(
-    client,
-    threadId,
-    continuation,
-    turn,
-    signal,
-    known,
-  );
-  signal.throwIfAborted();
-  if (turn.content_revision) queries.setQueryData(key, entries);
-  return entries;
-}
-
-// Complete each visible turn in one load. Transport pages stay bounded, but
-// intermediate pages never become user-facing pagination or partial segments.
 export function useTurnHistory(
   threadId: string,
   continuation: string | null | undefined,
   turn: Schema<"TranscriptTurn"> | undefined,
   enabled: boolean,
-  known?: Schema<"TranscriptEntry">[],
+  seal?: string,
 ) {
   const { client } = useTransport();
-  const queries = useQueryClient();
-  const query = useQuery({
-    queryKey: ["thread", threadId, "turn-history", continuation, turn?.turn_id],
-    initialData: () =>
-      turn?.content_revision
-        ? queries.getQueryData<Schema<"TranscriptEntry">[]>(
-            completeTurnKey(threadId, turn),
-          )
-        : undefined,
+  const query = useInfiniteQuery({
+    queryKey: [
+      "thread",
+      threadId,
+      "turn-history",
+      seal ?? continuation,
+      turn?.turn_id,
+    ],
     enabled: enabled && !!turn,
+    initialPageParam: undefined as number | undefined,
     staleTime: Infinity,
     retry: retryHistoryRead,
-    queryFn: ({ signal }) =>
-      completeTurn(
-        queries,
-        client,
-        threadId,
-        continuation,
-        turn!,
-        historySignal(signal),
-        known,
+    queryFn: ({ signal, pageParam }) =>
+      result(
+        client.GET("/api/threads/{thread_id}/transcript", {
+          params: {
+            path: { thread_id: threadId },
+            query: {
+              expected_continuation_id: continuation ?? undefined,
+              turn_id: turn!.turn_id,
+              before_position: pageParam,
+              limit: 40,
+            },
+          },
+          signal: historySignal(signal),
+        }),
       ),
+    getNextPageParam: (page) =>
+      (page.entries[0]?.position ?? 0) > (turn?.input_position ?? 0)
+        ? page.entries[0]?.position
+        : undefined,
   });
+  const data = useMemo(
+    () =>
+      transcriptHistory(query.data?.pages).entries.filter(
+        (entry) =>
+          turn &&
+          entry.position >= turn.input_position &&
+          entry.position < turn.end_position,
+      ),
+    [query.data, turn],
+  );
   const retryRead = useHistoryRecovery(
     threadId,
     continuation,
@@ -835,63 +752,7 @@ export function useTurnHistory(
     query.refetch,
     query.isSuccess,
   );
-  return { ...query, retryRead };
-}
-
-async function readTurnHistory(
-  client: Transport["client"],
-  threadId: string,
-  continuation: string | null | undefined,
-  turn: Schema<"TranscriptTurn">,
-  signal: AbortSignal,
-  known?: Iterable<Schema<"TranscriptEntry">>,
-) {
-  const entries = new Map<number, Schema<"TranscriptEntry">>();
-  for (const entry of known ?? []) {
-    if (
-      entry.position >= turn.input_position &&
-      entry.position < turn.end_position
-    )
-      entries.set(entry.position, entry);
-  }
-  let cursor: string | undefined;
-  let earliest = turn.end_position;
-  do {
-    signal.throwIfAborted();
-    const page = await result(
-      client.GET("/api/threads/{thread_id}/transcript", {
-        params: {
-          path: { thread_id: threadId },
-          query: {
-            expected_continuation_id: continuation ?? undefined,
-            turn_id: turn.turn_id,
-            cursor,
-            limit: 100,
-          },
-        },
-        signal,
-      }),
-    );
-    for (const entry of [...(page.boundary_entries ?? []), ...page.entries]) {
-      if (
-        entry.position >= turn.input_position &&
-        entry.position < turn.end_position
-      )
-        entries.set(entry.position, entry);
-    }
-    if (entries.size === turn.end_position - turn.input_position) break;
-    const first = page.entries[0]?.position;
-    if (first === undefined || first >= earliest)
-      throw new Error("Turn history is incomplete.");
-    earliest = first;
-    cursor =
-      earliest > turn.input_position
-        ? (page.next_cursor ?? undefined)
-        : undefined;
-  } while (cursor);
-  if (entries.size !== turn.end_position - turn.input_position)
-    throw new Error("Turn history is incomplete.");
-  return [...entries.values()].sort((a, b) => a.position - b.position);
+  return { ...query, data: query.data ? data : undefined, retryRead };
 }
 
 // Scope identity is shared by Memory navigation and the existing live observer.

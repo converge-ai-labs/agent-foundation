@@ -2922,6 +2922,15 @@ def create_webui(
     async def thread(thread_id: str) -> ThreadDetail:
         return await app().get_thread(thread_id)
 
+    @server.get("/api/threads/{thread_id}/conversation", response_model=TranscriptPage)
+    async def conversation(
+        request: Request, thread_id: str, expected_continuation_id: str | None = None
+    ) -> TranscriptPage:
+        page = await app().get_thread_conversation(
+            thread_id=thread_id, expected_continuation_id=expected_continuation_id
+        )
+        return guest_transcript(page) if "share_id" in request.path_params else page
+
     @server.get("/api/threads/{thread_id}/transcript", response_model=TranscriptPage)
     async def transcript(
         request: Request,
@@ -2930,6 +2939,7 @@ def create_webui(
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
         turn_id: str | None = None,
+        before_position: Annotated[int | None, Query(ge=0)] = None,
     ) -> TranscriptPage:
         page = await app().get_thread_transcript(
             thread_id=thread_id,
@@ -2937,6 +2947,7 @@ def create_webui(
             cursor=cursor,
             limit=limit,
             turn_id=turn_id,
+            before_position=before_position,
         )
         return guest_transcript(page) if "share_id" in request.path_params else page
 
@@ -3467,6 +3478,9 @@ def create_webui(
 
     # Explicit read admission reuses the existing serializers and App operations.
     # No prefix proxy or automatic inclusion can expose newly added owner routes.
+    guest.add_api_route(
+        "/threads/{thread_id}/conversation", conversation, methods=["GET"], response_model=TranscriptPage
+    )
     guest.add_api_route("/threads/{thread_id}/transcript", transcript, methods=["GET"], response_model=TranscriptPage)
     guest.add_api_route(
         "/threads/{thread_id}/inputs", transcript_inputs, methods=["GET"], response_model=TranscriptInputPage
