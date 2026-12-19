@@ -6,8 +6,9 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
-from a13n_harness import HarnessState
+from a13n_harness import AgentSpec, HarnessBuilder, HarnessState, RunBindings
 from a13n_harness.tool_execution import StoredToolExecution
+from a13n_harness.tools._output import TOOL_CONTENT_METADATA_KEY, tool_execution_value
 from a13n_service.infra import outbox
 from a13n_service.infra.db import now, transaction
 from a13n_service.infra.errors import ServiceError
@@ -22,13 +23,10 @@ from a13n_service.runs.tables import AttemptRow, InboxEntryRow, RunRow, ToolExec
 from a13n_service.runs.tool_executions.delivery import tool_results
 from a13n_service.runs.tool_executions.recovery import acknowledge, restore
 from a13n_service.runs.tool_executions.store import Store, managed_inline
-from pydantic_ai import BinaryContent, ToolReturn
-from pydantic_ai.messages import (
-    ModelResponse,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
+from pydantic_ai import BinaryContent, Tool, ToolReturn
+from pydantic_ai.capabilities import Capability
+from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from sqlalchemy import func, select, update
 
 from .test_findings import TRACE, Backend, actor, finding, target
@@ -139,11 +137,43 @@ async def test_native_result_restoration_and_checkpoint_ack(service, scripted_mo
         assert returned.content == "Correct the argument"
     else:
         assert isinstance(returned, ToolReturnPart)
-        assert returned.content == (None if value == "null" else {"ok": True})
+        assert tool_execution_value(returned.content, returned.metadata) == (None if value == "null" else {"ok": True})
         if value == "native":
-            assert returned.metadata == {"saved": True}
-            assert isinstance(restored.message_history[-1].parts[1], UserPromptPart)
-            assert restored.message_history[-1].parts[1].content[0].data == b"image"
+            # Compare with a normal Harness dispatch, not with the recovery helper itself.
+            async def slow_tool():
+                return result
+
+            async def model(messages, info):
+                if any(isinstance(message, ModelResponse) for message in messages):
+                    yield "done"
+                else:
+                    yield {0: DeltaToolCall(name="slow_tool", json_args="{}", tool_call_id="call-original")}
+
+            agent = HarnessBuilder().build(
+                AgentSpec(),
+                output_type=str,
+                model=FunctionModel(stream_function=model),
+                capabilities=(Capability(tools=[Tool(slow_tool)]),),
+            )
+            normal = await agent.run("go", bindings=RunBindings.embedded())
+            assert normal.output_or_raise() == "done"
+            assert normal.state is not None
+            normal_parts = next(
+                message.parts
+                for message in normal.state.message_history
+                if isinstance(message, ModelRequest) and any(isinstance(part, ToolReturnPart) for part in message.parts)
+            )
+            assert len(normal_parts) == len(restored.message_history[-1].parts) == 1
+            foreground = normal_parts[0]
+            assert isinstance(foreground, ToolReturnPart)
+            assert returned.metadata == foreground.metadata
+            assert returned.tool_kind == foreground.tool_kind
+            assert returned.metadata["saved"] is True
+            assert returned.metadata[TOOL_CONTENT_METADATA_KEY]["result_index"] == 0
+            assert returned.content == foreground.content
+            assert isinstance(returned.content, list)
+            image = returned.content[1]
+            assert isinstance(image, BinaryContent) and image.data == b"image"
     # Reading is not consumption. Another interruption can restore identical native content.
     assert not (await store.get(lease.thread_id, record.execution_id)).record.delivery_acknowledged
     assert (await restore(runtime, state, thread_id=lease.thread_id, origin_run_id=lease.run_id)).message_history[

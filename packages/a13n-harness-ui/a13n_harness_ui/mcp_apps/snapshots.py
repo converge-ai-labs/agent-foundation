@@ -39,15 +39,12 @@ class AppSnapshots:
         if not isinstance(event, FunctionToolResultEvent) or not isinstance(event.part, ToolReturnPart):
             return ()
         part = event.part
-        origin_run, origin_call = run_id, part.tool_call_id
-        if context is not None:
-            record = context._tool_executions.result_origins.get(part.tool_call_id)
-            if record is not None:
-                origin_run, origin_call = record.run_id, record.tool_call_id
-            elif part.tool_call_id in context._tool_executions.calls:
-                # A receipt is not the original result, even if nested Apps have
-                # already completed inside a still-running CodeAct invocation.
-                return ()
+        origin = context.tool_result_origin(part.tool_call_id) if context is not None else (run_id, part.tool_call_id)
+        if origin is None:
+            # A receipt is not the original result, even if nested Apps have
+            # already completed inside a still-running CodeAct invocation.
+            return ()
+        origin_run, origin_call = origin
         calls = self.connections.captures.take(origin_run, origin_call)
         if not calls:
             return ()
@@ -66,8 +63,9 @@ class AppSnapshots:
 
     def finish_run(self, context: AgentContext) -> None:
         """Keep bounded raw captures associated with undelivered owned results."""
-        retained = set(context._tool_executions.calls) - set(context._tool_executions.result_origins)
-        self.connections.captures.discard_run(context.run_id, retain=retained)
+        self.connections.captures.discard_run(
+            context.run_id, retain=lambda call_id: context.tool_result_origin(call_id) is None
+        )
 
     async def read(self, reference: AppReference) -> AppPresentation:
         """Reading an original never connects, activates a View, or repeats a tool."""

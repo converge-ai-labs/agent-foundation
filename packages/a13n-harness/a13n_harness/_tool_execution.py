@@ -9,7 +9,6 @@ from dataclasses import replace
 from inspect import iscoroutinefunction
 from typing import Any, Literal, cast
 
-from pydantic_ai import ToolReturn
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -26,6 +25,7 @@ from a13n_harness.tool_execution import (
     ToolExecutionConfig,
     ToolExecutionRecord,
     ToolExecutionRuntime,
+    settle_tool_result_parts,
 )
 
 TOOL_EXECUTION_METADATA_KEY = "a13n.tool-execution"
@@ -207,18 +207,7 @@ class RunToolExecutions:
         ]
         parts: list[ToolReturnPart | UserPromptPart] = []
         for call in pending:
-            value = self.returns[call.tool_call_id]
-            if isinstance(value, ToolReturn):
-                from a13n_harness.tools._output import _render_tool_return
-
-                value = _render_tool_return(value)
-                parts.append(
-                    ToolReturnPart(call.tool_name, value.return_value, call.tool_call_id, metadata=value.metadata)
-                )
-                if value.content:
-                    parts.append(UserPromptPart(value.content))
-            else:
-                parts.append(ToolReturnPart(call.tool_name, value, call.tool_call_id))
+            parts.extend(settle_tool_result_parts(call, self.returns[call.tool_call_id]))
         if parts:
             if settled and isinstance(settled[-1], ModelRequest):
                 settled[-1] = replace(settled[-1], parts=[*settled[-1].parts, *parts])
