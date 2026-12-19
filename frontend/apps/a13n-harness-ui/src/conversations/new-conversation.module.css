@@ -102,15 +102,40 @@
 .legacyRecovery > span {
   flex: 1 1 220px;
 }
-.legacyRecovery > a {
-  padding: 6px 8px;
-  border-radius: 8px;
-  color: var(--a13n-text);
-  font-weight: 500;
-  text-decoration: none;
+.legacyDialog {
+  max-width: 480px;
 }
-.legacyRecovery > a:hover {
-  background: var(--a13n-hover);
+.legacyDetails {
+  display: grid;
+  gap: 12px;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-sm);
+}
+.legacyDetails code {
+  display: block;
+  margin-top: 4px;
+  color: var(--a13n-text);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .legacyHeader {
+    padding-inline-start: 16px;
+  }
+  .legacyDetails,
+  .legacyActions {
+    padding-inline: 16px;
+  }
+  .legacyActions > * {
+    width: 100%;
+  }
+}
+@media (pointer: coarse) {
+  .legacyRecovery > button,
+  .legacyDialog button,
+  .legacyDialog [data-slot="button"] {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 .draftStrip {
   /* Keep discoveries and expansion outside the centered composer's sizing. */

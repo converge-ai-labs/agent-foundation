@@ -1,5 +1,4 @@
 import {
-  createContext,
   useContext,
   useEffect,
   useEffectEvent,
@@ -21,13 +20,13 @@ import { encode } from "./draft";
 import { useConnectivity } from "../shell/connection";
 import {
   clearOfflineDraft,
-  clearLegacyDraftStorage,
   directSubmissionReview,
   offlineDrafts,
-  readLegacyDraftSlot,
+  readLegacyDraftStorage,
   readOfflineDraft,
   restoreDirectSubmission,
   saveOfflineDraft,
+  type LegacyDraftSlot,
   type NewDraftStore,
   type OfflineDraftSnapshot,
 } from "./new-draft";
@@ -202,79 +201,70 @@ export function useRecoverOfflineDrafts() {
   }, [canSubmit, recoveryEpoch, transport, queries, store, scope]);
 }
 
-export const LegacyDraftRecovery = createContext<{
-  threadId: string;
-  dismiss: () => void;
-} | null>(null);
+export async function importLegacyDraft(
+  transport: Transport,
+  legacy: Exclude<LegacyDraftSlot, { kind: "empty_or_invalid" }>,
+  scope: string,
+  signal: AbortSignal,
+) {
+  async function sameInstance() {
+    const current = await result(
+      transport.client.GET("/api/setup", { signal, cache: "no-store" }),
+    );
+    return current.draft_scope === scope;
+  }
 
-export function useImportLegacyDraft() {
-  const transport = useTransport();
-  const queries = useQueryClient();
-  const { canSubmit, recoveryEpoch } = useConnectivity();
-  const importing = useRef(false);
-  const [notice, setNotice] = useState<{ threadId: string; raw: string }>();
-  useEffect(() => {
-    if (!canSubmit || transport.shareId || importing.current) return;
-    const legacy = readLegacyDraftSlot();
-    if (!legacy) return;
-    if (legacy.kind === "empty_or_invalid") {
-      clearLegacyDraftStorage(legacy.raw);
-      return;
+  if (!(await sameInstance())) return { kind: "instance_changed" } as const;
+  if (readLegacyDraftStorage() !== legacy.raw)
+    return { kind: "changed" } as const;
+  if (legacy.kind === "needs_reconcile") {
+    let threadExists = false;
+    try {
+      await result(
+        transport.client.GET("/api/threads/{thread_id}", {
+          params: { path: { thread_id: legacy.threadId } },
+          signal,
+        }),
+      );
+      threadExists = true;
+    } catch (failure) {
+      // The owner Thread-detail endpoint historically uses 400 for this code.
+      if (
+        !(failure instanceof ApiError) ||
+        failure.code !== "thread_missing" ||
+        ![400, 404].includes(failure.status)
+      )
+        throw failure;
     }
-    importing.current = true;
-    const reconcile = async () => {
-      if (legacy.kind === "needs_reconcile") {
-        try {
-          await result(
-            transport.client.GET("/api/threads/{thread_id}", {
-              params: { path: { thread_id: legacy.threadId } },
-            }),
-          );
-          setNotice({ raw: legacy.raw, threadId: legacy.threadId });
-          return;
-        } catch (failure) {
-          // The owner Thread-detail endpoint historically uses 400 for this code.
-          if (
-            !(failure instanceof ApiError) ||
-            failure.code !== "thread_missing" ||
-            ![400, 404].includes(failure.status)
-          )
-            throw failure;
-        }
-      }
-      if (legacy.draft) {
-        await result(
-          transport.client.POST("/api/new-drafts", {
-            body: {
-              draft_id: legacy.draft.draftId,
-              ...settingsBody(legacy.draft, false),
-              update_base64: legacy.draft.updateBase64,
-              options_update_base64: legacy.draft.optionsUpdateBase64,
-            },
-          }),
-        );
-        void queries.invalidateQueries({ queryKey: ["new-drafts"] });
-      }
-      clearLegacyDraftStorage(legacy.raw);
-      setNotice(undefined);
-    };
-    void reconcile()
-      .catch(() => {
-        // Preserve unresolved input until a verified lookup or import succeeds.
-      })
-      .finally(() => {
-        importing.current = false;
-      });
-  }, [canSubmit, recoveryEpoch, transport, queries]);
-  return notice
-    ? {
-        threadId: notice.threadId,
-        dismiss: () => {
-          clearLegacyDraftStorage(notice.raw);
-          setNotice(undefined);
-        },
-      }
-    : null;
+    if (!(await sameInstance())) return { kind: "instance_changed" } as const;
+    if (readLegacyDraftStorage() !== legacy.raw)
+      return { kind: "changed" } as const;
+    if (threadExists)
+      return { kind: "existing_thread", threadId: legacy.threadId } as const;
+  }
+  const { draft } = legacy;
+  if (!draft) return { kind: "unavailable" } as const;
+  try {
+    const reply = await transport.client.POST("/api/new-drafts", {
+      body: {
+        draft_id: draft.draftId,
+        expected_draft_scope: scope,
+        ...settingsBody(draft, false),
+        update_base64: draft.updateBase64,
+        options_update_base64: draft.optionsUpdateBase64,
+      },
+      signal,
+    });
+    await result(Promise.resolve(reply));
+    // An existing identity (200) does not confirm matching input.
+    return reply.response.status === 201
+      ? ({ kind: "imported", draftId: draft.draftId } as const)
+      : ({ kind: "conflict" } as const);
+  } catch (failure) {
+    if (failure instanceof ApiError && failure.code === "draft_scope_conflict")
+      return { kind: "instance_changed" } as const;
+    throw failure;
+  }
 }
 
 function settingsFrom(detail: Detail): DraftSettings {

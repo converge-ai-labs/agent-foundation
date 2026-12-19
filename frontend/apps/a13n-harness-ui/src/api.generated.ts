@@ -13773,6 +13773,8 @@ export interface components {
         NewDraftCreate: {
             /** Draft Id */
             draft_id?: string | null;
+            /** Expected Draft Scope */
+            expected_draft_scope?: string | null;
             defaults?: components["schemas"]["NewThreadDefaults"];
             /**
              * Coordinator

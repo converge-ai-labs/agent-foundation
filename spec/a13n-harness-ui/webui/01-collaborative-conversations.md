@@ -31,6 +31,12 @@ Creation is create-only, not an upsert or a permanent request cache. The storage
 
 Owner WebUI new-chat composition starts as a blank, per-intent entry at `/new`. Edits and settings for substantive input are saved synchronously to listener-scoped, per-tab storage until acknowledged. An online text draft materializes after 1.5 seconds of remaining nonempty; deleting all input cancels the timer. Adding a file starts materialization immediately so it can be uploaded. Hiding the tab, losing window focus, or leaving the editor flushes nonempty local input while connected. A flush after navigation stays in the background. Local file bytes remain in the tab until uploaded.
 
+The legacy browser slot identifies only the origin (scheme, host, and port). New chat offers recovery without displaying the saved input or sending a draft-specific request. The owner can download the exact browser copy or explicitly import it into the displayed configuration and instance. The displayed instance ID is the Setup `draft_scope`, which identifies the configuration and data root.
+
+Before an explicit import, the browser verifies the confirmed scope against fresh Setup data. For an attempted submission, it checks the saved Thread identity and verifies the scope again before offering an existing Thread for review or creating a draft. Neither action replays the submission. The create-only `POST /api/new-drafts` accepts optional `expected_draft_scope`; when supplied, it rejects a mismatch before writing (`409 draft_scope_conflict`). Ordinary callers can omit it.
+
+Only acknowledgement of a newly created draft (`201`) allows legacy slot cleanup. The browser compares the imported bytes with the value it observes immediately before removal; this is not atomic across browser tabs. Export, closing recovery, an unreadable slot, an existing identity, and failed or uncertain requests leave the browser copy intact.
+
 Materialization creates an independent draft (`draft_` plus 32 lowercase hexadecimal) and replaces the editor URL with `/drafts/<draft_id>` without remounting it. It shares text, options, presence, and uploaded attachments through the existing Yjs protocol. Configuration (`defaults`, Coordinator intent or owner, ACP options) stays local until creation and then uses versioned `PATCH` with explicit conflict detection. When all editors detach from an unconverted, empty draft, the App cleans it up after a brief grace window.
 
 Send on a text-only local draft can bypass materialization if no draft creation has begun. The browser creates a Thread with the same hexadecimal suffix and the selected configuration, then submits the local capture's ordered parts and mode without a shared-draft capture. Only an acknowledged creation starts submission. On conflict or uncertain creation the browser reads that Thread identity and offers its existing conversation without replaying Send. An acknowledged submission consumes only the local capture. If creation succeeded but submission did not, the composer carries retained input and submission feedback into the saved chat. An uncertain acceptance keeps the local capture and source ID in per-tab storage until matching history confirms acceptance or the user explicitly allows a new Send.
@@ -123,15 +129,15 @@ Execution continues independently of browser presence. A browser may close its s
 
 ## Failure and Reconnect Behavior
 
-| Event                                              | Observable outcome                                                                                   |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Browser transport disconnect                       | Presence becomes unavailable; no automatic prompt submission, cancellation, or tool-input replay     |
-| Reconnect to the same instance                     | Synchronize the current persisted draft and query current operation evidence                         |
-| Live cursor no longer usable                       | Follow the owning stream reset/snapshot contract, not fabricated replay                              |
-| Another participant submits while edits arrive     | Preserve edits not captured in the submitted version; never blindly clear newer content              |
-| Admission fails or Thread is busy                  | Report rejection and preserve the draft; do not silently queue a root operation                      |
-| Server process restarts                            | Reload selected continuation; do not restore shared drafts, presence, receipts, or execution control |
-| Post-restart submission outcome is not established | Show uncertainty and require deliberate action; do not submit text automatically                     |
+| Event                                              | Observable outcome                                                                                                                              |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browser transport disconnect                       | Presence becomes unavailable; no automatic prompt submission, cancellation, or tool-input replay                                                |
+| Reconnect to the same instance                     | Synchronize the current persisted draft and query current operation evidence                                                                    |
+| Live cursor no longer usable                       | Follow the owning stream reset/snapshot contract, not fabricated replay                                                                         |
+| Another participant submits while edits arrive     | Preserve edits not captured in the submitted version; never blindly clear newer content                                                         |
+| Admission fails or Thread is busy                  | Report rejection and preserve the draft; do not silently queue a root operation                                                                 |
+| Server process restarts                            | Reload selected continuation and saved shared draft identity and content; presence, operation receipts, and execution control do not carry over |
+| Post-restart submission outcome is not established | Show uncertainty and require deliberate action; do not submit text automatically                                                                |
 
 While the listener is checking or unreachable, editors retain local text, composition, and newlines. Send, Steer, Stop, and Run retry enforce the same reachability guard for buttons and keyboard dispatch. A preparation interrupted before admission preserves its draft.
 
@@ -146,7 +152,7 @@ Uncertainty is not proof of rollback. A provider or tool operation might have ta
 03. Editing synchronization alone cannot start execution.
 04. Send uses existing root admission; CRDT synchronization adds no execution authority.
 05. Submission does not erase uncaptured edits or silently replace selected context with newer file content.
-06. Shared drafts are process-local and never authorize automatic execution after a restart.
+06. Saved shared draft identity and content survive process restart within the same data root. Presence and operation receipts are process-local. Draft recovery never authorizes automatic execution.
 07. Presence does not grant different permissions or establish verified identity.
 08. Shared control decisions use existing exact-receipt and exact-continuation authority.
 09. Page presence works without a draft and never changes another participant's navigation.
