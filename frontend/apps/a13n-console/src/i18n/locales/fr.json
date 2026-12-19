@@ -5450,5 +5450,7 @@
   "{{count}} unpriced requests": "Requêtes sans tarif connu : {{count}}",
   "{{count}} unpriced requests_one": "{{count}} requête sans tarif connu",
   "{{count}} unpriced requests_other": "{{count}} requêtes sans tarif connu",
-  "{{count}} unpriced requests_many": "{{count}} requêtes sans tarif connu"
+  "{{count}} unpriced requests_many": "{{count}} requêtes sans tarif connu",
+  "No matching suggestions": "Aucune suggestion correspondante",
+  "Enter or choose a root attribute name. Values match exactly.": "Saisissez ou choisissez un attribut racine. Les valeurs doivent correspondre exactement."
 }

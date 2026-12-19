@@ -5318,5 +5318,7 @@
   "{{count}} budgets at or above their threshold": "しきい値に達した予算 {{count}} 件",
   "{{count}} budgets at or above their threshold_other": "しきい値に達した予算 {{count}} 件",
   "{{count}} unpriced requests": "単価不明のリクエスト {{count}} 件",
-  "{{count}} unpriced requests_other": "単価不明のリクエスト {{count}} 件"
+  "{{count}} unpriced requests_other": "単価不明のリクエスト {{count}} 件",
+  "No matching suggestions": "一致する候補はありません",
+  "Enter or choose a root attribute name. Values match exactly.": "ルート属性名を入力するか、候補から選択してください。値は完全一致で照合されます。"
 }

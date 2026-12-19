@@ -5450,5 +5450,7 @@
   "{{count}} unpriced requests": "{{count}} solicitações sem preço calculado",
   "{{count}} unpriced requests_one": "{{count}} solicitação sem preço calculado",
   "{{count}} unpriced requests_other": "{{count}} solicitações sem preço calculado",
-  "{{count}} unpriced requests_many": "{{count}} solicitações sem preço calculado"
+  "{{count}} unpriced requests_many": "{{count}} solicitações sem preço calculado",
+  "No matching suggestions": "Nenhuma sugestão correspondente",
+  "Enter or choose a root attribute name. Values match exactly.": "Digite ou escolha um atributo raiz. Os valores devem corresponder exatamente."
 }

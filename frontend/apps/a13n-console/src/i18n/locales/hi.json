@@ -5384,5 +5384,7 @@
   "{{count}} budgets at or above their threshold_other": "{{count}} बजट अपनी सीमा पर या उससे ऊपर हैं",
   "{{count}} unpriced requests": "बिना मूल्य वाले {{count}} अनुरोध",
   "{{count}} unpriced requests_one": "बिना मूल्य वाला {{count}} अनुरोध",
-  "{{count}} unpriced requests_other": "बिना मूल्य वाले {{count}} अनुरोध"
+  "{{count}} unpriced requests_other": "बिना मूल्य वाले {{count}} अनुरोध",
+  "No matching suggestions": "कोई मेल खाता सुझाव नहीं",
+  "Enter or choose a root attribute name. Values match exactly.": "रूट एट्रिब्यूट का नाम दर्ज करें या चुनें। मानों का सटीक मिलान होता है।"
 }

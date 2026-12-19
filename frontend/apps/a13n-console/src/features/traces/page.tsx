@@ -1,7 +1,12 @@
 import {
   BrandIcon,
   Button,
-  ChoiceField,
+  Combobox,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
   FormField,
   Input,
   Popover,
@@ -422,7 +427,7 @@ function MetadataFilter({
   onChange,
 }: {
   rows: MetadataRow[];
-  /** Keys seen on the listed traces; a row's own key always stays choosable. */
+  /** Optional scalar root-key suggestions from the current page. */
   knownKeys: readonly string[];
   onChange: (rows: MetadataRow[]) => void;
 }) {
@@ -462,54 +467,56 @@ function MetadataFilter({
       >
         <div className={styles.filterPopover}>
           <div className={styles.metadataRows}>
-            {rows.map((row, index) => {
-              const keys = [
-                ...new Set([...knownKeys, row.key].filter(Boolean)),
-              ];
-              return (
-                <div key={row.id} className={styles.metadataRow}>
-                  <ChoiceField
-                    hideLabel
-                    label={`${t("Metadata key")} ${index + 1}`}
+            {rows.map((row, index) => (
+              <div key={row.id} className={styles.metadataRow}>
+                <Combobox
+                  items={knownKeys}
+                  value={row.key || null}
+                  inputValue={row.key}
+                  onInputValueChange={(key) => update(row.id, { key })}
+                  onValueChange={(key) => update(row.id, { key: key ?? "" })}
+                  autoComplete="off"
+                >
+                  <ComboboxInput
+                    aria-label={`${t("Metadata key")} ${index + 1}`}
                     placeholder={t("Attribute")}
-                    value={row.key || undefined}
-                    onValueChange={(key) => update(row.id, { key })}
-                    options={
-                      keys.length
-                        ? keys.map((key) => ({ value: key, label: key }))
-                        : [
-                            {
-                              value: "",
-                              label: t("No attributes on this page"),
-                              disabled: true,
-                            },
-                          ]
-                    }
                   />
-                  <Input
-                    aria-label={`${t("Metadata value")} ${index + 1}`}
-                    autoComplete="off"
-                    placeholder={t("Value")}
-                    value={row.value}
-                    onChange={(event) =>
-                      update(row.id, { value: event.target.value })
-                    }
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`${t("Remove filter")} ${index + 1}`}
-                    title={t("Remove filter")}
-                    onClick={() =>
-                      onChange(rows.filter((item) => item.id !== row.id))
-                    }
-                  >
-                    <XIcon size={14} aria-hidden="true" />
-                  </Button>
-                </div>
-              );
-            })}
+                  <ComboboxPopup>
+                    <ComboboxEmpty>
+                      {t("No matching suggestions")}
+                    </ComboboxEmpty>
+                    <ComboboxList>
+                      {(key: string) => (
+                        <ComboboxItem key={key} value={key}>
+                          {key}
+                        </ComboboxItem>
+                      )}
+                    </ComboboxList>
+                  </ComboboxPopup>
+                </Combobox>
+                <Input
+                  aria-label={`${t("Metadata value")} ${index + 1}`}
+                  autoComplete="off"
+                  placeholder={t("Value")}
+                  value={row.value}
+                  onChange={(event) =>
+                    update(row.id, { value: event.target.value })
+                  }
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`${t("Remove filter")} ${index + 1}`}
+                  title={t("Remove filter")}
+                  onClick={() =>
+                    onChange(rows.filter((item) => item.id !== row.id))
+                  }
+                >
+                  <XIcon size={14} aria-hidden="true" />
+                </Button>
+              </div>
+            ))}
           </div>
           <div className={`${filterStyles.footer} ${styles.metadataFooter}`}>
             <Button
@@ -523,7 +530,11 @@ function MetadataFilter({
               <PlusIcon aria-hidden="true" />
               {t("Add filter")}
             </Button>
-            <span>{t("Exact match on root span attributes")}</span>
+            <span>
+              {t(
+                "Enter or choose a root attribute name. Values match exactly.",
+              )}
+            </span>
           </div>
         </div>
       </PopoverPopup>
