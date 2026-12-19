@@ -65,8 +65,7 @@ export function ConnectionDetails({
 }) {
   const client = useClient(),
     { can, workspace } = useWorkspace(),
-    { t } = useTranslation(),
-    [authorizationGeneration, setAuthorizationGeneration] = useState(0);
+    { t } = useTranslation();
   const query = useQuery<Schema["Connection"]>({
     queryKey: ["connections", workspace.id, connectionId],
     refetchInterval: (query) =>
@@ -87,10 +86,6 @@ export function ConnectionDetails({
     if (!result.isSuccess) throw result.error;
     return result.data;
   }
-  async function reloadAuthorization() {
-    const result = await query.refetch();
-    if (result.isSuccess) setAuthorizationGeneration((value) => value + 1);
-  }
   const connection = query.data;
   const manage = can("write");
   const mcp = connection?.type === "mcp";
@@ -98,13 +93,15 @@ export function ConnectionDetails({
     ? ["details", "setup", ...(mcp ? ["tools"] : ["events"])]
     : ["details", ...(mcp ? [] : ["events"])];
   const [tab, setTab] = useState<string>();
-  const active =
-    tab && tabNames.includes(tab)
-      ? tab
-      : connection &&
-          ["pending", "reauthorization_required"].includes(connection.status)
-        ? "setup"
-        : "details";
+  const defaultTab =
+    manage &&
+    connection &&
+    ["pending", "reauthorization_required"].includes(connection.status)
+      ? "setup"
+      : "details";
+  // A status refresh must not change the selected tab and unmount an editor.
+  if (connection && !tab) setTab(defaultTab);
+  const active = tab && tabNames.includes(tab) ? tab : defaultTab;
   return (
     <Panel
       open
@@ -193,10 +190,8 @@ export function ConnectionDetails({
                     <ConnectionSetup connection={connection} />
                   ) : (
                     <MCPAuthorization
-                      key={authorizationGeneration}
-                      initial={connection}
-                      reload={reloadAuthorization}
-                      onConnectionChange={() => void reloadAuthorization()}
+                      connection={connection}
+                      readLatest={readLatest}
                     />
                   ))}
                 {active === "tools" && <MCPTools connection={connection} />}

@@ -20,11 +20,15 @@ type GrantType = Schema["OAuthGrant"];
 
 export function MCPOAuthSetup({
   connection,
+  editConnection = connection,
+  readLatest,
   onConnectionChange,
   autoStart = false,
 }: {
   connection: Schema["Connection"];
-  onConnectionChange: (connection: Schema["Connection"]) => void;
+  editConnection?: Schema["Connection"];
+  readLatest?: () => Promise<Schema["Connection"]>;
+  onConnectionChange?: (connection: Schema["Connection"]) => void;
   autoStart?: boolean;
 }) {
   const client = useClient(),
@@ -34,6 +38,8 @@ export function MCPOAuthSetup({
     started = useRef(false),
     [editing, setEditing] = useState(false);
   const config = "url" in connection.config ? connection.config : null;
+  const editConfig =
+    "url" in editConnection.config ? editConnection.config : null;
   const grant = config?.oauth?.grant_type ?? "authorization_code";
   const authorize = useMutation({
     gcTime: 0,
@@ -43,21 +49,22 @@ export function MCPOAuthSetup({
       void cache.invalidateQueries({ queryKey: ["connections"] });
     },
   });
+  const readConnection = (basis: Schema["Connection"]) =>
+    client
+      .workspace(basis.workspace_id)
+      .GET("/api/v1/connections/{connection_id}", {
+        params: { path: { connection_id: basis.id } },
+      })
+      .then(data);
   // A machine account obtains its token without a browser.
   const authenticate = useMutation({
     gcTime: 0,
     mutationFn: async (basis: Schema["Connection"]) => {
       await authorizeConnection(client, basis);
-      return data(
-        await client
-          .workspace(basis.workspace_id)
-          .GET("/api/v1/connections/{connection_id}", {
-            params: { path: { connection_id: basis.id } },
-          }),
-      );
+      return readConnection(basis);
     },
     onSuccess: (updated) => {
-      onConnectionChange(updated);
+      onConnectionChange?.(updated);
       void cache.invalidateQueries({ queryKey: ["connections"] });
     },
   });
@@ -112,7 +119,7 @@ export function MCPOAuthSetup({
               type="button"
               variant={connection.status === "ready" ? "outline" : "default"}
               loading={authorize.isPending || authenticate.isPending}
-              disabled={!connection.enabled}
+              disabled={!connection.enabled || connection.auth !== "oauth"}
               onClick={() => connect(connection)}
             >
               {t(
@@ -127,20 +134,26 @@ export function MCPOAuthSetup({
               )}
             </Button>
           </div>
-          {config && (
+          {editConfig && (
             <DisclosureSection
               title={t("Use your own OAuth app")}
               open={editing || needsClientSetup}
               onOpenChange={(value) => setEditing(value)}
             >
               <MCPOAuthClientEditor
-                connection={connection}
-                config={config}
+                connection={editConnection}
+                config={editConfig}
+                readLatest={async () => {
+                  if (readLatest) return readLatest();
+                  const latest = await readConnection(connection);
+                  onConnectionChange?.(latest);
+                  return latest;
+                }}
                 onCancel={
                   needsClientSetup ? undefined : () => setEditing(false)
                 }
                 onSaved={(updated, saved) => {
-                  onConnectionChange(updated);
+                  onConnectionChange?.(updated);
                   setEditing(false);
                   connect(updated, saved);
                 }}
