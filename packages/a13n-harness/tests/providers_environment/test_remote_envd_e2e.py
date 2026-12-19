@@ -768,11 +768,16 @@ async def test_http_recovery_uses_current_credentials(binary, tmp_path, http_run
             )
         )
         restored = http_runtime(endpoint, token="invalid-current-token")
-        with pytest.raises(EnvironmentProviderError):
+        with pytest.raises(EnvironmentProviderError) as probe:
+            await restored.acquire_device(expected_device_id=NATIVE_ID)
+        assert probe.value.code == "provider_connection_failed"
+        with pytest.raises(EnvironmentProviderError) as denied:
             async with restored.open_session(
                 expected_device_id=NATIVE_ID, required_methods=frozenset(), session_recovery=recovery
             ):
                 pytest.fail("Checkpoint state must not bypass authentication")
+        assert denied.value.code == "provider_connection_denied"
+        assert denied.value.transient_unavailability_code() is None
         assert (await original.readiness()).ready
 
 

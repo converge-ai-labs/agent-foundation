@@ -27,11 +27,11 @@ from a13n_harness.environment.commands import (
     ProcessStatus,
     ProcessStreamRead,
 )
+from a13n_harness.environment.errors import SESSION_GENERATION_CHANGED, SESSION_GENERATION_LOST_MESSAGE
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError, EnvironmentInvocationError
 from a13n_harness.environment.process_recovery import EnvdProcessState, ShellExecutionState, process_checkpoint
 from a13n_harness.environment.providers import BoundEnvironment, BoundProcessOperations
 from a13n_harness.environment.retention import EnvironmentOutputCapture, EnvironmentOutputPolicy
-from a13n_harness.environment.session_recovery import SESSION_GENERATION_CHANGED, SESSION_GENERATION_LOST_MESSAGE
 from a13n_harness.events import emit_capability_event
 from a13n_harness.tool_execution import (
     _OWNED_TOOL_EXECUTION,

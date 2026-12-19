@@ -19,10 +19,14 @@ from a13n_harness import (
     ToolExecutionRuntime,
     format_external_completion_notice,
 )
-from a13n_harness.environment.errors import EnvironmentProviderError, EnvironmentProviderErrorCategory
+from a13n_harness.environment.errors import (
+    SESSION_GENERATION_CHANGED,
+    SESSION_GENERATION_LOST_MESSAGE,
+    EnvironmentProviderError,
+    EnvironmentProviderErrorCategory,
+)
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import EnvironmentRuntime
-from a13n_harness.environment.session_recovery import SESSION_GENERATION_CHANGED, SESSION_GENERATION_LOST_MESSAGE
 from a13n_harness.execution_identity import format_execution_header
 from a13n_harness.tool_execution import ExternalExecutionState, StoredToolExecution, ToolExecutionLost
 from a13n_harness.toolsets.interaction import AskUserQuestionRequest

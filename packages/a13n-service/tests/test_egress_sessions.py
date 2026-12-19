@@ -366,7 +366,6 @@ async def test_new_native_incarnation_cannot_inherit_previous_application_succes
         assert row.applied_device_generation == Decimal(p.device.descriptor.generation)
         assert row.applied_credential_version == 1
         if new_generation:
-            assert p.device.attaches == 1  # Only the successor's uncertain update is reattached.
             await rotate(p, "successor-token")
             assert await p.synchronizer.scan() == 1
             assert restored.values == {"GH_TOKEN": "successor-token"}

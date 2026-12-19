@@ -15,6 +15,12 @@ from a13n_harness.environment._json import JsonBoundaryError, detach_json_object
 
 _CODE_PATTERN = re.compile(r"^[a-z][a-z0-9_.-]{0,127}$")
 
+SESSION_GENERATION_CHANGED = "envd_session_generation_changed"
+SESSION_GENERATION_LOST_MESSAGE = (
+    "The original command can no longer be supervised through this Device generation. "
+    "Its outcome and side effects are unknown. The command was not replayed or confirmed cancelled."
+)
+
 
 class EnvironmentProviderErrorCategory(StrEnum):
     INVALID = "invalid"

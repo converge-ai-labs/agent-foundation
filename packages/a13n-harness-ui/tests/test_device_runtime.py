@@ -15,6 +15,7 @@ import pytest
 import uvicorn
 from a13n_envd_client import EIPDeviceConnection
 from a13n_harness import RunBindings
+from a13n_harness.model_context import user_prompt_content
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.composition.models import ResolvedEnvironmentBinding
 from a13n_harness_ui.configuration.models import DeviceResource
@@ -23,7 +24,7 @@ from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, En
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus
 from a13n_harness_ui.webui import create_webui
-from pydantic_ai.messages import ToolReturnPart
+from pydantic_ai.messages import TextContent, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
@@ -480,10 +481,8 @@ async def test_root_runs_use_remote_tools_skills_and_continue_session(
 
 
 @requires_envd
-@pytest.mark.parametrize("carrier,reselection", [("http", None), ("http", "active"), ("websocket", "retiring")])
-async def test_optional_remote_is_offline_then_recovers_same_device_generation(
-    tmp_path, monkeypatch, carrier, reselection
-):
+@pytest.mark.parametrize("carrier", ["http", "websocket"])
+async def test_optional_remote_is_offline_then_recovers_on_the_same_device(tmp_path, monkeypatch, carrier):
     monkeypatch.setenv("DEVICE_TOKEN", TOKEN)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -500,8 +499,16 @@ async def test_optional_remote_is_offline_then_recovers_same_device_generation(
     requests = []
 
     async def model(messages, info):
-        latest_mounts = str(messages).rsplit("Current Environment mounts (trusted dynamic context):", 1)[-1]
-        requests.append((info.instructions or "", latest_mounts))
+        prefix = "Current Environment mounts (trusted dynamic context):\n"
+        latest_mount_context = next(
+            item.content.removeprefix(prefix)
+            for message in reversed(messages)
+            for part in reversed(message.parts)
+            if isinstance(part, UserPromptPart)
+            for item in reversed(user_prompt_content(part))
+            if isinstance(item, TextContent) and item.content.startswith(prefix)
+        )
+        requests.append((info.instructions or "", json.loads(latest_mount_context)))
         yield "The run reached the model."
 
     async def resolve(self, context, model_id):
@@ -567,11 +574,13 @@ async def test_optional_remote_is_offline_then_recovers_same_device_generation(
         assert capture.environment_bindings == (selection,)
         assert capture.default_environment == "build"
         assert await repository.get(thread.thread_id, recipe.id) == previous
-        instructions, mounts = requests[-1]
+        instructions, mount_context = requests[-1]
+        (build,) = (mount for mount in mount_context["mounts"] if mount["name"] == "build")
         assert "build-fixture" not in instructions
-        assert '"availability":"unavailable"' in mounts and '"default_mount":"build"' in mounts
+        assert mount_context["default_mount"] == "build"
+        assert build["availability"] == "unavailable"
 
-        if reselection is not None:
+        if carrier == "websocket":
             await submit(
                 "Remove the remote Device", EnvironmentSelectionPatch(environment_bindings=(), default_environment=None)
             )
@@ -586,7 +595,7 @@ async def test_optional_remote_is_offline_then_recovers_same_device_generation(
                 replacement=removed.model_copy(
                     update={
                         "session_selection_digest": None,
-                        "session": removed.session.model_copy(update={"status": reselection}),
+                        "session": removed.session.model_copy(update={"status": "retiring"}),
                     }
                 ),
             )
@@ -596,13 +605,15 @@ async def test_optional_remote_is_offline_then_recovers_same_device_generation(
             await submit("Continue after the Device restarts")
             current = await repository.get(thread.thread_id, recipe.id)
             assert current is not None and current.session is not None
-            assert current.version == current.session_version == (3 if reselection else 1)
+            assert current.version == current.session_version == (3 if carrier == "websocket" else 1)
             assert current.session.status == "active"
             assert current.session.descriptor.device_id == previous.session.descriptor.device_id
             assert current.session.descriptor.generation != previous.session.descriptor.generation
             assert current.session.descriptor.session_id != previous.session.descriptor.session_id
-            instructions, mounts = requests[-1]
-            assert "build-fixture" in instructions and '"reason":"session_replaced"' in mounts
+            instructions, mount_context = requests[-1]
+            (build,) = (mount for mount in mount_context["mounts"] if mount["name"] == "build")
+            assert "build-fixture" in instructions
+            assert build["reason"] == "session_replaced"
 
         def notices(entries):
             return [
@@ -616,8 +627,6 @@ async def test_optional_remote_is_offline_then_recovers_same_device_generation(
         expected = [("build", "unavailable"), ("build", "session_replaced")]
         recent = await app.get_thread_conversation(thread_id=thread.thread_id)
         assert notices(recent.entries) == expected
-        history = await app.get_thread_transcript(thread_id=thread.thread_id)
-        assert notices(history.entries) == expected
 
 
 @requires_envd

@@ -93,7 +93,9 @@ a13n-envd connect https://your-webui-host.example.com --host work
 
 For manual HTTP or reverse-WebSocket device definitions, save a `devices/*.yaml` file using credential references (never raw tokens).
 
-If a Device goes offline, the chat can continue without its optional Skills or context. Requests that need its files or commands still target that Device. Reconnect it and send another message. If the same Device restarted with the same settings, Harness UI opens a fresh Session when needed and shows a notice in the chat. Earlier commands are not replayed; check their effects before running them again.
+If a Device goes offline, the chat can continue without its optional Skills or context. Requests that need its files or commands still target that Device. To use it again, reconnect it and send another message.
+
+If the same Device restarted with unchanged settings, the next turn that needs it opens a new Session and shows a notice in the chat. Earlier commands are not replayed. Check what the original command did before retrying it.
 
 ### Revoke a Device
 

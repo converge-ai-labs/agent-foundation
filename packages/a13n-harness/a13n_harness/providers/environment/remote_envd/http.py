@@ -69,7 +69,7 @@ class HttpEnvdProviderRuntime:
             raise TypeError("HTTP Envd requires validated backend configuration and credential")
 
     async def acquire_device(
-        self, *, expected_device_id: str | None, verify_cached: bool = False
+        self, *, expected_device_id: str | None, verify_cached: bool = False, session_admission: bool = False
     ) -> EIPDeviceConnection:
         """Use None only for explicit first-contact registration by the Host."""
         async with self._lock:
@@ -82,9 +82,11 @@ class HttpEnvdProviderRuntime:
                     await self._device.describe()
                 except EIPProtocolError as error:
                     if not self._device.is_closed:
-                        raise _connection_error(error, expected_device_id) from None
+                        raise _connection_error(
+                            error, expected_device_id, session_admission=session_admission
+                        ) from None
                 except Exception as error:
-                    raise _connection_error(error, expected_device_id) from None
+                    raise _connection_error(error, expected_device_id, session_admission=session_admission) from None
             if self._device is not None and self._device.is_closed:
                 # A later explicit use may replace a terminal carrier, never a
                 # live Session or an uncertain operation from the previous one.
@@ -109,7 +111,7 @@ class HttpEnvdProviderRuntime:
                         max_in_flight=configuration.max_in_flight,
                     )
                 except Exception as error:
-                    raise _connection_error(error, expected_device_id) from None
+                    raise _connection_error(error, expected_device_id, session_admission=session_admission) from None
             if expected_device_id is not None and self._device.descriptor.device_id != expected_device_id:
                 raise provider_error(HTTP_PROVIDER_KEY, "provider_device_mismatch", Category.INVALID)
             return self._device
@@ -131,7 +133,9 @@ class HttpEnvdProviderRuntime:
         session_recovery: EnvdSessionBorrower | None = None,
         recovery_target: str | None = None,
     ) -> AsyncGenerator[EIPSessionBinding]:
-        device = await self.acquire_device(expected_device_id=expected_device_id, verify_cached=self.verify_before_open)
+        device = await self.acquire_device(
+            expected_device_id=expected_device_id, verify_cached=self.verify_before_open, session_admission=True
+        )
         async with DeviceEIPSessionSource(
             device,
             target=self.configuration.endpoint if recovery_target is None else recovery_target,
@@ -164,10 +168,12 @@ class HttpEnvdProviderRuntime:
         await self.close()
 
 
-def _connection_error(error: Exception, expected_device_id: str | None) -> Exception:
+def _connection_error(error: Exception, expected_device_id: str | None, *, session_admission: bool) -> Exception:
     if isinstance(error, (TimeoutError, EIPRequestTimeoutError)):
         return provider_error(HTTP_PROVIDER_KEY, "provider_connection_timeout", Category.TIMEOUT)
-    if isinstance(error, EIPHttpAdmissionError) and error.status_code in {401, 403}:
+    # Connection probes retain their public unavailable response. Execution
+    # admission distinguishes refusal from a transport failure before dispatch.
+    if session_admission and isinstance(error, EIPHttpAdmissionError) and error.status_code in {401, 403}:
         return provider_error(HTTP_PROVIDER_KEY, "provider_connection_denied", Category.DENIED)
     if expected_device_id is not None and _refused_as_incompatible(error):
         return provider_error(HTTP_PROVIDER_KEY, "provider_device_mismatch", Category.INVALID)

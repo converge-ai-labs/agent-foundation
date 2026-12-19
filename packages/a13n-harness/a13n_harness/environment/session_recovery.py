@@ -24,6 +24,7 @@ from a13n_harness.environment._session_notifications import (
     envd_session_notifications as envd_session_notifications,
 )
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement, EnvdSessionConflict
+from a13n_harness.environment.errors import SESSION_GENERATION_CHANGED, SESSION_GENERATION_LOST_MESSAGE
 from a13n_harness.environment.models import EnvironmentError
 
 # Version 1 deliberately fixes the nested field set. New wire fields do not change stored fingerprints.
@@ -72,11 +73,6 @@ _LIMIT_FIELDS_V1 = frozenset(
     }
 )
 _SESSION_GONE = {ErrorType.SESSION_EXPIRED, ErrorType.SESSION_NOT_FOUND}
-SESSION_GENERATION_CHANGED = "envd_session_generation_changed"
-SESSION_GENERATION_LOST_MESSAGE = (
-    "The original command can no longer be supervised through this Device generation. "
-    "Its outcome and side effects are unknown. The command was not replayed or confirmed cancelled."
-)
 
 
 class RecoveryIdentityV1(BaseModel):

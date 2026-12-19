@@ -46,7 +46,7 @@ async def changes(database):
     return await write_transaction(database.sessions, lambda session: session.scalar(text("SELECT total_changes()")))
 
 
-async def test_compressed_tool_lookup_and_lru_keep_the_recently_read_inspection(database):
+async def test_compressed_tool_lookup_and_lru_keep_the_most_recent_inspection(database):
     repository = InspectionRepository(database.sessions)
     cold = "thr_cold"
     now = datetime.now(UTC)
@@ -66,9 +66,10 @@ async def test_compressed_tool_lookup_and_lru_keep_the_recently_read_inspection(
         assert await repository.publish(thread_id, _INITIAL, InspectionData("{}", (large, near_match), ()))
     async with transaction(database.sessions) as session:
         table = ThreadInspectionRecord
-        await session.execute(update(table).values(accessed_at=now - timedelta(hours=2)))
+        # Writes on read are advisory. Use recorded times to isolate the eviction policy.
+        await session.execute(update(table).values(accessed_at=now - timedelta(days=1)))
         await session.execute(
-            update(table).where(table.thread_id == _THREAD).values(accessed_at=now - timedelta(days=1))
+            update(table).where(table.thread_id == _THREAD).values(accessed_at=now - timedelta(hours=2))
         )
         blob = await session.scalar(
             select(TranscriptEntryRecord.value_zstd).where(
@@ -77,7 +78,6 @@ async def test_compressed_tool_lookup_and_lru_keep_the_recently_read_inspection(
         )
         assert len(blob) < len(large) // 10
         assert zstandard.ZstdDecompressor().decompress(blob).decode() == large
-    assert await repository.header(_THREAD, _INITIAL) is not None
     assert await repository.matching_entries(_THREAD, _INITIAL, "call_review") == (large,)
     assert await repository.prune(max_bytes=0, keep_recent=1) == 1
     assert await repository.header(_THREAD, _INITIAL) is not None

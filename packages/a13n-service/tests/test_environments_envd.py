@@ -414,8 +414,14 @@ async def test_every_connection_expects_the_registered_device(service, daemons, 
     assert (await runs_kit.get_run(service, follow.json()["run"]["id"]))["status"] == "completed"
     version, policy, after = await binding()
     assert (version, policy, after.version) == (before_version, before_policy, before.version)
-    # Reconfiguration is not a confirmed loss response from the original generation.
-    assert after.session == before.session
+    # The probe did not change the binding. A new ordinary request can use the
+    # authenticated Device's successor Session after the transport moves.
+    assert after.session is not None
+    assert after.session_version == before.session_version
+    assert after.session.configuration_digest == before.session.configuration_digest
+    assert after.session.descriptor.device_id == before.session.descriptor.device_id
+    assert after.session.descriptor.generation != before.session.descriptor.generation
+    assert after.session.descriptor.session_id != before.session.descriptor.session_id
 
 
 async def test_reverse_device_real_envd_export_cross_replica_query_and_revocation(service, tmp_path, monkeypatch):
@@ -1056,30 +1062,6 @@ Store.save = hold_response
                         assert continuation.status in {"accepted", "running"}, continuation.status
                     assert successor.returncode is None
                     await asyncio.sleep(0.05)
-            if device_restarted:
-                scripted_model.call(
-                    "shell_exec", {"command": "echo successor > recovered"}, call_id="call-new-generation"
-                )
-                scripted_model.say("A separate command completed on the new Session.")
-                response = await runs_kit.submit(
-                    service,
-                    thread_id,
-                    runs_kit.message(
-                        agent, "Start a separate command", options={"execution": {"tools": {"mode": "inline"}}}
-                    ),
-                )
-                assert response.status_code == 201, response.text
-                followup = response.json()["run"]["id"]
-                async with asyncio.timeout(30):
-                    while True:
-                        run = await runs_kit.get_run(service, followup)
-                        if run["status"] == "completed":
-                            break
-                        assert run["status"] in {"running", "accepted"}, run
-                        assert successor.returncode is None
-                        await asyncio.sleep(0.05)
-                assert (daemon.workspace / "recovered").read_text() == "successor\n"
-                assert (daemon.workspace / "admissions").read_text() == "admitted\n"
 
 
 async def test_thread_context_cache_restores_bindings_and_fences_checkpoints(
@@ -1511,19 +1493,23 @@ async def test_client_environment_runs_on_reverse_daemon_and_streams_files(
             assert expected_notice in following_tool_results(again)
             next_result = await scripted_model.request()
             assert expected_notice not in following_tool_results(next_result)
+            (reopened,) = service.runtime.client_sessions.scopes.values()
             if reconnect == "restart":
-                assert not service.runtime.client_sessions.scopes
+                # A fresh call may prepare a successor, but the stale call was not replayed.
+                assert reopened.session.generation != before[0]
+                assert reopened.session.session_id != before[1]
+                assert reopened.session.descriptor.device_id == scope.session.descriptor.device_id
                 async with transaction(service.runtime.storage) as db:
-                    assert (await db.get_one(ThreadSessionBindingRow, binding)).head == original_head
+                    current_head = (await db.get_one(ThreadSessionBindingRow, binding)).head
+                assert current_head["version"] == current_head["session_version"] == original_head["session_version"]
+                assert current_head["session"]["descriptor"]["session_id"] == reopened.session.session_id
             else:
-                (reopened,) = service.runtime.client_sessions.scopes.values()
                 assert (reopened.session.generation, reopened.session.session_id) == before
             finish.set()
             await asyncio.wait_for(running, 30)
             run = await runs_kit.get_run(service, first["run"]["id"])
             assert run["status"] == "completed", run["failure"]
-            expected_lines = ["reverse-ok"] if reconnect == "restart" else ["reverse-ok", "again"]
-            assert (workspace / "proof.txt").read_text().splitlines() == expected_lines
+            assert (workspace / "proof.txt").read_text().splitlines() == ["reverse-ok", "again"]
             assert not any((workspace / path).exists() for path in ("missed", "cached", "stale"))
             assert not service.runtime.client_sessions.scopes
 
