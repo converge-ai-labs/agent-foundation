@@ -129,15 +129,19 @@ async def discard_organization_candidate(
     "/memories/{memory_id}/organization",
     response_model=MemoryAutomation,
     openapi_extra=mcp_operation("read"),
-    responses=etag_responses(),
+    responses=etag_responses(configuration_only=True),
 )
 async def get_memory_automation(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, memory_id: str, actor: Actor, response: Response
 ) -> MemoryAutomation:
-    return tagged(response, await automation.get(runtime, actor, workspace_id, memory_id))
+    return tagged(response, await automation.get(runtime, actor, workspace_id, memory_id), configuration_only=True)
 
 
-@router.put("/memories/{memory_id}/organization", response_model=MemoryAutomation, responses=etag_responses())
+@router.put(
+    "/memories/{memory_id}/organization",
+    response_model=MemoryAutomation,
+    responses=etag_responses(configuration_only=True),
+)
 async def update_memory_automation(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
@@ -147,4 +151,8 @@ async def update_memory_automation(
     response: Response,
     if_match: IfMatch = None,
 ) -> MemoryAutomation:
-    return tagged(response, await automation.update(runtime, actor, workspace_id, memory_id, body, if_match=if_match))
+    return tagged(
+        response,
+        await automation.update(runtime, actor, workspace_id, memory_id, body, if_match=if_match),
+        configuration_only=True,
+    )

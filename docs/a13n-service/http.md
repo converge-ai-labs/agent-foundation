@@ -22,7 +22,7 @@ Browser clients using login cookies (`/api/v1/auth/login`) must include `X-CSRF-
 
 ## Concurrency control
 
-Resource mutations require optimistic locking via strong ETags (`"{id}:{version}"`):
+Conditional resource writes use `If-Match` to prevent overwriting another writer's changes:
 
 1. `GET` the resource and copy its `ETag` response header (including quotes).
 2. Send `If-Match: "<id>:<version>"` on `PATCH` / `PUT` / `DELETE` (`428 precondition_required` if omitted; `412 precondition_failed` if stale—re-read before retrying):
@@ -35,7 +35,9 @@ curl -i -X PATCH "${A13N_SERVICE_URL%/}/api/v1/agents/ap_example" \
   -d '{"description": "Answers billing questions"}'
 ```
 
-Thread inbox edits and environment/memory mount changes use the **thread's** ETag.
+Thread inbox edits and environment/memory mount changes use the **thread's** ETag. A model's tag uses its key instead of an ID.
+
+Memory, Memory Space, and standalone Memory organization policy views return `Cache-Control: no-store`. Use their `ETag` for configuration writes. File usage and scheduler progress can change without changing the tag, so fetch the current view when you need those values.
 
 ## Idempotent requests
 

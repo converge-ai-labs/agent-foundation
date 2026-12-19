@@ -15,7 +15,11 @@ router = APIRouter(prefix="/api/v1/memory-spaces", tags=["memory-spaces"])
 
 
 @router.post(
-    "", responses=etag_responses(201), response_model=MemorySpace, status_code=201, openapi_extra=mcp_operation("write")
+    "",
+    responses=etag_responses(201, configuration_only=True),
+    response_model=MemorySpace,
+    status_code=201,
+    openapi_extra=mcp_operation("write"),
 )
 async def create_space(
     response: Response, workspace_id: WorkspaceId, body: MemorySpaceCreate, actor: Actor, runtime: CurrentRuntime
@@ -30,6 +34,7 @@ async def create_space(
             settings=runtime.settings.memory,
             registry=runtime.registry,
         ),
+        configuration_only=True,
     )
 
 
@@ -56,7 +61,12 @@ async def list_spaces(
     )
 
 
-@router.get("/{space_id}", responses=etag_responses(), response_model=MemorySpace, openapi_extra=mcp_operation("read"))
+@router.get(
+    "/{space_id}",
+    responses=etag_responses(configuration_only=True),
+    response_model=MemorySpace,
+    openapi_extra=mcp_operation("read"),
+)
 async def get_space(
     response: Response,
     workspace_id: WorkspaceId,
@@ -64,11 +74,16 @@ async def get_space(
     actor: Actor,
     runtime: CurrentRuntime,
 ) -> MemorySpace:
-    return tagged(response, await spaces.get_space(runtime.storage, actor, workspace_id, space_id))
+    return tagged(
+        response, await spaces.get_space(runtime.storage, actor, workspace_id, space_id), configuration_only=True
+    )
 
 
 @router.patch(
-    "/{space_id}", responses=etag_responses(), response_model=MemorySpace, openapi_extra=mcp_operation("write")
+    "/{space_id}",
+    responses=etag_responses(configuration_only=True),
+    response_model=MemorySpace,
+    openapi_extra=mcp_operation("write"),
 )
 async def update_space(
     response: Response,
@@ -91,4 +106,5 @@ async def update_space(
             settings=runtime.settings.memory,
             registry=runtime.registry,
         ),
+        configuration_only=True,
     )

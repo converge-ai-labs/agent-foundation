@@ -100,7 +100,7 @@ Revision content holds every value affecting durable selection, reconstruction, 
 
 Every head change advances `version`, and every conditional mutation (including publication) sends the strong `ETag` in `If-Match`. Idempotent replay resolves before precondition evaluation.
 
-A revisioned model has two version axes: head `version` and Revision `number`. Other models use `version` for their single version axis, qualifying secondary axes only when distinct axes coexist. Mutable representations without addressable history use a strong `ETag`. Sequences, ordinals, offsets, generations, fences, migrations, protocols, and package releases retain their own owner-defined semantics.
+A revisioned model has two version axes: head `version` and Revision `number`. Other models use `version` for their single version axis, qualifying secondary axes only when distinct axes coexist. A version advances with changes to its owner; independently changing fields projected alongside it can have a separate lifecycle. [API conventions](api-conventions.md#mutations-and-retries) distinguish strong representation validators from v1 configuration write tags on combined views. Sequences, ordinals, offsets, generations, fences, migrations, protocols, and package releases retain their own owner-defined semantics.
 
 ## Public and Internal Naming
 
@@ -136,7 +136,7 @@ Data that affects authority, execution behavior, compatibility, or recovery is r
 02. Foundation-owned object IDs encode no authority, ordering, ownership, or deployment information.
 03. External identities and compact scoped references preserve their owning formats and are never relabeled as Foundation-owned object IDs.
 04. A revisioned Foundation resource has one stable ID, a head whose `version` advances with every head change and whose `default_revision_id` selects the Revision an unpinned selection resolves, and immutable Revisions numbered from `1`.
-05. A mutation of a versioned state model uses `expected_version`; a revisioned resource head, metadata-only and intentionally non-versioned mutations use an owning strong `ETag`; neither introduces a parallel generic counter.
+05. A mutation of a versioned state model uses `expected_version`; a revisioned resource head, metadata-only and intentionally non-versioned mutations use `If-Match` with the owning tag. Neither introduces a parallel generic counter.
 06. Durable work selects exact object versions, immutable revision identities, or an owner-defined execution snapshot rather than resolving `latest` during execution or recovery.
 07. Public interfaces favor concise domain language, while internal models make ambiguous meanings explicit through names and types.
 08. Identifier possession never replaces authentication, authorization, scope, or lifecycle validation.

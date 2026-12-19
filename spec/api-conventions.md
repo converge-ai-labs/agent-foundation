@@ -101,7 +101,7 @@ HTTP status expresses the broad failure class:
 |  `403` | Authenticated but not authorized                       |
 |  `404` | Resource absent or intentionally concealed             |
 |  `409` | State, version, or idempotency conflict                |
-|  `412` | Required representation precondition is stale          |
+|  `412` | Required mutation precondition is stale                |
 |  `428` | Required mutation precondition is absent               |
 |  `429` | Request rate or admitted-capacity limit                |
 |  `500` | Unexpected service failure                             |
@@ -113,7 +113,11 @@ SDKs expose one common API error base carrying HTTP status, `code`, `message`, `
 
 ## Mutations and Retries
 
-A versioned state-machine mutation that can lose a concurrent update accepts `expected_version` and compares it with the model's `version`. When one request boundary necessarily exposes multiple independent version axes, secondary preconditions are qualified just enough to distinguish them. A mismatch returns `409`. A mutable representation without an addressable history requires a strong `ETag` plus `If-Match`; an absent precondition returns `428` and a stale tag returns `412`. The tag changes whenever that complete representation changes and is not an addressable version, revision, or history selector. A revisioned resource head orders Revision publication, default selection and metadata changes with its one `ETag` ([data conventions](data-conventions.md#resource-revisions-and-concurrency)). One mutation axis never mixes the two contracts. Resources that cannot lose updates do not require an artificial concurrency token.
+A versioned state-machine mutation that can lose a concurrent update accepts `expected_version` and compares it with the model's `version`. When one request boundary necessarily exposes multiple independent version axes, secondary preconditions are qualified just enough to distinguish them. A mismatch returns `409`.
+
+A mutable representation without an addressable history uses a strong `ETag` plus `If-Match`; an absent precondition returns `428` and a stale tag returns `412`. A strong validator changes whenever the complete representation changes. A revisioned resource head orders Revision publication, default selection and metadata changes with its one `ETag` ([data conventions](data-conventions.md#resource-revisions-and-concurrency)). These tags are not addressable versions, revisions, or history selectors. One mutation axis never mixes the two contracts. Resources that cannot lose updates do not require an artificial concurrency token.
+
+An owning v1 contract may retain a configuration tag in `ETag` for compatibility on a combined view with independently changing fields. This tag supplies `If-Match` for the versioned configuration only. The combined response declares `Cache-Control: no-store` and does not use the configuration tag for conditional retrieval.
 
 A create or command that callers may safely retry accepts an `Idempotency-Key` header containing 1–512 visible ASCII bytes, scoped by authenticated Principal, Workspace/Organization boundary, operation, target, and key digest. Reusing a scoped key with the same payload replays the accepted result; reusing it with a different payload returns `409`. Service reauthorizes replay access and builds the response from retained records using current state. Replay runs before `expected_version` or `If-Match` evaluation. Keys remain valid beyond 24 hours until their owning data is deleted. External protocol identities keep their own semantics.
 
@@ -136,7 +140,7 @@ Cursor encoding, storage layout, framework models, and SDK transport machinery a
 3. JSON wire fields use `snake_case`, presence is explicit, timestamps are UTC, and scalar units appear in field names; an owning binary transfer route declares one exact bounded media type.
 4. Every collection read is bounded, deterministically ordered, and reauthorized; cursors are opaque and non-authoritative.
 5. Clients branch on stable error codes, never message text, and errors disclose no implementation-private or secret data.
-6. Each concurrent mutation axis uses either its owning counter and expected counter or a strong `ETag` and `If-Match`; it never adds a second generic revision counter or mixes both preconditions on one axis.
+6. Each concurrent mutation axis uses one precondition: its owning counter and expected counter, or its owning tag and `If-Match`. It never adds a second generic revision counter or mixes both preconditions on one axis.
 7. A mutation is retried only with idempotency or other authoritative replay evidence; post-dispatch uncertainty remains explicit.
 8. `v1` changes are additive, and unknown response additions do not prevent an older client from decoding the response.
 
