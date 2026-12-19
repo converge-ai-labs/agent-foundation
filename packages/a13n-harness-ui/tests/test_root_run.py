@@ -12,6 +12,7 @@ from a13n_harness_ui.surfaces import (
     RootActivityState,
     RootOperationStatus,
     RootOperationView,
+    RootRunReceipt,
     ThreadDeferredResponse,
 )
 from anyio import CancelScope, Event, fail_after, sleep, sleep_forever
@@ -124,6 +125,25 @@ async def test_root_coordinator_cancels_preparation_and_stale_receipt_cannot_con
         assert active.receipt.receipt_id == second.receipt_id
         assert (await coordinator.cancel(second.receipt_id)).accepted
         assert (await coordinator.wait(second.receipt_id)).status is RootOperationStatus.cancelled
+    finally:
+        await coordinator.close(timeout_seconds=1)
+
+
+async def test_failed_receipt_handoff_preserves_accepted_operation() -> None:
+    def failing_handoff(receipt: RootRunReceipt) -> None:
+        raise RuntimeError(f"Could not track {receipt.receipt_id}")
+
+    executor = _PreparingExecutor()
+    coordinator = RootRunCoordinator(cast(Any, executor))
+    await coordinator.start()
+    try:
+        receipt = await coordinator.submit_prompt(thread_id="thread-1", prompt="first", on_admitted=failing_handoff)
+        with fail_after(5):
+            await executor.started.wait()
+            active = await coordinator.active(receipt.thread_id)
+            assert active is not None and active.receipt == receipt
+            assert (await coordinator.cancel(receipt.receipt_id)).accepted
+            assert (await coordinator.wait(receipt.receipt_id)).status is RootOperationStatus.cancelled
     finally:
         await coordinator.close(timeout_seconds=1)
 

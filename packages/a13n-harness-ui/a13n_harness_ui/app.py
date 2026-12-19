@@ -4318,12 +4318,46 @@ class HarnessUiApp:
         app_context: tuple[AppContextReference, ...] = (),
         mcp_app_view: AppView | None = None,
         draft: DraftCapture | None = None,
+    ) -> RootRunReceipt:
+        """Submit a user turn and return its process-local admission receipt."""
+        return await self._submit_thread(
+            thread_id=thread_id,
+            prompt=prompt,
+            attachment_ids=attachment_ids,
+            mutation=mutation,
+            model_overrides=model_overrides,
+            skill_references=skill_references,
+            input_surface=input_surface,
+            ingress=ingress,
+            environment=environment,
+            mode=mode,
+            app_context=app_context,
+            mcp_app_view=mcp_app_view,
+            draft=draft,
+        )
+
+    async def _submit_thread(
+        self,
+        *,
+        thread_id: str,
+        prompt: RunInputValue | ComposerInput,
+        attachment_ids: tuple[str, ...] = (),
+        mutation: ThreadConfigurationMutation | None = None,
+        model_overrides: RunModelOverrides | None = None,
+        skill_references: tuple[SkillReference, ...] = (),
+        input_surface: Literal["tui", "webui"] | None = None,
+        ingress: AppIngress | None = None,
+        environment: EnvironmentSelectionPatch | None = None,
+        mode: GoalMode | Literal["worktree"] = "normal",
+        app_context: tuple[AppContextReference, ...] = (),
+        mcp_app_view: AppView | None = None,
+        draft: DraftCapture | None = None,
         strict_inputs: StrictRootInputs | None = None,
         run_capabilities: tuple[AbstractCapability[AgentContext], ...] = (),
         on_admitted: Callable[[RootRunReceipt], None] | None = None,
         before_admit: Callable[[], None] | None = None,
     ) -> RootRunReceipt:
-        """Submit a user turn with optional synchronous admission guards and receipt handoff."""
+        """Share user-turn admission with ACP, which supplies its per-turn controls here."""
         prompt = deepcopy(prompt)
         attachment_ids = tuple(attachment_ids)
         if mode not in {"normal", "goal", "worktree"}:

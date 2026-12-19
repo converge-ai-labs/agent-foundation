@@ -528,7 +528,7 @@ class AcpAgent:
                 )
                 if not self.unattended:
                     capabilities += (HandleDeferredToolCalls(self._permission_handler(turn)),)
-                await self.app.submit_thread(
+                await self.app._submit_thread(
                     thread_id=session_id,
                     prompt=message,
                     ingress="acp_client",

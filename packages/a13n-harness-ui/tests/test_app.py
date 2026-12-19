@@ -1431,6 +1431,9 @@ async def test_root_control_targets_live_run_and_thread_is_readmitted_after_canc
         active = await app.active_root_operation(thread.thread_id)
         assert active is not None
         assert active.receipt.receipt_id == receipt.receipt_id
+        with pytest.raises(RunCoordinationError) as rejected:
+            await app.submit_thread(thread_id=thread.thread_id, prompt="duplicate")
+        assert rejected.value.code == "thread_run_active"
         steering = await app.steer_root_operation(receipt_id=receipt.receipt_id, message="focus")
         assert steering.accepted
         assert steering.enqueue_id is not None
