@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -31,23 +32,36 @@ SANDBOX_VARIANTS = [
 class Registry:
     def __init__(self) -> None:
         self.tags: dict[str, dict] = {}
+        self.digests: dict[str, dict] = {}
+        self.move_after_read: dict[str, dict] = {}
         self.writes: list[str] = []
         self.fail_write: str | None = None
         self.read_errors: dict[str, str] = {}
         self.inspect_count = 0
 
-    def add(self, tag: str, version: str, revision: str = REVISION, variant: tuple[str, str] | None = None) -> dict:
-        platforms = [{"os": "linux", "architecture": arch} for arch in ("amd64", "arm64")]
+    @staticmethod
+    def raw(document: dict) -> bytes:
+        return json.dumps({k: v for k, v in document["manifest"].items() if k != "digest"}).encode()
+
+    def add(
+        self,
+        tag: str,
+        version: str,
+        revision: str = REVISION,
+        variant: tuple[str, str] | None = None,
+        *,
+        architectures: tuple[str, ...] = ("amd64", "arm64"),
+    ) -> dict:
+        platforms = [{"os": "linux", "architecture": arch} for arch in architectures]
         labels = {
             "org.opencontainers.image.version": version,
             "org.opencontainers.image.revision": revision,
         }
         if variant is not None:
             labels["ai.a13n.sandbox.variant"], labels["ai.a13n.envd.variant"] = variant
-        digest = f"sha256:{len(self.tags) + 1:064x}"
         document = {
             "manifest": {
-                "digest": digest,
+                "annotations": {"test.index": str(len(self.digests))},
                 "manifests": [
                     *({"platform": platform} for platform in platforms),
                     {"platform": {"os": "unknown", "architecture": "unknown"}},
@@ -55,33 +69,39 @@ class Registry:
             },
             "image": {f"linux/{p['architecture']}": {**p, "config": {"Labels": labels.copy()}} for p in platforms},
         }
+        digest = f"sha256:{hashlib.sha256(self.raw(document)).hexdigest()}"
+        document["manifest"]["digest"] = digest
         self.tags[tag] = document
+        self.digests[f"{tag.rpartition(':')[0]}@{digest}"] = document
         return document
 
-    def run(self, args: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+    def run(self, args: list[str], **kwargs) -> subprocess.CompletedProcess[bytes]:
         assert args[:3] == ["docker", "buildx", "imagetools"]
         if args[3] == "inspect":
             self.inspect_count += 1
             reference = args[-1]
             if reference in self.read_errors:
-                return subprocess.CompletedProcess(args, 1, "", self.read_errors[reference])
-            if reference not in self.tags:
-                return subprocess.CompletedProcess(args, 1, "", f"ERROR: {reference}: not found\n")
-            return subprocess.CompletedProcess(args, 0, json.dumps(self.tags[reference]), "")
+                return subprocess.CompletedProcess(args, 1, b"", self.read_errors[reference].encode())
+            document = (self.digests if "@" in reference else self.tags).get(reference)
+            if document is None:
+                return subprocess.CompletedProcess(args, 1, b"", f"ERROR: {reference}: not found\n".encode())
+            replacement = self.move_after_read.pop(reference, None)
+            if replacement is not None:
+                self.tags[reference] = replacement
+            if args[4:-1] == ["--raw"]:
+                return subprocess.CompletedProcess(args, 0, self.raw(document), b"")
+            assert args[4:-1] == ["--format", "{{json .}}"]
+            # Buildx may load the new tag's image configs after resolving the old index.
+            metadata = document if replacement is None else {**document, "image": replacement["image"]}
+            return subprocess.CompletedProcess(args, 0, json.dumps(metadata).encode(), b"")
         assert args[3:5] == ["create", "--tag"]
         tag, source = args[5:]
         if tag == self.fail_write:
             assert kwargs["check"]
             raise subprocess.CalledProcessError(1, args)
-        repository, digest = source.split("@")  # Never promote using an exact tag as the source.
-        document = next(
-            value
-            for name, value in self.tags.items()
-            if name.startswith(f"{repository}:") and value["manifest"]["digest"] == digest
-        )
-        self.tags[tag] = document
+        self.tags[tag] = self.digests[source]  # Only an immutable reference is a valid source.
         self.writes.append(tag)
-        return subprocess.CompletedProcess(args, 0, "", "")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
 
 
 @pytest.fixture
@@ -111,6 +131,37 @@ def test_adopt_existing_service_latest_without_overwriting_newer_or_equal_versio
     assert registry.writes == [f"{SERVICE}:latest"]
 
 
+@pytest.mark.parametrize("original_valid", [False, True])
+def test_promotion_verifies_the_digest_it_resolved_even_when_the_exact_tag_moves(
+    registry: Registry, original_valid: bool
+) -> None:
+    tag = f"{SERVICE}:1.2.3"
+    stale_revision = "b" * 40
+    original = registry.add(tag, "1.2.3", REVISION if original_valid else stale_revision)
+    moved = registry.add(f"{SERVICE}:replaced", "1.2.3", stale_revision if original_valid else REVISION)
+    registry.move_after_read[tag] = moved
+
+    if original_valid:
+        assert _promote("1.2.3")
+        assert registry.tags[f"{SERVICE}:latest"] is original
+    else:
+        with pytest.raises(ValueError, match="expected 1\\.2\\.3 at"):
+            _promote("1.2.3")
+        assert registry.writes == []
+    assert registry.tags[tag] is moved
+
+
+def test_template_guard_rechecks_current_alias_after_an_older_noop_or_retry(registry: Registry) -> None:
+    registry.add(f"{SERVICE}:1.4.0", "1.4.0")
+    registry.add(f"{SERVICE}:1.3.0", "1.3.0")
+    assert _promote("1.3.0")
+    assert release_images.service_is_current(SERVICE, parse_release_version("1.3.0"), REVISION)
+    assert _promote("1.4.0")
+    assert not _promote("1.3.0")
+    assert not release_images.service_is_current(SERVICE, parse_release_version("1.3.0"), REVISION)
+    assert release_images.service_is_current(SERVICE, parse_release_version("1.4.0"), REVISION)
+
+
 def test_equal_version_alias_at_different_digest_is_not_replaced(registry: Registry) -> None:
     registry.add(f"{SERVICE}:1.10.0", "1.10.0")
     registry.add(f"{SERVICE}:latest", "1.10.0")
@@ -138,7 +189,9 @@ def test_first_service_promotion_distinguishes_absence_from_registry_failure(reg
     assert registry.tags[latest] is exact
 
 
-def test_sandbox_promotes_all_six_verified_digests_and_resumes_after_partial_write(registry: Registry) -> None:
+def test_sandbox_promotes_all_six_verified_digests_and_resumes_after_partial_write(
+    registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     targets = {}
     for alias, suffix, tooling, daemon in SANDBOX_VARIANTS:
         tag = f"{SANDBOX}:{alias}"
@@ -146,12 +199,20 @@ def test_sandbox_promotes_all_six_verified_digests_and_resumes_after_partial_wri
         registry.add(f"{SANDBOX}:1.9.1{suffix}", "1.9.1", variant=(tooling, daemon))
         targets[tag] = registry.add(f"{SANDBOX}:1.10.0{suffix}", "1.10.0", variant=(tooling, daemon))
 
+    # The older job promoted its aliases, but its metadata write did not complete.
+    assert _promote("1.9.1", sandbox=True)
+    registry.writes.clear()
     registry.fail_write = f"{SANDBOX}:vm"
     with pytest.raises(subprocess.CalledProcessError):
         _promote("1.10.0", sandbox=True)
     writes = registry.writes.copy()
     assert writes == [f"{SANDBOX}:{alias}" for alias in ("latest", "slim", "desktop")]
-    assert not _promote("1.9.1", sandbox=True)
+    # A fresh attempt at the older job must not reuse its previous success.
+    output = tmp_path / "rerun-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(sys, "argv", ["release_images.py", "promote", SANDBOX, "1.9.1", REVISION, "--sandbox"])
+    release_images.main()
+    assert output.read_text() == "promoted=false\n"
     assert registry.writes == writes
 
     registry.fail_write = None
@@ -168,9 +229,8 @@ def test_sandbox_preflights_every_variant_before_writing_any_alias(registry: Reg
     if invalid != "missing":
         revision = "stale" if invalid == "different revision" else REVISION
         daemon = "default" if invalid == "different variant" else "vm"
-        last = registry.add(f"{SANDBOX}:1.2.3-desktop-vm", "1.2.3", revision, ("desktop", daemon))
-        if invalid == "single platform":
-            last["manifest"]["manifests"].pop(1)
+        architectures = ("amd64",) if invalid == "single platform" else ("amd64", "arm64")
+        registry.add(f"{SANDBOX}:1.2.3-desktop-vm", "1.2.3", revision, ("desktop", daemon), architectures=architectures)
     with pytest.raises(ValueError, match=r"1\.2\.3-desktop-vm"):
         _promote("1.2.3", sandbox=True)
     assert registry.writes == []
@@ -222,14 +282,19 @@ def test_service_resume_verifies_original_exact_images_without_building(
     docker = tmp_path / "docker"
     docker.write_text(
         "#!/bin/bash\n"
-        'if [[ -f "$REGISTRY_RESPONSE" ]]; then cat "$REGISTRY_RESPONSE"; exit; fi\n'
+        'if [[ -f "$REGISTRY_RESPONSE" ]]; then\n'
+        '  if [[ "$4" == --raw ]]; then cat "$REGISTRY_RESPONSE.raw"; else cat "$REGISTRY_RESPONSE"; fi\n'
+        "  exit\n"
+        "fi\n"
         'printf "ERROR: %s: not found\\n" "${!#}" >&2\nexit 1\n'
     )
     docker.chmod(0o755)
     output = tmp_path / "output"
     response = tmp_path / "response"
     if revision is not None:
-        response.write_text(json.dumps(Registry().add(f"{SERVICE}:1.2.3", "1.2.3", revision)))
+        document = Registry().add(f"{SERVICE}:1.2.3", "1.2.3", revision)
+        response.write_text(json.dumps(document))
+        response.with_suffix(".raw").write_bytes(Registry.raw(document))
     for image in (SERVICE, "example.test/a13n-browser"):
         env = {
             **os.environ,

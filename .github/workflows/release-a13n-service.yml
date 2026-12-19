@@ -404,6 +404,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      promoted: ${{ steps.promote.outputs.promoted }}
     steps:
       - name: Checkout workflow revision
         uses: actions/checkout@v6
@@ -421,6 +423,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Promote the verified Service digest
+        id: promote
         env:
           VERSION: ${{ needs.release-source.outputs.version }}
           REVISION: ${{ needs.release-source.outputs.sha }}
@@ -429,22 +432,45 @@ jobs:
   update-app-template:
     name: Update the App template's stable Service default
     needs: [release-source, promote-image]
-    if: ${{ !cancelled() && needs.release-source.result == 'success' && needs.promote-image.result == 'success' }}
+    if: >-
+      ${{ !cancelled() && needs.release-source.result == 'success' && needs.promote-image.result == 'success' &&
+          needs.promote-image.outputs.promoted == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: read
     steps:
-      - name: Checkout release automation
+      - name: Checkout workflow revision
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.release-source.outputs.sha }}
           persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # This job can be retried after another release has moved the alias.
+      - name: Confirm the Service release is still current
+        id: current
+        env:
+          VERSION: ${{ needs.release-source.outputs.version }}
+          REVISION: ${{ needs.release-source.outputs.sha }}
+        run: python3 scripts/release_images.py check-service-latest "$A13N_SERVICE_IMAGE" "$VERSION" "$REVISION"
+
       - name: Checkout the App template
+        if: steps.current.outputs.current == 'true'
         uses: actions/checkout@v6
         with:
           ref: template/app-plugin
           path: app-template
       - name: Commit the new default
+        if: steps.current.outputs.current == 'true'
         working-directory: app-template
         env:
           VERSION: ${{ needs.release-source.outputs.version }}

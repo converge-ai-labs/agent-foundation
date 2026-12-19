@@ -518,20 +518,23 @@ jobs:
           [[ "$draft" == false ]] || { echo "GitHub Release $GITHUB_REF_NAME is still a draft." >&2; exit 1; }
 
   promote-images:
-    name: Promote stable sandbox images
+    name: Promote stable sandbox images and native pointer
     needs: [prepare, publish-image]
     if: ${{ !contains(needs.prepare.outputs.version, '-rc.') }}
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
-    outputs:
-      promoted: ${{ steps.promote.outputs.promoted }}
     steps:
       - name: Checkout release automation
         uses: actions/checkout@v6
         with:
           persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -549,25 +552,9 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: python3 scripts/release_images.py promote "$SANDBOX_IMAGE" "$VERSION" "$GITHUB_SHA" --sandbox
 
-  update-release-metadata:
-    name: Advance Envd stable version
-    needs: [prepare, promote-images]
-    if: ${{ needs.promote-images.outputs.promoted == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout release automation
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-
+      # A metadata retry must recheck the aliases in this same job attempt.
       - name: Commit stable version metadata
+        if: steps.promote.outputs.promoted == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}

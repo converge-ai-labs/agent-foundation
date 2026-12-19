@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
-import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +13,6 @@ from pathlib import Path
 from release_version import ReleaseVersion, parse_release_version
 
 _BUILDX = ["docker", "buildx", "imagetools"]
-_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _PLATFORMS = {("linux", "amd64"), ("linux", "arm64")}
 
 
@@ -37,28 +36,44 @@ _SANDBOX_TAGS = {
 }
 
 
-def _inspect(reference: str, *, allow_missing: bool = False) -> Image | None:
-    result = subprocess.run(
-        [*_BUILDX, "inspect", "--format", "{{json .}}", reference], capture_output=True, text=True, check=False
-    )
+def _buildx_inspect(reference: str, *options: str, allow_missing: bool = False) -> bytes | None:
+    result = subprocess.run([*_BUILDX, "inspect", *options, reference], capture_output=True, check=False)
     if result.returncode:
-        error = result.stderr.strip()
+        error = result.stderr.decode(errors="replace").strip()
         # Buildx/containerd reports a missing reference with this exact diagnostic.
         # A failed auth request or a missing blob/child manifest is not a missing tag.
         if allow_missing and error == f"ERROR: {reference}: not found":
             return None
         raise ValueError(f"Cannot inspect {reference}: {error}")
+    return result.stdout
 
+
+def _tag_digest(reference: str, *, allow_missing: bool = False) -> str | None:
+    raw = _buildx_inspect(reference, "--raw", allow_missing=allow_missing)
+    return f"sha256:{hashlib.sha256(raw).hexdigest()}" if raw is not None else None
+
+
+def _inspect(reference: str, *, allow_missing: bool = False) -> Image | None:
+    digest = _tag_digest(reference, allow_missing=allow_missing)
+    if digest is None:
+        return None
+    # Buildx resolves the manifest and the image configurations separately. Pin
+    # both lookups so a tag move cannot pair one index with another's labels.
+    repository, _, _ = reference.rpartition(":")
+    pinned = f"{repository}@{digest}"
+    metadata = _buildx_inspect(pinned, "--format", "{{json .}}")
+    assert metadata is not None  # A missing digest is an error.
     try:
-        document = json.loads(result.stdout)
-        digest = document["manifest"]["digest"]
+        document = json.loads(metadata)
+        if document["manifest"]["digest"] != digest:
+            raise ValueError(f"expected resolved digest {digest}")
         descriptors = document["manifest"]["manifests"]
         platforms = [
             (platform.get("os"), platform.get("architecture"))
             for entry in descriptors
             if (platform := entry.get("platform"))
         ]
-        if not _DIGEST.fullmatch(digest) or any(platforms.count(platform) != 1 for platform in _PLATFORMS):
+        if any(platforms.count(platform) != 1 for platform in _PLATFORMS):
             raise ValueError("expected a multiarch digest with one linux/amd64 and one linux/arm64 manifest")
 
         labels = {
@@ -137,10 +152,16 @@ def promote(repository: str, version: ReleaseVersion, revision: str, *, sandbox:
     # copied byte-for-byte by Buildx, including its attestation descriptors.
     for reference, digest in pending:
         subprocess.run([*_BUILDX, "create", "--tag", reference, f"{repository}@{digest}"], check=True)
-        published = _inspect(reference)
-        if published is None or published.digest != digest:
+        if _tag_digest(reference) != digest:
             raise ValueError(f"{reference} did not resolve to the promoted digest {digest}")
     return True
+
+
+def service_is_current(repository: str, version: ReleaseVersion, revision: str) -> bool:
+    latest = _inspect(f"{repository}:latest", allow_missing=True)
+    if latest is None or latest.version != version or latest.revision != revision:
+        return False
+    return _tag_digest(f"{repository}:{version.canonical}") == latest.digest
 
 
 def main() -> None:
@@ -161,6 +182,10 @@ def main() -> None:
     promotion.add_argument("version")
     promotion.add_argument("revision")
     promotion.add_argument("--sandbox", action="store_true")
+    current_service = commands.add_parser("check-service-latest")
+    current_service.add_argument("repository")
+    current_service.add_argument("version")
+    current_service.add_argument("revision")
     args = parser.parse_args()
 
     try:
@@ -181,9 +206,12 @@ def main() -> None:
             if image is not None:
                 print(f"Verified {args.reference} at {image.digest}")
             output = f"present={'true' if image is not None else 'false'}"
-        else:
+        elif args.command == "promote":
             promoted = promote(args.repository, version, args.revision, sandbox=args.sandbox)
             output = f"promoted={'true' if promoted else 'false'}"
+        else:
+            current = service_is_current(args.repository, version, args.revision)
+            output = f"current={'true' if current else 'false'}"
         if output_path := os.environ.get("GITHUB_OUTPUT"):
             with Path(output_path).open("a", encoding="utf-8") as stream:
                 print(output, file=stream)
