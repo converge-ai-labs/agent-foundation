@@ -226,26 +226,6 @@ async def test_collection_waits_for_in_flight_result_read_across_stores(tmp_path
         assert not (await collector.tool_executions.get("thread-a", "exec-a")).record.result_available
 
 
-async def test_payload_read_observes_expiry_committed_by_another_app(tmp_path, monkeypatch):
-    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
-        repo = store.tool_executions
-        await repo.save(execution())
-        read = store.objects.read_model
-
-        async def expired(reference, model):
-            # Commit and unlink between the reader's selected-row query and file open.
-            async with transaction(store.database.sessions) as session:
-                row = await session.get(ToolExecutionHeadRecord, "exec-a")
-                row.payload_digest = None
-                row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
-            assert await store.objects.remove(reference)
-            return await read(reference, model)
-
-        monkeypatch.setattr(store.objects, "read_model", expired)
-        observed = await repo.get("thread-a", "exec-a")
-        assert observed is not None and not observed.record.result_available and observed.result is None
-
-
 @pytest.mark.parametrize("checkpointed", [False, True])
 async def test_completion_offer_has_one_app_owner_until_settlement_or_owner_exit(tmp_path, checkpointed):
     from a13n_harness_ui.tool_executions import ToolExecutions

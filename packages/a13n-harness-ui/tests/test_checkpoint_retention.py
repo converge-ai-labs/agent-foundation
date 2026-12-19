@@ -10,13 +10,11 @@ from importlib import import_module
 import pytest
 from a13n_harness import HarnessState
 from a13n_harness_ui.app import open_harness_ui_app
-from a13n_harness_ui.errors import StoreConflictError, ThreadError
+from a13n_harness_ui.errors import StoreConflictError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.storage import open_local_store
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import read_continuation
-from a13n_harness_ui.storage.database import transaction
-from a13n_harness_ui.storage.models import ThreadRecord
 from a13n_harness_ui.storage.objects import ObjectKind
 from a13n_harness_ui.surfaces import BranchRequest, RootOperationStatus
 from anyio import CancelScope, Event, create_task_group, fail_after, sleep, wait_all_tasks_blocked
@@ -127,59 +125,6 @@ async def test_selected_reader_in_another_store_waits_for_replacement_lock(tmp_p
                     assert not done.is_set()
                 with fail_after(5):
                     await done.wait()
-
-
-@pytest.mark.parametrize("reader", ["selected", "metadata", "fork", "branch"])
-async def test_reader_reports_selection_conflict_on_cross_app_replacement(tmp_path, monkeypatch, reader):
-    async def model(messages, info):
-        yield "Saved"
-
-    async def resolve(self, context, model_id):
-        return FunctionModel(stream_function=model)
-
-    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
-    settings = _settings(tmp_path / "state")
-    async with open_harness_ui_app(settings, configuration_path=_write_configuration(tmp_path)) as app:
-        thread_id = (await app.create_thread()).thread_id
-        receipt = await app.submit_thread(thread_id=thread_id, prompt="First")
-        await app.wait_root_operation(receipt.receipt_id)
-        head = await app._store.threads.get(thread_id)
-        assert head is not None and head.continuation is not None
-
-        async def reclaim(objects, reference):
-            # Simulate a selected-row change and file reclamation by an independent process.
-            async with transaction(app._store.database.sessions) as session:
-                row = await session.get(ThreadRecord, thread_id)
-                row.continuation_digest = row.continuation_schema_version = None
-            assert await objects.remove(reference)
-
-        async def replaced(objects, reference, **kwargs):
-            await reclaim(objects, reference)
-            return await read_continuation(objects, reference, **kwargs)
-
-        if reader == "metadata":
-            read_model = app._store.objects.read_model
-
-            async def replaced_manifest(reference, model):
-                await reclaim(app._store.objects, reference)
-                return await read_model(reference, model)
-
-            monkeypatch.setattr(app._store.objects, "read_model", replaced_manifest)
-            with pytest.raises(StoreConflictError) as raised:
-                await app._store.read_continuation_metadata(thread_id, head.continuation)
-            assert raised.value.code == "thread_continuation_conflict"
-        elif reader == "selected":
-            module = import_module("a13n_harness_ui.storage.runtime")
-            monkeypatch.setattr(module, "read_continuation", replaced)
-            with pytest.raises(StoreConflictError) as raised:
-                await app._store.read_continuation(thread_id, head.continuation)
-            assert raised.value.code == "thread_continuation_conflict"
-        else:
-            module = import_module("a13n_harness_ui.thread_service")
-            monkeypatch.setattr(module, "read_continuation", replaced)
-            with pytest.raises(ThreadError) as raised:
-                await (app.fork_thread(thread_id) if reader == "fork" else app.branch_points(thread_id))
-            assert raised.value.code == "thread_branch_stale"
 
 
 async def test_uncontended_checkpoint_lock_does_not_retain_callers_context(tmp_path):

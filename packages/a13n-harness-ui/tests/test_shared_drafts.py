@@ -381,13 +381,11 @@ async def test_captured_options_clear_only_the_observed_goal_choice() -> None:
 
 
 async def test_saved_composer_restarts_with_choices_and_protects_unsubmitted_attachments(tmp_path) -> None:
-    import os
-    import time
-
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.shared_drafts import composer_options, options_document
     from a13n_harness_ui.thread_files import AttachmentUpload
 
+    from .app_test_support import age_scratch_tree
     from .test_app import _settings, _write_configuration
 
     settings, root = _settings(tmp_path), _write_configuration(tmp_path)
@@ -415,8 +413,7 @@ async def test_saved_composer_restarts_with_choices_and_protects_unsubmitted_att
         )
         assert (await app.get_thread(thread.thread_id)).thread.configuration == thread.configuration
     scratch = settings.storage.data_root / "threads" / thread.thread_id / "tmp"
-    old = time.time() - 4 * 86400
-    os.utime(scratch, (old, old))
+    age_scratch_tree(scratch)
     async with open_harness_ui_app(settings, configuration_path=root) as app:
         assert (await app.list_unsent_drafts())[0].draft_id == draft_id
         assert thread.thread_id not in await app.prune_thread_files()

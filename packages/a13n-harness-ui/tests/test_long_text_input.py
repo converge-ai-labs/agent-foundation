@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -25,6 +24,7 @@ from pydantic_ai import BinaryContent
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextContent, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
+from .app_test_support import age_scratch_tree
 from .test_interactive import _seed
 from .test_thread_collaboration import controller
 
@@ -175,7 +175,7 @@ async def test_long_composer_text_preserves_order_metadata_and_survives_restart(
         assert identifier in transcript and "input-long-text" in transcript
         assert text not in transcript
     scratch = tmp_path / "data/threads" / thread.thread_id / "tmp"
-    os.utime(scratch, (1, 1))
+    age_scratch_tree(scratch)
     pruned = Event()
     prune = ThreadFiles.prune
 
@@ -402,7 +402,6 @@ async def test_missing_mount_or_text_permission_never_creates_reference(tmp_path
     assert (await inputs.prepare(text, environment))[0] == text
     environment.resolve_files.assert_not_called()
     assert not files.root.exists()
-    await files.close()
 
 
 @pytest.mark.anyio
@@ -416,7 +415,6 @@ async def test_hidden_text_and_existing_references_are_not_converted(tmp_path):
     assert await inputs.prepare(parts, environment) == parts
     environment.resolve_files.assert_not_called()
     assert not files.root.exists()
-    await files.close()
 
 
 @pytest.mark.anyio

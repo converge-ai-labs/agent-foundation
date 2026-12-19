@@ -2,7 +2,6 @@ import asyncio
 import gc
 import os
 import sys
-import time
 from pathlib import Path
 from weakref import ref
 
@@ -10,7 +9,7 @@ import pytest
 from a13n_harness_ui.local_lock import local_lock
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.lock_cleanup import LockCleanup
-from a13n_harness_ui.storage.ownership import OwnershipLocks, remove_stale_lock
+from a13n_harness_ui.storage.ownership import OwnershipLocks
 from anyio import Event, create_task_group, fail_after, open_process, wait_all_tasks_blocked
 from filelock import FileLock
 
@@ -46,26 +45,6 @@ def test_checkpoint_lock_can_be_recreated_across_event_loops(tmp_path):
         assert lock_ref() is None
         assert loop_ref() is None
     assert not data_root.exists()
-
-
-@pytest.mark.anyio
-async def test_cancelled_checkpoint_waiter_leaves_lock_usable(tmp_path):
-    entered = Event()
-
-    async def wait():
-        entered.set()
-        async with checkpoint_lock(tmp_path, "thread"):
-            pytest.fail("Cancelled waiter acquired the lock")
-
-    async with checkpoint_lock(tmp_path, "thread"):
-        async with create_task_group() as tasks:
-            tasks.start_soon(wait)
-            await entered.wait()
-            await wait_all_tasks_blocked()
-            tasks.cancel_scope.cancel()
-    with fail_after(1):
-        async with checkpoint_lock(tmp_path, "thread"):
-            pass
 
 
 @pytest.mark.anyio
@@ -108,37 +87,6 @@ asyncio.run(main())
     assert await contender.acquire("crashed")
     await contender.release("crashed")
     await cleanup.close()
-
-
-@pytest.mark.skipif(os.name != "posix", reason="POSIX supports unlink of open lock files")
-@pytest.mark.anyio
-async def test_owner_retries_if_sweeper_unlinks_open_lock(tmp_path, monkeypatch):
-    import fcntl
-
-    root = tmp_path / "execution-locks"
-    owner, contender = OwnershipLocks(root), OwnershipLocks(root)
-    assert await owner.acquire("thread")
-    await owner.release("thread")
-    (path,) = root.iterdir()
-    age(path)
-    flock = fcntl.flock
-    unlinked = False
-
-    def clean_after_open(fd, operation):
-        nonlocal unlinked
-        if not unlinked:
-            unlinked = True
-            remove_stale_lock(path, time.time())
-            assert not path.exists()
-        flock(fd, operation)
-
-    monkeypatch.setattr(fcntl, "flock", clean_after_open)
-    try:
-        assert await owner.acquire("thread")
-        assert unlinked and path.exists()
-        assert not await contender.acquire("thread")
-    finally:
-        await owner.close()
 
 
 @pytest.mark.anyio

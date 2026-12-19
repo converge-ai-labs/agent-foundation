@@ -604,31 +604,28 @@ async def test_api_key_known_shape_is_not_relaxed_or_overwritten(tmp_path, keys)
 
 async def test_attachment_metadata_accepts_additions_and_preserves_integrity(tmp_path):
     files = ThreadFiles(tmp_path)
-    try:
-        attachment = await files.stage("thread-test", AttachmentUpload(name="plain.txt", data=b"hello"))
-        metadata = files.directory("thread-test") / "tmp/uploads" / attachment.attachment_id / "metadata.json"
-        original = json.loads(metadata.read_text())
-        # No gratuitous source:null for ordinary uploads; storage_name is written when suffixed
-        # and omitted when using the default legacy filename ("content").
-        assert set(original) == {"attachment_id", "name", "media_type", "size", "storage_name"}
-        assert original["storage_name"] == "content.txt"
-        extensionless = await files.stage("thread-test", AttachmentUpload(name="README", data=b"plain"))
-        extensionless_meta = json.loads(
-            (files.directory("thread-test") / "tmp/uploads" / extensionless.attachment_id / "metadata.json").read_text()
-        )
-        assert set(extensionless_meta) == {"attachment_id", "name", "media_type", "size"}
-        original["future_caption"] = {"text": "display only"}
-        metadata.write_text(json.dumps(original))
-        assert await files.read("thread-test", attachment.attachment_id) == (attachment, b"hello")
-        await files.retain("thread-test", attachment.attachment_id)
-        retained = files.directory("thread-test") / "attachments" / attachment.attachment_id / "metadata.json"
-        assert json.loads(retained.read_text()) == original
-        for field, value in (("attachment_id", "attachment-other"), ("size", 1)):
-            retained.write_text(json.dumps({**original, field: value}))
-            with pytest.raises(ValueError, match="content has changed"):
-                await files.read("thread-test", attachment.attachment_id)
-    finally:
-        await files.close()
+    attachment = await files.stage("thread-test", AttachmentUpload(name="plain.txt", data=b"hello"))
+    metadata = files.directory("thread-test") / "tmp/uploads" / attachment.attachment_id / "metadata.json"
+    original = json.loads(metadata.read_text())
+    # No gratuitous source:null for ordinary uploads; storage_name is written when suffixed
+    # and omitted when using the default legacy filename ("content").
+    assert set(original) == {"attachment_id", "name", "media_type", "size", "storage_name"}
+    assert original["storage_name"] == "content.txt"
+    extensionless = await files.stage("thread-test", AttachmentUpload(name="README", data=b"plain"))
+    extensionless_meta = json.loads(
+        (files.directory("thread-test") / "tmp/uploads" / extensionless.attachment_id / "metadata.json").read_text()
+    )
+    assert set(extensionless_meta) == {"attachment_id", "name", "media_type", "size"}
+    original["future_caption"] = {"text": "display only"}
+    metadata.write_text(json.dumps(original))
+    assert await files.read("thread-test", attachment.attachment_id) == (attachment, b"hello")
+    await files.retain("thread-test", attachment.attachment_id)
+    retained = files.directory("thread-test") / "attachments" / attachment.attachment_id / "metadata.json"
+    assert json.loads(retained.read_text()) == original
+    for field, value in (("attachment_id", "attachment-other"), ("size", 1)):
+        retained.write_text(json.dumps({**original, field: value}))
+        with pytest.raises(ValueError, match="content has changed"):
+            await files.read("thread-test", attachment.attachment_id)
 
 
 async def test_unavailable_project_is_local_to_selected_run_and_history_survives_restart(tmp_path):
@@ -677,14 +674,9 @@ async def test_attachment_provenance_keeps_required_nullable_fields(tmp_path):
         revision="diff-revision",
     )
     files = ThreadFiles(tmp_path / "state")
-    try:
-        attachment = await files.stage(
-            "thread-test", AttachmentUpload(name="staged.patch", data=b"patch", source=source)
-        )
-        assert (await files.read("thread-test", attachment.attachment_id))[0].source == source
-        await files.retain("thread-test", attachment.attachment_id)
-        metadata = files.directory("thread-test") / "attachments" / attachment.attachment_id / "metadata.json"
-        assert "head_oid" in json.loads(metadata.read_text())["source"]
-        assert (await files.read("thread-test", attachment.attachment_id))[0].source == source
-    finally:
-        await files.close()
+    attachment = await files.stage("thread-test", AttachmentUpload(name="staged.patch", data=b"patch", source=source))
+    assert (await files.read("thread-test", attachment.attachment_id))[0].source == source
+    await files.retain("thread-test", attachment.attachment_id)
+    metadata = files.directory("thread-test") / "attachments" / attachment.attachment_id / "metadata.json"
+    assert "head_oid" in json.loads(metadata.read_text())["source"]
+    assert (await files.read("thread-test", attachment.attachment_id))[0].source == source

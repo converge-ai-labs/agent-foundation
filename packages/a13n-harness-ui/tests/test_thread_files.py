@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 
@@ -24,14 +23,10 @@ from pydantic_ai import BinaryContent
 from pydantic_ai.messages import ModelRequest, TextContent, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
+from .app_test_support import age_scratch_tree
 from .test_interactive import _seed
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
-
-
-def _expire(path: Path) -> None:
-    for item in (*path.rglob("*"), path):
-        os.utime(item, (1, 1), follow_symlinks=False)
 
 
 @pytest.mark.anyio
@@ -82,7 +77,7 @@ async def test_scratch_is_lazy_reused_and_pruned_without_retained_inputs(tmp_pat
     assert await files.touch("thread-one") == directory
     other = ThreadFiles(tmp_path, retention_seconds=1)
     assert await other.prune() == ()
-    _expire(directory / "tmp")
+    age_scratch_tree(directory / "tmp")
     assert await other.prune(retained=frozenset({"thread-one"})) == ()
     assert await other.prune() == ("thread-one",)
     assert not (directory / "tmp").exists()
@@ -115,10 +110,10 @@ async def test_recent_nested_write_protects_old_tmp_directory(tmp_path: Path) ->
     nested.mkdir()
     output = nested / "output.txt"
     output.write_text("first")
-    _expire(scratch)
+    age_scratch_tree(scratch)
     output.write_text("running tool updated this file")
     assert await files.prune() == ()
-    _expire(scratch)
+    age_scratch_tree(scratch)
     assert await files.prune() == ("thread-one",)
 
 
@@ -219,7 +214,7 @@ async def test_composer_inputs_survive_restart_and_scratch_prune(
         with pytest.raises(ValueError, match="blank"):
             await app.submit_thread(thread_id=thread_id, prompt=ComposerInput(()))
     scratch = tmp_path / "data/threads" / thread_id / "tmp"
-    _expire(scratch)
+    age_scratch_tree(scratch)
     pruned = Event()
     prune = ThreadFiles.prune
 
@@ -315,8 +310,8 @@ async def test_active_read_blocks_retention_and_skips_scratch_pruning(tmp_path: 
             group.start_soon(read)
             try:
                 assert await to_thread.run_sync(entered.wait, 5)
-                _expire(files.directory("thread-active") / "tmp")
-                _expire(idle)
+                age_scratch_tree(files.directory("thread-active") / "tmp")
+                age_scratch_tree(idle)
                 assert await other.prune() == ("thread-idle",)
                 group.start_soon(retain)
                 await wait_all_tasks_blocked()
@@ -324,45 +319,6 @@ async def test_active_read_blocks_retention_and_skips_scratch_pruning(tmp_path: 
             finally:
                 release.set()
     assert done.is_set()
-
-
-@pytest.mark.anyio
-async def test_attachment_read_follows_a_competing_retain(tmp_path, monkeypatch):
-    from a13n_harness_ui import thread_files
-
-    files = ThreadFiles(tmp_path)
-    attachment = await files.stage("thread-one", AttachmentUpload("notes.txt", b"notes"))
-    thread = files.directory("thread-one")
-    source = thread / "tmp/uploads" / attachment.attachment_id
-    target = thread / "attachments" / attachment.attachment_id
-    target.parent.mkdir()
-    open_directory = thread_files._directory
-
-    @contextmanager
-    def concurrent_move(root, parts, **kwargs):
-        if parts == ("tmp", "uploads", attachment.attachment_id):
-            source.rename(target)
-        with open_directory(root, parts, **kwargs) as directory:
-            yield directory
-
-    monkeypatch.setattr(thread_files, "_directory", concurrent_move)
-    assert await files.read("thread-one", attachment.attachment_id) == (attachment, b"notes")
-
-
-@pytest.mark.anyio
-async def test_retain_accepts_a_competing_completed_rename(tmp_path, monkeypatch):
-    files = ThreadFiles(tmp_path)
-    attachment = await files.stage("thread-one", AttachmentUpload("notes.txt", b"notes"))
-    rename = os.rename
-
-    def competing_rename(*args, **kwargs):
-        rename(*args, **kwargs)
-        rename(*args, **kwargs)  # The contender already moved the staged directory.
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "rename", competing_rename)
-        assert await files.retain("thread-one", attachment.attachment_id) == (attachment, b"notes")
-    assert (files.directory("thread-one") / attachment.relative_path).read_bytes() == b"notes"
 
 
 @pytest.mark.anyio

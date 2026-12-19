@@ -12,7 +12,7 @@ from a13n_harness_ui.storage.database import short_session, transaction
 from a13n_harness_ui.storage.models import ChildExecutionRecord, DeletedThreadRecord, ShareGrantRecord
 from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus, ThreadMetadataMutation, ThreadMetadataPatch
 from a13n_harness_ui.thread_files import AttachmentUpload, ThreadFiles
-from anyio import Event, fail_after, sleep
+from anyio import Event, create_task_group, fail_after, sleep, wait_all_tasks_blocked
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from sqlalchemy import select
 
@@ -727,26 +727,27 @@ async def test_delete_rejects_reserved_threads_and_independent_child(tmp_path):
             assert await app._store.threads.get(thread.thread_id) is not None
 
 
-async def test_deleted_files_respect_other_app_use_and_preserve_symlink_targets(tmp_path):
+async def test_file_removal_waits_for_local_fork_and_preserves_symlink_targets(tmp_path):
     first = ThreadFiles(tmp_path)
     second = ThreadFiles(tmp_path)
-    try:
-        await first.touch("thread-shared")
-        await second.touch("thread-shared")
-        directory = first.directory("thread-shared")
-        await first.remove("thread-shared")
-        assert directory.exists()
-        await second.close()
-        await first.remove("thread-shared")
-        assert not directory.exists()
-        outside = tmp_path / "outside"
-        outside.mkdir()
-        directory.symlink_to(outside, target_is_directory=True)
-        await first.remove("thread-shared")
-        assert outside.is_dir() and not directory.is_symlink()
-    finally:
-        await first.close()
-        await second.close()
+    directory = await first.touch("thread-shared")
+    with fail_after(5):
+        async with create_task_group() as tasks:
+            async with second.fork("thread-shared", "thread-fork"):
+                tasks.start_soon(first.remove, "thread-shared")
+                await wait_all_tasks_blocked()
+                assert directory.is_dir()
+    assert not directory.exists()
+    assert second.directory("thread-fork").is_dir()
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    marker = outside / "keep.txt"
+    marker.write_text("keep me")
+    directory.symlink_to(outside, target_is_directory=True)
+    await first.remove("thread-shared")
+    assert not directory.is_symlink()
+    assert marker.read_text() == "keep me"
 
 
 async def test_stop_and_delete_failed_after_cancelling_delivery_releases_lock_and_resumes_delivery(
