@@ -277,7 +277,7 @@ description: Service의 모든 설정 필드에 해당하는 환경 변수, 타�
 | `provisioning.cloudflare.enabled`  | `A13N_PROVISIONING__CLOUDFLARE` (JSON 필드 `enabled`)  | 불리언                | default=false                                                                                                                                                                           |
 | `provisioning.cloudflare.wrangler` | `A13N_PROVISIONING__CLOUDFLARE` (JSON 필드 `wrangler`) | 문자열                | format="path"; default="/usr/local/bin/wrangler"                                                                                                                                        |
 | `provisioning.cloudflare.regctl`   | `A13N_PROVISIONING__CLOUDFLARE` (JSON 필드 `regctl`)   | 문자열                | format="path"; default="/usr/local/bin/regctl"                                                                                                                                          |
-| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` (JSON 필드 `image`)    | 문자열                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:0.11.0-slim" |
+| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` (JSON 필드 `image`)    | 문자열                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:0.12.0-slim" |
 
 ## `memory`
 

@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1.19
 
+ARG SERVICE_INSTALL_SOURCE=workspace
+
 # The Console is static browser code, so it builds once on the build platform for every image platform.
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS console
 WORKDIR /src/frontend
@@ -30,12 +32,12 @@ RUN --mount=type=cache,id=a13n-wrangler-npm,target=/root/.npm \
 
 FROM ghcr.io/regclient/regctl:v0.11.3 AS regctl
 
-FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS builder
-
+FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS python-builder
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy
 WORKDIR /app
 
+FROM python-builder AS workspace
 COPY pyproject.toml uv.lock ./
 COPY packages/a13n-envd-client/pyproject.toml packages/a13n-envd-client/pyproject.toml
 COPY packages/a13n-harness/pyproject.toml packages/a13n-harness/pyproject.toml
@@ -56,6 +58,18 @@ COPY scripts/export-a13n-service-openapi.py scripts/export-a13n-service-openapi.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --package a13n-service \
     && uv run --no-sync python scripts/export-a13n-service-openapi.py --skills-only
+COPY --from=console --chmod=u=rwX,go=rX /src/frontend/apps/a13n-console/dist /app/packages/a13n-service/a13n_service/static
+
+# Releases supply the Service wheel with its Console and Skill assets. CI also
+# supplies matching library wheels to test this path before those libraries ship.
+FROM python-builder AS release-wheel
+RUN --mount=type=bind,from=service-wheel,target=/dist \
+    --mount=type=cache,target=/root/.cache/uv \
+    uv venv --python /usr/local/bin/python3.13 /app/.venv \
+    && uv pip install --no-sources --python /app/.venv/bin/python /dist/*.whl \
+    && uv pip check --python /app/.venv/bin/python
+
+FROM ${SERVICE_INSTALL_SOURCE} AS service-install
 # Normalize before the final COPY: changing permissions in the runtime stage
 # copies the entire dependency tree into another image layer.
 RUN find /app -perm /022 -exec chmod go-w {} +
@@ -84,13 +98,8 @@ COPY --from=regctl --chown=root:root --chmod=755 /regctl /usr/local/bin/regctl
 RUN ln -s ../lib/node_modules/wrangler/bin/wrangler.js /usr/local/bin/wrangler
 
 WORKDIR /app
-# Editable workspace installs in the virtualenv resolve to the same absolute paths.
-COPY --from=builder --chown=root:root /app/.venv /app/.venv
-COPY --from=builder --chown=root:root /app/packages /app/packages
-COPY --from=builder --chown=root:root /app/pyproject.toml /app/uv.lock /app/
-COPY --from=builder --chown=root:root /app/docs /app/docs
-COPY --from=builder --chown=root:root /app/scripts /app/scripts
-COPY --from=console --chown=root:root --chmod=u=rwX,go=rX /src/frontend/apps/a13n-console/dist /app/packages/a13n-service/a13n_service/static
+# Keep the same absolute paths for the virtualenv and the development checkout sources.
+COPY --from=service-install --chown=root:root /app /app
 COPY --chown=root:root --chmod=644 deploy/docker/images/a13n-service/service.toml /app/service.toml
 COPY --chown=root:root --chmod=755 deploy/docker/images/a13n-service/entrypoint.sh /usr/local/bin/a13n-entrypoint
 RUN mkdir -p /app/var/objects \

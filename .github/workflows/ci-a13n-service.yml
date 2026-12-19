@@ -6,6 +6,8 @@ on:
     paths:
       - ".github/workflows/ci-a13n-service.yml"
       - ".github/workflows/release-a13n-service.yml"
+      - ".github/actions/build-service-release-image/**"
+      - "deploy/docker/images/a13n-service/**"
       - "conftest.py"
       - "scripts/run_python_tests.py"
       - ".github/service-test-durations.json"
@@ -65,6 +67,7 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       packaging: ${{ github.event_name != 'pull_request' || steps.filter.outputs.packaging == 'true' || steps.console.outputs.shipped == 'true' }}
+      release_image: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.release_image == 'true' }}
       browser_native: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.browser_native == 'true' }}
     steps:
       - name: Checkout
@@ -83,6 +86,8 @@ jobs:
             checks:
               - '.github/workflows/ci-a13n-service.yml'
               - '.github/workflows/release-a13n-service.yml'
+              - '.github/actions/build-service-release-image/**'
+              - 'deploy/docker/images/a13n-service/**'
               - 'conftest.py'
               - 'scripts/run_python_tests.py'
               - '.github/service-test-durations.json'
@@ -189,9 +194,19 @@ jobs:
               - 'packages/a13n-stream-protocol/pyproject.toml'
               - 'packages/a13n-stream-protocol/*.py'
               - 'packages/a13n-stream-protocol/a13n_stream_protocol/**'
+            release_image:
+              - '.github/workflows/ci-a13n-service.yml'
+              - '.github/workflows/release-a13n-service.yml'
+              - '.github/actions/build-service-release-image/**'
+              - 'deploy/docker/images/a13n-service/**'
+              - 'Makefile'
+              - 'packages/a13n-service/pyproject.toml'
+              - 'packages/a13n-service/hatch_build.py'
             packaging:
               - '.github/workflows/ci-a13n-service.yml'
               - '.github/workflows/release-a13n-service.yml'
+              - '.github/actions/build-service-release-image/**'
+              - 'deploy/docker/images/a13n-service/**'
               - 'Makefile'
               - 'pyproject.toml'
               - 'uv.lock'
@@ -512,9 +527,13 @@ jobs:
       - name: Build a13n Service Python distributions
         if: matrix.task.name == 'checks' && needs.changes.outputs.packaging == 'true'
         env:
-          UV_NO_SYNC: "true"
+          CHECK_RELEASE_IMAGE: ${{ needs.changes.outputs.release_image }}
         run: |
-          make a13n-service-assets
+          if [[ "$CHECK_RELEASE_IMAGE" == 'true' ]]; then
+            UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/service-asset-env" make a13n-service-assets
+          else
+            UV_NO_SYNC=true make a13n-service-assets
+          fi
           uv build --package a13n-logging --out-dir dist/a13n-service
           uv build --package a13n-service --out-dir dist/a13n-service
           # uv builds the wheel from the sdist. Search that artifact, not the editable checkout.
@@ -548,6 +567,40 @@ jobs:
           assert docs.search("upload")["results"]
           assert docs.search("上传", language="zh-CN")["results"]
           assert any("assigned_run_id" in item["text"] for item in docs.search("Execute an Agent", limit=10)["results"])
+          PY
+
+      # Use matching source-built wheels for this packaging smoke. The release
+      # workflow independently tests its Service wheel against the published pins.
+      - name: Prepare matching library wheels for the Service image smoke
+        if: matrix.task.name == 'checks' && needs.changes.outputs.release_image == 'true'
+        run: |
+          for package in a13n-envd-client a13n-harness a13n-stream-protocol; do
+            uv build --wheel --package "$package" --out-dir dist/a13n-service
+          done
+
+      - name: Build the Service wheel image without publishing
+        if: matrix.task.name == 'checks' && needs.changes.outputs.release_image == 'true'
+        uses: ./.github/actions/build-service-release-image
+        with:
+          distributions: dist/a13n-service
+          version: '0.0.0'
+          tags: a13n-service:wheel-smoke
+
+      - name: Smoke-test the installed Service in the wheel image
+        if: matrix.task.name == 'checks' && needs.changes.outputs.release_image == 'true'
+        run: |
+          image=a13n-service:wheel-smoke
+          docker run --rm --network none "$image" a13n-service --help
+          docker run --rm -i --network none --entrypoint python "$image" - <<'PY'
+          import os
+          from importlib.metadata import distribution
+          from pathlib import Path
+
+          assert os.getuid() != 0
+          assert not Path('/app/packages').exists(), 'The wheel image must not include the source workspace'
+          service = distribution('a13n-service')
+          assert service.locate_file('a13n_service/static/index.html').is_file()
+          assert 'file:///dist/a13n_service-' in (service.read_text('direct_url.json') or '')
           PY
 
   python:

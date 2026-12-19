@@ -450,6 +450,10 @@ a13n-logging-python-build: ## Build only the logging Python distributions
 
 .PHONY: a13n-service-python-build
 a13n-service-python-build: sync a13n-service-assets ## Build only the Service Python distributions
+	@$(MAKE) a13n-service-release-build
+
+.PHONY: a13n-service-release-build
+a13n-service-release-build: ## Build Service from prepared assets and release metadata
 	@rm -rf dist
 	@uv build --package a13n-service --out-dir dist
 
@@ -556,7 +560,7 @@ a13n-harness-ui-webui-build: frontend-sync ## Build Harness UI WebUI production 
 
 .PHONY: a13n-service-assets
 a13n-service-assets: a13n-console-build ## Prepare bundled Skill schemas and Console production assets
-	@uv run --locked python scripts/export-a13n-service-openapi.py --skills-only --clean-env
+	@uv run --locked --package a13n-service python scripts/export-a13n-service-openapi.py --skills-only --clean-env
 	@rm -rf packages/a13n-service/a13n_service/static
 	@cp -R frontend/apps/a13n-console/dist packages/a13n-service/a13n_service/static
 

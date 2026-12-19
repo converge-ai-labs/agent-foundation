@@ -6,12 +6,16 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from http.client import parse_headers
 from pathlib import Path
 
 import pytest
 import yaml
+
+from scripts.service_wheel_smoke import wait_for_envd
 
 ROOT = Path(__file__).parents[2]
 
@@ -37,20 +41,12 @@ def _shared_image_stubs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
     dispatcher.write_text(
         "#!/bin/sh\n"
         'case "${MOCK_STUB_MODE:-}" in\n'
-        "  manifest)\n"
-        '    echo "$*" > "$MOCK_DOCKER_OUT"\n'
-        '    exit "${MOCK_DOCKER_EXIT:-0}"\n'
-        "    ;;\n"
         "  init)\n"
         '    echo "$3" >> "$MOCK_INIT_CALLS"\n'
         '    if [ "$3" = migrate ]; then exit "${MOCK_MIGRATION_STATUS:-0}"; fi\n'
         "    read -r password\n"
         '    [ "$password" = local-public-password-123 ] || exit 99\n'
         '    exit "${MOCK_BOOTSTRAP_STATUS:-0}"\n'
-        "    ;;\n"
-        "  digest)\n"
-        '    echo "$4" >> images\n'
-        "    echo sha256:same\n"
         "    ;;\n"
         "  compose_check)\n"
         '    printf "%s\\n" "$*" > "$2.args"\n'
@@ -68,9 +64,7 @@ def _shared_image_stubs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
 
     bins: dict[str, Path] = {}
     for key, command_name in (
-        ("manifest", "docker"),
         ("init", "a13n-service"),
-        ("digest", "docker"),
         ("compose_check", "python3"),
     ):
         bin_dir = root / f"{key}-bin"
@@ -88,10 +82,7 @@ _PARALLEL_SHELL_TESTS = frozenset(
         "test_compose_renders_default_and_complete_docker_overrides",
         "test_development_images_publish_only_variant_dev_tags_without_smoke_or_sha_tags",
         "test_development_sandbox_publication_requires_both_binary_builds",
-        "test_all_release_image_tags_follow_one_channel_policy",
-        "test_service_release_requires_its_reviewed_sandbox",
         "test_quickstart_initializer_propagates_failures",
-        "test_sandbox_release_checks_each_variant_digest",
         "test_parallel_compose_checks_wait_for_both_and_propagate_failures",
     }
 )
@@ -117,27 +108,9 @@ def _shell_test_results(
         for step in images_wf["jobs"]["publish"]["steps"]
         if step["name"] == "Require successful sandbox binaries"
     )
-    release_tag_scripts = {
-        comp: next(
-            step["run"]
-            for step in _load_yaml(f".github/workflows/release-{comp}.yml")["jobs"]["publish-image"]["steps"]
-            if step["name"] == "Resolve image tags"
-        )
-        for comp in ("a13n-service", "a13n-envd")
-    }
-    service_release_gate = next(
-        step["run"]
-        for step in _load_yaml(".github/workflows/release-a13n-service.yml")["jobs"]["build-python"]["steps"]
-        if step["name"] == "Verify reviewed sandbox release is published"
-    )
     quickstart_init_cmd = _load_yaml("deploy/docker/compose/a13n-service-quickstart.yaml")["services"]["init"][
         "command"
     ]
-    sandbox_digest_script = next(
-        step["run"]
-        for step in _load_yaml(".github/workflows/release-a13n-envd.yml")["jobs"]["publish-image"]["steps"]
-        if step["name"] == "Verify published image tags"
-    )
     parallel_compose_script = next(
         step["run"]
         for step in _load_yaml(".github/workflows/ci-containers.yml")["jobs"]["containers"]["steps"]
@@ -201,44 +174,6 @@ def _shell_test_results(
             env = {**os.environ, "BINARY_BUILD_RESULT": params["result"]}
             return subprocess.run(["bash", "-eu", "-c", images_gate_script], env=env, check=False)
 
-        if name == "test_all_release_image_tags_follow_one_channel_policy":
-            component = params["component"]
-            variant = params["variant"]
-            envd_variant = params["envd_variant"]
-            version = params["version"]
-            output = work / "output"
-            image_name = "a13n-browser" if variant == "browser" else component
-            image = f"ghcr.io/example/{image_name}"
-            env = {
-                **os.environ,
-                "IMAGE_NAME": image_name,
-                "IMAGE": image,
-                "VERSION": version,
-                "VARIANT": variant,
-                "ENVD_VARIANT": envd_variant,
-                "GITHUB_OUTPUT": str(output),
-            }
-            subprocess.run(["bash", "-eu", "-c", release_tag_scripts[component]], env=env, check=True)
-            return [line for line in output.read_text().splitlines() if line.startswith(image)]
-
-        if name == "test_service_release_requires_its_reviewed_sandbox":
-            output = work / "image"
-            env = {
-                **os.environ,
-                "MOCK_STUB_MODE": "manifest",
-                "MOCK_DOCKER_OUT": str(output),
-                "MOCK_DOCKER_EXIT": "0" if params["available"] else "1",
-                "PATH": f"{_shared_image_stubs['manifest']}{os.pathsep}{os.environ['PATH']}",
-            }
-            result = subprocess.run(
-                ["bash", "-eu", "-c", service_release_gate],
-                cwd=ROOT,
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            return result, output.read_text().strip()
-
         if name == "test_quickstart_initializer_propagates_failures":
             calls = work / "calls"
             env = {
@@ -255,19 +190,6 @@ def _shell_test_results(
                 check=False,
             )
             return result, calls.read_text().splitlines()
-
-        if name == "test_sandbox_release_checks_each_variant_digest":
-            env = {
-                **os.environ,
-                "MOCK_STUB_MODE": "digest",
-                "PATH": f"{_shared_image_stubs['digest']}{os.pathsep}{os.environ['PATH']}",
-                "IMAGE": "example/sandbox",
-                "VERSION": params["version"],
-                "VARIANT": params["variant"],
-                "ENVD_VARIANT": "default",
-            }
-            subprocess.run(["bash", "-eu", "-c", sandbox_digest_script], cwd=work, env=env, check=True)
-            return (work / "images").read_text().splitlines()
 
         if name == "test_parallel_compose_checks_wait_for_both_and_propagate_failures":
             env = {
@@ -392,35 +314,6 @@ def test_development_sandbox_publication_requires_both_binary_builds(
     assert (completed.returncode == 0) is (result == "success")
 
 
-@pytest.mark.parametrize(
-    "component,variant",
-    [
-        ("a13n-service", "standard"),
-        ("a13n-service", "browser"),
-        ("a13n-envd", "standard"),
-        ("a13n-envd", "slim"),
-        ("a13n-envd", "desktop"),
-    ],
-)
-@pytest.mark.parametrize("envd_variant", ["default", "vm"])
-@pytest.mark.parametrize("version", ["1.2.3", "1.2.3-rc.2"])
-def test_all_release_image_tags_follow_one_channel_policy(
-    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], component, variant, envd_variant, version
-) -> None:
-    image_name = "a13n-browser" if variant == "browser" else component
-    image = f"ghcr.io/example/{image_name}"
-    tags = _shell_test_results[request.node.nodeid]
-    suffix = f"-{variant}" if variant not in {"standard", "browser"} else ""
-    stable = variant if variant != "standard" else "latest"
-    if component == "a13n-envd" and envd_variant == "vm":
-        suffix += "-vm"
-        stable = "vm" if variant == "standard" else f"{variant}-vm"
-    expected = [f"{image}:{version}{suffix}"]
-    if "-rc." not in version and variant != "browser":
-        expected.append(f"{image}:{stable}")
-    assert tags == expected
-
-
 @pytest.mark.parametrize("component", ["a13n-service"])
 @pytest.mark.parametrize(
     "tag,installed,accepted",
@@ -484,18 +377,51 @@ def test_service_release_publishes_both_architectures_and_pins_its_compose_image
     ]
 
 
-@pytest.mark.parametrize("available", [True, False])
-def test_service_release_requires_its_reviewed_sandbox(
-    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], available
-) -> None:
-    jobs = _load_yaml(".github/workflows/release-a13n-service.yml")["jobs"]
-    steps = jobs["build-python"]["steps"]
-    gate = next(step for step in steps if step["name"] == "Verify reviewed sandbox release is published")
-    assert steps.index(gate) < next(i for i, step in enumerate(steps) if step["name"] == "Prepare release version")
-    assert jobs["publish-python"]["needs"] == "build-python"
-    result, inspected = _shell_test_results[request.node.nodeid]  # type: ignore[misc]
-    assert (result.returncode == 0) is available, result.stderr
-    assert inspected == "manifest inspect ghcr.io/converge-ai-labs/a13n-sandbox:0.11.0"
+def test_service_wheel_smoke_waits_for_envd_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    def respond(listener: socket.socket) -> tuple[bytes, str | None]:
+        pending, _ = listener.accept()
+        pending.close()  # Docker's forwarded port accepts TCP before Envd answers HTTP.
+        ready, _ = listener.accept()
+        with ready, ready.makefile("rb") as request:
+            ready.settimeout(2)
+            request_line = request.readline()
+            authorization = parse_headers(request).get("Authorization")
+            ready.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+        return request_line, authorization
+
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("no_proxy", "")
+    with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor(max_workers=1) as worker:
+        listener.settimeout(2)
+        result = worker.submit(respond, listener)
+        wait_for_envd(listener.getsockname()[1])
+        request_line, authorization = result.result()
+    assert request_line == b"POST /eip/control HTTP/1.1\r\n"
+    assert authorization is None
+
+
+@pytest.mark.parametrize("pair_result", [0, 1])
+def test_service_wheel_smoke_propagates_pair_result(tmp_path: Path, pair_result: int) -> None:
+    steps = _load_yaml(".github/workflows/release-a13n-service.yml")["jobs"]["build-python"]["steps"]
+    gate = next(step["run"] for step in steps if "scripts/service_wheel_smoke.py" in step.get("run", ""))
+    bin_path = tmp_path / "service-wheel-smoke" / "bin"
+    bin_path.mkdir(parents=True)
+    for path, script in (
+        (tmp_path / "uv", "exit 0"),
+        (bin_path / "a13n-service", "exit 0"),
+        (bin_path / "python", 'printf "%s\\n" "$@"; exit "$PAIR_RESULT"'),
+    ):
+        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.chmod(0o755)
+    env = {
+        **os.environ,
+        "RUNNER_TEMP": str(tmp_path),
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "PAIR_RESULT": str(pair_result),
+    }
+    result = subprocess.run(["bash", "-eu", "-c", gate], env=env, text=True, capture_output=True, timeout=10)
+    assert result.returncode == pair_result, result.stderr
+    assert result.stdout.splitlines() == ["-I", "scripts/service_wheel_smoke.py"]
 
 
 @pytest.mark.parametrize(
@@ -507,33 +433,6 @@ def test_quickstart_initializer_propagates_failures(
     result, calls = _shell_test_results[request.node.nodeid]  # type: ignore[misc]
     assert result.returncode == expected
     assert calls == (["migrate"] if migration_status else ["migrate", "bootstrap"])
-
-
-@pytest.mark.parametrize("version", ["1.2.3", "1.2.3-rc.1"])
-@pytest.mark.parametrize("variant", ["standard", "slim", "desktop"])
-def test_sandbox_release_checks_each_variant_digest(
-    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], version, variant
-):
-    jobs = _load_yaml(".github/workflows/release-a13n-envd.yml")["jobs"]
-    publish = jobs["publish-image"]
-    assert {(row["variant"], row["envd-variant"]) for row in publish["strategy"]["matrix"]["include"]} == {
-        ("standard", "slim"),
-        ("slim", "slim"),
-        ("desktop", "default"),
-        ("standard", "vm"),
-        ("slim", "vm"),
-        ("desktop", "vm"),
-    }
-    steps = publish["steps"]
-    build = next(step for step in steps if step.get("uses", "").startswith("docker/build-push-action"))
-    assert "SANDBOX_VARIANT=${{ matrix.variant }}" in build["with"]["build-args"]
-    assert "matrix.variant" in build["with"]["cache-to"]
-    images = _shell_test_results[request.node.nodeid]
-    suffix = f"-{variant}" if variant != "standard" else ""
-    expected = [f"example/sandbox:{version}{suffix}"]
-    if "-rc." not in version:
-        expected.append(f"example/sandbox:{variant if variant != 'standard' else 'latest'}")
-    assert images == expected
 
 
 @pytest.mark.parametrize("failed", ["none", "compose", "quickstart", "both"])

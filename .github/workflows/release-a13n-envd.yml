@@ -381,33 +381,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      VARIANT: ${{ matrix.variant }}
+      ENVD_VARIANT: ${{ matrix.envd-variant }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v6
         with:
           persist-credentials: false
-
-      - name: Download Linux binary archives
-        uses: actions/download-artifact@v4
-        with:
-          pattern: a13n-envd-*-unknown-linux-gnu-${{ matrix.envd-variant }}
-          path: dist/linux
-          merge-multiple: true
-
-      - name: Stage sandbox binaries
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          ENVD_VARIANT: ${{ matrix.envd-variant }}
-        run: |
-          suffix=""
-          if [[ "$ENVD_VARIANT" != default ]]; then suffix="-$ENVD_VARIANT"; fi
-          for platform in amd64:x86_64-unknown-linux-gnu arm64:aarch64-unknown-linux-gnu; do
-            arch="${platform%%:*}"
-            target="${platform#*:}"
-            mkdir -p "tmp/sandbox-binaries/$arch"
-            tar -xzf "dist/linux/a13n-envd-${VERSION}-${target}${suffix}.tar.gz" \
-              -C "tmp/sandbox-binaries/$arch" a13n-envd
-          done
 
       - name: Set up QEMU for arm64
         uses: docker/setup-qemu-action@v3
@@ -422,41 +404,50 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve image tags
-        id: image-tags
+      - name: Resolve exact image tag
+        id: image-tag
+        run: |
+          tag=$(python3 scripts/release_images.py sandbox-tag "$VERSION" "$VARIANT" "$ENVD_VARIANT")
+          echo "reference=$SANDBOX_IMAGE:$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Check the exact image
+        id: exact
         env:
-          IMAGE: ${{ env.SANDBOX_IMAGE }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          VARIANT: ${{ matrix.variant }}
-          ENVD_VARIANT: ${{ matrix.envd-variant }}
+          REFERENCE: ${{ steps.image-tag.outputs.reference }}
+        run: |
+          python3 scripts/release_images.py verify "$REFERENCE" "$VERSION" "$GITHUB_SHA" \
+            --sandbox-variant "$VARIANT" "$ENVD_VARIANT" --allow-missing
+
+      - name: Download Linux binary archives
+        if: steps.exact.outputs.present == 'false'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: a13n-envd-*-unknown-linux-gnu-${{ matrix.envd-variant }}
+          path: dist/linux
+          merge-multiple: true
+
+      - name: Stage sandbox binaries
+        if: steps.exact.outputs.present == 'false'
         run: |
           suffix=""
-          stable=latest
-          if [[ "$VARIANT" != standard ]]; then
-            suffix="-$VARIANT"
-            stable="$VARIANT"
-          fi
-          if [[ "$ENVD_VARIANT" == vm ]]; then
-            suffix="$suffix-vm"
-            if [[ "$VARIANT" == standard ]]; then stable=vm; else stable="$VARIANT-vm"; fi
-          fi
-          {
-            echo "tags<<EOF"
-            echo "$IMAGE:$VERSION$suffix"
-            if [[ "$VERSION" != *-rc.* ]]; then
-              echo "$IMAGE:$stable"
-            fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          if [[ "$ENVD_VARIANT" != default ]]; then suffix="-$ENVD_VARIANT"; fi
+          for platform in amd64:x86_64-unknown-linux-gnu arm64:aarch64-unknown-linux-gnu; do
+            arch="${platform%%:*}"
+            target="${platform#*:}"
+            mkdir -p "tmp/sandbox-binaries/$arch"
+            tar -xzf "dist/linux/a13n-envd-${VERSION}-${target}${suffix}.tar.gz" \
+              -C "tmp/sandbox-binaries/$arch" a13n-envd
+          done
 
       - name: Build and publish image
+        if: steps.exact.outputs.present == 'false'
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/docker/images/sandbox/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.image-tags.outputs.tags }}
+          tags: ${{ steps.image-tag.outputs.reference }}
           build-args: |
             ENVD_BINARY_SOURCE=prebuilt
             SANDBOX_VARIANT=${{ matrix.variant }}
@@ -466,29 +457,13 @@ jobs:
           cache-from: type=gha,scope=release-sandbox-${{ matrix.variant }}-${{ matrix.envd-variant }}
           cache-to: type=gha,mode=max,scope=release-sandbox-${{ matrix.variant }}-${{ matrix.envd-variant }}
 
-      - name: Verify published image tags
+      - name: Verify the newly published image
+        if: steps.exact.outputs.present == 'false'
         env:
-          IMAGE: ${{ env.SANDBOX_IMAGE }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          VARIANT: ${{ matrix.variant }}
-          ENVD_VARIANT: ${{ matrix.envd-variant }}
+          REFERENCE: ${{ steps.image-tag.outputs.reference }}
         run: |
-          suffix=""
-          stable=latest
-          if [[ "$VARIANT" != standard ]]; then
-            suffix="-$VARIANT"
-            stable="$VARIANT"
-          fi
-          if [[ "$ENVD_VARIANT" == vm ]]; then
-            suffix="$suffix-vm"
-            if [[ "$VARIANT" == standard ]]; then stable=vm; else stable="$VARIANT-vm"; fi
-          fi
-          version_digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION$suffix" --format '{{json .Manifest.Digest}}')"
-          test -n "$version_digest"
-          if [[ "$VERSION" != *-rc.* ]]; then
-            latest_digest="$(docker buildx imagetools inspect "$IMAGE:$stable" --format '{{json .Manifest.Digest}}')"
-            test "$version_digest" = "$latest_digest"
-          fi
+          python3 scripts/release_images.py verify "$REFERENCE" "$VERSION" "$GITHUB_SHA" \
+            --sandbox-variant "$VARIANT" "$ENVD_VARIANT"
 
   create-release:
     name: Create GitHub Release
@@ -535,13 +510,21 @@ jobs:
           fi
           # An existing release version is not overwritten or compared with a rebuild.
 
-  update-release-metadata:
-    name: Advance Envd stable version
-    needs: [prepare, create-release, publish-crate, publish-client, publish-image]
+      - name: Confirm GitHub published the Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          [[ "$draft" == false ]] || { echo "GitHub Release $GITHUB_REF_NAME is still a draft." >&2; exit 1; }
+
+  promote-images:
+    name: Promote stable sandbox images and native pointer
+    needs: [prepare, publish-image]
     if: ${{ !contains(needs.prepare.outputs.version, '-rc.') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: write
     steps:
       - name: Checkout release automation
         uses: actions/checkout@v6
@@ -553,7 +536,25 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote all verified sandbox digests
+        id: promote
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/release_images.py promote "$SANDBOX_IMAGE" "$VERSION" "$GITHUB_SHA" --sandbox
+
+      # A metadata retry must recheck the aliases in this same job attempt.
       - name: Commit stable version metadata
+        if: steps.promote.outputs.promoted == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
