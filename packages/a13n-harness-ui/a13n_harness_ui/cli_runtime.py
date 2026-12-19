@@ -19,15 +19,21 @@ from pydantic import BaseModel
 
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.cli import CliRequest, OutputFormat
-from a13n_harness_ui.configuration import (
-    LoadedHarnessUiConfiguration,
-)
+from a13n_harness_ui.composition import AgentCompositionResolver
+from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration, empty_harness_ui_configuration
 from a13n_harness_ui.content_plugins import ContentPluginStore, InstalledContentPlugin
 from a13n_harness_ui.errors import ConfigurationError, HarnessUiError, ThreadError
+from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
 from a13n_harness_ui.model_accounts import (
     GrokLoginRequest,
 )
-from a13n_harness_ui.settings_loader import ensure_default_directories, load_harness_ui_settings
+from a13n_harness_ui.settings_loader import (
+    HarnessUiSettingsSource,
+    ensure_default_directories,
+    load_harness_ui_settings,
+    resolve_harness_ui_data_root,
+    resolve_harness_ui_settings_path,
+)
 from a13n_harness_ui.surfaces import (
     RootOperationStatus,
     RootOperationView,
@@ -36,7 +42,19 @@ from a13n_harness_ui.surfaces import (
 
 
 async def _run(request: CliRequest) -> int:
+    if request.command == "config" and request.action == "path":
+        path = resolve_harness_ui_settings_path(request.config_path)
+        _print_projection(
+            {
+                "configuration_path": str(path),
+                "data_root": str(resolve_harness_ui_data_root(path, data_root=request.data_root)),
+            },
+            request.output_format,
+        )
+        return 0
     source = await load_harness_ui_settings(request.config_path, data_root=request.data_root)
+    if request.command == "config" and request.action == "validate":
+        return _validate_configuration(source, request.output_format)
     await asyncio.to_thread(ensure_default_directories, source)
     settings = source.settings
     configure_logging(
@@ -95,12 +113,32 @@ async def _run(request: CliRequest) -> int:
             click.echo(f"App Plugin startup: {count} App(s) need attention. Run 'extensions' for details.", err=True)
         if request.command == "run":
             return await _run_one_shot(app, request)
-        return await _run_management(
-            app,
-            request,
-            configuration_path=source.path,
-            data_root=settings.storage.data_root,
-        )
+        return await _run_management(app, request)
+
+
+def _validate_configuration(source: HarnessUiSettingsSource, output_format: OutputFormat) -> int:
+    candidate = source.configuration
+    error: HarnessUiError | None = source.candidate_error
+    warnings: list[str] = []
+    if error is None:
+        candidate = candidate or empty_harness_ui_configuration()
+        try:
+            catalog = HarnessUiExtensionCatalog(provider_plugins=source.settings.provider_plugins)
+            AgentCompositionResolver(catalog).validate_generation(candidate, warnings=warnings)
+        except HarnessUiError as exc:
+            error = exc
+    _print_projection(
+        {
+            "valid": error is None,
+            "content_plugin_diagnostics": candidate.content_plugin_diagnostics if candidate else (),
+            "capability_warnings": warnings,
+            "candidate_generation_digest": candidate.source_digest if candidate else None,
+            "accepted_generation_digest": None,
+            "error": None if error is None else {"code": error.code, "message": str(error)},
+        },
+        output_format,
+    )
+    return int(error is not None)
 
 
 async def _run_content_plugins(request: CliRequest, data_root: Path) -> int:
@@ -183,41 +221,8 @@ async def _grok_cli_login(request: object, *, device_code: bool = True) -> GrokC
         return await authorize_grok(request, "device" if device_code else "browser", _present_login)
 
 
-async def _run_management(
-    app: HarnessUiApp,
-    request: CliRequest,
-    *,
-    configuration_path: Path | None = None,
-    data_root: Path | None = None,
-) -> int:
+async def _run_management(app: HarnessUiApp, request: CliRequest) -> int:
     if request.command == "config":
-        if request.action == "path":
-            _print_projection(
-                {
-                    "configuration_path": None if configuration_path is None else str(configuration_path),
-                    "data_root": None if data_root is None else str(data_root),
-                },
-                request.output_format,
-            )
-            return 0
-        if request.action == "validate":
-            status = await app.status()
-            projection = {
-                "valid": status.candidate_error_code is None,
-                "content_plugin_diagnostics": status.content_plugin_diagnostics,
-                "capability_warnings": status.capability_warnings,
-                "accepted_generation_digest": status.accepted_generation_digest,
-                "error": (
-                    None
-                    if status.candidate_error_code is None
-                    else {
-                        "code": status.candidate_error_code,
-                        "message": status.candidate_error_message,
-                    }
-                ),
-            }
-            _print_projection(projection, request.output_format)
-            return 0 if projection["valid"] else 1
         if request.action == "subagents":
             from a13n_harness_ui.configuration.loader import parse_canonical_markdown
             from a13n_harness_ui.subagents import builtin_subagent_sources

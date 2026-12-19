@@ -397,6 +397,7 @@ from a13n_harness_ui.saved_output_models import (
 )
 from a13n_harness_ui.saved_outputs import SavedOutputs
 from a13n_harness_ui.settings import HarnessUiSettings
+from a13n_harness_ui.settings_loader import resolve_harness_ui_settings_path
 from a13n_harness_ui.setup import (
     EnvironmentReadiness,
     SetupProvider,
@@ -6192,6 +6193,9 @@ async def open_harness_ui_app(
 ) -> AsyncGenerator[HarnessUiApp]:
     """Start, expose, and close one complete process-local App lifetime."""
 
+    if configuration_path is not None:
+        configuration_path = resolve_harness_ui_settings_path(configuration_path)
+    configuration_root = configuration_path.parent if configuration_path is not None else None
     app: HarnessUiApp | None = None
     operator: HarnessUiSubagentOperator | None = None
     try:
@@ -6202,6 +6206,8 @@ async def open_harness_ui_app(
             open_local_store(settings.storage) as store,
             AsyncExitStack() as resources,
         ):
+            if configuration_path is not None:
+                await store.configurations.bind_source(configuration_path)
             automation_owned = False
             if host_mode == "webui":
                 from a13n_harness_ui.connectors.ownership import automation_owner
@@ -6228,7 +6234,7 @@ async def open_harness_ui_app(
             mcp_oauth = McpOAuth(
                 store.mcp_oauth,
                 store.layout.root,
-                configuration_path.expanduser().resolve().parent if configuration_path else store.layout.root,
+                configuration_root or store.layout.root,
             )
             mcp_logins = None
             if host_mode == "webui":
@@ -6250,7 +6256,7 @@ async def open_harness_ui_app(
                 except HarnessUiError as exc:
                     candidate_error = exc
             await subscription_accounts.adopt_once(
-                configuration_path.expanduser().resolve().parent if configuration_path is not None else None,
+                configuration_root,
                 grok_scope=grok_scope,
                 existing_groups=frozenset(candidate.subscription_groups) if candidate else frozenset(),
                 group_providers=candidate.subscription_group_providers() if candidate is not None else frozenset(),
@@ -6295,7 +6301,7 @@ async def open_harness_ui_app(
                     runtime_configuration.document.app_plugins
                     if runtime_configuration is not None
                     else AppPluginConfiguration(),
-                    configuration_root=configuration_path.expanduser().resolve().parent if configuration_path else None,
+                    configuration_root=configuration_root,
                     host=app_host or ("webui" if host_mode == "webui" else "embedded"),
                 )
             )
@@ -6307,7 +6313,7 @@ async def open_harness_ui_app(
                 runtime_parent=store.layout.runtimes,
                 protected_roots=(
                     store.layout.root,
-                    *((configuration_path.expanduser().resolve().parent,) if configuration_path else ()),
+                    *((configuration_root,) if configuration_root is not None else ()),
                 ),
             )
             resources.push_async_callback(envd.close)
@@ -6343,9 +6349,7 @@ async def open_harness_ui_app(
                 environment_reconstructor,
                 devices=devices,
                 thread_files=thread_files,
-                configuration_root=configuration_path.expanduser().resolve().parent
-                if configuration_path is not None
-                else None,
+                configuration_root=configuration_root,
             )
             resources.push_async_callback(environment_service.close)
             live_hub = HarnessUiLiveHub()
@@ -6394,10 +6398,6 @@ async def open_harness_ui_app(
             compaction = BackgroundCompaction(store.compactions, store.layout.root)
             resources.push_async_callback(compaction.close)
 
-            reconstruction_root = (
-                configuration_path.expanduser().resolve().parent if configuration_path is not None else None
-            )
-
             @cache
             def agent_reconstructor() -> AgentReconstructor:
                 from a13n_harness_ui.composition.reconstruction import AgentReconstructor
@@ -6410,7 +6410,7 @@ async def open_harness_ui_app(
                     app_plugins=app_plugins,
                     instrumentation=observation.instrumentation,
                     api_keys=ApiKeyStore(store.layout.root / "auth.json"),
-                    configuration_root=reconstruction_root,
+                    configuration_root=configuration_root,
                 )
 
             cleanup_timeout = min(
@@ -6451,13 +6451,13 @@ async def open_harness_ui_app(
             subscription_sources["grok_subscription"] = managed_source
 
             mcp_operations = None
-            if mcp_apps is not None and configuration_path is not None:
+            if mcp_apps is not None and configuration_root is not None:
                 from a13n_harness_ui.mcp_apps.operations import AppOperations
 
                 mcp_operations = AppOperations(
                     mcp_apps,
                     CurrentOwners(store, configurations, resolver),
-                    configuration_path.expanduser().resolve().parent,
+                    configuration_root,
                     oauth=mcp_oauth,
                 )
                 # Drain admitted operations while their MCP transports and store still exist.
@@ -6468,7 +6468,7 @@ async def open_harness_ui_app(
             async def recover_mcp(composition: ResolvedRunComposition, execution: StoredToolExecution) -> object:
                 from a13n_harness_ui.mcp_adapters import recover_mcp_task
 
-                return await recover_mcp_task(mcp_connections, reconstruction_root, mcp_oauth, composition, execution)
+                return await recover_mcp_task(mcp_connections, configuration_root, mcp_oauth, composition, execution)
 
             tool_executions = ToolExecutions(
                 store.tool_executions,
@@ -6511,7 +6511,7 @@ async def open_harness_ui_app(
                 store=store,
                 configurations=configurations,
                 directories_changed=thread_directories_changed,
-                configuration_root=configuration_path.expanduser().resolve().parent if configuration_path else None,
+                configuration_root=configuration_root,
             )
 
             async def authorize_browser(thread_id: str) -> None:
@@ -6609,7 +6609,7 @@ async def open_harness_ui_app(
                 return TypeAdapter(RunUsageSummary).validate_python(operation.outcome.execution.usage or {})
 
             memory_organizer = MemoryOrganizer(
-                configuration_root=configuration_path.expanduser().resolve().parent if configuration_path else None,
+                configuration_root=configuration_root,
                 current=configurations.current,
                 run=run_memory,
                 webui=host_mode == "webui",
@@ -6830,9 +6830,9 @@ async def open_harness_ui_app(
                     oauth=mcp_oauth,
                 )
                 compositions.connector_capture = app._connectors.capture
-                if configuration_path is not None:
+                if configuration_root is not None:
                     app._voice = VoiceController(
-                        configuration_root=configuration_path.expanduser().resolve().parent,
+                        configuration_root=configuration_root,
                         configurations=configurations,
                         threads=threads,
                         store=store,

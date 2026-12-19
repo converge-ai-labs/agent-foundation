@@ -14,6 +14,10 @@ a13n-harness-ui config validate
 
 默认根配置路径为 `~/.a13n-harness-ui/a13n-harness-ui.yaml`。在任意子命令前传入 `--config /path/to/a13n-harness-ui.yaml` 可使用其他配置树。
 
+`config path` 只解析路径，不读取 YAML。`config validate` 检查待用的配置文件及已安装的扩展。这两个命令都不会启动 App、导入登录凭据或改动数据目录。
+
+每个数据目录只绑定一个解析后的 YAML 路径。升级后首次启动 App 时，请沿用原来的 `--config`。要用另一份 YAML 启动，请通过 `--data-root /path/to/other-data` 指定独立的数据目录。
+
 | 资源目录 / 文件              | 负责内容                                                                            |
 | ---------------------------- | ----------------------------------------------------------------------------------- |
 | `models/*.yaml`              | [提供方连接、凭据引用与请求参数](models-and-authentication.md#model-file-reference) |

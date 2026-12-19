@@ -14,6 +14,10 @@ a13n-harness-ui config validate
 
 Der Standardpfad lautet `~/.a13n-harness-ui/a13n-harness-ui.yaml`. Setze `--config /path/to/a13n-harness-ui.yaml` vor den Unterbefehl, um eine andere Verzeichnisstruktur zu verwenden.
 
+`config path` ermittelt die Pfade, ohne YAML zu lesen. `config validate` prüft die ausgewählten Dateien und installierten Erweiterungen. Beide Befehle lassen die App geschlossen, importieren keine Anmeldedaten und verändern das Datenverzeichnis nicht.
+
+Jedes Datenverzeichnis ist an einen aufgelösten YAML-Pfad gebunden. Verwende beim ersten Start nach dem Upgrade das bisherige `--config`. Wähle für eine andere YAML-Datei mit `--data-root /path/to/other-data` ein eigenes Datenverzeichnis.
+
 | Ressourcenverzeichnis oder Datei | Inhalt                                                                                                             |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `models/*.yaml`                  | [Anbieterverbindungen, Zugangsdaten und Anfrageeinstellungen](models-and-authentication.md#model-file-reference)   |

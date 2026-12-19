@@ -38,6 +38,16 @@ class AcceptedConfigurationRecord(Base):
     accepted_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
 
 
+class ConfigurationBindingRecord(Base):
+    """The source path is fixed even while the first generation is awaiting repair."""
+
+    __tablename__ = "configuration_binding"
+    __table_args__ = (CheckConstraint("singleton_id = 1", name="singleton"),)
+
+    singleton_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class CurrentConfigurationRecord(Base):
     __tablename__ = "current_configuration"
     __table_args__ = (CheckConstraint("singleton_id = 1", name="singleton"),)
@@ -929,6 +939,7 @@ class EnvironmentBindingRecord(Base):
 __all__ = [
     "AcceptedConfigurationRecord",
     "ChildExecutionRecord",
+    "ConfigurationBindingRecord",
     "ConfigurationSourceRecord",
     "CurrentConfigurationRecord",
     "EnvironmentBindingRecord",

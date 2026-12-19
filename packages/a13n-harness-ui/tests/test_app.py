@@ -219,7 +219,7 @@ async def test_invalid_capabilities_warn_but_allow_real_composition_and_chat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from a13n_harness_ui.cli import CliRequest, OutputFormat
-    from a13n_harness_ui.cli_runtime import _run_management
+    from a13n_harness_ui.cli_runtime import _run
 
     root = _write_configuration(tmp_path)
     agent = tmp_path / "agents/assistant.yaml"
@@ -240,8 +240,8 @@ async def test_invalid_capabilities_warn_but_allow_real_composition_and_chat(
         assert len(status.capability_warnings) == 1
         assert "agent-assistant" in status.capability_warnings[0]
         assert "vendor.missing" in status.capability_warnings[0]
-        code = await _run_management(
-            app, CliRequest(command="config", action="validate", output_format=OutputFormat.json)
+        code = await _run(
+            CliRequest(command="config", action="validate", config_path=root, output_format=OutputFormat.json)
         )
         assert code == 0
         validation = json.loads(capsys.readouterr().out)
