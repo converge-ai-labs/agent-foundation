@@ -28,6 +28,7 @@ from pydantic.experimental.missing_sentinel import MISSING
 from a13n_service.infra.crypto import Envelope
 from a13n_service.infra.ids import ObjectId
 from a13n_service.providers import envd
+from a13n_service.providers.environment.management import EnvdOwner
 from a13n_service.resources.environment_instances.session_configuration import (
     SessionConfiguration as SessionConfiguration,
 )
@@ -101,13 +102,14 @@ type DeleteReason = Literal["explicit", "idle", "preparation_failed", "replaced"
 
 
 class OperationProgress(BaseModel):
-    """Durable hook and provider progress for the current Environment operation."""
+    """Durable hook, provider and managed Envd upgrade progress for an Environment operation."""
 
     hooks_completed: tuple[str, ...] = ()
     provider_completed: bool = False
     hook_blocked: bool = False
     hook_active: bool = False
     delete_reason: DeleteReason | None = None
+    envd_upgrade_owner: Literal["unobserved"] | EnvdOwner | None = None
 
 
 class EnvironmentFailure(BaseModel):

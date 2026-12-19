@@ -4,17 +4,21 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from a13n_harness.environment.models import EnvironmentError
 from a13n_service.infra.db import short_session, transaction
-from a13n_service.runs.environments import lifecycle, renewal
+from a13n_service.providers.environment.management import EnvdOwner
+from a13n_service.runs.claim import claim
+from a13n_service.runs.environments import bindings, lifecycle, renewal
 from a13n_service.runs.environments.egress.tables import SessionCredentialRow
 from a13n_service.runs.environments.maintenance import maintain_environments
 from a13n_service.runs.environments.tables import EnvironmentRow
-from a13n_service.runs.schemas import Outcome
+from a13n_service.runs.schemas import EnvironmentMount, Outcome
 from a13n_service.runs.seal import seal
 from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow
 from sqlalchemy import select
 
 from .environments_support import BACKEND, act, backdate, environment, interrupt, start
+from .test_egress_sessions import Device
 from .test_egress_sessions import prepared as prepared
 from .test_environments_external import insert as insert_external
 from .test_session_credentials import selection
@@ -59,6 +63,67 @@ async def provision(p):
     async with p.borrower.borrow(p.device, **p.options):
         assert await references(p) == ["GH_TOKEN"]
     await finish(p)
+
+
+@pytest.mark.parametrize("change_policy", [False, True])
+async def test_verified_restart_keeps_successor_credential_references(prepared, runs_kit, change_policy):
+    p = prepared
+    await provision(p)
+    old = p.device.session.descriptor
+    thread_id, environment_id = p.lease.thread_id, p.mount.environment_id
+    expected = "NEXT_TOKEN" if change_policy else "GH_TOKEN"
+    response = await runs_kit.submit(
+        p.service,
+        thread_id,
+        runs_kit.message(
+            p.service.agent,
+            "Continue",
+            options={
+                "environment": {
+                    "mode": "existing",
+                    "environment_id": environment_id,
+                    "session_configuration": selection(p.credential["id"], env=expected),
+                }
+            },
+        ),
+    )
+    assert response.status_code == 201, response.text
+    (lease,) = await claim(p.service.runtime, worker_id="next", worker_build="test", limit=1)
+    mount = EnvironmentMount.model_validate(response.json()["run"]["environment_mounts"][0])
+    assert mount.session_version == (2 if change_policy else 1)
+
+    async def credential_index():
+        async with short_session(p.service.runtime.storage) as db:
+            return (
+                await db.execute(
+                    select(
+                        SessionCredentialRow.env,
+                        SessionCredentialRow.session_version,
+                        SessionCredentialRow.applied_session_id,
+                    ).where(SessionCredentialRow.environment_id == environment_id)
+                )
+            ).all()
+
+    before = {("GH_TOKEN", 1, old.session_id)}
+    if change_policy:
+        before.add((expected, 2, None))
+    assert set(await credential_index()) == before
+    async with transaction(p.service.runtime.storage) as db:
+        await db.get_one(EnvironmentRow, environment_id, with_for_update=True)
+        await bindings.retire_envd_owner(
+            db, environment_id, EnvdOwner(target_id="target", device_id=old.device_id, generation=old.generation)
+        )
+    assert await credential_index() == [(expected, mount.session_version, None)]
+    device = Device()
+    device.descriptor.generation = old.generation - 1
+    borrower = await p.service.runtime.environment_contexts.get(lease, mount)
+    with pytest.raises(EnvironmentError, match="original Session"):
+        async with borrower.exact(old.session_id).borrow(device, **p.options):
+            pytest.fail("Exact recovery must not create another Session")
+    async with borrower.borrow(device, **p.options) as active:
+        assert set(device.session.values) == {expected}
+        assert await credential_index() == [(expected, mount.session_version, active.session_id)]
+    assert device.opens == 1 and device.attaches == 0
 
 
 async def test_destroy_retains_references_until_result_is_confirmed(prepared):

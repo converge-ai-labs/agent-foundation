@@ -37,6 +37,7 @@ class EnvironmentManagementDefinition[C: BaseModel, K: BaseModel, E: BaseModel, 
     supports_destroy: bool = False
     requires_keepalive: bool = False
     metrics_launch: Callable[[E], bool] | None = None
+    managed_envd_owner_probe: Callable[[E], bool] | None = None
     dialed_endpoint: Callable[[C], str | None] | None = None
     probe: Callable[[EnvironmentProbeContext[C, K]], Awaitable[ProbeResult]] | None = None
     e2b_desktop_preparation: E2BDesktopPreparation | None = None
@@ -55,7 +56,10 @@ class EnvironmentManagementDefinition[C: BaseModel, K: BaseModel, E: BaseModel, 
             raise TypeError("Management requires a provider factory")
         if self.metrics_launch is not None and not callable(self.metrics_launch):
             raise TypeError("Metrics launch capability must be a recipe predicate")
-        if any(hook is not None and not callable(hook) for hook in (self.dialed_endpoint, self.probe)):
+        if any(
+            hook is not None and not callable(hook)
+            for hook in (self.dialed_endpoint, self.probe, self.managed_envd_owner_probe)
+        ):
             raise TypeError("Environment endpoint and probe hooks must be callable")
         if any(type(flag) is not bool for flag in (self.supports_stop, self.supports_destroy, self.requires_keepalive)):
             raise TypeError("Management capabilities must be booleans")
@@ -109,6 +113,7 @@ def management_definition[C: BaseModel, K: BaseModel, E: BaseModel, R](
     supports_destroy: bool = False,
     requires_keepalive: bool = False,
     metrics_launch: Callable[[E], bool] | None = None,
+    managed_envd_owner_probe: Callable[[E], bool] | None = None,
     dialed_endpoint: Callable[[C], str | None] | None = None,
     probe: Callable[[EnvironmentProbeContext[C, K]], Awaitable[ProbeResult]] | None = None,
 ) -> EnvironmentManagementDefinition[C, K, E, R]:
@@ -127,6 +132,7 @@ def management_definition[C: BaseModel, K: BaseModel, E: BaseModel, R](
         supports_destroy=supports_destroy,
         requires_keepalive=requires_keepalive,
         metrics_launch=metrics_launch,
+        managed_envd_owner_probe=managed_envd_owner_probe,
         dialed_endpoint=dialed_endpoint,
         probe=probe,
     )

@@ -10,7 +10,7 @@ from typing import Literal, Protocol, runtime_checkable
 
 from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.providers.environment.remote_envd.managed import ManagedCredentialCache
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from .desktop_access import Reply, Request
 from .metrics import DeviceObservation, MetricsLaunch, ScrapeTarget
@@ -64,6 +64,15 @@ class DesktopSessionProvider(Protocol):
     def desktop_session(
         self, environment: object, *, environment_id: str, state: EnvironmentState | None, operation_id: str
     ) -> AbstractAsyncContextManager[DesktopAccessSession]: ...
+
+
+class EnvdOwner(BaseModel):
+    """Authenticated Device incarnation observed inside an owned runtime."""
+
+    model_config = ConfigDict(frozen=True)
+    target_id: str
+    device_id: str
+    generation: int
 
 
 class EnvironmentProvider[E: BaseModel](ABC):
@@ -134,6 +143,12 @@ class EnvironmentProvider[E: BaseModel](ABC):
     ) -> ScrapeTarget:
         """Resolve protected collector inputs without a Session or target lifecycle operation."""
         raise NotImplementedError("HTTP metric scraping is unavailable for this provider")
+
+    async def managed_envd_owner(
+        self, environment: object, *, environment_id: str, state: EnvironmentState | None
+    ) -> EnvdOwner | None:
+        """Observe the owner via the provider's private guest management path, when supported."""
+        return None
 
     async def observe_device(
         self,

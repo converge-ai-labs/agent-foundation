@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from ._backend import ManagementBackend
 from .desktop_access import Reply, Request
 from .errors import EnvironmentManagementCancelled, EnvironmentManagementError
-from .management import EnvironmentProvider, EnvironmentStatus, ManagementResult, Pending
+from .management import EnvdOwner, EnvironmentProvider, EnvironmentStatus, ManagementResult, Pending
 from .metrics import DeviceObservation, MetricsLaunch, ScrapeTarget
 from .websocket import WebSocketBootstrap
 
@@ -257,6 +257,16 @@ class BackendProvider[C: BaseModel, K: BaseModel, E: BaseModel, R](EnvironmentPr
         try:
             target.validate_management()
             return await target.scrape_target()
+        finally:
+            await _release(target, None)
+
+    async def managed_envd_owner(
+        self, environment: object, *, environment_id: str, state: EnvironmentState | None
+    ) -> EnvdOwner | None:
+        target = self._target(environment, environment_id, state, "op-" + uuid4().hex)
+        try:
+            target.validate_management()
+            return await target.managed_envd_owner()
         finally:
             await _release(target, None)
 

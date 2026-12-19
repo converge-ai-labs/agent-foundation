@@ -11,6 +11,7 @@ from a13n_service.infra.audit import record
 from a13n_service.infra.db import Storage, lock, short_session, transaction
 from a13n_service.infra.errors import conflict, not_found
 from a13n_service.infra.http import require_match
+from a13n_service.providers.environment.management import EnvdOwner
 from a13n_service.resources.egress_credentials.service import validate_references
 from a13n_service.resources.environment_instances.access import lock_environments
 from a13n_service.runs.environments.egress import storage as credentials
@@ -147,6 +148,65 @@ async def admit(session: AsyncSession, thread: ThreadRow, mounts: Sequence[Envir
         )
         frozen.append(mount.model_copy(update={"session_version": head.version}))
     return frozen
+
+
+async def has_native_session(
+    session: AsyncSession, environment_id: str, *, other_than: EnvdOwner | None = None
+) -> bool:
+    """A live Thread's retained binding needs verified retirement before in-place replacement."""
+    binding = ThreadSessionBindingRow
+    saved = binding.head["session"]
+    query = (
+        select(binding.thread_id)
+        .join(ThreadRow, ThreadRow.id == binding.thread_id)
+        .where(
+            binding.environment_id == environment_id,
+            ThreadRow.archived_at.is_(None),
+            saved["status"].as_string().in_(("active", "retiring")),
+        )
+    )
+    if other_than is not None:
+        query = query.where(
+            saved["target"].as_string().is_distinct_from(environment_id)
+            | saved["descriptor"]["device_id"].as_string().is_distinct_from(other_than.device_id)
+            | saved["descriptor"]["generation"].as_string().is_distinct_from(str(other_than.generation))
+        )
+    return bool(await session.scalar(select(query.exists())))
+
+
+async def retire_envd_owner(session: AsyncSession, environment_id: str, owner: EnvdOwner) -> None:
+    """Retire the former owner while fenced management still prevents new borrows."""
+    rows = await session.scalars(
+        select(ThreadSessionBindingRow)
+        .where(
+            ThreadSessionBindingRow.environment_id == environment_id,
+            ThreadSessionBindingRow.head.is_not(None),
+            ThreadSessionBindingRow.head["session"]["descriptor"]["device_id"].as_string() == owner.device_id,
+            ThreadSessionBindingRow.head["session"]["descriptor"]["generation"].as_string() == str(owner.generation),
+        )
+        .order_by(ThreadSessionBindingRow.thread_id, ThreadSessionBindingRow.name)
+        .with_for_update()
+    )
+    for row in rows:
+        head = SessionHead.model_validate(row.head)
+        previous = head.session
+        if (
+            previous is None
+            or previous.status == "retired"
+            or previous.target != environment_id
+            or previous.descriptor.generation != owner.generation
+        ):
+            continue
+        if head.session_version is not None:
+            key = (environment_id, row.name)
+            if head.session_version == head.version:
+                # A successor uses this same admitted policy. Keep its credential references.
+                await credentials.reset(session, row.thread_id, key, head.session_version)
+            else:
+                await credentials.retire(session, row.thread_id, key, head.session_version)
+        row.head = head.model_copy(
+            update={"session": previous.model_copy(update={"status": "retired"}), "egress_sync": None}
+        ).model_dump(mode="json")
 
 
 async def get_binding(

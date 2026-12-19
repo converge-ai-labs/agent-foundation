@@ -89,4 +89,5 @@ DOCKER = management_definition(
     dialed_endpoint=_endpoint,
     probe=_probe,
     metrics_launch=lambda recipe: recipe.execution == "envd_http",
+    managed_envd_owner_probe=DockerRecipe.has_managed_envd_owner_probe,
 )

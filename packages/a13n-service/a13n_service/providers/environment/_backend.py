@@ -11,7 +11,7 @@ from a13n_harness.providers.environment.remote_envd.managed import ManagedCreden
 
 from .desktop_access import Reply, Request
 from .envd import envd_environment
-from .management import Pending
+from .management import EnvdOwner, Pending
 from .metrics import DeviceObservation, MetricsLaunch, ScrapeTarget
 from .websocket import WebSocketBootstrap
 
@@ -46,6 +46,9 @@ class ManagementBackend(BackendReference):
     async def scrape_target(self) -> ScrapeTarget:
         """Resolve the owned HTTP route and credential without a Session or lifecycle mutation."""
         raise self._unsupported()
+
+    async def managed_envd_owner(self) -> EnvdOwner | None:
+        return None
 
     async def observe_device(self, *, credential_cache: ManagedCredentialCache | None = None) -> DeviceObservation:
         """Read Envd-owned cached observations without an execution Session."""

@@ -7,6 +7,8 @@ import json
 from pathlib import PurePosixPath
 from typing import Literal
 
+from a13n_envd_client.eip.v1 import EIPClientInfo, InitializeParams, InitializeResult
+from a13n_envd_client.eip.v1.codec import decode_response
 from a13n_harness.environment.errors import EnvironmentProviderError, EnvironmentProviderErrorCategory, provider_error
 from a13n_harness.environment.models import EnvironmentError, EnvironmentState
 from a13n_harness.providers.environment.docker.commands import DockerCommands
@@ -19,7 +21,7 @@ from a13n_harness.providers.environment.remote_envd.managed import ManagedCreden
 from a13n_service.providers.environment import envd_upgrade
 from a13n_service.providers.environment._backend import ManagementBackend
 from a13n_service.providers.environment.desktop_access import Description, Reply, Request, command, decode
-from a13n_service.providers.environment.management import Pending
+from a13n_service.providers.environment.management import EnvdOwner, Pending
 from a13n_service.providers.environment.metrics import (
     DeviceObservation,
     MetricsLaunch,
@@ -63,6 +65,72 @@ class DockerManagement(DockerReference, ManagementBackend):
             raise self._unsupported()
         async with http_runtime(self) as runtime:
             return scrape_target(runtime)
+
+    async def managed_envd_owner(self) -> EnvdOwner | None:
+        if not self.config.has_managed_envd_owner_probe():
+            return None
+        connection = self.runtime.envd_http
+        if connection is None:
+            return None
+        with engine_errors(mutation=False):
+            container = await asyncio.to_thread(self._lookup)
+            if container is None:
+                raise _missing()
+            if container.status != "running":
+                return None
+            configuration = container.attrs["Config"]
+            launch = configuration.get("Entrypoint")
+            if (
+                launch
+                not in (
+                    ["tini", "--", "a13n-sandbox-entrypoint"],
+                    ["tini", "--", "a13n-sandbox-entrypoint", "a13n-sandbox-desktop"],
+                )
+                or configuration.get("Cmd") != ["a13n-envd"]
+                or "A13N_ENVD_RUNTIME_DIR=/run/a13n-envd-state" not in configuration.get("Env", ())
+            ):
+                return None
+            params = InitializeParams(
+                client=EIPClientInfo(name="a13n-service-management", version="1"),
+                expected_device_id=self.allocation_id,
+            )
+            request = json.dumps(
+                {"jsonrpc": "2.0", "method": "initialize", "id": "owner", "params": params.model_dump()}
+            )
+            # Dial the fixed listener *inside* this container. A forwarded ingress route may reach a different
+            # live runtime claiming the same Device identity. The credential stays in the guest and off argv.
+            commands = DockerCommands(
+                self.runtime.engine, container.id, self.config.model_copy(update={"user": "root"})
+            )
+            try:
+                response = await commands.execute(
+                    [
+                        "sh",
+                        "-ec",
+                        'token=$(head -c 4097 -- "$1"); test -n "$token"; test "${#token}" -le 4096; '
+                        'printf "Authorization: Bearer %s\\n" "$token" | '
+                        'curl -q -fsS --noproxy "*" --max-time 4 --max-filesize 8192 '
+                        '-H @- -H "Content-Type: application/json" --data-binary "$2" '
+                        "http://127.0.0.1:8888/eip/control",
+                        "probe-envd-owner",
+                        connection.credential_file,
+                        request,
+                    ],
+                    maximum=8192,
+                    mutation=False,
+                )
+            finally:
+                commands.closed = True
+        try:
+            reply = json.loads(response)
+            if not isinstance(reply, dict) or reply.get("id") != "owner" or "error" in reply:
+                return None
+            descriptor = decode_response(reply["result"], InitializeResult).descriptor
+        except (KeyError, TypeError, ValueError):
+            return None
+        if descriptor.device_id != self.allocation_id:
+            return None
+        return EnvdOwner(target_id=container.id, device_id=descriptor.device_id, generation=descriptor.generation)
 
     async def observe_device(self, *, credential_cache: ManagedCredentialCache | None = None) -> DeviceObservation:
         if self.config.execution != "envd_http":

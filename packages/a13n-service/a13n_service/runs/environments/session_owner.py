@@ -98,7 +98,9 @@ class SessionOwner:
                     or not await session.scalar(select(live_owner(self.thread_id, self.worker_id)))
                 ):
                     raise LeaseLost()
-                binding = await session.get(ThreadSessionBindingRow, (self.thread_id, *self.key))
+                binding = await session.get(
+                    ThreadSessionBindingRow, (self.thread_id, *self.key), with_for_update=True, populate_existing=True
+                )
                 if binding is None or binding.head is None or SessionHead.model_validate(binding.head) != self._head:
                     raise LeaseLost()
                 previous = self._head.session
@@ -106,7 +108,8 @@ class SessionOwner:
                 version = replacement.session_version
                 if current is not None and version is not None:
                     if current.status == "retired":
-                        await credentials.retire(session, self.thread_id, self.key, version)
+                        if previous is not None and previous.status != "retired":
+                            await credentials.retire(session, self.thread_id, self.key, version)
                     elif self._head.configuration.credential_references and (
                         previous is None
                         or (previous.descriptor.session_id, previous.descriptor.generation)

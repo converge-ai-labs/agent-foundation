@@ -8,6 +8,8 @@ from pydantic import Field, model_validator
 
 from ..envd_policy import EnvdRecipe
 
+_OFFICIAL_IMAGE = "ghcr.io/converge-ai-labs/a13n-sandbox:"
+
 
 class DockerRecipe(DockerEnvironmentConfiguration, EnvdRecipe):
     @model_validator(mode="before")
@@ -15,10 +17,18 @@ class DockerRecipe(DockerEnvironmentConfiguration, EnvdRecipe):
     def managed_image(cls, value: object) -> object:
         if isinstance(value, dict) and value.get("execution") in {"envd_http", "envd_ws"}:
             image = value.get("image", cls.model_fields["image"].get_default())
-            if isinstance(image, str) and image.startswith("ghcr.io/converge-ai-labs/a13n-sandbox:"):
+            if isinstance(image, str) and image.startswith(_OFFICIAL_IMAGE):
                 value = dict(value)
                 value.setdefault("envd_management", "managed")
         return value
+
+    def has_managed_envd_owner_probe(self) -> bool:
+        return (
+            self.execution == "envd_http"
+            and self.envd_management == "managed"
+            and self.image.startswith(_OFFICIAL_IMAGE)
+            and not self.mounts
+        )
 
     desktop_assistance: bool = Field(default=False, title="Desktop viewing and control")
     desktop_viewer_url: str | None = Field(

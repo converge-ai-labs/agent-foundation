@@ -15,7 +15,8 @@ from a13n_service.runs.claim import claim as claim_run
 from a13n_service.runs.environments import execution, lifecycle
 from a13n_service.runs.environments.schemas import Handle
 from a13n_service.runs.environments.tables import EnvironmentRow
-from a13n_service.runs.schemas import EnvironmentMount
+from a13n_service.runs.schemas import EnvironmentMount, Failure, Outcome
+from a13n_service.runs.seal import seal_attempt
 from a13n_service.runs.tables import RunRow
 from a13n_service.tenancy.access import principal_for
 from a13n_service.tenancy.authorize import ExecutionAuthority, WorkspaceScope
@@ -80,6 +81,12 @@ async def saved(env, environment_id):
     async with transaction(env.runtime.storage) as session:
         row = await session.get_one(EnvironmentRow, environment_id)
         return row.status, Handle.model_validate(row.handle)
+
+
+async def finish_attempt(env, lease):
+    await seal_attempt(
+        env.runtime, lease, Outcome(status="cancelled", failure=Failure(code="cancelled", message="Test done"))
+    )
 
 
 async def inspect_first_use(env, receipt):
@@ -182,7 +189,12 @@ async def test_first_use_serves_existing_runtime_during_human_desktop_reservatio
     async with transaction(env.runtime.storage) as session:
         control = await session.get_one(DesktopControlRow, "dctrl-upgrade")
         control.control = "automation"
+    # This Run already received a connector to the old daemon and may still hold it.
     target, operation = await execution._inspect(env.runtime, *args)
+    assert target is not None and operation is None
+    await finish_attempt(env, args[0])
+    next_run = await start(env, environments=[{"name": "workspace", "environment_id": environment_id}])
+    target, operation = await execution._inspect(env.runtime, *await inspect_first_use(env, next_run))
     assert target is None and operation is not None and operation.envd_version == "0.9.0"
 
 
@@ -198,6 +210,10 @@ async def test_first_use_defers_upgrade_while_another_run_uses_the_instance(mana
     assert (await saved(env, environment_id))[0] == "ready"
     await interrupt(env, other["run"]["id"])
     target, operation = await execution._inspect(env.runtime, *args)
+    assert target is not None and operation is None
+    await finish_attempt(env, args[0])
+    next_run = await start(env, environments=[{"name": "workspace", "environment_id": environment_id}])
+    target, operation = await execution._inspect(env.runtime, *await inspect_first_use(env, next_run))
     assert target is None and operation is not None and operation.envd_version == "0.9.0"
 
 

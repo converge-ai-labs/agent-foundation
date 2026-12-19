@@ -207,7 +207,7 @@ async def retry(
         handle = Handle.model_validate(row.handle) if row.handle else None
         if not _automatic(row, handle) or not _retryable(row, handle):
             raise conflict("environment", identity, "creation_retry_unavailable")
-        if await session.scalar(select(lifecycle.in_use(row.id))):
+        if await session.scalar(select(lifecycle.in_use(row.id, preserve_sessions=row.status == "starting"))):
             raise conflict("environment", identity, "in_use")
         assert handle is not None and row.provider_id is not None
         provider = await resolve_provider(session, actor, EnvironmentProviderRow, scope, row.provider_id)

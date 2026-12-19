@@ -55,7 +55,7 @@ from a13n_service.resources.environment_templates.service import read_template
 from a13n_service.resources.providers.service import resolve_provider
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.attempts import AuthorityRevoked, Lease, LeaseLost, lock_lease
-from a13n_service.runs.environments import bootstrap_snapshots, external
+from a13n_service.runs.environments import bindings, bootstrap_snapshots, external
 from a13n_service.runs.environments.adapters import Target, execution_connector, managed_target, provider_identity
 from a13n_service.runs.environments.clients.observations import Incarnation
 from a13n_service.runs.environments.clients.worker import Target as ClientTarget
@@ -423,8 +423,8 @@ async def _inspect(
             # Refused without recording: the known lifecycle phase stays, and restoring the provider heals it.
             if environment.provider_identity != provider_identity(runtime.registry, provider):
                 raise conflict("environment", environment.id, "provider_identity_changed")
-            environment.last_used_at = await now(session)
             handle = Handle.model_validate(environment.handle)
+            definition = runtime.registry.get("environment", provider.type)
             from a13n_service.runs.environments.connection import resolve
 
             if handle.recipe.get("envd_management") == "managed" and envd_policy.update_required(handle.envd_version):
@@ -435,15 +435,27 @@ async def _inspect(
                             environment.id,
                             excluding_run_id=lease.run_id,
                             excluding_execution_id=record.execution_id if record is not None else None,
+                            preserve_sessions=True,
                         )
                     )
                 )
-                if not held:
-                    await begin(session, environment, "starting")
-                    return None, await claim_locked(
-                        runtime, session, environment, owner=lease.worker_id, provider=provider
-                    )
-            plan = resolve(runtime.registry.get("environment", provider.type), handle, mount)
+                # Excluding this Run lets its first preparation request initiate the update. A later
+                # mount preparation must treat any earlier admission during the Run as a possible borrow.
+                already_admitted = (
+                    run.started_at is not None
+                    and environment.last_used_at is not None
+                    and environment.last_used_at >= run.started_at
+                )
+                if not held and not already_admitted and not execution_cleanup_active():
+                    retained = await bindings.has_native_session(session, environment.id)
+                    probe = definition.managed_envd_owner_probe
+                    if not retained or (probe is not None and probe(definition.validate_environment(handle.recipe))):
+                        await begin(session, environment, "starting", verify_envd_replacement=retained)
+                        return None, await claim_locked(
+                            runtime, session, environment, owner=lease.worker_id, provider=provider
+                        )
+            environment.last_used_at = await now(session)
+            plan = resolve(definition, handle, mount)
             if plan.mode == "envd_ws":
                 from a13n_service.runs.environments import outbound
 

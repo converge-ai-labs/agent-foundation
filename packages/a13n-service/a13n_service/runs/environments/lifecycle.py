@@ -50,7 +50,13 @@ from a13n_service.infra.telemetry import meter
 from a13n_service.providers.environment import envd_policy
 from a13n_service.providers.environment.definition import EnvironmentManagementDefinition
 from a13n_service.providers.environment.errors import cancelled_management_failure, observed_environment_state
-from a13n_service.providers.environment.management import Completed, EnvironmentProvider, ManagementResult, Pending
+from a13n_service.providers.environment.management import (
+    Completed,
+    EnvdOwner,
+    EnvironmentProvider,
+    ManagementResult,
+    Pending,
+)
 from a13n_service.providers.environment.metrics import MetricsLaunch
 from a13n_service.providers.environment.recipes.daytona import DaytonaRecipe
 from a13n_service.providers.environment.recipes.modal import ModalRecipe
@@ -80,6 +86,7 @@ from a13n_service.runs.environments.adapters import (
     provider_identity,
 )
 from a13n_service.runs.environments.app_hooks import invoke
+from a13n_service.runs.environments.bindings import has_native_session, retire_envd_owner
 from a13n_service.runs.environments.clients.routing import LifecycleCaller
 from a13n_service.runs.environments.clients.worker import Target as RoutedTarget
 from a13n_service.runs.environments.egress.storage import retire_environment
@@ -94,9 +101,9 @@ from a13n_service.runs.environments.schemas import (
     MetricsApplication,
     OperationProgress,
 )
-from a13n_service.runs.environments.tables import EnvironmentRow, ThreadEnvironmentRow
+from a13n_service.runs.environments.tables import EnvironmentRow, ThreadEnvironmentRow, ThreadSessionBindingRow
 from a13n_service.runs.runtime import Runtime
-from a13n_service.runs.tables import InboxEntryRow, RunRow, ToolExecutionRow
+from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow, ToolExecutionRow
 from a13n_service.settings import PUBLISH_SECONDS
 from a13n_service.tenancy.app_plugins import policy as app_policy
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope
@@ -191,8 +198,16 @@ def in_use(
     *,
     excluding_run_id: str | None = None,
     excluding_execution_id: str | None = None,
+    preserve_sessions: bool = False,
 ) -> ColumnElement[bool]:
     """An active Run/tool holds this instance, or a desktop context holds its native target."""
+    tool = ToolExecutionRow
+    exclude_tool = true()
+    if excluding_execution_id is not None:
+        exclude_tool = tool.id != excluding_execution_id
+        if preserve_sessions:
+            # A tool that recorded native dispatch evidence still needs its exact Session.
+            exclude_tool |= tool.shell.is_not(None)
     return (
         exists().where(
             text("runs.status IN ('accepted', 'running')"),
@@ -202,13 +217,35 @@ def in_use(
             ),
         )
         | exists().where(
-            ToolExecutionRow.completed_at.is_(None),
-            ToolExecutionRow.id != excluding_execution_id if excluding_execution_id is not None else true(),
-            ToolExecutionRow.environment_mounts.contains(
+            tool.completed_at.is_(None),
+            exclude_tool,
+            tool.environment_mounts.contains(
                 func.jsonb_build_array(func.jsonb_build_object("environment_id", environment_id))
             ),
         )
+        | (waiting_session(environment_id) if preserve_sessions else False)
         | desktop_in_use(environment_id)
+    )
+
+
+def waiting_session(environment_id: SQLColumnExpression[str] | str) -> ColumnElement[bool]:
+    """Only a current waiting continuation with a retained native Session holds the target."""
+    binding = ThreadSessionBindingRow
+    return exists(
+        select(RunRow.id)
+        .join(ThreadRow, ThreadRow.last_run_id == RunRow.id)
+        .join(binding, binding.thread_id == ThreadRow.id)
+        .where(
+            RunRow.status == "waiting",
+            ThreadRow.archived_at.is_(None),
+            binding.environment_id == environment_id,
+            binding.head["session"]["status"].as_string().in_(("active", "retiring")),
+            RunRow.environment_mounts.contains(
+                func.jsonb_build_array(
+                    func.jsonb_build_object("environment_id", environment_id, "session_binding", binding.name)
+                )
+            ),
+        )
     )
 
 
@@ -232,11 +269,21 @@ async def begin(
     *,
     environment_hooks: tuple[tuple[str, EnvironmentLifecycleHook], ...] = (),
     delete_reason: DeleteReason = "explicit",
+    verify_envd_replacement: bool = False,
 ) -> None:
     """Start a new operation. The caller holds the row lock and has proved the previous one can no longer act."""
+    envd_upgrade_owner: Literal["unobserved"] | EnvdOwner | None = None
     if phase in {"creating", "starting"} and environment.handle is not None:
         handle = Handle.model_validate(environment.handle)
         if handle.recipe.get("envd_management") == "managed":
+            if phase == "starting":
+                if verify_envd_replacement:
+                    envd_upgrade_owner = "unobserved"
+                elif environment.status == "starting":
+                    # An explicit retry can be the first successful verification of an earlier replacement.
+                    envd_upgrade_owner = OperationProgress.model_validate(
+                        environment.operation_progress or {}
+                    ).envd_upgrade_owner
             environment.handle = handle.model_copy(
                 update={
                     "envd_target_version": handle.envd_target_version
@@ -250,9 +297,11 @@ async def begin(
     )
     environment.operation_progress = (
         OperationProgress(
-            hook_active=hook_active, delete_reason=delete_reason if phase == "deleting" else None
+            hook_active=hook_active,
+            delete_reason=delete_reason if phase == "deleting" else None,
+            envd_upgrade_owner=envd_upgrade_owner,
         ).model_dump(mode="json", exclude_defaults=True)
-        if hook_active or phase == "deleting"
+        if hook_active or phase == "deleting" or envd_upgrade_owner is not None
         else None
     )
     environment.status = phase
@@ -584,6 +633,7 @@ class Operation:
     hooks: HookPlan | None = None
     provider_completed: bool = False
     envd_version: str | None = None
+    envd_upgrade_owner: Literal["unobserved"] | EnvdOwner | None = None
     metrics: MetricsLaunch | None = field(default=None, repr=False)
     e2b_desktop_template: str | None = None
     modal_desktop_image: str | None = None
@@ -600,6 +650,8 @@ class Outcome:
     settled: bool = True
     hook_abort: bool = False
     interrupted: bool = False
+    envd_owner_after: EnvdOwner | None = None
+    envd_update_deferred: bool = False
 
 
 # A confirmed loss is permanent for this instance ID.
@@ -953,6 +1005,7 @@ async def claim_locked(
         credential_changed=changed,
         metrics=launch.restore(runtime.keys, environment) if phase == "creating" else None,
         envd_version=handle.envd_target_version if phase in {"creating", "starting"} else None,
+        envd_upgrade_owner=progress.envd_upgrade_owner,
         e2b_desktop_template=handle.e2b_desktop_template,
         modal_desktop_image=handle.modal_desktop_image,
         daytona_desktop_snapshot=handle.daytona_desktop_snapshot,
@@ -1053,6 +1106,7 @@ async def _hook_progress(
         if completed_app is not None:
             progress.hooks_completed = (*progress.hooks_completed, completed_app)
         if provider_receipt is not None:
+            await _retire_old_envd_owner(session, environment, progress, provider_receipt)
             handle = Handle.model_validate(environment.handle)
             environment.handle = handle.model_copy(
                 update={
@@ -1148,11 +1202,66 @@ async def perform(runtime: Runtime, operation: Operation) -> Outcome:
     result = (
         Outcome(operation.target.state) if operation.provider_completed else await _perform_provider(runtime, operation)
     )
-    if operation.phase not in {"creating", "starting"} or result.pending or result.fault or operation.hooks is None:
+    if (
+        operation.phase not in {"creating", "starting"}
+        or result.pending
+        or result.fault
+        or result.envd_update_deferred
+        or operation.hooks is None
+    ):
         return result
     if not operation.provider_completed and not await _hook_progress(runtime, operation, provider_receipt=result):
         return Outcome(result.state, pending=True)
     return await _execute_hooks(runtime, operation, result.state) or result
+
+
+async def _observe_envd_owner(provider: EnvironmentProvider, target: Target) -> EnvdOwner | None:
+    try:
+        with anyio.fail_after(5):
+            return await provider.managed_envd_owner(
+                dict(target.recipe), environment_id=target.environment_id, state=target.state
+            )
+    except EnvironmentProviderError as error:
+        if error.category == EnvironmentProviderErrorCategory.MISSING:
+            raise
+        return None
+    except (OperationError, ServiceError, TimeoutError):
+        return None
+
+
+async def _save_envd_owner_before(runtime: Runtime, operation: Operation, owner: EnvdOwner | None) -> Outcome | None:
+    """Keep the first observation through provider polls and lost replies."""
+    async with transaction(runtime.storage) as session:
+        environment = await lock(session, EnvironmentRow, operation.environment_id)
+        if (
+            environment is None
+            or not _owns(environment, operation)
+            or environment.lease_expires_at is None
+            or environment.lease_expires_at <= await now(session)
+        ):
+            return Outcome(operation.target.state, pending=True)
+        if owner is None or await has_native_session(session, environment.id, other_than=owner):
+            return Outcome(operation.target.state, envd_update_deferred=True)
+        progress = OperationProgress.model_validate(environment.operation_progress or {})
+        progress.envd_upgrade_owner = owner
+        environment.operation_progress = progress.model_dump(mode="json", exclude_defaults=True)
+        return None
+
+
+async def _retire_old_envd_owner(
+    session: AsyncSession, environment: EnvironmentRow, progress: OperationProgress, outcome: Outcome
+) -> None:
+    before, after = progress.envd_upgrade_owner, outcome.envd_owner_after
+    if (
+        isinstance(before, EnvdOwner)
+        and after is not None
+        and before.target_id == after.target_id
+        and before.device_id == after.device_id
+        and before.generation != after.generation
+    ):
+        # The managed target's runtime directory has one native owner. Fresh, authenticated scopes
+        # on both sides of this operation fence the precise old incarnation, even across job reentry.
+        await retire_envd_owner(session, environment.id, before)
 
 
 async def _perform_provider(runtime: Runtime, operation: Operation) -> Outcome:
@@ -1223,6 +1332,11 @@ async def _perform_provider(runtime: Runtime, operation: Operation) -> Outcome:
                 if endpoint is not None:
                     await runtime.endpoint_policy.validate(endpoint)
             provider = await open_provider(runtime, operation.target)
+            owner_before = operation.envd_upgrade_owner
+            if owner_before == "unobserved":
+                owner_before = await _observe_envd_owner(provider, operation.target)
+                if (blocked := await _save_envd_owner_before(runtime, operation, owner_before)) is not None:
+                    return blocked
             if operation.envd_version is not None:
                 provider.configure_envd_version(operation.envd_version)
             dispatched = True
@@ -1231,7 +1345,17 @@ async def _perform_provider(runtime: Runtime, operation: Operation) -> Outcome:
                 return Outcome(
                     result.state, pending=True, retry_after_seconds=result.retry_after_seconds, settled=result.settled
                 )
-            return Outcome(result.state if isinstance(result, Completed) else result)
+            state = result.state if isinstance(result, Completed) else result
+            if owner_before is not None:
+                owner_after = await _observe_envd_owner(provider, replace(operation.target, state=state))
+                if (
+                    owner_after is None
+                    or owner_after.target_id != owner_before.target_id
+                    or owner_after.device_id != owner_before.device_id
+                ):
+                    return Outcome(state, pending=True)
+                return Outcome(state, envd_owner_after=owner_after)
+            return Outcome(state)
     except Exception as error:
         if (
             operation.phase == "creating"
@@ -1283,7 +1407,15 @@ async def publish(runtime: Runtime, operation: Operation, outcome: Outcome) -> N
         progress = OperationProgress.model_validate(environment.operation_progress or {})
         pre_hook_active = progress.hook_active and operation.phase in {"stopping", "deleting"}
         handle = Handle.model_validate(environment.handle)
-        result = "pending" if outcome.pending else "failed" if outcome.fault is not None else "completed"
+        result = (
+            "deferred"
+            if outcome.envd_update_deferred
+            else "pending"
+            if outcome.pending
+            else "failed"
+            if outcome.fault is not None
+            else "completed"
+        )
         certainty = outcome.fault.certainty if outcome.fault is not None else "none"
         seconds = (
             max(0, (current - environment.operation_started_at).total_seconds())
@@ -1296,6 +1428,14 @@ async def publish(runtime: Runtime, operation: Operation, outcome: Outcome) -> N
             OPERATION_DURATION.record(seconds, labels)
 
         after_commit(session, observed)
+        if outcome.envd_update_deferred:
+            # No guest mutation was dispatched. Keep the current binary and let work use the same instance.
+            environment.status = "ready"
+            environment.operation_id = environment.operation_started_at = None
+            environment.operation_progress = None
+            environment.handle = handle.model_copy(update={"envd_target_version": None}).model_dump(mode="json")
+            environment.last_used_at = current
+            return
         if outcome.pending:
             progress.hook_active = pre_hook_active
             environment.operation_progress = progress.model_dump(mode="json", exclude_defaults=True) or None
@@ -1346,6 +1486,7 @@ async def publish(runtime: Runtime, operation: Operation, outcome: Outcome) -> N
             environment.handle = handle.model_copy(update={"state": outcome.state}).model_dump(mode="json")
             return
         reached = _REACHES[operation.phase]
+        await _retire_old_envd_owner(session, environment, progress, outcome)
         environment.status = reached
         if reached == "ready":
             publish_event(
