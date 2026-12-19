@@ -5,6 +5,7 @@ import type { Schema } from "../../shared/api";
 export function MCPCredentialFields({
   mode,
   replace = false,
+  disabled,
   names,
   bearer,
   onBearer,
@@ -14,6 +15,7 @@ export function MCPCredentialFields({
   mode: Schema["ConnectionAuth"];
   /** The field replaces a saved credential rather than setting the first. */
   replace?: boolean;
+  disabled?: boolean;
   names: readonly string[];
   bearer: string;
   onBearer: (value: string) => void;
@@ -26,6 +28,7 @@ export function MCPCredentialFields({
       <FormField label={t(replace ? "New bearer token" : "Bearer token")}>
         <Input
           required
+          disabled={disabled}
           type="password"
           autoComplete="off"
           value={bearer}
