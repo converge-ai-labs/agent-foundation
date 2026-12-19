@@ -6,12 +6,16 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from http.client import parse_headers
 from pathlib import Path
 
 import pytest
 import yaml
+
+from scripts.service_wheel_smoke import wait_for_envd
 
 ROOT = Path(__file__).parents[2]
 
@@ -453,6 +457,29 @@ def test_service_release_publishes_both_architectures_and_pins_its_compose_image
         "a13n-service-quickstart.yaml",
         "a13n-service.yaml",
     ]
+
+
+def test_service_wheel_smoke_waits_for_envd_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    def respond(listener: socket.socket) -> tuple[bytes, str | None]:
+        pending, _ = listener.accept()
+        pending.close()  # Docker's forwarded port accepts TCP before Envd answers HTTP.
+        ready, _ = listener.accept()
+        with ready, ready.makefile("rb") as request:
+            ready.settimeout(2)
+            request_line = request.readline()
+            authorization = parse_headers(request).get("Authorization")
+            ready.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+        return request_line, authorization
+
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("no_proxy", "")
+    with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor(max_workers=1) as worker:
+        listener.settimeout(2)
+        result = worker.submit(respond, listener)
+        wait_for_envd(listener.getsockname()[1])
+        request_line, authorization = result.result()
+    assert request_line == b"POST /eip/control HTTP/1.1\r\n"
+    assert authorization is None
 
 
 @pytest.mark.parametrize("pair_result", [0, 1])
