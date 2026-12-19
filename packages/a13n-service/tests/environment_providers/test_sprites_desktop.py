@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import shlex
 import sys
 from unittest.mock import AsyncMock
 
@@ -228,16 +229,22 @@ async def test_installer_rejoins_live_child_and_retries_only_explicit_failure(tm
         assert process.returncode == 0
         return output.decode().strip()
 
-    assert await run("sleep .2; exit 1", "first") == "running"
-    assert await run("exit 0", "first") == "running"
-    async with asyncio.timeout(5):
-        while (root / "status").read_text() != "failed":
-            await asyncio.sleep(0.02)
-    assert await run("exit 0", "first") == "failed"
+    async def settle(script, attempt):
+        async with asyncio.timeout(5):
+            while (state := await run(script, attempt)) == "running":
+                await asyncio.sleep(0.01)
+        return state
+
+    finish = root / "finish"
+    original = f"while [ ! -f {shlex.quote(str(finish))} ]; do sleep .01; done; exit 1"
+    assert await run(original, "first") == "running"
+    try:
+        assert await run("exit 0", "first") == "running"
+    finally:
+        finish.touch()
+    assert await settle("exit 0", "first") == "failed"
     assert await run("exit 0", "retry") == "running"
-    async with asyncio.timeout(5):
-        while (root / "status").read_text() != "ready":
-            await asyncio.sleep(0.02)
+    assert await settle("exit 0", "retry") == "ready"
     assert await run("exit 1", "later") == "ready"
 
 

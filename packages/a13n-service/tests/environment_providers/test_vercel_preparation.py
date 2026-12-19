@@ -23,24 +23,28 @@ def dispatch(root, manifest, expected=None, operation="first"):
     return result.stdout
 
 
-def settle(root):
+def settle(root, manifest, expected=None, operation="first"):
+    # The runner writes status before releasing its lock. Rejoin until dispatch sees settlement.
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        path = root / "status"
-        if path.exists() and path.read_text() in {"ready", "failed"}:
-            return path.read_text()
+        if (status := dispatch(root, manifest, expected, operation)) != "running":
+            return status
         time.sleep(0.01)
     pytest.fail("guest job did not settle")
 
 
 def test_rejoins_original_script_after_deployment_change(tmp_path):
     root = tmp_path / "prepare"
-    manifest = {"image": "test", "script": "sleep .1; printf x >> count"}
+    manifest = {"image": "test", "script": "while [ ! -f finish ]; do sleep .01; done; printf x >> count"}
     assert dispatch(root, manifest) == "running"
     changed = {"image": "test", "script": "printf unexpected >> count"}
-    assert dispatch(root, changed, digest(manifest)) == "running"
-    assert settle(root) == "ready"
-    assert dispatch(root, changed, digest(manifest)) == "ready"
+    expected = digest(manifest)
+    try:
+        assert dispatch(root, changed, expected) == "running"
+    finally:
+        (root / "finish").touch()
+    assert settle(root, changed, expected) == "ready"
+    assert dispatch(root, changed, expected) == "ready"
     assert (root / "count").read_text() == "x"
     assert (root / "revision").read_text() == digest(manifest)
 
@@ -51,7 +55,7 @@ def test_changed_revision_cannot_launch_or_overwrite_installation(tmp_path):
     assert dispatch(root, manifest, "a" * 64) == "incompatible"
     assert not (root / "install.sh").exists()
     assert dispatch(root, manifest) == "running"
-    assert settle(root) == "ready"
+    assert settle(root, manifest) == "ready"
     assert dispatch(root, manifest, "b" * 64) == "conflict"
 
 
@@ -60,7 +64,7 @@ def test_failed_or_crashed_job_is_not_reinstalled(tmp_path, script):
     root = tmp_path / "prepare"
     manifest = {"image": "test", "script": script}
     assert dispatch(root, manifest) == "running"
-    assert settle(root) == "failed"
+    assert settle(root, manifest) == "failed"
     assert dispatch(root, manifest) == "failed"
     assert (root / "count").read_text() == "x"
 
@@ -73,7 +77,7 @@ def test_lost_guest_process_is_terminal_not_silently_retried(tmp_path):
     (root / "status").write_text("running")
     (root / "attempt").write_text("first")
     assert dispatch(root, manifest) == "failed"
-    assert settle(root) == "failed"
+    assert settle(root, manifest) == "failed"
     assert not (root / "count").exists()
 
 
@@ -91,11 +95,11 @@ def test_explicit_retry_runs_one_new_attempt_on_the_same_target(tmp_path):
     root = tmp_path / "prepare"
     manifest = {"image": "test", "script": "printf x >> count; test -f allow-success"}
     assert dispatch(root, manifest) == "running"
-    assert settle(root) == "failed"
+    assert settle(root, manifest) == "failed"
     assert dispatch(root, manifest) == "failed"
     (root / "allow-success").touch()
     assert dispatch(root, manifest, operation="retry") == "running"
-    assert settle(root) == "ready"
+    assert settle(root, manifest, operation="retry") == "ready"
     assert dispatch(root, manifest, operation="retry") == "ready"
     assert (root / "count").read_text() == "xx"
     assert (root / "attempt").read_text() == "retry"
