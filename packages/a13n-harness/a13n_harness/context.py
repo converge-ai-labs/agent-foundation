@@ -729,6 +729,18 @@ class AgentContext:
             )
         )
 
+    def tool_result_origin(self, tool_call_id: str) -> tuple[str, str] | None:
+        """Return the source Run and call IDs, or None for an owned call without a delivered value.
+
+        An ordinary call uses this Run and the given call ID; a retained result can point to an earlier Run.
+        The lookup projects correlation only. The observed part still determines the outcome.
+        """
+        if (record := self._tool_executions.result_origins.get(tool_call_id)) is not None:
+            return record.run_id, record.tool_call_id
+        if tool_call_id in self._tool_executions.calls:
+            return None
+        return self.run_id, tool_call_id
+
     async def export_state(self, message_history: Sequence[ModelMessage]) -> HarnessState:
         """Export a detached continuation envelope, through the run's storage, which saves large content and lists
         what the state references."""

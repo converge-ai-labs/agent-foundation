@@ -19,7 +19,9 @@ from uuid import uuid4
 
 from a13n_logging import get_logger
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationInfo, field_validator
+from pydantic_ai import ToolReturn
 from pydantic_ai.exceptions import ModelRetry, ToolFailed
+from pydantic_ai.messages import ToolCallPart, ToolReturnPart, UserPromptPart
 
 from a13n_harness._json import dump_json_bytes, dump_json_text
 from a13n_harness._retained_scope import RetainedScope as RetainedScope
@@ -150,6 +152,22 @@ class StoredToolExecution:
     shell: ShellExecutionState | None = None
     mcp_task: McpTaskExecutionState | None = None
     external: ExternalExecutionState | None = None
+
+
+def settle_tool_result_parts(call: ToolCallPart, result: Any) -> tuple[ToolReturnPart | UserPromptPart, ...]:
+    """Settle an already loaded return value for its original call without running a tool.
+
+    Use at a history boundary outside live dispatch. The caller owns result lookup,
+    correlation, and delivery acknowledgement; this function only constructs native parts.
+    """
+    from pydantic_ai._tool_execution import build_tool_return_part
+
+    from a13n_harness.tools._output import _render_tool_return
+
+    if isinstance(result, ToolReturn):
+        result = _render_tool_return(result)
+    returned, content, _ = build_tool_return_part(result, call=call, tool_kind=call.tool_kind)
+    return (returned, UserPromptPart(content)) if content else (returned,)
 
 
 def validate_external_result(external: ExternalExecutionState, value: object) -> JsonValue:

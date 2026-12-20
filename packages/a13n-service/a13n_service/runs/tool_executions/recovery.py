@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import datetime
 
 from a13n_harness import HarnessState
-from pydantic_ai._tool_execution import build_tool_return_part
+from a13n_harness.tool_execution import settle_tool_result_parts
 from pydantic_ai.messages import (
     ModelRequest,
     ModelRequestPart,
@@ -12,7 +12,6 @@ from pydantic_ai.messages import (
     RetryPromptPart,
     ToolCallPart,
     ToolReturnPart,
-    UserPromptPart,
 )
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,10 +101,7 @@ async def _inline(
                 {"reason": "tool_result_unavailable"},
             )
         if execution.record.result_available:
-            returned, content, _ = build_tool_return_part(execution.result, call=call, tool_kind="function")
-            parts.append(returned)
-            if content is not None:
-                parts.append(UserPromptPart(content))
+            parts.extend(settle_tool_result_parts(call, execution.result))
         elif execution.retry_prompt is not None:
             parts.append(ToolReturnPart(call.tool_name, execution.retry_prompt, call.tool_call_id, outcome="retried"))
         else:
