@@ -26865,6 +26865,8 @@
           "continuation-state",
           "continuation-display",
           "display-segment",
+          "display-page",
+          "display-content",
           "live-transcript",
           "child-checkpoint",
           "environment-state",
