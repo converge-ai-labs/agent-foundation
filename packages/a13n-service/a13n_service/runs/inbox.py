@@ -33,7 +33,7 @@ from a13n_service.runs.schemas import (
 )
 from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow, ToolExecutionRow
 from a13n_service.settings import Control
-from a13n_service.tenancy.authorize import ExecutionAuthority
+from a13n_service.tenancy.authorize import ExecutionAuthority, same_authority
 
 type RequestKind = Literal["thread", "message", "fork", "child_message"]
 
@@ -478,7 +478,7 @@ def steers_into(entry: InboxEntryRow, run: RunRow, origin: RunRow | None) -> boo
             origin is not None
             and (origin.id == run.id or origin.sealed_at is not None)
             and origin.principal_id == run.principal_id
-            and origin.authority == run.authority
+            and same_authority(origin.authority, run.authority)
             and (
                 any(
                     item.get("browser_id") == entry.input["browser_id"] and item in run.frozen_browser_bindings

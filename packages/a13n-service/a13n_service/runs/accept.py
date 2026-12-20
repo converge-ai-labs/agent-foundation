@@ -6,6 +6,7 @@ the revision and the options it runs with. Both are SQL-only and run under the c
 """
 
 from dataclasses import dataclass
+from datetime import timedelta
 from functools import partial
 from typing import Literal, cast
 
@@ -603,8 +604,14 @@ async def start_run(
 
     await prepare_context(session, thread)
     current = await now(session)
+    # The transaction can predate a competing admission. Order history under the Thread lock, even on a clock tie.
+    created_at = current
+    if parent is not None and lineage == "continue":
+        created_at = max(current, parent.created_at + timedelta(microseconds=1))
     run = RunRow(
         id=run_id,
+        created_at=created_at,
+        updated_at=created_at,
         app_id=thread.app_id,
         app_context=thread.app_context,
         trigger_app_id=source.entry.app_id if source.entry is not None else None,

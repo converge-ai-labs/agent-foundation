@@ -21,6 +21,8 @@ Service authenticates **principals** (human user accounts and automated service 
 
 Organization grants apply across every workspace in the organization and combine additively with workspace grants.
 
+Grant `run` only to people or applications you trust to approve pending tool calls in other users’ runs in the same workspace. A `runner` without `write` can approve a pending request to create an agent. Check the tool and its arguments before approving. Approval covers that specific call. The resumed run records the approver in `resumed_by_id` and executes as the original principal (`principal_id`), within both the permissions captured at acceptance and that principal’s current permissions.
+
 ## Invitations, members, and grants
 
 ### Invitations

@@ -223,6 +223,72 @@ async def test_lineage_budget_continues_without_duplicates(service, scripted_mod
     assert seen == list(reversed(ids))
 
 
+async def test_run_numbers_follow_thread_admission_not_transaction_start(
+    service, scripted_model, runs_kit, monkeypatch
+):
+    from a13n_service.runs import submit
+
+    agent = await runs_kit.create_agent(service, scripted_model)
+    started = await runs_kit.start_thread(service, agent, "first")
+    thread_id = started["thread"]["id"]
+    history = f"{service.api}/threads/{thread_id}/runs"
+
+    async def cancel(run):
+        response = await service.client.post(f"{service.api}/runs/{run['id']}/cancel")
+        assert response.json()["status"] == "cancelled", response.text
+
+    async def append(text):
+        response = await runs_kit.submit(service, thread_id, runs_kit.message(agent, text))
+        assert response.status_code == 201, response.text
+        return response.json()["run"]
+
+    await cancel(started["run"])
+    prepare = submit.prepare_existing_thread
+    ready, proceed = asyncio.Event(), asyncio.Event()
+
+    async def pause_before_lock(*args, **kwargs):
+        # The request has already read permissions and idempotency in its PostgreSQL transaction.
+        ready.set()
+        await proceed.wait()
+        return await prepare(*args, **kwargs)
+
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        with monkeypatch.context() as patch:
+            patch.setattr(submit, "prepare_existing_thread", pause_before_lock)
+            delayed = tasks.create_task(append("third"))
+            await ready.wait()
+        second = await append("second")
+        await cancel(second)
+        before = (await service.client.get(history)).json()["items"]
+        proceed.set()
+
+    third = delayed.result()
+    assert third["parent_run_id"] == second["id"]
+    after = (await service.client.get(history)).json()["items"]
+    assert (after[0]["id"], after[0]["number"]) == (third["id"], 3)
+    assert [(item["id"], item["number"]) for item in after[1:]] == [(item["id"], item["number"]) for item in before]
+    assert datetime.fromisoformat(third["created_at"]) > datetime.fromisoformat(second["created_at"])
+
+
+async def test_thread_admission_advances_even_when_the_clock_ties(service, scripted_model, runs_kit, monkeypatch):
+    from a13n_service.runs import accept
+
+    agent = await runs_kit.create_agent(service, scripted_model)
+    started = await runs_kit.start_thread(service, agent, "first")
+    first = started["run"]
+    await service.client.post(f"{service.api}/runs/{first['id']}/cancel")
+    stamp = datetime.fromisoformat(first["created_at"])
+
+    async def tied_clock(session):
+        return stamp
+
+    monkeypatch.setattr(accept, "now", tied_clock)
+    added = await runs_kit.submit(service, started["thread"]["id"], runs_kit.message(agent, "second"))
+    second = added.json()["run"]
+    assert datetime.fromisoformat(second["created_at"]) > stamp
+    assert second["updated_at"] == second["created_at"]
+
+
 async def test_thread_counts_share_the_page_snapshot(service, scripted_model, runs_kit, monkeypatch):
     from a13n_service.runs import listings
 

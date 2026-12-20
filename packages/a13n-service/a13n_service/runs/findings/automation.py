@@ -37,6 +37,7 @@ from a13n_service.tenancy.authorize import (
     allowed_verbs,
     authorize,
     execution_authority,
+    same_authority,
 )
 from a13n_service.tenancy.tables import WorkspaceRow
 
@@ -86,9 +87,9 @@ async def configure(
         require_match(if_match, workspace_id, row.version if row is not None else 0)
         await analysis.validate_agent(session, scope, body.agent_id)
         data = {name: getattr(body, name) for name in AutomationPolicy.model_fields}
-        data["authority"] = _ceiling(actor, scope).model_dump(mode="json")
-        # Stable comparison when an editor repeatedly saves the same policy.
-        data["authority"]["verbs"] = sorted(data["authority"]["verbs"])
+        authority = _ceiling(actor, scope).model_dump(mode="json")
+        if row is None or not same_authority(row.authority, authority):
+            data["authority"] = authority
         current = await now(session)
         if row is None:
             row = FindingAutomationRow(workspace_id=workspace_id, version=1, **data)
