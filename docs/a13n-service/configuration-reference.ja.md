@@ -277,7 +277,7 @@ description: Service の設定項目を網羅し、それぞれの環境変数�
 | `provisioning.cloudflare.enabled`  | `A13N_PROVISIONING__CLOUDFLARE` （JSON フィールド `enabled`）  | 真偽値                | default=false                                                                                                                                                                           |
 | `provisioning.cloudflare.wrangler` | `A13N_PROVISIONING__CLOUDFLARE` （JSON フィールド `wrangler`） | 文字列                | format="path"; default="/usr/local/bin/wrangler"                                                                                                                                        |
 | `provisioning.cloudflare.regctl`   | `A13N_PROVISIONING__CLOUDFLARE` （JSON フィールド `regctl`）   | 文字列                | format="path"; default="/usr/local/bin/regctl"                                                                                                                                          |
-| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` （JSON フィールド `image`）    | 文字列                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:0.12.0-slim" |
+| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` （JSON フィールド `image`）    | 文字列                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:0.12.1-slim" |
 
 ## `memory`
 

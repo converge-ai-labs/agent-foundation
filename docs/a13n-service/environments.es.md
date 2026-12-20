@@ -81,7 +81,7 @@ Si omites `recipe.image`, Service usa su imagen revisada `ghcr.io/converge-ai-la
 
 | Compilación de Service                                                | Etiqueta predeterminada |
 | --------------------------------------------------------------------- | ----------------------- |
-| Estable o RC                                                          | `0.12.0`                |
+| Estable o RC                                                          | `0.12.1`                |
 | Desde el código fuente (`0.0.0`, incluidos sufijos locales) o `.devN` | `dev`                   |
 
 Indica una etiqueta o huella explícita para fijar otra imagen y usa `pull_policy` (`if_missing` o `never`) para controlar las descargas. Las instancias existentes conservan su imagen resuelta hasta que se vuelven a crear.
