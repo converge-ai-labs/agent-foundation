@@ -5452,5 +5452,8 @@
   "{{count}} unpriced requests_other": "{{count}} solicitudes sin precio",
   "{{count}} unpriced requests_many": "{{count}} solicitudes sin precio",
   "No matching suggestions": "No hay sugerencias coincidentes",
-  "Enter or choose a root attribute name. Values match exactly.": "Escribe o elige un atributo raíz. Los valores deben coincidir exactamente."
+  "Enter or choose a root attribute name. Values match exactly.": "Escribe o elige un atributo raíz. Los valores deben coincidir exactamente.",
+  "Attribute names cannot contain a colon (:).": "Los nombres de atributos no pueden contener dos puntos (:).",
+  "Correct the metadata key to resume searching.": "Corrige la clave de metadatos para reanudar la búsqueda.",
+  "Trace search paused": "Búsqueda de trazas en pausa"
 }

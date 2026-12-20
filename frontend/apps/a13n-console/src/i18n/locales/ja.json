@@ -5320,5 +5320,8 @@
   "{{count}} unpriced requests": "単価不明のリクエスト {{count}} 件",
   "{{count}} unpriced requests_other": "単価不明のリクエスト {{count}} 件",
   "No matching suggestions": "一致する候補はありません",
-  "Enter or choose a root attribute name. Values match exactly.": "ルート属性名を入力するか、候補から選択してください。値は完全一致で照合されます。"
+  "Enter or choose a root attribute name. Values match exactly.": "ルート属性名を入力するか、候補から選択してください。値は完全一致で照合されます。",
+  "Attribute names cannot contain a colon (:).": "属性名にコロン (:) は使用できません。",
+  "Correct the metadata key to resume searching.": "メタデータキーを修正して検索を再開してください。",
+  "Trace search paused": "トレース検索を一時停止中"
 }

@@ -5386,5 +5386,8 @@
   "{{count}} unpriced requests_one": "{{count}} 次请求未计价",
   "{{count}} unpriced requests_other": "{{count}} 次请求未计价",
   "No matching suggestions": "没有匹配的建议",
-  "Enter or choose a root attribute name. Values match exactly.": "输入或选择根属性名，属性值按精确匹配筛选。"
+  "Enter or choose a root attribute name. Values match exactly.": "输入或选择根属性名，属性值按精确匹配筛选。",
+  "Attribute names cannot contain a colon (:).": "属性名不能包含冒号（:）。",
+  "Correct the metadata key to resume searching.": "请更正元数据键以继续搜索。",
+  "Trace search paused": "Trace 搜索已暂停"
 }

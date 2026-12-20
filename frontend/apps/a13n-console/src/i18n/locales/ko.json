@@ -5320,5 +5320,8 @@
   "{{count}} unpriced requests": "가격 미산정 요청 {{count}}건",
   "{{count}} unpriced requests_other": "가격 미산정 요청 {{count}}건",
   "No matching suggestions": "일치하는 제안이 없습니다",
-  "Enter or choose a root attribute name. Values match exactly.": "루트 속성 이름을 입력하거나 선택하세요. 값은 정확히 일치해야 합니다."
+  "Enter or choose a root attribute name. Values match exactly.": "루트 속성 이름을 입력하거나 선택하세요. 값은 정확히 일치해야 합니다.",
+  "Attribute names cannot contain a colon (:).": "속성 이름에는 콜론(:)을 사용할 수 없습니다.",
+  "Correct the metadata key to resume searching.": "검색을 계속하려면 메타데이터 키를 수정하세요.",
+  "Trace search paused": "트레이스 검색 일시중지"
 }

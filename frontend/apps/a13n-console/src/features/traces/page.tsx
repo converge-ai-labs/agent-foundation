@@ -19,7 +19,7 @@ import {
   PulseIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, skipToken, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { ApiError } from "../../service-client";
@@ -87,6 +87,10 @@ function metadataRow(entry?: string): MetadataRow {
     value: index === -1 ? "" : (entry?.slice(index + 1) ?? ""),
   };
 }
+function invalidMetadataKey(key: string) {
+  // The first colon on the wire separates the key from the value.
+  return key.includes(":");
+}
 /** Attributes a root on this page carries that a metadata filter may select. */
 function selectableKeys(items: readonly Schema["Span"][]) {
   const keys = new Set<string>();
@@ -94,6 +98,7 @@ function selectableKeys(items: readonly Schema["Span"][]) {
     for (const [key, value] of Object.entries(item.attributes))
       if (
         !key.startsWith(reservedAttributes) &&
+        !invalidMetadataKey(key) &&
         ["string", "number", "boolean"].includes(typeof value)
       )
         keys.add(key);
@@ -170,18 +175,17 @@ function TraceBrowser({
   });
   const [duration, setDuration] = useState<NumericRange>({ min: "", max: "" });
   const [cost, setCost] = useState<NumericRange>({ min: "", max: "" });
-  const appliedMetadata = useMemo(
-    () =>
-      metadataRows
-        .map((row) => [row.key.trim(), row.value.trim()])
-        .filter(([key, value]) => key !== "" && value !== "")
-        .map(([key, value]) => `${key}:${value}`),
-    [metadataRows],
-  );
+  const metadata = useMemo(() => {
+    if (metadataRows.some((row) => invalidMetadataKey(row.key))) return null;
+    return metadataRows
+      .map((row) => [row.key.trim(), row.value.trim()])
+      .filter(([key, value]) => key !== "" && value !== "")
+      .map(([key, value]) => `${key}:${value}`);
+  }, [metadataRows]);
   // Typed filters apply once the reader pauses; a picked range applies at once.
   const [typed, setTyped] = useState({
     id: idQuery,
-    metadata: appliedMetadata,
+    metadata,
     agentId,
     skillAvailable,
     skillAccessed,
@@ -191,7 +195,7 @@ function TraceBrowser({
       () =>
         setTyped({
           id: idQuery,
-          metadata: appliedMetadata,
+          metadata,
           agentId,
           skillAvailable,
           skillAccessed,
@@ -199,7 +203,13 @@ function TraceBrowser({
       350,
     );
     return () => clearTimeout(timer);
-  }, [idQuery, appliedMetadata, agentId, skillAvailable, skillAccessed]);
+  }, [idQuery, metadata, agentId, skillAvailable, skillAccessed]);
+  // Pause immediately for an invalid draft, and resume only once the current
+  // selectors have settled. A sort, refresh or page change must not send stale filters.
+  const metadataReady =
+    metadata !== null &&
+    typed.metadata?.length === metadata.length &&
+    metadata.every((selector, index) => selector === typed.metadata?.[index]);
   // A preset window ends now and never starts before the backend's retention.
   const lastSeconds = (seconds: number, end = now) => ({
     start: new Date(Math.max(end - seconds * 1000, earliest?.getTime() ?? 0)),
@@ -220,7 +230,7 @@ function TraceBrowser({
     refresh: now,
   };
   const page = useCursor(filters);
-  const list = useTraceList(filters, page.cursor);
+  const list = useTraceList(filters, page.cursor, metadataReady);
   const knownKeys = useMemo(
     () => selectableKeys(list.data?.items ?? []),
     [list.data],
@@ -235,7 +245,8 @@ function TraceBrowser({
     skillAvailable !== "" ||
     skillAccessed !== "" ||
     idQuery !== "" ||
-    appliedMetadata.length > 0 ||
+    metadata === null ||
+    metadata.length > 0 ||
     duration.min !== "" ||
     duration.max !== "" ||
     cost.min !== "" ||
@@ -400,14 +411,22 @@ function TraceBrowser({
         </>
       }
     >
-      <TraceList
-        query={list}
-        page={page}
-        workspaceId={workspace.id}
-        sort={sort}
-        onSortChange={setSort}
-        onRefresh={() => setNow(Date.now())}
-      />
+      {metadata === null ? (
+        <Empty
+          icon={<PulseIcon aria-hidden="true" />}
+          title={t("Trace search paused")}
+          description={t("Correct the metadata key to resume searching.")}
+        />
+      ) : (
+        <TraceList
+          query={list}
+          page={page}
+          workspaceId={workspace.id}
+          sort={sort}
+          onSortChange={setSort}
+          onRefresh={() => setNow(Date.now())}
+        />
+      )}
     </Page>
   );
 }
@@ -434,7 +453,10 @@ function MetadataFilter({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const active = rows.filter(
-    (row) => row.key.trim() !== "" && row.value.trim() !== "",
+    (row) =>
+      !invalidMetadataKey(row.key) &&
+      row.key.trim() !== "" &&
+      row.value.trim() !== "",
   ).length;
   function update(id: string, patch: Partial<MetadataRow>) {
     onChange(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
@@ -479,6 +501,12 @@ function MetadataFilter({
                 >
                   <ComboboxInput
                     aria-label={`${t("Metadata key")} ${index + 1}`}
+                    aria-invalid={invalidMetadataKey(row.key) || undefined}
+                    aria-describedby={
+                      invalidMetadataKey(row.key)
+                        ? `metadata-key-error-${row.id}`
+                        : undefined
+                    }
                     placeholder={t("Attribute")}
                   />
                   <ComboboxPopup>
@@ -515,6 +543,15 @@ function MetadataFilter({
                 >
                   <XIcon size={14} aria-hidden="true" />
                 </Button>
+                {invalidMetadataKey(row.key) && (
+                  <p
+                    className={styles.metadataError}
+                    id={`metadata-key-error-${row.id}`}
+                    role="alert"
+                  >
+                    {t("Attribute names cannot contain a colon (:).")}
+                  </p>
+                )}
               </div>
             ))}
           </div>
@@ -548,8 +585,8 @@ type TraceFilters = {
   session_id: string;
   thread_id: string;
   run_id: string;
-  /** `key:value` selectors, each an exact root span attribute. */
-  metadata: string[];
+  /** Exact `key:value` selectors; null while a key cannot be serialized. */
+  metadata: string[] | null;
   agent_id: string;
   skill_available: string;
   skill_accessed: string;
@@ -559,7 +596,11 @@ type TraceFilters = {
   refresh: number;
 };
 /** One page of trace roots; the last page stays shown while the next loads. */
-function useTraceList(filters: TraceFilters, cursor: string | undefined) {
+function useTraceList(
+  filters: TraceFilters,
+  cursor: string | undefined,
+  metadataReady: boolean,
+) {
   const client = useClient(),
     { workspace } = useWorkspace();
   const ranked =
@@ -578,7 +619,7 @@ function useTraceList(filters: TraceFilters, cursor: string | undefined) {
       session_id: filters.session_id || undefined,
       thread_id: filters.thread_id || undefined,
       run_id: filters.run_id || undefined,
-      attribute: filters.metadata.length ? filters.metadata : undefined,
+      attribute: filters.metadata?.length ? filters.metadata : undefined,
       agent_id: filters.agent_id || undefined,
       skill_available: filters.skill_available || undefined,
       skill_accessed: filters.skill_accessed || undefined,
@@ -620,7 +661,7 @@ function useTraceList(filters: TraceFilters, cursor: string | undefined) {
   };
   return useQuery({
     queryKey: ["trace-list", workspace.id, filters, cursor],
-    queryFn: read,
+    queryFn: metadataReady ? read : skipToken,
     placeholderData: keepPreviousData,
     ...(ranked ? { staleTime: 0, gcTime: 0 } : {}),
     retry: false,

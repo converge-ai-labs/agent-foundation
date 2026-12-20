@@ -5386,5 +5386,8 @@
   "{{count}} unpriced requests_one": "बिना मूल्य वाला {{count}} अनुरोध",
   "{{count}} unpriced requests_other": "बिना मूल्य वाले {{count}} अनुरोध",
   "No matching suggestions": "कोई मेल खाता सुझाव नहीं",
-  "Enter or choose a root attribute name. Values match exactly.": "रूट एट्रिब्यूट का नाम दर्ज करें या चुनें। मानों का सटीक मिलान होता है।"
+  "Enter or choose a root attribute name. Values match exactly.": "रूट एट्रिब्यूट का नाम दर्ज करें या चुनें। मानों का सटीक मिलान होता है।",
+  "Attribute names cannot contain a colon (:).": "एट्रिब्यूट के नाम में कोलन (:) नहीं हो सकता।",
+  "Correct the metadata key to resume searching.": "खोज जारी रखने के लिए मेटाडेटा कुंजी ठीक करें।",
+  "Trace search paused": "ट्रेस की खोज रुकी हुई है"
 }
