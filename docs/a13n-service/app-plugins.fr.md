@@ -60,16 +60,13 @@ Importez `a13n_service.app_sdk` pour gérer les fils, les planifications et les 
 
 ## Enregistrer les données métier
 
-Utilisez `AppDatabase` pour gérer les tables de l’application dans PostgreSQL (schéma `public`, préfixe propre aux tables et migrations de l’application) et les joindre aux tables natives de Service via le même pool de connexions :
+Utilisez `AppDatabase` pour gérer les tables et les migrations PostgreSQL de votre application. Stockez les identifiants des ressources natives comme des valeurs dans les tables de l’application. Cette note stocke l’identifiant de l’espace de travail dans une chaîne indexée :
 
 ```python title="acme_reports/models.py"
 from a13n_service.app_database import AppDatabase
-from a13n_service.tenancy.tables import WorkspaceRow
-from sqlalchemy import ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 database = AppDatabase("acme.reports", migrations="acme_reports:migrations")
-database.reference(WorkspaceRow.__table__)
 
 
 class Base(DeclarativeBase):
@@ -79,8 +76,29 @@ class Base(DeclarativeBase):
 class Note(Base):
     __tablename__ = database.name("notes")
     id: Mapped[int] = mapped_column(primary_key=True)
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    workspace_id: Mapped[str] = mapped_column(index=True)
     body: Mapped[str]
+```
+
+`app_router` vérifie le droit `read` sur l’espace de travail et l’activation de l’application pour l’organisation avant d’appeler le gestionnaire. Vérifiez explicitement le droit `write` avant d’insérer une note et limitez les requêtes de l’application à l’espace de travail autorisé. Utilisez `short_session` pour les lectures et `transaction` pour les écritures, tous deux fournis par `a13n_service.app_sdk` :
+
+```python title="acme_reports/app.py (continued)"
+from a13n_service.app_sdk import require_workspace_access, transaction
+from a13n_service.tenancy.requests import CurrentRuntime
+from pydantic import BaseModel
+
+from .models import Note, database
+
+
+class NoteCreate(BaseModel):
+    body: str
+
+
+@router.post("/notes", name="create_acme_note", status_code=204)
+async def create_note(note: NoteCreate, actor: Actor, workspace_id: WorkspaceId, runtime: CurrentRuntime) -> None:
+    async with transaction(runtime.storage) as session:
+        await require_workspace_access(session, actor, workspace_id, "write")
+        session.add(Note(workspace_id=workspace_id, body=note.body))
 ```
 
 Passez `database=database` à `AppDefinition`, puis créez et vérifiez les migrations en utilisant l’URL d’une base PostgreSQL jetable :
@@ -91,7 +109,9 @@ a13n-service apps db revision --app acme.reports -m "create notes" --scratch-url
 a13n-service apps db check --app acme.reports --scratch-url "$APP_TEST_POSTGRES_URL"
 ```
 
-Utilisez `short_session(runtime.storage)` ou `transaction(runtime.storage)` de `a13n_service.infra.db` pour les requêtes asynchrones courtes. Les processus `control` et `all`, ou la commande `a13n-service migrate`, mettent à niveau les schémas de base de Service et des applications installées avant le démarrage des réplicas `worker`.
+Les processus `control` et `all`, ou la commande `a13n-service migrate`, mettent à niveau les schémas de base de Service et des applications installées avant le démarrage des réplicas `worker`.
+
+Les jointures ORM natives et les clés étrangères sont facultatives. Utilisez `AppDatabase.reference(...)` pour résoudre une clé étrangère native sans prendre en charge les migrations de la table référencée. Les tables natives sont hors du contrat de compatibilité du SDK. Fixez la version de Service avec laquelle vous avez testé votre application, coordonnez les deux mises à niveau et vérifiez l’historique des migrations ainsi que le chemin de mise à niveau sur le schéma cible.
 
 ## Ajouter une page à Console
 

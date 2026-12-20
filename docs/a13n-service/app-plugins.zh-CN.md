@@ -60,16 +60,13 @@ def definition() -> AppDefinition:
 
 ## 持久化业务数据
 
-使用 `AppDatabase` 在宿主 PostgreSQL（`public` Schema，带独立表名与迁移前缀）中管理业务表，并直接与原生 Service 表关联查询：
+使用 `AppDatabase` 管理 App 自己的 PostgreSQL 表和迁移。原生资源 ID 作为普通字段保存在 App 表中；下面的笔记模型将工作空间 ID 存为带索引的字符串：
 
 ```python title="acme_reports/models.py"
 from a13n_service.app_database import AppDatabase
-from a13n_service.tenancy.tables import WorkspaceRow
-from sqlalchemy import ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 database = AppDatabase("acme.reports", migrations="acme_reports:migrations")
-database.reference(WorkspaceRow.__table__)
 
 
 class Base(DeclarativeBase):
@@ -79,8 +76,29 @@ class Base(DeclarativeBase):
 class Note(Base):
     __tablename__ = database.name("notes")
     id: Mapped[int] = mapped_column(primary_key=True)
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    workspace_id: Mapped[str] = mapped_column(index=True)
     body: Mapped[str]
+```
+
+`app_router` 会在调用处理函数前检查工作空间的 `read` 权限和组织是否已启用该 App。写入笔记前还要显式检查 `write` 权限，并将 App 查询限定在已授权的工作空间。读取用 `short_session`，写入用 `transaction`，两者均由 `a13n_service.app_sdk` 提供：
+
+```python title="acme_reports/app.py (continued)"
+from a13n_service.app_sdk import require_workspace_access, transaction
+from a13n_service.tenancy.requests import CurrentRuntime
+from pydantic import BaseModel
+
+from .models import Note, database
+
+
+class NoteCreate(BaseModel):
+    body: str
+
+
+@router.post("/notes", name="create_acme_note", status_code=204)
+async def create_note(note: NoteCreate, actor: Actor, workspace_id: WorkspaceId, runtime: CurrentRuntime) -> None:
+    async with transaction(runtime.storage) as session:
+        await require_workspace_access(session, actor, workspace_id, "write")
+        session.add(Note(workspace_id=workspace_id, body=note.body))
 ```
 
 将 `database=database` 传入 `AppDefinition`，并针对临时 PostgreSQL 库生成与校验迁移：
@@ -91,7 +109,9 @@ a13n-service apps db revision --app acme.reports -m "create notes" --scratch-url
 a13n-service apps db check --app acme.reports --scratch-url "$APP_TEST_POSTGRES_URL"
 ```
 
-业务查询使用 `a13n_service.infra.db` 中的 `short_session(runtime.storage)` 或 `transaction(runtime.storage)`。启动 `worker` 副本前，由 `control`、`all` 或 `a13n-service migrate` 完成 Core 与已安装 App 的迁移升级。
+启动 `worker` 副本前，由 `control`、`all` 或 `a13n-service migrate` 完成 Core 与已安装 App 的迁移升级。
+
+原生 ORM 联表和外键是可选方案。使用 `AppDatabase.reference(...)` 解析原生外键，迁移仍由原生表的所有者管理。原生表不在 SDK 的兼容性约定内；请固定 App 已验证的 Service 版本，协调两者的升级，并针对目标 Schema 验证迁移历史和升级路径。
 
 ## 添加 Console 页面
 
