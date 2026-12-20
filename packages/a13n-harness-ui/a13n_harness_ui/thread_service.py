@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 from a13n_harness import HarnessState
 from a13n_harness import __version__ as harness_version
@@ -167,6 +167,10 @@ class RootThreadDefaults:
                 "environment_bindings",
                 tuple(EnvironmentBindingSelection.model_validate(item) for item in self.environment_bindings),
             )
+
+
+if TYPE_CHECKING:
+    from a13n_harness_ui.storage.retention import RetentionPlan, RetentionSweep
 
 
 class ThreadService:
@@ -1221,6 +1225,7 @@ class ThreadService:
         workers_digest: str | None = None,
         fenced_worker_ids: frozenset[str] = frozenset(),
         schedule_cleanup: bool = False,
+        retention: tuple[RetentionSweep, RetentionPlan] | None = None,
     ) -> DeletedThreadFamily:
         async with AsyncExitStack() as locks:
             for root_id in sorted({thread_id, *fenced_worker_ids}):
@@ -1234,6 +1239,7 @@ class ThreadService:
                 delete_workers=delete_workers,
                 workers_digest=workers_digest,
                 fenced_worker_ids=fenced_worker_ids,
+                retention=retention,
             )
 
     async def mark_unread(self, thread_id: str) -> None:

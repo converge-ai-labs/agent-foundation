@@ -307,6 +307,12 @@ The optional root field `chat_title_model` references a configured Model for aut
 
 Both title paths include at most 4,000 characters of the selected configuration's global `AGENTS.md` as escaped, reference-only user-prompt content. Blank or missing guidance is omitted. The default instructions use this excerpt for terminology and conventions, including the communication language when the user's messages have no clear language. Project guidance is excluded.
 
+## Chat retention
+
+`thread_retention` sets the instance's [Thread lifecycle retention policy](03-local-storage-and-recovery.md#thread-lifecycle-retention). `archive_after_days` defaults to `30`; `delete_after_archive_days` defaults to `7`. Each field accepts a positive integer number of days or the literal `never` to disable that phase independently. Missing fields inherit these defaults; normalization preserves explicit `never` values.
+
+Storage maintenance captures the current accepted generation. It skips lifecycle changes without an accepted generation and rechecks that generation in the transaction for each archive or deletion. A new accepted policy applies to subsequent sweeps without rewriting timestamps or requiring an App restart.
+
 ## Input predictions
 
 | Field                              | Default | Purpose                                                                                                       |

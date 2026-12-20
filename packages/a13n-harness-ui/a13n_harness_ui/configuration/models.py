@@ -779,6 +779,16 @@ class AutoPromptCacheConfiguration(ConfigurationModel):
         return {"default": value} if isinstance(value, (bool, str)) else value
 
 
+RetentionDays = Annotated[int, Field(strict=True, gt=0)] | Literal["never"]
+
+
+class ThreadRetentionConfiguration(ConfigurationModel):
+    """Lifecycle policy for idle chats and archived chats."""
+
+    archive_after_days: RetentionDays = 30
+    delete_after_archive_days: RetentionDays = 7
+
+
 class HarnessUiDocument(ConfigurationModel):
     """Root ``a13n-harness-ui.yaml`` document."""
 
@@ -809,6 +819,10 @@ class HarnessUiDocument(ConfigurationModel):
     auto_prompt_cache: AutoPromptCacheConfiguration = Field(
         default_factory=AutoPromptCacheConfiguration,
         exclude_if=lambda value: value == AutoPromptCacheConfiguration(),
+    )
+    thread_retention: ThreadRetentionConfiguration = Field(
+        default_factory=ThreadRetentionConfiguration,
+        exclude_if=lambda value: value == ThreadRetentionConfiguration(),
     )
     auto_chat_title: bool = Field(default=True, exclude_if=lambda value: value)
     chat_title_model: ResourceId | None = Field(default=None, exclude_if=lambda value: value is None)

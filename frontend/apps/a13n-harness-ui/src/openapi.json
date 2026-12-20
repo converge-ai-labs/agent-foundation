@@ -34206,6 +34206,32 @@
             "title": "Archived",
             "type": "boolean"
           },
+          "archived_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Archived At"
+          },
+          "auto_delete_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Auto Delete At"
+          },
           "starred": {
             "default": false,
             "title": "Starred",

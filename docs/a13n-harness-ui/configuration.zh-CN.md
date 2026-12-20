@@ -108,6 +108,12 @@ security:
 
 生成请求会将全局 `AGENTS.md` 的最多 4,000 个字符发送给标题模型作参考。未设置自定义指令时，标题跟随消息使用的语言；只发送图片等无法判断语言的情况，才使用全局沟通语言偏好。
 
+## 聊天保留期限
+
+Harness UI 默认将闲置满 30 天且符合条件的聊天归档，并在归档满 7 天后永久删除符合条件的聊天。可在 **Settings → Chats → Chat retention** 修改这两个期限，也可以在根 YAML 中设置 `thread_retention.archive_after_days` 和 `thread_retention.delete_after_archive_days`。每项设置均接受正整数天数或 `never`（关闭该步骤）。生效后的设置会用于下一次维护扫描。
+
+已置顶或加星的聊天、关联尚未处理的 **Needs you** 收件箱条目的聊天、具有有效直接分享或未发送草稿的聊天、定时任务关联的聊天，以及正在处理的聊天均受保护。在 **Archived chats** 中可查看距离永久删除还有多久。恢复聊天后，闲置时间会重新计算。
+
 ## 文件记忆
 
 启用持久化全局与项目 Markdown 记忆（存放在 `memory/`）：

@@ -323,6 +323,12 @@ class RootRunCoordinator:
             return await self._has_pending_followups(coordinator_id) or local_work()
         return False
 
+    async def has_pending_retention_delivery(self, thread_id: str) -> bool:
+        """Check queued work without blocking on unrelated active workers."""
+        return thread_id in self._pending_worker_settlements.values() or (
+            self._has_pending_followups is not None and await self._has_pending_followups(thread_id)
+        )
+
     def cancel_prediction(self, thread_id: str) -> None:
         if (scope := self._predictions.pop(thread_id, None)) is not None:
             scope.cancel()

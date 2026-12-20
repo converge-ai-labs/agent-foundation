@@ -73,3 +73,14 @@
   font-size: calc(var(--a13n-text-body) * 16 / 14);
   font-weight: 500;
 }
+
+.metadata {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.7em;
+}
+
+.metadata small + small::before {
+  content: "·";
+  margin-inline-end: 0.7em;
+}

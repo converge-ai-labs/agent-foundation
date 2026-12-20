@@ -443,7 +443,10 @@ async def test_draft_retention_expires_disconnected_documents_but_not_active_edi
         authored = composer_document()
         authored.get("text", type=Text).insert(0, "expires")
         await app.edit_shared_draft(thread.thread_id, participant, sync(draft, authored))
+        del authored.get("text", type=Text)[:]
+        await app.edit_shared_draft(thread.thread_id, participant, sync(draft, authored))
         stored = await app._store.drafts.get(thread.thread_id)
+        assert stored is not None and stored.unsent_since is None
         await app._store.drafts.save(replace(stored, updated_at=datetime.now(UTC) - timedelta(days=31)))
         await app._prune_drafts()
         assert await app._store.drafts.get(thread.thread_id) is not None
@@ -454,6 +457,34 @@ async def test_draft_retention_expires_disconnected_documents_but_not_active_edi
         restored = await app.shared_draft(thread.thread_id)
         assert restored.draft_id != draft.draft_id
         assert composer_values(restored.document) == ("", ())
+
+
+async def test_old_unsent_draft_reopens_after_restart(tmp_path) -> None:
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+
+    from a13n_harness_ui.app import open_harness_ui_app
+
+    from .test_app import _settings, _write_configuration
+
+    settings, configuration = _settings(tmp_path), _write_configuration(tmp_path)
+    async with open_harness_ui_app(settings, configuration_path=configuration) as app:
+        thread = await app.create_thread()
+        draft = await app.shared_draft(thread.thread_id)
+        participant = draft.attach()
+        authored = composer_document()
+        authored.get("text", type=Text).insert(0, "Unsent draft after thirty days")
+        await app.edit_shared_draft(thread.thread_id, participant, sync(draft, authored))
+        draft.detach(participant)
+        stored = await app._store.drafts.get(thread.thread_id)
+        assert stored is not None and stored.unsent_since is not None
+        old = datetime.now(UTC) - timedelta(days=31)
+        await app._store.drafts.save(replace(stored, unsent_since=old, updated_at=old))
+
+    async with open_harness_ui_app(settings, configuration_path=configuration) as app:
+        restored = await app.shared_draft(thread.thread_id)
+        assert restored.draft_id == draft.draft_id
+        assert composer_values(restored.document) == ("Unsent draft after thirty days", ())
 
 
 @pytest.mark.parametrize("cancel_join", [False, True])
@@ -472,11 +503,13 @@ async def test_editor_registration_protects_draft_before_operation_exit(tmp_path
         draft = await app.shared_draft(thread.thread_id)
         participant = draft.attach()
         authored = composer_document()
-        authored.get("text", type=Text).insert(0, "Keep this editor's input")
+        authored.get("text", type=Text).insert(0, "Keep this editor's document")
+        await app.edit_shared_draft(thread.thread_id, participant, sync(draft, authored))
+        del authored.get("text", type=Text)[:]
         await app.edit_shared_draft(thread.thread_id, participant, sync(draft, authored))
         draft.detach(participant)
         stored = await app._store.drafts.get(thread.thread_id)
-        assert stored is not None
+        assert stored is not None and stored.unsent_since is None
         await app._store.drafts.save(replace(stored, updated_at=datetime.now(UTC) - timedelta(days=31)))
         operation = app._operation
         exiting, release, finished = Event(), Event(), Event()
@@ -535,9 +568,11 @@ async def test_editor_waits_for_inflight_pruning_then_joins_a_live_draft(tmp_pat
         authored = composer_document()
         authored.get("text", type=Text).insert(0, "expired")
         await app.edit_shared_draft(thread.thread_id, participant, sync(previous, authored))
+        del authored.get("text", type=Text)[:]
+        await app.edit_shared_draft(thread.thread_id, participant, sync(previous, authored))
         previous.detach(participant)
         stored = await app._store.drafts.get(thread.thread_id)
-        assert stored is not None
+        assert stored is not None and stored.unsent_since is None
         await app._store.drafts.save(replace(stored, updated_at=datetime.now(UTC) - timedelta(days=31)))
         pruning, release, joined = Event(), Event(), Event()
         prune = app._store.drafts.prune

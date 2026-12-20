@@ -434,6 +434,7 @@ from a13n_harness_ui.storage import (
     ThreadConfigurationPatch as StoredThreadConfigurationPatch,
 )
 from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration, ThreadExecution
+from a13n_harness_ui.storage.retention import RetentionPlan, RetentionSweep
 from a13n_harness_ui.storage.shares import ShareRepository
 from a13n_harness_ui.storage.usage import ThreadUsageReporter, ThreadUsageView
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsView, UsageQuery
@@ -2674,7 +2675,7 @@ class HarnessUiApp:
                     raise ThreadError("Wait for the main ACP turn to finish before forking.", code="acp_fork_busy")
                 yield
 
-        async with self._operation():
+        async with self._operation(), self._root_runs.configuration_fence(thread_id):
             thread = await self._threads.side_source(thread_id)
             frame = await self._sides.open(
                 thread_id,
@@ -2693,7 +2694,8 @@ class HarnessUiApp:
             return frame
 
     async def send_side(self, thread_id: str, side_id: str, question: str) -> SideFrame:
-        async with self._operation():
+        async with self._operation(), self._root_runs.configuration_fence(thread_id):
+            await self._threads.side_source(thread_id)
             return await self._sides.send(thread_id, side_id, question)
 
     async def cancel_side(self, thread_id: str, side_id: str, turn_id: str) -> SideFrame:
@@ -3068,10 +3070,9 @@ class HarnessUiApp:
         workers_digest: str | None = None,
         stop_active: bool = False,
         schedule_cleanup: bool = False,
+        retention: tuple[RetentionSweep, RetentionPlan] | None = None,
     ) -> tuple[str, ...]:
         """Permanently remove a conversation (and confirmed Coordinator workers) with subagent history."""
-        from a13n_harness_ui.object_store import ThreadObjectStore
-
         if delete_workers and workers_digest is None:
             raise ThreadError(
                 "Confirm this Coordinator's worker chats before deleting it.",
@@ -3100,6 +3101,7 @@ class HarnessUiApp:
                         code="thread_workers_conflict",
                     )
             fenced_roots = tuple(sorted({thread_id, *worker_ids}))
+            guarded_roots = fenced_roots if retention is None else retention[1].guards
             conflict_message = (
                 "Wait for active worker chats, subagents, and tools to finish before deleting." if worker_ids else None
             )
@@ -3115,15 +3117,17 @@ class HarnessUiApp:
                         suppressed=suppressed,
                         timeout_seconds=self._delete_stop_seconds,
                     )
-                for root_id in fenced_roots:
+                for root_id in guarded_roots:
                     await stack.enter_async_context(
                         self._root_runs.require_inactive(
                             root_id,
                             deletion_reservation=reservation,
                             conflict_message=conflict_message,
-                            clear_interaction=not schedule_cleanup,
+                            clear_interaction=not schedule_cleanup and retention is None,
                         )
                     )
+                if retention is not None:
+                    await self._require_retention_idle(retention[1])
                 with CancelScope(shield=True):
                     owner = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
                     attached_schedules = await self._store.schedules.attached_count(thread_id)
@@ -3141,6 +3145,7 @@ class HarnessUiApp:
                             workers_digest=workers_digest,
                             fenced_worker_ids=frozenset(worker_ids),
                             schedule_cleanup=schedule_cleanup,
+                            retention=retention,
                         )
                     for removed in deleted.thread_ids:
                         self._root_runs.discard_waiting_goal(removed)
@@ -3159,8 +3164,7 @@ class HarnessUiApp:
                             draft.close()
                         if self._browsers is not None:
                             self._browsers.handback.suppress(removed)
-                        await self._thread_files.remove(removed)
-                        await ThreadObjectStore(self._store.layout.root, removed).clear()
+                    await self._cleanup_deleted_thread_files(deleted.thread_ids)
                     await self._retire_mcp_owners()
                     for root_id in (thread_id, *worker_ids):
                         await self._summary_hub.publish(kind="thread", thread_id=root_id)
@@ -3188,10 +3192,7 @@ class HarnessUiApp:
                                 code="thread_run_active",
                             )
                     await self._threads.update_metadata(thread_id=thread_id, mutation=mutation)
-                    self._root_runs.discard_waiting_goal(thread_id)
-                    self._root_runs.cancel_prediction(thread_id)
-                    if self._browsers is not None:
-                        self._browsers.handback.suppress(thread_id)
+                    self._archive_effects(thread_id)
                 await self._retire_mcp_owners()
             else:
                 await self._threads.update_metadata(thread_id=thread_id, mutation=mutation)
@@ -3202,6 +3203,97 @@ class HarnessUiApp:
             if mutation.patch.archived is not None and summary.coordinator_thread_id is not None:
                 await self._summary_hub.publish(kind="thread", thread_id=summary.coordinator_thread_id)
             return summary
+
+    def _archive_effects(self, thread_id: str) -> None:
+        self._root_runs.discard_waiting_goal(thread_id)
+        self._root_runs.cancel_prediction(thread_id)
+        if self._browsers is not None:
+            self._browsers.handback.suppress(thread_id)
+
+    async def _require_retention_idle(self, plan: RetentionPlan) -> None:
+        owner = plan.coordinator_id or plan.root_id
+        if self._sides.active_thread_ids().intersection(plan.guards) or (
+            await self._root_runs.has_pending_retention_delivery(owner)
+        ):
+            raise StoreConflictError("Chat has active work.", code="thread_run_active")
+
+    async def _archive_for_retention(self, sweep: RetentionSweep, plan: RetentionPlan) -> None:
+        async with self._operation(), AsyncExitStack() as stack:
+            for root_id in plan.guards:
+                await stack.enter_async_context(self._root_runs.require_inactive(root_id, clear_interaction=False))
+            await self._require_retention_idle(plan)
+            active = await stack.enter_async_context(self._subagent_operator.guard_execution_admission())
+            with CancelScope(shield=True):
+                archived = await self._store.retention.archive(
+                    sweep, plan, busy=self._tool_executions.busy_thread_ids(), active_children=active
+                )
+                for thread_id in archived:
+                    self._archive_effects(thread_id)
+        if archived:
+            await self._retire_mcp_owners()
+            for thread_id in dict.fromkeys((*archived, plan.coordinator_id or plan.root_id)):
+                await self._summary_hub.publish(kind="thread", thread_id=thread_id)
+
+    async def _prune_thread_retention(self, *, now: datetime | None = None) -> None:
+        source = await self._configurations.current()
+        if source is None:
+            return
+        policy = source.document.thread_retention
+        if policy.archive_after_days == policy.delete_after_archive_days == "never":
+            return
+        sweep = await self._store.retention.sweep(source.source_digest, policy, now or datetime.now(UTC))
+        after = ""
+        while rows := await self._store.retention.candidates(sweep, after=after):
+            if await self._store.configurations.current_digest() != sweep.generation:
+                return
+            after = rows[-1][0]
+            plans = await self._store.retention.plans(sweep, (identity for _, identity in rows))
+            # Try each whole family before considering rolling worker expiry.
+            handled_families: set[str] = set()
+            for plan in plans:
+                if plan.due_at > sweep.now or plan.coordinator_id in handled_families:
+                    continue
+                try:
+                    if plan.action == "archive":
+                        await self._archive_for_retention(sweep, plan)
+                    else:
+                        await self.delete_thread(
+                            thread_id=plan.root_id,
+                            expected_version=plan.versions[0][1],
+                            delete_workers=bool(plan.workers),
+                            workers_digest=canonical_digest(plan.workers) if plan.workers else None,
+                            retention=(sweep, plan),
+                        )
+                except (RunCoordinationError, StoreConflictError, ThreadError) as exc:
+                    if exc.code not in {
+                        "thread_retention_conflict",
+                        "thread_metadata_conflict",
+                        "thread_workers_conflict",
+                        "thread_run_active",
+                        "thread_not_found",
+                        "thread_missing",
+                    }:
+                        raise
+                else:
+                    if plan.workers:
+                        handled_families.add(plan.root_id)
+
+    async def _cleanup_deleted_thread_files(self, ids: tuple[str, ...]) -> None:
+        object_files = ThreadFiles(self._store.layout.root, namespace="object-library")
+        cleaned = [
+            identity
+            for identity in ids
+            if await self._thread_files.remove(identity) and await object_files.remove(identity)
+        ]
+        if cleaned:
+            for start in range(0, len(cleaned), 400):
+                await self._store.retention.finish_file_cleanup(tuple(cleaned[start : start + 400]))
+
+    async def _retry_deleted_thread_files(self) -> None:
+        after = ""
+        while identities := await self._store.retention.pending_file_cleanup(after=after):
+            after = identities[-1]
+            await self._cleanup_deleted_thread_files(identities)
 
     def page_presence(self) -> PagePresence:
         self._require_ready()
@@ -3750,7 +3842,11 @@ class HarnessUiApp:
         from a13n_harness_ui.storage.drafts import DRAFT_RETENTION
 
         stored = await self._store.drafts.get(thread_id)
-        return stored if stored is not None and stored.updated_at >= datetime.now(UTC) - DRAFT_RETENTION else None
+        if stored is not None and (
+            stored.unsent_since is not None or stored.updated_at >= datetime.now(UTC) - DRAFT_RETENTION
+        ):
+            return stored
+        return None
 
     def _register_shared_draft(self, thread_id: str, stored: StoredDraft | None) -> SharedDraft:
         try:
@@ -4133,6 +4229,8 @@ class HarnessUiApp:
         """Independent maintenance failures never cancel the App's task group."""
         for kind, prune in (
             ("locks", self._store.locks.prune),
+            ("thread_retention", self._prune_thread_retention),
+            ("deleted_thread_files", self._retry_deleted_thread_files),
             ("draft", self._prune_drafts),
             ("scratch", self._prune_scratch),
             ("draft_scratch", self._prune_draft_scratch),
@@ -6717,6 +6815,8 @@ async def open_harness_ui_app(
                 root_activities=root_runs.activities,
                 active_thread_ids=root_runs.active_thread_ids,
                 is_waiting_goal=root_runs.is_waiting_goal,
+                retention_busy=tool_executions.busy_thread_ids,
+                retention_pending_delivery=root_runs.has_pending_retention_delivery,
             )
             host_git = HostGit(enabled=share_computer is True)
             thread_links = ThreadLinks(

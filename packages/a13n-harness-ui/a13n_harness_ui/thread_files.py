@@ -561,20 +561,33 @@ class ThreadFiles:
                 shutil.rmtree("tmp", dir_fd=parent_fd)
             return True
 
-    async def remove(self, thread_id: str) -> None:
-        """Best-effort cleanup after the durable Thread identity has been deleted."""
+    async def remove(self, thread_id: str) -> bool:
+        """Report whether the deleted Thread's private file tree is now absent."""
         async with local_lock(self.root, thread_id):
-            await to_thread.run_sync(self._remove, thread_id)
+            return await to_thread.run_sync(self._remove, thread_id)
 
-    def _remove(self, thread_id: str) -> None:
+    def _remove(self, thread_id: str) -> bool:
         directory = self.directory(thread_id)
         try:
-            if directory.is_symlink():
-                directory.unlink()
-            elif directory.exists():
-                shutil.rmtree(directory)
-        except OSError:
+            with _directory(self.root, ()) as (_, fd):
+                if fd is not None:
+                    mode = os.stat(thread_id, dir_fd=fd, follow_symlinks=False).st_mode
+                    if stat.S_ISDIR(mode):
+                        shutil.rmtree(thread_id, dir_fd=fd)
+                    else:
+                        os.unlink(thread_id, dir_fd=fd)
+                elif directory.is_junction():
+                    directory.rmdir()
+                elif stat.S_ISDIR(directory.lstat().st_mode):
+                    shutil.rmtree(directory)
+                else:
+                    directory.unlink()
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
             logger.warning("Could not remove deleted Thread files: %s", thread_id, exc_info=True)
+            return False
+        return True
 
 
 def _idle_scratch(scratch: Path, descriptor: int | None, cutoff: float) -> bool:

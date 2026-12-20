@@ -1,4 +1,13 @@
 {
+  "Chat retention": "聊天保留",
+  "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "已置顶或加星标的聊天、未处理的「需要你」收件箱事项、有效的共享、未发送的草稿和进行中的工作均受保护。",
+  "Archive inactive chats after": "闲置聊天的归档期限",
+  "Permanently delete archived chats after": "已归档聊天的永久删除期限",
+  "Never": "从不",
+  "Never: {{label}}": "从不：{{label}}",
+  "Deletes {{when}}": "{{when}}删除",
+  "Eligible for automatic deletion": "待自动删除",
+  "No automatic deletion": "不会自动删除",
   "Remote environment {{name}} is unavailable": "远程环境 {{name}} 不可用",
   "A new session is ready for {{name}}": "{{name}} 的新会话已就绪",
   "Reconnect the device to use this mount in a later run.": "重新连接设备，即可在后续运行中使用此挂载。",

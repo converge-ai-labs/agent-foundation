@@ -1,4 +1,13 @@
 {
+  "Chat retention": "Retención de chats",
+  "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "Se protegen los chats fijados o destacados, los elementos pendientes que requieren tu atención, los accesos compartidos activos, los borradores sin enviar y el trabajo en curso.",
+  "Archive inactive chats after": "Archivar chats inactivos después de",
+  "Permanently delete archived chats after": "Eliminar de forma permanente los chats archivados después de",
+  "Never": "Nunca",
+  "Never: {{label}}": "Nunca: {{label}}",
+  "Deletes {{when}}": "Se elimina {{when}}",
+  "Eligible for automatic deletion": "Pendiente de eliminación automática",
+  "No automatic deletion": "Sin eliminación automática",
   "Remote environment {{name}} is unavailable": "El entorno remoto {{name}} no está disponible",
   "A new session is ready for {{name}}": "Hay una nueva sesión lista para {{name}}",
   "Reconnect the device to use this mount in a later run.": "Vuelve a conectar el dispositivo para usar este montaje en una ejecución posterior.",

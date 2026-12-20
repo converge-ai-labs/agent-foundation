@@ -85,6 +85,7 @@ class DeletedThreadRecord(Base):
     __tablename__ = "deleted_thread"
 
     thread_id: Mapped[str] = mapped_column(String(_ID), primary_key=True)
+    files_removed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 
 class CompactionRecord(Base):
@@ -392,6 +393,8 @@ class ThreadRecord(Base):
     activity_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True, index=True)
     touched_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True, index=True)
     archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    archived_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    archive_grace_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     starred: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
     pinned_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)

@@ -1,4 +1,13 @@
 {
+  "Chat retention": "Chat retention",
+  "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.",
+  "Archive inactive chats after": "Archive inactive chats after",
+  "Permanently delete archived chats after": "Permanently delete archived chats after",
+  "Never": "Never",
+  "Never: {{label}}": "Never: {{label}}",
+  "Deletes {{when}}": "Deletes {{when}}",
+  "Eligible for automatic deletion": "Eligible for automatic deletion",
+  "No automatic deletion": "No automatic deletion",
   "Remote environment {{name}} is unavailable": "Remote environment {{name}} is unavailable",
   "A new session is ready for {{name}}": "A new session is ready for {{name}}",
   "Reconnect the device to use this mount in a later run.": "Reconnect the device to use this mount in a later run.",

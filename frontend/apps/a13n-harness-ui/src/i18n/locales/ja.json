@@ -1,4 +1,13 @@
 {
+  "Chat retention": "チャットの保持",
+  "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "ピン留めやスター付きのチャット、未対応の要対応項目、有効な共有、未送信の下書き、進行中の作業は保護されます。",
+  "Archive inactive chats after": "非アクティブなチャットをアーカイブするまでの日数",
+  "Permanently delete archived chats after": "アーカイブしたチャットを完全に削除するまでの日数",
+  "Never": "しない",
+  "Never: {{label}}": "しない：{{label}}",
+  "Deletes {{when}}": "{{when}}削除",
+  "Eligible for automatic deletion": "自動削除の対象",
+  "No automatic deletion": "自動削除されません",
   "Remote environment {{name}} is unavailable": "リモート環境 {{name}} は利用できません",
   "A new session is ready for {{name}}": "{{name}} の新しいセッションを利用できます",
   "Reconnect the device to use this mount in a later run.": "次回以降の実行でこのマウントを使うには、デバイスを再接続してください。",

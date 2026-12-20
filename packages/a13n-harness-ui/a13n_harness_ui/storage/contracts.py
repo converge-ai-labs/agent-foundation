@@ -311,6 +311,7 @@ class Thread(StoredContract):
     activity_at: datetime | None = None
     touched_at: datetime | None = None
     archived: bool = False
+    archived_at: datetime | None = None
     starred: bool = False
     pinned_at: datetime | None = None
     unread: bool = False

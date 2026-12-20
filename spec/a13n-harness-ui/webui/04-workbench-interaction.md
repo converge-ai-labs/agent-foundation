@@ -123,6 +123,8 @@ Independent roots and Coordinators also offer **Star/Unstar conversation** in th
 
 ## Workbench Keyboard Shortcuts
 
+**Settings → Chats → Chat retention** edits the instance's [archive and permanent deletion windows](../01-configuration-and-resource-catalog.md#chat-retention) in days, with a **Never** choice for each. The controls explain which chats are protected. The archive list shows the remaining grace time alongside **Restore** only when the saved lifecycle policy projects an automatic deletion deadline. Chats without a deadline show **No automatic deletion**; a reached deadline indicates eligibility for maintenance rather than a promise of deletion at an exact instant.
+
 **Settings → Chats → Keyboard shortcuts** edits `webui.shortcuts` in the instance root YAML. The accepted values apply to the owner workbench across browsers; owner status exposes the mapping, with omitted fields interpreted as defaults. Guest shares do not receive these bindings. The separate `webui.send_shortcut` setting continues to control composer submission.
 
 | Action                             | YAML field                | Default         | Other values           |

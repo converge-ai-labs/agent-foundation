@@ -11769,6 +11769,16 @@ export interface components {
             /** Archived */
             archived: boolean;
             /**
+             * Archived At
+             * @default null
+             */
+            archived_at?: string | null;
+            /**
+             * Auto Delete At
+             * @default null
+             */
+            auto_delete_at?: string | null;
+            /**
              * Starred
              * @default false
              */

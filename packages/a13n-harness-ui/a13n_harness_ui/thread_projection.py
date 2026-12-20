@@ -7,7 +7,7 @@ import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from time import monotonic
 from typing import Literal, TypedDict, Unpack
@@ -197,6 +197,8 @@ class ThreadProjectionService:
         root_activities: RootActivityBatchLookup | None = None,
         active_thread_ids: ActiveThreadIdsLookup | None = None,
         is_waiting_goal: Callable[[str, str], bool] | None = None,
+        retention_busy: Callable[[], frozenset[str]] = frozenset,
+        retention_pending_delivery: Callable[[str], Awaitable[bool]] | None = None,
     ) -> None:
         self._store = store
         self._configurations = configurations
@@ -206,6 +208,8 @@ class ThreadProjectionService:
         self._root_activities = root_activities
         self._active_thread_ids = active_thread_ids
         self._is_waiting_goal = is_waiting_goal
+        self._retention_busy = retention_busy
+        self._retention_pending_delivery = retention_pending_delivery
         self._inspection_loads: WeakValueDictionary[str, Lock] = WeakValueDictionary()
 
     async def get_thread(self, thread_id: str) -> ThreadSummary:
@@ -407,9 +411,11 @@ class ThreadProjectionService:
                 if item.configuration.working_directory_mode == "coordinator" and item.thread_id in owners
             }
         )
+        deadlines = await self._retention_deadlines(records)
         return tuple(
             self._summary(
                 item,
+                auto_delete_at=deadlines.get(item.thread_id),
                 configuration=_effective_view(
                     item.configuration, source, owner_configurations.get(owners.get(item.thread_id, ""))
                 ),
@@ -814,14 +820,39 @@ class ThreadProjectionService:
             raise ThreadError("Thread does not exist.", code="thread_missing")
         thread, owner, coordinator, worker_count = result
         thread, activity = await self._observe_execution(thread)
+        deadlines = await self._retention_deadlines((thread,))
         return thread, self._summary(
             thread,
+            auto_delete_at=deadlines.get(thread_id),
             configuration=await self._single_configuration(thread, owner),
             activity=activity,
             owner=owner,
             coordinator=coordinator,
             worker_count=worker_count,
         )
+
+    async def _retention_deadlines(self, records: Sequence[Thread]) -> dict[str, datetime]:
+        archived = tuple(item.thread_id for item in records if item.archived and item.archived_at is not None)
+        if not archived:
+            return {}
+        source = await self._configurations.current()
+        if source is None or source.document.thread_retention.delete_after_archive_days == "never":
+            return {}
+        sweep = await self._store.retention.sweep(
+            source.source_digest, source.document.thread_retention, datetime.now(UTC)
+        )
+        busy = self._retention_busy()
+        if self._active_thread_ids is not None:
+            busy |= frozenset(await self._active_thread_ids())
+        plans = await self._store.retention.plans(sweep, archived, busy=busy, include_owners=True)
+        deadlines: dict[str, datetime] = {}
+        for plan in plans:
+            if plan.action == "delete" and (
+                self._retention_pending_delivery is None
+                or not await self._retention_pending_delivery(plan.coordinator_id or plan.root_id)
+            ):
+                deadlines.update((identity, plan.due_at) for identity, _ in plan.versions)
+        return deadlines
 
     async def _observe_execution(
         self, thread: Thread, activity: RootActivityView | None = None
@@ -868,6 +899,7 @@ class ThreadProjectionService:
         owner: str | None,
         coordinator: Coordinator | None,
         worker_count: int,
+        auto_delete_at: datetime | None = None,
     ) -> ThreadSummary:
         goal = None if thread.read_model is None else thread.read_model.goal
         if goal is not None and goal.active and activity.state is RootActivityState.inactive:
@@ -915,6 +947,8 @@ class ThreadProjectionService:
             activity_at=thread.activity_at,
             touched_at=thread.touched_at,
             archived=thread.archived,
+            archived_at=thread.archived_at,
+            auto_delete_at=auto_delete_at,
             starred=thread.starred,
             pinned=thread.pinned,
             pinned_at=thread.pinned_at,

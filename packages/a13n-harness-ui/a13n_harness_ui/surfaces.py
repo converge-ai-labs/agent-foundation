@@ -214,6 +214,8 @@ class ThreadSummary(SurfaceModel):
     activity_at: datetime | None = None
     touched_at: datetime | None = None
     archived: bool
+    archived_at: datetime | None = None
+    auto_delete_at: datetime | None = None
     starred: bool = False
     pinned: bool = False
     pinned_at: datetime | None = None

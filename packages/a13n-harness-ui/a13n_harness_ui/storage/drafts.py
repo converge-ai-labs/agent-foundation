@@ -169,7 +169,6 @@ class DraftRepository:
                 select(WebuiDraftRecord.thread_id, WebuiDraftRecord.draft_id, WebuiDraftRecord.unsent_since)
                 .join(ThreadRecord, ThreadRecord.thread_id == WebuiDraftRecord.thread_id)
                 .where(ThreadRecord.hidden.is_(False), WebuiDraftRecord.unsent_since.is_not(None))
-                .where(WebuiDraftRecord.updated_at >= datetime.now(UTC) - DRAFT_RETENTION)
             )
             return tuple((thread_id, draft_id, since) for thread_id, draft_id, since in rows)
 
@@ -177,7 +176,10 @@ class DraftRepository:
         def persist(session: Session) -> tuple[str, ...]:
             candidates = (
                 select(WebuiDraftRecord.thread_id)
-                .where(WebuiDraftRecord.updated_at < datetime.now(UTC) - DRAFT_RETENTION)
+                .where(
+                    WebuiDraftRecord.updated_at < datetime.now(UTC) - DRAFT_RETENTION,
+                    WebuiDraftRecord.unsent_since.is_(None),
+                )
                 .where(WebuiDraftRecord.thread_id.not_in(active))
                 .order_by(WebuiDraftRecord.updated_at, WebuiDraftRecord.thread_id)
                 .limit(limit)

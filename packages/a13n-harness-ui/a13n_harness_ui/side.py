@@ -162,6 +162,9 @@ class SideSessionManager:
         self._revision = 0
         self._epoch = uuid4().hex
 
+    def active_thread_ids(self) -> frozenset[str]:
+        return frozenset(parent_id for parent_id, parent in self._parents.items() if parent.side and parent.side.task)
+
     def _frame(self, parent: _Parent) -> SideFrame:
         return SideFrame(epoch=self._epoch, revision=parent.revision, side=parent.side.view() if parent.side else None)
 

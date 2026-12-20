@@ -1,4 +1,13 @@
 {
+  "Chat retention": "Conservation des discussions",
+  "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "Les discussions épinglées ou marquées d’une étoile, les éléments ouverts qui demandent votre attention, les partages actifs, les brouillons non envoyés et le travail en cours sont protégés.",
+  "Archive inactive chats after": "Archiver les discussions inactives après",
+  "Permanently delete archived chats after": "Supprimer définitivement les discussions archivées après",
+  "Never": "Jamais",
+  "Never: {{label}}": "Jamais : {{label}}",
+  "Deletes {{when}}": "Suppression {{when}}",
+  "Eligible for automatic deletion": "En attente de suppression automatique",
+  "No automatic deletion": "Aucune suppression automatique",
   "Remote environment {{name}} is unavailable": "L’environnement distant {{name}} est indisponible",
   "A new session is ready for {{name}}": "Une nouvelle session est prête pour {{name}}",
   "Reconnect the device to use this mount in a later run.": "Reconnectez l’appareil pour utiliser ce montage lors d’une prochaine exécution.",
