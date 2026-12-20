@@ -715,13 +715,12 @@ def fast_aiosqlite(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(sa_aiosqlite.AsyncAdapt_aiosqlite_cursor, "executemany", _fast_cursor_executemany)
 
 
+# Explicit checkpoint sweeps must own their test's deletion counts.
+# Keep real startup maintenance enabled for the cases that exercise it.
 _BACKGROUND_MAINTENANCE_TEST_STEMS = frozenset(
     {
-        "test_checkpoint_pruning",
-        "test_checkpoint_retention",
         "test_compaction_retention",
         "test_object_store",
-        "test_storage_maintenance",
         "test_storage_work",
         "test_thread_read_models",
         "test_thread_work",
@@ -746,6 +745,9 @@ _BACKGROUND_MAINTENANCE_TEST_NAMES = frozenset(
         "test_long_composer_text_preserves_order_metadata_and_survives_restart",
         "test_composer_inputs_survive_restart_and_scratch_prune",
         "test_app_drains_lock_backlog_before_hourly_sleep",
+        "test_checkpoint_cleanup_runs_automatically_on_startup",
+        "test_failure_is_isolated_and_next_pass_and_app_lifecycle_work",
+        "test_slow_maintenance_does_not_block_startup_or_shutdown",
     }
 )
 
