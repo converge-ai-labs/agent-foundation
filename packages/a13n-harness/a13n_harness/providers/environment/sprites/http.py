@@ -3,7 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 
 from pydantic import SecretStr
 from websockets.asyncio.client import connect
@@ -119,12 +119,14 @@ async def http_session(
             credential = HttpEnvdCredential(token=SecretStr(raw))
         except ValueError:
             raise failure("sprites", "envd_credential_invalid", Category.UNAVAILABLE) from None
-        async with private_tunnel(reference) as endpoint:
+        async with AsyncExitStack() as route:
+            endpoint = await route.enter_async_context(private_tunnel(reference))
             # Policy applies to the actual cloud gateway above, not this ephemeral local carrier.
             connection = HttpEnvdConnectionConfiguration(
                 endpoint=endpoint, request_timeout=reference.config.request_timeout_seconds
             )
             async with HttpEnvdProviderRuntime(connection, credential) as runtime:
+                runtime._execution_scope = route
                 async with runtime.open_session(
                     expected_device_id=reference.owner,
                     session_recovery=session_recovery,
