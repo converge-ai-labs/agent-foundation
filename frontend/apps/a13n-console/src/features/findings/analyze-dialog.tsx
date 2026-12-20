@@ -46,20 +46,32 @@ const ranges = {
   custom: "Custom range",
 } as const;
 
+export interface TraceSelection {
+  from: string;
+  to: string;
+  agentId: string;
+  attributes: string[];
+  skillAvailable: string;
+  skillAccessed: string;
+}
+
 /**
  * Starts one managed analysis. The request key belongs to the submitted body,
  * so an uncertain acceptance can be recovered by resending that exact body.
  */
 export function AnalyzeDialog({
   traceId,
+  selection,
   onClose: onClosed,
   onCreated,
 }: {
   traceId?: string;
+  selection?: TraceSelection;
   onClose: () => void;
   onCreated: (analysis: Schema["Analysis"]) => void;
 }) {
   const formId = useId();
+  const agentErrorId = useId();
   const [created, setCreated] = useState<Schema["Analysis"] | null>(null);
   const { close: onClose, modalProps } = useMountedModal(() => {
     if (created) onCreated(created);
@@ -71,14 +83,28 @@ export function AnalyzeDialog({
     { workspace, basePath } = useWorkspace(),
     backend = useTraceBackend();
   const agents = useFindingAgents();
-  const [scope, setScope] = useState("workspace"),
-    [agent, setAgent] = useState(""),
+  const targets = (agents.data ?? []).filter(
+    (item) => item.preset_kind !== "finding",
+  );
+  const [scope, setScope] = useState(
+      selection?.agentId ? "agent" : "workspace",
+    ),
+    [agent, setAgent] = useState(selection?.agentId ?? ""),
     [sessions, setSessions] = useState(new Map<string, string>());
-  const [days, setDays] = useState<keyof typeof ranges>("1"),
+  const [days, setDays] = useState<keyof typeof ranges>(
+      selection ? "custom" : "1",
+    ),
     [instructions, setInstructions] = useState(""),
-    [attributes, setAttributes] = useState(""),
-    [skillAvailable, setSkillAvailable] = useState(""),
-    [skillAccessed, setSkillAccessed] = useState(""),
+    [attributes, setAttributes] = useState(
+      selection?.attributes.join("\n") ?? "",
+    ),
+    [attributesEdited, setAttributesEdited] = useState(false),
+    [skillAvailable, setSkillAvailable] = useState(
+      selection?.skillAvailable ?? "",
+    ),
+    [skillAccessed, setSkillAccessed] = useState(
+      selection?.skillAccessed ?? "",
+    ),
     [presets, setPresets] = useState<Schema["AnalysisCreate"]["presets"]>([
       "execution",
       "recovery",
@@ -86,13 +112,24 @@ export function AnalyzeDialog({
     ]);
   const command = useIdempotency();
   const [windowEnd] = useState(() => new Date().toISOString());
+  const precision = selection ? "second" : "minute";
+  const [initialStart] = useState(
+    () => new Date(selection?.from ?? Date.parse(windowEnd) - 86400000),
+  );
+  const [initialEnd] = useState(() => new Date(selection?.to ?? windowEnd));
   const [start, setStart] = useState(() =>
-      formatLocalDateTime(new Date(Date.parse(windowEnd) - 86400000)),
+      formatLocalDateTime(initialStart, precision),
     ),
-    [end, setEnd] = useState(() => formatLocalDateTime(new Date(windowEnd)));
+    [end, setEnd] = useState(() => formatLocalDateTime(initialEnd, precision));
   const custom = days === "custom";
-  const startDate = parseLocalDateTime(start),
-    endDate = parseLocalDateTime(end);
+  // Keep the exact trace boundaries (including milliseconds) until edited.
+  function boundary(value: string, initial: Date) {
+    return selection && value === formatLocalDateTime(initial, precision)
+      ? initial
+      : parseLocalDateTime(value);
+  }
+  const startDate = boundary(start, initialStart),
+    endDate = boundary(end, initialEnd);
   const invalidWindow =
     custom &&
     (!startDate ||
@@ -118,10 +155,12 @@ export function AnalyzeDialog({
         : windowEnd,
     attribute: traceId
       ? undefined
-      : attributes
-          .split("\n")
-          .map((value) => value.trim())
-          .filter(Boolean),
+      : selection && !attributesEdited
+        ? selection.attributes
+        : attributes
+            .split("\n")
+            .map((value) => value.trim())
+            .filter(Boolean),
     skill_available: traceId ? undefined : skillAvailable || undefined,
     skill_accessed: traceId ? undefined : skillAccessed || undefined,
     presets,
@@ -151,12 +190,15 @@ export function AnalyzeDialog({
   const changedRequest =
     unconfirmed && JSON.stringify(body) !== JSON.stringify(mutation.variables);
   const tooManyAttributes = (body.attribute?.length ?? 0) > 8;
+  const agentAvailable = targets.some((item) => item.id === agent);
+  const unavailableAgent =
+    scope === "agent" && agents.isSuccess && !!agent && !agentAvailable;
   const disabled =
     mutation.isPending ||
     invalidWindow ||
     tooManyAttributes ||
     (scope === "sessions" && !sessions.size) ||
-    (scope === "agent" && !agent) ||
+    (scope === "agent" && !agentAvailable) ||
     !presets?.length ||
     !backend.data?.type;
   const checks = presets?.length ?? 0;
@@ -277,7 +319,13 @@ export function AnalyzeDialog({
                     ]}
                     onValueChange={(value) => {
                       setScope(value);
-                      setDays(value === "sessions" ? "all" : "1");
+                      setDays((current) =>
+                        value === "sessions"
+                          ? "all"
+                          : current === "all"
+                            ? "1"
+                            : current,
+                      );
                     }}
                   />
                 </div>
@@ -290,7 +338,10 @@ export function AnalyzeDialog({
                     <FormField label={t("Agent")}>
                       <SearchPicker
                         label={t("Agent")}
-                        placeholder={t("Select agent")}
+                        aria-describedby={
+                          unavailableAgent ? agentErrorId : undefined
+                        }
+                        placeholder={agent || t("Select agent")}
                         emptyMessage={t("No matching agents")}
                         value={agent || undefined}
                         onValueChange={setAgent}
@@ -298,24 +349,31 @@ export function AnalyzeDialog({
                         groups={[
                           {
                             label: t("Agents"),
-                            options: (agents.data ?? [])
-                              .filter((item) => item.preset_kind !== "finding")
-                              .map((item) => ({
-                                value: item.id,
-                                label: item.name,
-                                icon: (
-                                  <AgentAvatar
-                                    name={item.name}
-                                    id={item.id}
-                                    url={item.image_url}
-                                    className="size-6 shrink-0"
-                                  />
-                                ),
-                              })),
+                            options: targets.map((item) => ({
+                              value: item.id,
+                              label: item.name,
+                              icon: (
+                                <AgentAvatar
+                                  name={item.name}
+                                  id={item.id}
+                                  url={item.image_url}
+                                  className="size-6 shrink-0"
+                                />
+                              ),
+                            })),
                           },
                         ]}
                       />
                     </FormField>
+                    {unavailableAgent && (
+                      <p
+                        id={agentErrorId}
+                        role="alert"
+                        className={styles.fieldError}
+                      >
+                        {t("Choose an analyzable Agent, or switch scope.")}
+                      </p>
+                    )}
                   </>
                 )}
                 {scope === "sessions" && (
@@ -339,12 +397,14 @@ export function AnalyzeDialog({
                 {custom && (
                   <>
                     <DateTimeField
+                      precision={precision}
                       label={t("Start time")}
                       value={start}
                       onValueChange={setStart}
                       disabled={mutation.isPending}
                     />
                     <DateTimeField
+                      precision={precision}
                       label={t("End time")}
                       value={end}
                       onValueChange={setEnd}
@@ -385,7 +445,10 @@ export function AnalyzeDialog({
           </div>
         </fieldset>
         {!traceId && (
-          <DisclosureSection title={t("Trace attributes (optional)")}>
+          <DisclosureSection
+            defaultOpen={!!selection?.attributes.length}
+            title={t("Trace attributes (optional)")}
+          >
             <TextAreaField
               label={t("Trace attributes")}
               hint={t(
@@ -393,7 +456,10 @@ export function AnalyzeDialog({
               )}
               placeholder={t("order.id:123", { nsSeparator: false })}
               value={attributes}
-              onChange={setAttributes}
+              onChange={(value) => {
+                setAttributes(value);
+                setAttributesEdited(true);
+              }}
               disabled={mutation.isPending}
               rows={2}
             />
@@ -405,7 +471,12 @@ export function AnalyzeDialog({
           </DisclosureSection>
         )}
         {!traceId && (
-          <DisclosureSection title={t("Skills (optional)")}>
+          <DisclosureSection
+            defaultOpen={
+              !!(selection?.skillAvailable || selection?.skillAccessed)
+            }
+            title={t("Skills (optional)")}
+          >
             <FormField
               label={t("Available Skill")}
               description={t(
