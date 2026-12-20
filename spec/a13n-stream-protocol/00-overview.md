@@ -253,6 +253,8 @@ A normalized snapshot contains completed blocks, active blocks with accumulated 
 
 Continuation includes the next ordinal and semantic position, response grouping, per-scope open-request text and tool identities and memory delivery evidence, unfinished argument observations, incomplete custom assemblies and, for producer conversion, native observer cursors. An AG-UI consumer needs the normalization continuation but does not execute the native converter. Incomplete JSON or custom fragments are not valid completed domain content.
 
+Tool items derive their disposition from the converted result. `skipped` settles the item as completed with its original outcome; `failed`, `denied`, `interrupted`, `retried`, and legacy retry prompts mark the display item failed. Failure messages use bounded public result content. A matching typed source may fill in a missing disposition on a complete result without adding source-only details. Partial or rejected assemblies do not settle the item.
+
 For every supported ordered event cut, normalizing the full stream equals restoring the exported prefix and normalizing the intact suffix. Equality covers content, identities, ordering and lifecycle, not original token boundaries. Interleaved inline scopes and fragmented custom events obey the same invariant. Host page retirement must preserve the next ordinal and may retire only immutable blocks; a historical window alone is not a resumable baseline.
 
 Restoring display state does not resume provider generation or execution. The Host owns attempt replacement and terminal/interruption policy separately. The parser continuation belongs to the producer. Display consumers use compact items and patches.
