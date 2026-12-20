@@ -71,6 +71,7 @@ export function AnalyzeDialog({
   onCreated: (analysis: Schema["Analysis"]) => void;
 }) {
   const formId = useId();
+  const agentErrorId = useId();
   const [created, setCreated] = useState<Schema["Analysis"] | null>(null);
   const { close: onClose, modalProps } = useMountedModal(() => {
     if (created) onCreated(created);
@@ -97,6 +98,7 @@ export function AnalyzeDialog({
     [attributes, setAttributes] = useState(
       selection?.attributes.join("\n") ?? "",
     ),
+    [attributesEdited, setAttributesEdited] = useState(false),
     [skillAvailable, setSkillAvailable] = useState(
       selection?.skillAvailable ?? "",
     ),
@@ -153,10 +155,12 @@ export function AnalyzeDialog({
         : windowEnd,
     attribute: traceId
       ? undefined
-      : attributes
-          .split("\n")
-          .map((value) => value.trim())
-          .filter(Boolean),
+      : selection && !attributesEdited
+        ? selection.attributes
+        : attributes
+            .split("\n")
+            .map((value) => value.trim())
+            .filter(Boolean),
     skill_available: traceId ? undefined : skillAvailable || undefined,
     skill_accessed: traceId ? undefined : skillAccessed || undefined,
     presets,
@@ -186,12 +190,15 @@ export function AnalyzeDialog({
   const changedRequest =
     unconfirmed && JSON.stringify(body) !== JSON.stringify(mutation.variables);
   const tooManyAttributes = (body.attribute?.length ?? 0) > 8;
+  const agentAvailable = targets.some((item) => item.id === agent);
+  const unavailableAgent =
+    scope === "agent" && agents.isSuccess && !!agent && !agentAvailable;
   const disabled =
     mutation.isPending ||
     invalidWindow ||
     tooManyAttributes ||
     (scope === "sessions" && !sessions.size) ||
-    (scope === "agent" && !targets.some((item) => item.id === agent)) ||
+    (scope === "agent" && !agentAvailable) ||
     !presets?.length ||
     !backend.data?.type;
   const checks = presets?.length ?? 0;
@@ -312,7 +319,13 @@ export function AnalyzeDialog({
                     ]}
                     onValueChange={(value) => {
                       setScope(value);
-                      setDays(value === "sessions" ? "all" : "1");
+                      setDays((current) =>
+                        value === "sessions"
+                          ? "all"
+                          : current === "all"
+                            ? "1"
+                            : current,
+                      );
                     }}
                   />
                 </div>
@@ -325,6 +338,9 @@ export function AnalyzeDialog({
                     <FormField label={t("Agent")}>
                       <SearchPicker
                         label={t("Agent")}
+                        aria-describedby={
+                          unavailableAgent ? agentErrorId : undefined
+                        }
                         placeholder={agent || t("Select agent")}
                         emptyMessage={t("No matching agents")}
                         value={agent || undefined}
@@ -349,6 +365,15 @@ export function AnalyzeDialog({
                         ]}
                       />
                     </FormField>
+                    {unavailableAgent && (
+                      <p
+                        id={agentErrorId}
+                        role="alert"
+                        className={styles.fieldError}
+                      >
+                        {t("Choose an analyzable Agent, or switch scope.")}
+                      </p>
+                    )}
                   </>
                 )}
                 {scope === "sessions" && (
@@ -431,7 +456,10 @@ export function AnalyzeDialog({
               )}
               placeholder={t("order.id:123", { nsSeparator: false })}
               value={attributes}
-              onChange={setAttributes}
+              onChange={(value) => {
+                setAttributes(value);
+                setAttributesEdited(true);
+              }}
               disabled={mutation.isPending}
               rows={2}
             />

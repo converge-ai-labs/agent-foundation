@@ -205,6 +205,7 @@
   "Select sessions": "Selecionar sessões",
   "All available session traces": "Todos os rastros de sessão disponíveis",
   "Custom range": "Intervalo personalizado",
+  "Choose an analyzable Agent, or switch scope.": "Escolha um agente que possa ser analisado ou altere o escopo.",
   "Choose a time range of up to 31 days.": "Escolha um período de até 31 dias.",
   "Set the trace limit to at least {{count}}.": "Defina o limite de rastros como pelo menos {{count}}.",
   "Sessions ({{count}})": "Sessões ({{count}})",

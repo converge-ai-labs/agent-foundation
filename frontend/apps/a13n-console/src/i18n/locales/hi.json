@@ -206,6 +206,7 @@
   "Select sessions": "Sessions चुनें",
   "All available session traces": "Session के सभी उपलब्ध ट्रेस",
   "Custom range": "कस्टम सीमा",
+  "Choose an analyzable Agent, or switch scope.": "ऐसा एजेंट चुनें जिसका विश्लेषण किया जा सके, या दायरा बदलें।",
   "Choose a time range of up to 31 days.": "अधिकतम 31 दिन की समय सीमा चुनें।",
   "Set the trace limit to at least {{count}}.": "ट्रेस सीमा कम से कम {{count}} पर सेट करें।",
   "Sessions ({{count}})": "Sessions ({{count}})",
